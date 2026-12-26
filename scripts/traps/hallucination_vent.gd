@@ -1,0 +1,274 @@
+class_name HallucinationVentTrap
+extends BaseTrap
+## Echo Descent — Hallucination Gas Vent trap.
+## A floor grate that exhales pale gas for 2 seconds when a living player steps
+## within its radius. Every player inside the radius receives `duration` seconds of
+## hallucinations. 12 s cooldown. Contract: ROADMAP.md §5.12.
+
+const DEFAULT_RADIUS := 2.0
+const DEFAULT_DURATION := 8.0
+const COOLDOWN_TIME := 12.0
+const CHECK_INTERVAL := 0.2
+const GAS_VISUAL_TIME := 2.0
+const VERTICAL_LIMIT := 1.6
+
+var _vent_pos: Vector3 = Vector3.ZERO
+var _radius: float = DEFAULT_RADIUS
+var _duration: float = DEFAULT_DURATION
+
+# Host logic state
+var _cooldown: float = 0.0
+var _check_timer: float = 0.0
+
+# Replicated visual timer (all peers)
+var _gas_time: float = 0.0
+
+# Runtime nodes
+var _particles: CPUParticles3D = null
+var _glow_mat: StandardMaterial3D = null
+var _hiss_player: AudioStreamPlayer3D = null
+var _hiss_stream: AudioStreamWAV = null
+
+# Stats (debug / tests)
+var _trigger_count: int = 0
+var _affected_total: int = 0
+
+
+func _init() -> void:
+	display_name = "Hallucination Gas Vent"
+	trigger_radius = DEFAULT_RADIUS
+
+
+# ===========================================================================
+# Configuration
+# ===========================================================================
+
+func _apply_config(cfg: Dictionary) -> void:
+	var pos_v: Variant = cfg.get("position", null)
+	if pos_v is Vector3:
+		_vent_pos = pos_v as Vector3
+	elif pos_v is Vector2:
+		var p2: Vector2 = pos_v as Vector2
+		_vent_pos = Vector3(p2.x, 0.0, p2.y)
+	else:
+		_vent_pos = global_position if is_inside_tree() else position
+	var base_radius: float = trigger_radius if trigger_radius > 0.0 else DEFAULT_RADIUS
+	var rv: Variant = cfg.get("radius", base_radius)
+	if rv is float or rv is int:
+		base_radius = float(rv)
+	_radius = clampf(base_radius, 0.8, 8.0)
+	trigger_radius = _radius
+	var dv: Variant = cfg.get("duration", DEFAULT_DURATION)
+	if dv is float or dv is int:
+		_duration = clampf(float(dv), 1.0, 30.0)
+	else:
+		_duration = DEFAULT_DURATION
+
+
+# ===========================================================================
+# Build
+# ===========================================================================
+
+func _build() -> void:
+	var mat_dark: StandardMaterial3D = _make_material(Color(0.1, 0.11, 0.12), Color(0.0, 0.0, 0.0), 0.0, 0.55, 0.65)
+	var mat_steel: StandardMaterial3D = _make_material(Color(0.28, 0.3, 0.32), Color(0.0, 0.0, 0.0), 0.0, 0.45, 0.75)
+	_glow_mat = _make_material(Color(0.2, 0.45, 0.28), Color(0.45, 1.0, 0.6), 0.45, 0.4, 0.0)
+	_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var rig := Node3D.new()
+	rig.name = "VentRig"
+	rig.position = _world_to_local(Vector3(_vent_pos.x, _vent_pos.y, _vent_pos.z))
+	add_child(rig)
+
+	# Floor frame, glowing pit and grate slats.
+	_add_box_mesh(rig, Vector3(1.14, 0.045, 1.14), Vector3(0.0, 0.0225, 0.0), mat_steel, Vector3.ZERO, "VentFrame")
+	_add_box_mesh(rig, Vector3(0.9, 0.052, 0.9), Vector3(0.0, 0.03, 0.0), _glow_mat, Vector3.ZERO, "VentPit")
+	for i in 7:
+		var z: float = -0.36 + 0.12 * float(i)
+		_add_box_mesh(rig, Vector3(0.86, 0.04, 0.06), Vector3(0.0, 0.074, z), mat_dark, Vector3.ZERO, "Slat%d" % i)
+	var bolt_x: Array[float] = [-1.0, 1.0]
+	var bolt_z: Array[float] = [-1.0, 1.0]
+	for sx in bolt_x:
+		for sz in bolt_z:
+			var bolt: MeshInstance3D = _add_cylinder_mesh(rig, 0.035, 0.035, 0.03, Vector3(sx * 0.5, 0.055, sz * 0.5), mat_steel, Vector3.ZERO, "Bolt")
+			bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# Gas particles are skipped entirely in headless mode.
+	_particles = null
+	if not GameConfig.is_headless():
+		_particles = _build_gas_particles()
+		if _particles != null:
+			rig.add_child(_particles)
+
+	# Procedural hiss (headless-safe).
+	_hiss_stream = _make_noise_stream(2.0, 0.3)
+	_hiss_player = _create_audio_player(_world_to_local(_vent_pos) + Vector3(0.0, 0.4, 0.0), 22.0, 4.0)
+
+
+func _build_gas_particles() -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.name = "GasParticles"
+	p.position = Vector3(0.0, 0.14, 0.0)
+	p.amount = 26
+	p.lifetime = 2.2
+	p.preprocess = 0.0
+	p.randomness = 0.5
+	p.local_coords = true
+	p.emitting = false
+	p.one_shot = false
+	p.explosiveness = 0.0
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.4
+	p.direction = Vector3(0.0, 1.0, 0.0)
+	p.spread = 28.0
+	p.gravity = Vector3(0.0, 0.35, 0.0)
+	p.initial_velocity_min = 0.35
+	p.initial_velocity_max = 0.9
+	p.damping_min = 0.15
+	p.damping_max = 0.45
+	p.scale_amount_min = 0.55
+	p.scale_amount_max = 1.35
+	p.color = Color(0.72, 0.95, 0.8, 0.5)
+	var puff := SphereMesh.new()
+	puff.radius = 0.17
+	puff.height = 0.34
+	puff.radial_segments = 10
+	puff.rings = 5
+	var puff_mat := StandardMaterial3D.new()
+	puff_mat.albedo_color = Color(0.7, 0.95, 0.78, 0.3)
+	puff_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	puff_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	puff_mat.emission_enabled = true
+	puff_mat.emission = Color(0.45, 0.9, 0.6)
+	puff_mat.emission_energy_multiplier = 0.5
+	puff_mat.vertex_color_use_as_albedo = true
+	puff.material = puff_mat
+	p.mesh = puff
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return p
+
+
+# ===========================================================================
+# Visual state
+# ===========================================================================
+
+func _refresh_visuals() -> void:
+	_update_glow_visual()
+	if _particles != null and is_instance_valid(_particles):
+		_particles.emitting = _gas_time > 0.0
+
+
+func _update_glow_visual() -> void:
+	if _glow_mat != null:
+		if _gas_time > 0.0:
+			_glow_mat.albedo_color = Color(0.35, 0.75, 0.45)
+			_glow_mat.emission = Color(0.5, 1.0, 0.65)
+			_glow_mat.emission_energy_multiplier = 2.4
+		else:
+			_glow_mat.albedo_color = Color(0.2, 0.45, 0.28)
+			_glow_mat.emission = Color(0.45, 1.0, 0.6)
+			_glow_mat.emission_energy_multiplier = 0.45
+
+
+func _start_gas_visual() -> void:
+	_gas_time = GAS_VISUAL_TIME
+	if _particles != null and is_instance_valid(_particles):
+		_particles.emitting = true
+	_update_glow_visual()
+	_play_audio(_hiss_player, _hiss_stream)
+
+
+func _process(delta: float) -> void:
+	if _gas_time > 0.0:
+		_gas_time = maxf(0.0, _gas_time - delta)
+		if _gas_time <= 0.0:
+			if _particles != null and is_instance_valid(_particles):
+				_particles.emitting = false
+			_update_glow_visual()
+
+
+# ===========================================================================
+# Events (host local + clients)
+# ===========================================================================
+
+func _handle_trap_event(kind: String, data: Dictionary) -> void:
+	match kind:
+		"gas":
+			_start_gas_visual()
+		_:
+			pass
+	super._handle_trap_event(kind, data)
+
+
+func _send_sync_to_peer(peer_id: int) -> void:
+	if _gas_time > 0.0:
+		rpc_id(peer_id, "_rpc_trap_event", "gas", {"duration": _duration, "radius": _radius, "affected": 0})
+
+
+# ===========================================================================
+# Host logic
+# ===========================================================================
+
+func _host_process(delta: float) -> void:
+	if _cooldown > 0.0:
+		_cooldown = maxf(0.0, _cooldown - delta)
+		if _cooldown < 0.0:
+			_cooldown = 0.0
+	_check_timer -= delta
+	if _check_timer > 0.0:
+		return
+	_check_timer = CHECK_INTERVAL
+	if _cooldown > 0.0:
+		return
+	var affected: Array[Node] = []
+	for p in _living_players():
+		if not (p is Node3D):
+			continue
+		var ppos: Vector3 = (p as Node3D).global_position
+		if absf(ppos.y - _vent_pos.y) > VERTICAL_LIMIT:
+			continue
+		if _flat_distance(ppos, _vent_pos) <= _radius:
+			affected.append(p)
+	if affected.is_empty():
+		return
+	for p in affected:
+		if p.has_method("apply_hallucination_from_host"):
+			p.call("apply_hallucination_from_host", _duration)
+		_notify_peer(_peer_of(p), "Hallucinogenic gas floods the vent!")
+	_cooldown = COOLDOWN_TIME
+	_trigger_count += 1
+	_affected_total += affected.size()
+	_host_broadcast("gas", {"duration": _duration, "radius": _radius, "affected": affected.size()})
+
+
+# ===========================================================================
+# Info / bestiary
+# ===========================================================================
+
+func get_state_info() -> Dictionary:
+	var info: Dictionary = super.get_state_info()
+	info["vent_pos"] = _vent_pos
+	info["radius"] = _radius
+	info["duration"] = _duration
+	info["cooldown"] = _cooldown
+	info["gas_time"] = _gas_time
+	info["trigger_count"] = _trigger_count
+	info["affected_total"] = _affected_total
+	info["has_particles"] = _particles != null and is_instance_valid(_particles)
+	info["emitting"] = _particles != null and is_instance_valid(_particles) and _particles.emitting
+	return info
+
+
+static func get_bestiary_entry() -> Dictionary:
+	var tips: Array[String] = [
+		"Step wide around floor grates: the trigger radius is about two metres.",
+		"If the gas hits you, trust your HUD and your teammates — voices in the fog are not real.",
+		"The vent needs 12 seconds to recharge, but the hallucinations last 8; keep moving with a partner.",
+		"Crouching does not protect you from gas. Distance does.",
+	]
+	return {
+		"name": "Hallucination Gas Vent",
+		"category": "trap",
+		"lore": "A floor grate that exhales sweet, pale gas the moment footsteps pass too near. The whispers that follow sound exactly like your teammates — until they start telling you to walk toward the dark.",
+		"survival_tips": tips,
+	}

@@ -1,6 +1,7 @@
 # Godot 4 generated files
 .godot/
 *.translation
+*.import
 export_credentials.cfg
 
 # Local builds and exports

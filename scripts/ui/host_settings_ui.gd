@@ -1,0 +1,592 @@
+class_name HostSettingsUI
+extends Control
+## HostSettingsUI — full-rect modal config panel for the host-only AI stack.
+## Contract: ROADMAP §5.13. Keys never leave this machine: values are written
+## to user://host_settings.cfg by AIDirector.save_settings(patch).
+
+signal closed
+
+const SETTINGS_PATH := "user://host_settings.cfg"
+const INFO_TEXT := "Host only — stored locally in user://host_settings.cfg. Clients never receive keys."
+const TTS_PROVIDERS: Array[String] = ["local_http", "openai"]
+
+const DEFAULT_SETTINGS := {
+	"cloudflare_account_id": "",
+	"cloudflare_api_token": "",
+	"llm_endpoint_url": "",
+	"llm_api_key": "",
+	"llm_model": "deepseek-v4.1-flash",
+	"director_enabled": true,
+	"llm_enabled": true,
+	"whisper_enabled": true,
+	"tts_provider": "local_http",
+	"tts_url": "http://127.0.0.1:8000",
+	"tts_api_key": "",
+	"tts_model": "f5-tts",
+	"tts_timeout_sec": 12.0,
+	"director_interval_sec": 11.0,
+}
+
+const COL_PANEL := Color(0.045, 0.058, 0.072, 0.985)
+const COL_BORDER := Color(0.24, 0.34, 0.40, 0.95)
+const COL_ACCENT := Color(0.45, 0.9, 1.0, 1.0)
+const COL_TEXT := Color(0.88, 0.93, 0.96, 1.0)
+const COL_MUTED := Color(0.56, 0.65, 0.72, 1.0)
+const COL_OK := Color(0.45, 0.95, 0.6, 1.0)
+const COL_WARN := Color(1.0, 0.78, 0.35, 1.0)
+const COL_DANGER := Color(1.0, 0.35, 0.3, 1.0)
+
+var _built: bool = false
+var _open: bool = false
+var _pushed_block: bool = false
+
+var _frame: PanelContainer = null
+var _scroll: ScrollContainer = null
+var _form_box: VBoxContainer = null
+var _status_label: Label = null
+
+var _director_check: CheckButton = null
+var _whisper_check: CheckButton = null
+var _llm_check: CheckButton = null
+var _acc_id_edit: LineEdit = null
+var _cf_token_edit: LineEdit = null
+var _llm_url_edit: LineEdit = null
+var _llm_key_edit: LineEdit = null
+var _llm_model_edit: LineEdit = null
+var _tts_provider_opt: OptionButton = null
+var _tts_url_edit: LineEdit = null
+var _tts_key_edit: LineEdit = null
+var _tts_model_edit: LineEdit = null
+var _interval_spin: SpinBox = null
+var _save_button: Button = null
+var _reset_button: Button = null
+var _close_button: Button = null
+
+
+func _ready() -> void:
+	_ensure_built()
+	visible = _open
+
+
+func _exit_tree() -> void:
+	# Never leak a UI block if the panel is torn down while open.
+	if _pushed_block:
+		_pushed_block = false
+		var gs: Node = _autoload_node("GameSession")
+		if gs != null and gs.has_method("pop_ui_block"):
+			gs.call("pop_ui_block")
+
+
+func _input(event: InputEvent) -> void:
+	if not _open or not visible:
+		return
+	if event is InputEventKey and (event as InputEventKey).echo:
+		return
+	if event.is_action_pressed("ui_cancel"):
+		if get_viewport() != null:
+			get_viewport().set_input_as_handled()
+		close_panel()
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+func is_open() -> bool:
+	return _open
+
+
+func open_panel() -> void:
+	_ensure_built()
+	_load_fields(_current_settings())
+	_set_status("", COL_MUTED)
+	visible = true
+	_open = true
+	if not _pushed_block:
+		var gs: Node = _autoload_node("GameSession")
+		if gs != null and gs.has_method("push_ui_block"):
+			gs.call("push_ui_block")
+			_pushed_block = true
+
+
+func close_panel() -> void:
+	var was_open: bool = _open or visible
+	_open = false
+	visible = false
+	if _pushed_block:
+		_pushed_block = false
+		var gs: Node = _autoload_node("GameSession")
+		if gs != null and gs.has_method("pop_ui_block"):
+			gs.call("pop_ui_block")
+	if was_open:
+		closed.emit()
+
+
+# ---------------------------------------------------------------------------
+# UI construction
+# ---------------------------------------------------------------------------
+
+func _ensure_built() -> void:
+	if _built:
+		return
+	_built = true
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	# Dim backdrop (blocks all clicks to whatever is underneath).
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.01, 0.015, 0.02, 0.80)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_frame = PanelContainer.new()
+	_frame.name = "SettingsFrame"
+	_frame.mouse_filter = Control.MOUSE_FILTER_STOP
+	_frame.custom_minimum_size = Vector2(840, 0)
+	_frame.add_theme_stylebox_override("panel", _sb(COL_PANEL, COL_BORDER, 1, 10, 22, 16))
+	center.add_child(_frame)
+
+	var root := VBoxContainer.new()
+	root.name = "SettingsRoot"
+	root.add_theme_constant_override("separation", 10)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_frame.add_child(root)
+
+	# Header
+	var header := HBoxContainer.new()
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header.add_theme_constant_override("separation", 12)
+	root.add_child(header)
+	header.add_child(_label("HOST SETTINGS", 24, COL_ACCENT))
+	var sub := _label("AI DIRECTOR  ·  WHISPER  ·  TTS VOICE CLONE", 11, COL_MUTED)
+	sub.size_flags_vertical = Control.SIZE_SHRINK_END
+	header.add_child(sub)
+	var h_spacer := Control.new()
+	h_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header.add_child(h_spacer)
+	var path_label := _label(SETTINGS_PATH, 11, Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.85))
+	path_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(path_label)
+
+	# Info banner
+	var info_panel := PanelContainer.new()
+	info_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info_panel.add_theme_stylebox_override("panel", _sb(Color(0.08, 0.16, 0.20, 0.85), Color(0.30, 0.52, 0.60, 0.8), 1, 5, 12, 7))
+	root.add_child(info_panel)
+	var info_label := _label(INFO_TEXT, 12, Color(0.78, 0.93, 0.98, 1.0), true)
+	info_label.name = "InfoBanner"
+	info_panel.add_child(info_label)
+
+	# Scrollable form
+	_scroll = ScrollContainer.new()
+	_scroll.name = "FormScroll"
+	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.custom_minimum_size = Vector2(0, 430)
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	root.add_child(_scroll)
+	_scroll.resized.connect(_on_scroll_resized)
+
+	_form_box = VBoxContainer.new()
+	_form_box.name = "FormBox"
+	_form_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_form_box.add_theme_constant_override("separation", 10)
+	_form_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_scroll.add_child(_form_box)
+
+	_build_whisper_section()
+	_build_llm_section()
+	_build_tts_section()
+
+	# Status line
+	_status_label = _label("", 12, COL_MUTED)
+	_status_label.name = "StatusLabel"
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.custom_minimum_size = Vector2(0, 18)
+	root.add_child(_status_label)
+
+	# Buttons
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 10)
+	buttons.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(buttons)
+	_reset_button = _make_button("RESET TO DEFAULTS", false)
+	_reset_button.tooltip_text = "Restore every host setting to its built-in default."
+	_reset_button.pressed.connect(_on_reset_pressed)
+	buttons.add_child(_reset_button)
+	var b_spacer := Control.new()
+	b_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	buttons.add_child(b_spacer)
+	_close_button = _make_button("CLOSE", false)
+	_close_button.tooltip_text = "Close without saving (Esc)."
+	_close_button.pressed.connect(close_panel)
+	buttons.add_child(_close_button)
+	_save_button = _make_button("SAVE SETTINGS", true)
+	_save_button.tooltip_text = "Write these values to user://host_settings.cfg."
+	_save_button.pressed.connect(_on_save_pressed)
+	buttons.add_child(_save_button)
+
+	# Stable node names (tests / automation / theming hooks).
+	_whisper_check.name = "WhisperEnabledCheck"
+	_director_check.name = "DirectorEnabledCheck"
+	_llm_check.name = "LlmEnabledCheck"
+	_acc_id_edit.name = "CloudflareAccountEdit"
+	_cf_token_edit.name = "CloudflareTokenEdit"
+	_llm_url_edit.name = "LlmEndpointEdit"
+	_llm_key_edit.name = "LlmKeyEdit"
+	_llm_model_edit.name = "LlmModelEdit"
+	_tts_url_edit.name = "TtsUrlEdit"
+	_tts_key_edit.name = "TtsKeyEdit"
+	_tts_model_edit.name = "TtsModelEdit"
+	_reset_button.name = "ResetButton"
+	_close_button.name = "CloseButton"
+	_save_button.name = "SaveButton"
+
+
+func _build_whisper_section() -> void:
+	var grid := _build_section(
+		_form_box,
+		"CLOUDFLARE WHISPER — SPEECH TO TEXT",
+		"Transcribes gated speech segments so the Director can hear what your squad says. Leave the token blank to disable transcription (subtitles still work).",
+		Color(1.0, 0.72, 0.35, 1.0)
+	)
+	_acc_id_edit = _make_line_edit("Cloudflare account ID")
+	_add_row(grid, "Cloudflare Account ID", _acc_id_edit)
+	_cf_token_edit = _make_line_edit("Cloudflare API token (secret)", true)
+	_add_row(grid, "Cloudflare API Token", _cf_token_edit)
+	_whisper_check = _make_check("Transcribe speech with Whisper on this host")
+	_add_row(grid, "Whisper enabled", _whisper_check)
+
+
+func _build_llm_section() -> void:
+	var grid := _build_section(
+		_form_box,
+		"LLM DIRECTOR — MIMIC REASONING",
+		"Any OpenAI-compatible chat completions endpoint. The Director decides when Mimics lure, ambush or hijack the radio. Without a key the built-in heuristic takes over.",
+		Color(0.42, 0.82, 1.0, 1.0)
+	)
+	_llm_url_edit = _make_line_edit("https://your-endpoint/v1")
+	_add_row(grid, "LLM Endpoint URL", _llm_url_edit)
+	_llm_key_edit = _make_line_edit("LLM API key (secret)", true)
+	_add_row(grid, "LLM API Key", _llm_key_edit)
+	_llm_model_edit = _make_line_edit("deepseek-v4.1-flash")
+	_add_row(grid, "LLM Model", _llm_model_edit)
+	_director_check = _make_check("Let the AI Director issue directives to Mimics")
+	_add_row(grid, "Director enabled", _director_check)
+	_llm_check = _make_check("Use the LLM endpoint above (unchecked = heuristic only)")
+	_add_row(grid, "LLM enabled", _llm_check)
+	_interval_spin = SpinBox.new()
+	_interval_spin.name = "DirectorIntervalSpin"
+	_interval_spin.min_value = 3.0
+	_interval_spin.max_value = 180.0
+	_interval_spin.step = 1.0
+	_interval_spin.value = 11.0
+	_interval_spin.suffix = "s"
+	_interval_spin.allow_greater = false
+	_interval_spin.allow_lesser = false
+	_interval_spin.custom_minimum_size = Vector2(120, 32)
+	_interval_spin.tooltip_text = "How often the Director considers a new action while a Mimic is active."
+	_add_row(grid, "Director interval", _interval_spin)
+	_interval_spin.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+
+
+func _build_tts_section() -> void:
+	var grid := _build_section(
+		_form_box,
+		"TTS VOICE CLONE — MIMIC SPEECH",
+		"Optional. When spliced clips cannot cover a line, the host asks this provider to synthesize it. Without one, Mimics speak through subtitles only.",
+		Color(0.74, 0.6, 1.0, 1.0)
+	)
+	_tts_provider_opt = OptionButton.new()
+	_tts_provider_opt.name = "TtsProviderOption"
+	_tts_provider_opt.custom_minimum_size = Vector2(180, 32)
+	for provider_id in TTS_PROVIDERS:
+		_tts_provider_opt.add_item(provider_id)
+	_tts_provider_opt.tooltip_text = "local_http posts to <url>/synthesize. openai posts to <url>/audio/speech."
+	_add_row(grid, "TTS provider", _tts_provider_opt)
+	_tts_provider_opt.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_tts_url_edit = _make_line_edit("http://127.0.0.1:8000")
+	_add_row(grid, "TTS URL", _tts_url_edit)
+	_tts_key_edit = _make_line_edit("TTS API key (secret, optional)", true)
+	_add_row(grid, "TTS API Key", _tts_key_edit)
+	_tts_model_edit = _make_line_edit("f5-tts")
+	_add_row(grid, "TTS Model", _tts_model_edit)
+
+
+func _build_section(parent: VBoxContainer, title: String, caption: String, accent: Color) -> GridContainer:
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _sb(Color(0.07, 0.088, 0.108, 0.94), Color(0.20, 0.28, 0.34, 0.9), 1, 6, 14, 10))
+	parent.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(v)
+	v.add_child(_label(title, 14, accent))
+	if caption != "":
+		var cap := _label(caption, 11, COL_MUTED, true)
+		v.add_child(cap)
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(0, 2)
+	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(gap)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 8)
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(grid)
+	return grid
+
+
+func _add_row(grid: GridContainer, label_text: String, control: Control) -> void:
+	var l := _label(label_text, 13, COL_TEXT)
+	l.custom_minimum_size = Vector2(230, 0)
+	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	grid.add_child(l)
+	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(control)
+
+
+func _make_line_edit(placeholder: String, secret: bool = false) -> LineEdit:
+	var e := LineEdit.new()
+	e.placeholder_text = placeholder
+	e.secret = secret
+	e.custom_minimum_size = Vector2(0, 32)
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	e.caret_blink = true
+	return e
+
+
+func _make_check(text: String) -> CheckButton:
+	var c := CheckButton.new()
+	c.text = text
+	c.tooltip_text = text
+	c.add_theme_font_size_override("font_size", 12)
+	c.add_theme_color_override("font_color", COL_TEXT)
+	c.add_theme_color_override("font_hover_color", COL_ACCENT)
+	c.add_theme_color_override("font_pressed_color", COL_TEXT)
+	c.add_theme_color_override("font_focus_color", COL_TEXT)
+	return c
+
+
+func _make_button(text: String, primary: bool) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(150, 36)
+	b.add_theme_font_size_override("font_size", 13)
+	var bg: Color = Color(0.10, 0.34, 0.42, 0.98) if primary else Color(0.09, 0.11, 0.13, 0.96)
+	var hover: Color = Color(0.13, 0.42, 0.52, 1.0) if primary else Color(0.14, 0.18, 0.21, 0.98)
+	var fg: Color = Color(0.92, 0.99, 1.0, 1.0) if primary else COL_TEXT
+	b.add_theme_stylebox_override("normal", _sb(bg, COL_ACCENT if primary else Color(0.28, 0.36, 0.42, 0.95), 1, 5, 16, 8))
+	b.add_theme_stylebox_override("hover", _sb(hover, COL_ACCENT, 1, 5, 16, 8))
+	b.add_theme_stylebox_override("pressed", _sb(bg.darkened(0.15), COL_ACCENT, 1, 5, 16, 8))
+	b.add_theme_stylebox_override("focus", _sb(hover, COL_ACCENT, 1, 5, 16, 8))
+	b.add_theme_color_override("font_color", fg)
+	b.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
+	b.add_theme_color_override("font_pressed_color", fg)
+	return b
+
+
+func _on_scroll_resized() -> void:
+	if _scroll != null and _form_box != null:
+		_form_box.custom_minimum_size.x = maxf(300.0, _scroll.size.x - 18.0)
+
+
+# ---------------------------------------------------------------------------
+# Settings load / save
+# ---------------------------------------------------------------------------
+
+func _autoload_node(autoload_name: String) -> Node:
+	var loop: MainLoop = Engine.get_main_loop()
+	if loop is SceneTree:
+		return (loop as SceneTree).root.get_node_or_null(autoload_name)
+	return null
+
+
+func _current_settings() -> Dictionary:
+	var out: Dictionary = DEFAULT_SETTINGS.duplicate(true)
+	var ai: Node = _autoload_node("AIDirector")
+	if ai != null and ai.has_method("get_settings"):
+		var raw: Variant = ai.call("get_settings")
+		if typeof(raw) == TYPE_DICTIONARY:
+			var current: Dictionary = raw as Dictionary
+			for key_v in current.keys():
+				out[str(key_v)] = current[key_v]
+	return out
+
+
+func _str_val(settings: Dictionary, key: String) -> String:
+	var v: Variant = settings.get(key, DEFAULT_SETTINGS.get(key, ""))
+	if v == null:
+		return str(DEFAULT_SETTINGS.get(key, ""))
+	return str(v)
+
+
+func _bool_val(settings: Dictionary, key: String) -> bool:
+	var v: Variant = settings.get(key, DEFAULT_SETTINGS.get(key, false))
+	if typeof(v) == TYPE_BOOL:
+		return bool(v)
+	if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+		return float(v) != 0.0
+	if typeof(v) == TYPE_STRING:
+		var s: String = str(v).strip_edges().to_lower()
+		return s == "true" or s == "1" or s == "yes" or s == "on"
+	return false
+
+
+func _float_val(settings: Dictionary, key: String) -> float:
+	var v: Variant = settings.get(key, DEFAULT_SETTINGS.get(key, 0.0))
+	if typeof(v) == TYPE_FLOAT or typeof(v) == TYPE_INT:
+		return float(v)
+	if typeof(v) == TYPE_STRING and str(v).is_valid_float():
+		return str(v).to_float()
+	return float(DEFAULT_SETTINGS.get(key, 0.0))
+
+
+func _load_fields(settings: Dictionary) -> void:
+	if not _built:
+		return
+	_acc_id_edit.text = _str_val(settings, "cloudflare_account_id")
+	_cf_token_edit.text = _str_val(settings, "cloudflare_api_token")
+	_llm_url_edit.text = _str_val(settings, "llm_endpoint_url")
+	_llm_key_edit.text = _str_val(settings, "llm_api_key")
+	_llm_model_edit.text = _str_val(settings, "llm_model")
+	_tts_url_edit.text = _str_val(settings, "tts_url")
+	_tts_key_edit.text = _str_val(settings, "tts_api_key")
+	_tts_model_edit.text = _str_val(settings, "tts_model")
+	_director_check.button_pressed = _bool_val(settings, "director_enabled")
+	_whisper_check.button_pressed = _bool_val(settings, "whisper_enabled")
+	_llm_check.button_pressed = _bool_val(settings, "llm_enabled")
+	var provider: String = _str_val(settings, "tts_provider")
+	var provider_idx: int = TTS_PROVIDERS.find(provider)
+	if provider_idx < 0:
+		provider_idx = 0
+	_tts_provider_opt.select(provider_idx)
+	_interval_spin.set_value_no_signal(clampf(_float_val(settings, "director_interval_sec"), 3.0, 180.0))
+	_outline_field(_acc_id_edit, false)
+	_outline_field(_cf_token_edit, false)
+	_outline_field(_llm_url_edit, false)
+	_outline_field(_llm_key_edit, false)
+	_outline_field(_llm_model_edit, false)
+	_outline_field(_tts_url_edit, false)
+	_outline_field(_tts_key_edit, false)
+	_outline_field(_tts_model_edit, false)
+	if _scroll != null:
+		_scroll.set_deferred("scroll_vertical", 0)
+
+
+func _outline_field(edit: LineEdit, invalid: bool) -> void:
+	if edit == null:
+		return
+	var border: Color = COL_DANGER if invalid else Color(0.24, 0.32, 0.38, 0.95)
+	edit.add_theme_stylebox_override("normal", _sb(Color(0.035, 0.045, 0.058, 0.98), border, 1, 4, 10, 6))
+	edit.add_theme_stylebox_override("focus", _sb(Color(0.045, 0.058, 0.072, 1.0), COL_ACCENT, 1, 4, 10, 6))
+
+
+## Reads the current values of every field as a patch dictionary.
+func collect_patch() -> Dictionary:
+	_ensure_built()
+	var patch: Dictionary = _current_settings()
+	patch["cloudflare_account_id"] = _acc_id_edit.text.strip_edges()
+	patch["cloudflare_api_token"] = _cf_token_edit.text.strip_edges()
+	patch["llm_endpoint_url"] = _llm_url_edit.text.strip_edges()
+	patch["llm_api_key"] = _llm_key_edit.text.strip_edges()
+	patch["llm_model"] = _llm_model_edit.text.strip_edges()
+	patch["tts_url"] = _tts_url_edit.text.strip_edges()
+	patch["tts_api_key"] = _tts_key_edit.text.strip_edges()
+	patch["tts_model"] = _tts_model_edit.text.strip_edges()
+	patch["director_enabled"] = _director_check.button_pressed
+	patch["whisper_enabled"] = _whisper_check.button_pressed
+	patch["llm_enabled"] = _llm_check.button_pressed
+	var idx: int = _tts_provider_opt.selected
+	if idx < 0 or idx >= TTS_PROVIDERS.size():
+		idx = 0
+	patch["tts_provider"] = TTS_PROVIDERS[idx]
+	patch["director_interval_sec"] = float(_interval_spin.value)
+	return patch
+
+
+func _on_save_pressed() -> void:
+	var patch: Dictionary = collect_patch()
+	if str(patch.get("llm_model", "")) == "":
+		patch["llm_model"] = str(DEFAULT_SETTINGS["llm_model"])
+	if str(patch.get("tts_model", "")) == "":
+		patch["tts_model"] = str(DEFAULT_SETTINGS["tts_model"])
+	if str(patch.get("tts_provider", "local_http")) == "local_http" and str(patch.get("tts_url", "")) == "":
+		patch["tts_url"] = str(DEFAULT_SETTINGS["tts_url"])
+	patch["director_interval_sec"] = clampf(float(patch.get("director_interval_sec", 11.0)), 3.0, 180.0)
+	var ai: Node = _autoload_node("AIDirector")
+	if ai == null or not ai.has_method("save_settings"):
+		_set_status("AI Director autoload is unavailable — settings were not saved.", COL_DANGER)
+		return
+	var ok_v: Variant = ai.call("save_settings", patch)
+	var ok: bool = typeof(ok_v) == TYPE_BOOL and bool(ok_v)
+	if ok:
+		_set_status("Settings saved to %s — active for the next Director / Whisper / TTS call." % SETTINGS_PATH, COL_OK)
+	else:
+		_set_status("Failed to save settings. Check that %s is writable." % SETTINGS_PATH, COL_DANGER)
+
+
+func _on_reset_pressed() -> void:
+	var ai: Node = _autoload_node("AIDirector")
+	var persisted: bool = false
+	if ai != null and ai.has_method("reset_settings"):
+		ai.call("reset_settings")
+		persisted = true
+	_load_fields(_current_settings())
+	if persisted:
+		_set_status("Settings reset to defaults and saved.", COL_OK)
+	else:
+		_set_status("Fields reset to defaults (AI Director unavailable — nothing persisted).", COL_WARN)
+
+
+func _set_status(text: String, color: Color) -> void:
+	if _status_label == null:
+		return
+	_status_label.text = text
+	_status_label.add_theme_color_override("font_color", color)
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", color)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if wrap:
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return l
+
+
+func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = float(pad_x)
+	sb.content_margin_right = float(pad_x)
+	sb.content_margin_top = float(pad_y)
+	sb.content_margin_bottom = float(pad_y)
+	return sb

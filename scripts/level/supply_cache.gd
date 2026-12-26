@@ -1,0 +1,206 @@
+class_name SupplyCache
+extends Area3D
+## Keycard-locked supply cache (ROADMAP §5.11).
+## Interactable Area3D on collision layer 2. Forwards interactions to the facility
+## root (`cache_interact(cache_id, player)`), which owns the host-authoritative flow.
+
+var cache_id: int = 0
+var contents: Array = []
+var opened: bool = false
+
+var _built: bool = false
+var _t: float = 0.0
+var _beacon_mat: StandardMaterial3D = null
+var _lock_mat: StandardMaterial3D = null
+var _light: OmniLight3D = null
+var _label: Label3D = null
+var _lid_pivot: Node3D = null
+var _glow_plate_mat: StandardMaterial3D = null
+
+
+func setup(p_cache_id: int, p_contents: Array) -> void:
+	cache_id = p_cache_id
+	contents = p_contents.duplicate(true)
+
+
+func _ready() -> void:
+	collision_layer = GameConfig.COLLISION_INTERACT
+	collision_mask = 0
+	monitoring = false
+	monitorable = true
+	input_ray_pickable = false
+	add_to_group("interactables")
+	add_to_group("supply_caches")
+	_build_visuals()
+	if opened:
+		_apply_opened_visuals()
+	else:
+		set_process(true)
+
+
+func _process(delta: float) -> void:
+	if opened:
+		return
+	_t += delta
+	var wave: float = sin(_t * 2.6 + float(cache_id) * 1.7)
+	if _light != null:
+		_light.light_energy = 1.35 + 0.4 * wave
+	if _beacon_mat != null:
+		_beacon_mat.emission_energy_multiplier = 2.2 + 0.8 * wave
+
+
+func interact(player: Node = null) -> void:
+	var fac := _find_facility()
+	if fac != null and fac.has_method("cache_interact"):
+		fac.cache_interact(cache_id, player)
+
+
+func get_interact_prompt(_player: Node = null) -> String:
+	if opened:
+		return "Supply Cache (opened)"
+	return "Press E — Open Supply Cache (needs Keycard)"
+
+
+func set_opened() -> void:
+	opened = true
+	if _built:
+		_apply_opened_visuals()
+
+
+func _find_facility() -> Node:
+	var root: Node = GameSession.current_scene_root
+	if root != null and is_instance_valid(root) and root.has_method("cache_interact"):
+		return root
+	if is_inside_tree():
+		var g: Node = get_tree().get_first_node_in_group("facility_map")
+		if g != null and g.has_method("cache_interact"):
+			return g
+	return null
+
+
+# ---------------------------------------------------------------------------
+# Runtime visuals
+# ---------------------------------------------------------------------------
+
+func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = roughness
+	m.metallic = metallic
+	if energy > 0.0:
+		m.emission_enabled = true
+		m.emission = emission
+		m.emission_energy_multiplier = energy
+	return m
+
+
+func _add_box(parent: Node3D, box_name: String, size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = box_name
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.material_override = mat
+	mi.position = pos
+	parent.add_child(mi)
+	return mi
+
+
+func _build_visuals() -> void:
+	if _built:
+		return
+	_built = true
+
+	var mat_body := _make_mat(Color(0.14, 0.19, 0.17), 0.55, 0.55)
+	var mat_trim := _make_mat(Color(0.3, 0.35, 0.34), 0.4, 0.75)
+	var mat_dark := _make_mat(Color(0.06, 0.08, 0.08), 0.5, 0.5)
+	var mat_keycard := _make_mat(Color(0.2, 0.8, 0.95), 0.3, 0.1, Color(0.25, 0.85, 1.0), 1.2)
+	_beacon_mat = _make_mat(Color(0.55, 0.35, 0.08), 0.3, 0.0, Color(1.0, 0.62, 0.18), 2.4)
+	_lock_mat = _make_mat(Color(0.4, 0.28, 0.06), 0.35, 0.1, Color(1.0, 0.62, 0.18), 2.0)
+	_glow_plate_mat = _make_mat(Color(0.12, 0.3, 0.32), 0.4, 0.0, Color(0.3, 0.95, 0.8), 1.4)
+
+	# Interact collider (layer 2 only).
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(1.4, 1.8, 1.4)
+	var col := CollisionShape3D.new()
+	col.name = "InteractShape"
+	col.shape = shape
+	col.position = Vector3(0, 0.9, 0)
+	add_child(col)
+
+	var root := Node3D.new()
+	root.name = "Visuals"
+	add_child(root)
+
+	# Crate body (visual only — caches never block navigation).
+	_add_box(root, "Body", Vector3(1.0, 0.72, 0.82), Vector3(0, 0.36, 0), mat_body)
+	_add_box(root, "SkidPlate", Vector3(1.08, 0.08, 0.9), Vector3(0, 0.04, 0), mat_dark)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add_box(root, "CornerPost", Vector3(0.07, 0.74, 0.07), Vector3(sx * 0.48, 0.37, sz * 0.39), mat_trim)
+	_add_box(root, "BandLow", Vector3(1.03, 0.055, 0.85), Vector3(0, 0.18, 0), mat_dark)
+	_add_box(root, "BandHigh", Vector3(1.03, 0.055, 0.85), Vector3(0, 0.6, 0), mat_dark)
+	# Front lock panel + reader slit (front = -Z).
+	_add_box(root, "LockPanel", Vector3(0.34, 0.24, 0.05), Vector3(0, 0.42, -0.42), mat_dark)
+	_add_box(root, "LockSlit", Vector3(0.24, 0.05, 0.03), Vector3(0, 0.45, -0.45), _lock_mat)
+	_add_box(root, "CardSlot", Vector3(0.08, 0.1, 0.02), Vector3(0, 0.36, -0.45), mat_keycard)
+	# Inner glow plate (revealed when the lid opens).
+	_add_box(root, "InnerGlow", Vector3(0.74, 0.03, 0.56), Vector3(0, 0.7, 0), _glow_plate_mat)
+
+	# Hinged lid (hinge at the back edge, +Z).
+	_lid_pivot = Node3D.new()
+	_lid_pivot.name = "LidPivot"
+	_lid_pivot.position = Vector3(0, 0.72, 0.41)
+	root.add_child(_lid_pivot)
+	_add_box(_lid_pivot, "Lid", Vector3(1.04, 0.14, 0.86), Vector3(0, 0.07, -0.41), mat_body)
+	_add_box(_lid_pivot, "LidTrim", Vector3(1.07, 0.05, 0.89), Vector3(0, 0.03, -0.41), mat_trim)
+	_add_box(_lid_pivot, "LidBeaconHousing", Vector3(0.3, 0.06, 0.2), Vector3(0, 0.17, -0.66), mat_dark)
+	_add_box(_lid_pivot, "LidBeacon", Vector3(0.22, 0.05, 0.12), Vector3(0, 0.21, -0.66), _beacon_mat)
+
+	# Floating label.
+	_label = Label3D.new()
+	_label.name = "CacheLabel"
+	_label.text = "SUPPLY CACHE\nKEYCARD REQUIRED"
+	_label.font_size = 48
+	_label.pixel_size = 0.0038
+	_label.modulate = Color(1.0, 0.76, 0.36, 1.0)
+	_label.outline_size = 14
+	_label.outline_modulate = Color(0.03, 0.02, 0.01, 1.0)
+	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_label.no_depth_test = true
+	_label.shaded = false
+	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label.position = Vector3(0, 1.62, 0)
+	root.add_child(_label)
+
+	# Amber keycard glow.
+	_light = OmniLight3D.new()
+	_light.name = "CacheLight"
+	_light.light_color = Color(1.0, 0.64, 0.24)
+	_light.light_energy = 1.5
+	_light.omni_range = 4.5
+	_light.omni_attenuation = 1.3
+	_light.shadow_enabled = false
+	_light.position = Vector3(0, 1.35, -0.2)
+	root.add_child(_light)
+
+
+func _apply_opened_visuals() -> void:
+	set_process(false)
+	if _lid_pivot != null:
+		_lid_pivot.rotation.x = deg_to_rad(-74.0)
+	if _beacon_mat != null:
+		_beacon_mat.emission = Color(0.3, 1.0, 0.55)
+		_beacon_mat.emission_energy_multiplier = 0.45
+		_beacon_mat.albedo_color = Color(0.1, 0.25, 0.15)
+	if _lock_mat != null:
+		_lock_mat.emission_energy_multiplier = 0.15
+		_lock_mat.albedo_color = Color(0.12, 0.15, 0.14)
+	if _light != null:
+		_light.light_color = Color(0.4, 0.95, 0.6)
+		_light.light_energy = 0.35
+	if _label != null:
+		_label.text = "SUPPLY CACHE\nOPENED"
+		_label.modulate = Color(0.55, 0.66, 0.64, 0.95)
+	if _glow_plate_mat != null:
+		_glow_plate_mat.emission_energy_multiplier = 0.6

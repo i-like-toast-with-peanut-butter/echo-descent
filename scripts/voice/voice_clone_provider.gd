@@ -1,0 +1,368 @@
+class_name VoiceCloneProvider
+extends RefCounted
+## Pluggable host-only TTS / voice-clone provider (ROADMAP §5.5).
+##
+## Host-only by contract: callers (AIDirector) must verify NetworkManager.is_host() before
+## calling synthesize(). Settings are passed explicitly; this class never reads or persists
+## host settings and never logs API keys.
+##
+## Providers:
+##   "local_http" (default): POST <tts_url>/synthesize
+##        JSON {text, voice_id, format:"wav", reference_audio_base64?: <calibration wav>}
+##   "openai": POST <tts_url>/audio/speech
+##        JSON {model, input, voice, response_format:"wav"}   (Bearer tts_api_key)
+## Adding a provider = new branch in synthesize().
+##
+## synthesize(settings, text, voice_uuid, reference_wav_path = "") ->
+##   {ok: bool, samples: PackedFloat32Array (16 kHz mono), wav_bytes: PackedByteArray, error: String}
+
+const DEFAULT_TTS_URL := "http://127.0.0.1:8000"
+const DEFAULT_TIMEOUT_SEC := 12.0
+const MIN_TIMEOUT_SEC := 1.0
+const MAX_TIMEOUT_SEC := 120.0
+const DEFAULT_OPENAI_VOICE := "alloy"
+const DEFAULT_OPENAI_MODEL := "tts-1"
+const MAX_REFERENCE_BYTES := 1000000
+const MAX_RESPONSE_BYTES := 4000000
+const WAV_UTILS_PATH := "res://scripts/util/wav_utils.gd"
+
+
+## Synthesize `text` with the configured provider. Never throws; failures return ok=false.
+static func synthesize(settings: Dictionary, text: String, voice_uuid: String, reference_wav_path: String = "") -> Dictionary:
+	var clean_text: String = text.strip_edges()
+	if clean_text.is_empty():
+		return _failure("Empty text")
+	var provider: String = _setting_string(settings, "tts_provider", "local_http").to_lower()
+	if provider.is_empty():
+		provider = "local_http"
+	var base_url: String = _base_url(settings)
+	var timeout_sec: float = _timeout(settings)
+
+	var url: String = ""
+	var headers: PackedStringArray = PackedStringArray(["Content-Type: application/json", "Accept: application/json, audio/wav, */*"])
+	var payload: Dictionary = {}
+	match provider:
+		"local_http":
+			url = base_url if base_url.ends_with("/synthesize") else base_url + "/synthesize"
+			payload = {
+				"text": clean_text,
+				"voice_id": voice_uuid,
+				"format": "wav",
+			}
+			var ref_b64: String = _reference_audio_base64(reference_wav_path)
+			if not ref_b64.is_empty():
+				payload["reference_audio_base64"] = ref_b64
+			var tts_key: String = _setting_string(settings, "tts_api_key", "")
+			if not tts_key.is_empty():
+				headers.append("Authorization: Bearer %s" % tts_key)
+		"openai":
+			url = base_url if base_url.ends_with("/audio/speech") else base_url + "/audio/speech"
+			var model: String = _setting_string(settings, "tts_model", "")
+			if model.is_empty():
+				model = DEFAULT_OPENAI_MODEL
+			var voice: String = voice_uuid.strip_edges()
+			if voice.is_empty():
+				voice = DEFAULT_OPENAI_VOICE
+			payload = {
+				"model": model,
+				"input": clean_text,
+				"voice": voice,
+				"response_format": "wav",
+			}
+			var key: String = _setting_string(settings, "tts_api_key", "")
+			if not key.is_empty():
+				headers.append("Authorization: Bearer %s" % key)
+		_:
+			return _failure("Unknown TTS provider: %s" % provider)
+
+	var tree: SceneTree = _scene_tree()
+	if tree == null or tree.root == null:
+		return _failure("Scene tree unavailable")
+	var body: PackedByteArray = JSON.stringify(payload).to_utf8_buffer()
+	var http: Dictionary = await _http_post(tree, url, headers, body, timeout_sec)
+	if not bool(http.get("ok", false)):
+		return _failure(str(http.get("error", "Network error")))
+	var status: int = int(http.get("status", 0))
+	var resp_body: PackedByteArray = http.get("body", PackedByteArray()) as PackedByteArray
+	if status < 200 or status >= 300:
+		return _failure(_http_error(status, resp_body))
+	var wav_res: Dictionary = extract_wav_bytes(resp_body)
+	if not bool(wav_res.get("ok", false)):
+		return _failure(str(wav_res.get("error", "Invalid audio payload")))
+	var wav_bytes: PackedByteArray = wav_res.get("wav_bytes", PackedByteArray()) as PackedByteArray
+	var samples: PackedFloat32Array = decode_wav_to_16k_mono(wav_bytes)
+	if samples.is_empty():
+		return _failure("Failed to decode synthesized WAV")
+	return {"ok": true, "samples": samples, "wav_bytes": wav_bytes, "error": ""}
+
+
+## Accept either raw RIFF WAV bytes or JSON containing audio_base64 / audio / wav_base64.
+## Returns {ok, wav_bytes, error}.
+static func extract_wav_bytes(resp_body: PackedByteArray) -> Dictionary:
+	if resp_body.size() < 12:
+		return {"ok": false, "wav_bytes": PackedByteArray(), "error": "Empty TTS response"}
+	if _has_riff_magic(resp_body):
+		return {"ok": true, "wav_bytes": resp_body, "error": ""}
+	var txt: String = resp_body.get_string_from_utf8().strip_edges()
+	if txt.is_empty():
+		return {"ok": false, "wav_bytes": PackedByteArray(), "error": "Empty TTS response"}
+	var parsed_v: Variant = _parse_json(txt)
+	if not (parsed_v is Dictionary):
+		return {"ok": false, "wav_bytes": PackedByteArray(), "error": "Unrecognized TTS response (expected WAV or JSON)"}
+	var parsed: Dictionary = parsed_v as Dictionary
+	var containers: Array = [parsed]
+	for nested_key in ["result", "data", "output"]:
+		var nested_v: Variant = parsed.get(nested_key, null)
+		if nested_v is Dictionary:
+			containers.append(nested_v)
+	for container_v in containers:
+		var container: Dictionary = container_v as Dictionary
+		for key in ["audio_base64", "audio", "wav_base64", "audio_b64", "wav"]:
+			var val_v: Variant = container.get(key, null)
+			if not (val_v is String):
+				continue
+			var encoded: String = _clean_base64(val_v as String)
+			if encoded.is_empty():
+				continue
+			var decoded: PackedByteArray = Marshalls.base64_to_raw(encoded)
+			if decoded.size() >= 12 and _has_riff_magic(decoded):
+				return {"ok": true, "wav_bytes": decoded, "error": ""}
+	# Surface a server-side error message when present.
+	var err_v: Variant = parsed.get("error", null)
+	if err_v is String and not (err_v as String).strip_edges().is_empty():
+		return {"ok": false, "wav_bytes": PackedByteArray(), "error": (err_v as String).strip_edges()}
+	if err_v is Dictionary:
+		var msg_v: Variant = (err_v as Dictionary).get("message", "")
+		if msg_v is String and not (msg_v as String).strip_edges().is_empty():
+			return {"ok": false, "wav_bytes": PackedByteArray(), "error": (msg_v as String).strip_edges()}
+	return {"ok": false, "wav_bytes": PackedByteArray(), "error": "TTS response contained no WAV audio"}
+
+
+## Decode RIFF WAV bytes into 16 kHz mono float samples using WavUtils when available
+## (with a compact local PCM16 fallback so the provider degrades gracefully in isolation).
+static func decode_wav_to_16k_mono(wav_bytes: PackedByteArray) -> PackedFloat32Array:
+	if wav_bytes.size() < 12 or not _has_riff_magic(wav_bytes):
+		return PackedFloat32Array()
+	if ResourceLoader.exists(WAV_UTILS_PATH):
+		var res: Resource = load(WAV_UTILS_PATH)
+		if res is Script:
+			var wav_script: Script = res as Script
+			if wav_script.has_method("decode_wav_to_16k_mono"):
+				var out_v: Variant = wav_script.call("decode_wav_to_16k_mono", wav_bytes)
+				if out_v is PackedFloat32Array:
+					return out_v as PackedFloat32Array
+	return _fallback_decode_16k(wav_bytes)
+
+
+# ---------------------------------------------------------------------------
+# Internals
+# ---------------------------------------------------------------------------
+
+static func _failure(message: String) -> Dictionary:
+	return {"ok": false, "samples": PackedFloat32Array(), "wav_bytes": PackedByteArray(), "error": message}
+
+
+## Silent JSON parse (avoids engine log noise on malformed provider responses).
+static func _parse_json(text: String) -> Variant:
+	var parser: JSON = JSON.new()
+	if parser.parse(text) != OK:
+		return null
+	return parser.data
+
+
+static func _setting_string(settings: Dictionary, key: String, fallback: String = "") -> String:
+	var v: Variant = settings.get(key, fallback)
+	if v is String:
+		return (v as String).strip_edges()
+	if v is StringName:
+		return str(v).strip_edges()
+	return fallback
+
+
+static func _base_url(settings: Dictionary) -> String:
+	var url: String = _setting_string(settings, "tts_url", DEFAULT_TTS_URL)
+	if url.is_empty():
+		url = DEFAULT_TTS_URL
+	while url.ends_with("/"):
+		url = url.substr(0, url.length() - 1)
+	if url.is_empty():
+		url = DEFAULT_TTS_URL
+	return url
+
+
+static func _timeout(settings: Dictionary) -> float:
+	var v: Variant = settings.get("tts_timeout_sec", DEFAULT_TIMEOUT_SEC)
+	var t: float = DEFAULT_TIMEOUT_SEC
+	if v is float:
+		t = v as float
+	elif v is int:
+		t = float(v as int)
+	elif v is String and (v as String).strip_edges().is_valid_float():
+		t = (v as String).strip_edges().to_float()
+	if not is_finite(t) or t <= 0.0:
+		t = DEFAULT_TIMEOUT_SEC
+	return clampf(t, MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC)
+
+
+static func _reference_audio_base64(reference_wav_path: String) -> String:
+	var path: String = reference_wav_path.strip_edges()
+	if path.is_empty():
+		return ""
+	if not FileAccess.file_exists(path):
+		return ""
+	var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
+	if bytes.is_empty() or bytes.size() > MAX_REFERENCE_BYTES or not _has_riff_magic(bytes):
+		return ""
+	return Marshalls.raw_to_base64(bytes)
+
+
+static func _clean_base64(raw: String) -> String:
+	var s: String = raw.strip_edges()
+	var comma: int = s.find(",")
+	if s.begins_with("data:") and comma != -1:
+		s = s.substr(comma + 1)
+	# Strip whitespace / line breaks that some servers insert in base64 payloads.
+	var out: String = ""
+	for i in range(s.length()):
+		var ch: String = s.substr(i, 1)
+		if ch != " " and ch != "\n" and ch != "\r" and ch != "\t":
+			out += ch
+	return out
+
+
+static func _has_riff_magic(bytes: PackedByteArray) -> bool:
+	return bytes.size() >= 12 and bytes.slice(0, 4).get_string_from_ascii() == "RIFF" and bytes.slice(8, 12).get_string_from_ascii() == "WAVE"
+
+
+static func _scene_tree() -> SceneTree:
+	var main_loop: MainLoop = Engine.get_main_loop()
+	if main_loop is SceneTree:
+		return main_loop as SceneTree
+	return null
+
+
+static func _http_post(tree: SceneTree, url: String, headers: PackedStringArray, body: PackedByteArray, timeout_sec: float) -> Dictionary:
+	var req: HTTPRequest = HTTPRequest.new()
+	req.timeout = timeout_sec
+	tree.root.add_child(req)
+	var err: int = req.request_raw(url, headers, HTTPClient.METHOD_POST, body)
+	if err != OK:
+		req.queue_free()
+		return {"ok": false, "status": 0, "body": PackedByteArray(), "error": "Network error: request failed to start (%d)" % err}
+	var resp: Array = await req.request_completed
+	var result_code: int = HTTPRequest.RESULT_CANT_CONNECT
+	var status: int = 0
+	var resp_body: PackedByteArray = PackedByteArray()
+	if resp.size() > 0:
+		result_code = int(resp[0])
+	if resp.size() > 1:
+		status = int(resp[1])
+	if resp.size() > 3 and resp[3] is PackedByteArray:
+		resp_body = resp[3] as PackedByteArray
+	if is_instance_valid(req):
+		req.queue_free()
+	if result_code != HTTPRequest.RESULT_SUCCESS:
+		var reason: String = "request failed (%d)" % result_code
+		if result_code == HTTPRequest.RESULT_TIMEOUT:
+			reason = "request timed out"
+		elif result_code == HTTPRequest.RESULT_CANT_CONNECT:
+			reason = "cannot connect"
+		elif result_code == HTTPRequest.RESULT_CANT_RESOLVE:
+			reason = "cannot resolve host"
+		elif result_code == HTTPRequest.RESULT_CONNECTION_ERROR:
+			reason = "connection error"
+		elif result_code == HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR:
+			reason = "TLS handshake error"
+		elif result_code == HTTPRequest.RESULT_NO_RESPONSE:
+			reason = "no response"
+		return {"ok": false, "status": status, "body": resp_body, "error": "Network error: %s" % reason}
+	return {"ok": true, "status": status, "body": resp_body, "error": ""}
+
+
+static func _http_error(status: int, resp_body: PackedByteArray) -> String:
+	var txt: String = resp_body.get_string_from_utf8().strip_edges()
+	if txt.is_empty():
+		return "TTS HTTP %d" % status
+	var parsed_v: Variant = _parse_json(txt)
+	if parsed_v is Dictionary:
+		var parsed: Dictionary = parsed_v as Dictionary
+		for key in ["error", "message", "detail"]:
+			var v: Variant = parsed.get(key, null)
+			if v is String and not (v as String).strip_edges().is_empty():
+				return "TTS HTTP %d: %s" % [status, (v as String).strip_edges()]
+			if v is Dictionary:
+				var msg_v: Variant = (v as Dictionary).get("message", "")
+				if msg_v is String and not (msg_v as String).strip_edges().is_empty():
+					return "TTS HTTP %d: %s" % [status, (msg_v as String).strip_edges()]
+	if txt.length() > 160:
+		txt = txt.substr(0, 160)
+	return "TTS HTTP %d: %s" % [status, txt]
+
+
+## Compact fallback PCM16 (8/16/24/32-bit, mono/stereo) WAV decoder with linear resample to 16 kHz.
+static func _fallback_decode_16k(bytes: PackedByteArray) -> PackedFloat32Array:
+	if bytes.size() < 44:
+		return PackedFloat32Array()
+	var pos: int = 12
+	var channels: int = 0
+	var rate: int = 0
+	var bits: int = 0
+	var audio_format: int = 0
+	var data_offset: int = -1
+	var data_size: int = 0
+	while pos + 8 <= bytes.size():
+		var chunk_id: String = bytes.slice(pos, pos + 4).get_string_from_ascii()
+		var chunk_size: int = int(bytes.decode_u32(pos + 4))
+		var body_pos: int = pos + 8
+		if chunk_id == "fmt " and chunk_size >= 16 and body_pos + 16 <= bytes.size():
+			audio_format = int(bytes.decode_u16(body_pos))
+			channels = int(bytes.decode_u16(body_pos + 2))
+			rate = int(bytes.decode_u32(body_pos + 4))
+			bits = int(bytes.decode_u16(body_pos + 14))
+		elif chunk_id == "data":
+			data_offset = body_pos
+			data_size = mini(chunk_size, bytes.size() - body_pos)
+			break
+		pos = body_pos + chunk_size + (chunk_size & 1)
+	if data_offset < 0 or audio_format != 1 or channels < 1 or channels > 2 or rate <= 0 or (bits != 8 and bits != 16 and bits != 24 and bits != 32):
+		return PackedFloat32Array()
+	var bytes_per_sample: int = bits / 8
+	var frame_bytes: int = bytes_per_sample * channels
+	if frame_bytes <= 0:
+		return PackedFloat32Array()
+	var frames: int = data_size / frame_bytes
+	if frames <= 0:
+		return PackedFloat32Array()
+	var mono: PackedFloat32Array = PackedFloat32Array()
+	mono.resize(frames)
+	for f in range(frames):
+		var off: int = data_offset + f * frame_bytes
+		var value: float = 0.0
+		match bits:
+			8:
+				value = (float(bytes[off]) - 128.0) / 128.0
+			16:
+				value = float(bytes.decode_s16(off)) / 32768.0
+			24:
+				var raw24: int = int(bytes[off]) | (int(bytes[off + 1]) << 8) | (int(bytes[off + 2]) << 16)
+				if raw24 >= 0x800000:
+					raw24 -= 0x1000000
+				value = float(raw24) / 8388608.0
+			_:
+				value = float(bytes.decode_s32(off)) / 2147483648.0
+		mono[f] = clampf(value, -1.0, 1.0)
+	if rate == 16000:
+		return mono
+	var out_count: int = int(round(float(frames) * 16000.0 / float(rate)))
+	if out_count <= 0:
+		return PackedFloat32Array()
+	var out: PackedFloat32Array = PackedFloat32Array()
+	out.resize(out_count)
+	var ratio: float = float(rate) / 16000.0
+	for i in range(out_count):
+		var src_pos: float = float(i) * ratio
+		var i0: int = clampi(int(floor(src_pos)), 0, frames - 1)
+		var i1: int = mini(i0 + 1, frames - 1)
+		var frac: float = src_pos - float(i0)
+		out[i] = clampf(mono[i0] * (1.0 - frac) + mono[i1] * frac, -1.0, 1.0)
+	return out

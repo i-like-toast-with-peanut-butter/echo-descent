@@ -1,0 +1,1064 @@
+extends RefCounted
+## Echo Descent — tests for WavUtils, transports, NetworkManager profile/meta logic and
+## the VoiceService foundation (ROADMAP §5.1-§5.3). Owned by NetworkAndVOIPAgent.
+##
+## Usage from the Lead test runner (works with `godot -s`, where autoloads are absent):
+##     var TestNet: Script = load("res://tests/test_net.gd")
+##     var errors: Array[String] = TestNet.run_all()
+## `run_all()` prints a summary and returns an empty array when every check passes.
+## When called inside a normally booted project (autoloads present, offline), it also
+## runs live host/roster/leave checks against the real NetworkManager autoload and
+## VoiceService foundation checks. Do not call it from an active multiplayer session.
+
+const NETWORK_MANAGER_SCRIPT := "res://scripts/autoload/network_manager.gd"
+
+
+static func run_all() -> Array[String]:
+	var errors: Array[String] = []
+	errors.append_array(run_wav_tests())
+	errors.append_array(run_profile_tests())
+	errors.append_array(run_transport_tests())
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	if tree != null:
+		var root: Window = tree.root
+		var nm: Node = root.get_node_or_null("NetworkManager")
+		# In `godot -s` scripts autoloads exist under root but only join the tree after
+		# the first frame; only run live checks once they are really usable.
+		var nm_ready: bool = nm != null and nm.is_inside_tree() and nm.has_method("host_game")
+		var offline: bool = nm == null or not nm.has_method("is_online") or not bool(nm.call("is_online"))
+		if nm_ready and offline:
+			errors.append_array(run_live_tests(nm))
+		var vs: Node = root.get_node_or_null("VoiceService")
+		if vs != null and vs.is_inside_tree() and vs.has_method("report_noise") and offline:
+			errors.append_array(run_voice_tests(vs))
+	if errors.is_empty():
+		print("[test_net] OK - all checks passed")
+	else:
+		for e in errors:
+			print("[test_net] FAIL: %s" % e)
+		print("[test_net] %d check(s) failed" % errors.size())
+	return errors
+
+
+static func _check(condition: bool, label: String, errors: Array[String]) -> void:
+	if not condition:
+		errors.append(label)
+
+
+static func _make_sine(count: int, frequency: float, rate: int, amplitude: float) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(count)
+	if rate <= 0:
+		return out
+	var step: float = TAU * frequency / float(rate)
+	for i in count:
+		out[i] = amplitude * sin(step * float(i))
+	return out
+
+
+static func _remove_file(path: String) -> void:
+	if path.is_empty():
+		return
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+static func _u32_bytes(value: int) -> PackedByteArray:
+	var b := PackedByteArray()
+	b.resize(4)
+	b.encode_u32(0, value)
+	return b
+
+
+## Builds a WAV with full control over fields so malformed / non-canonical inputs can be
+## produced (stereo, odd chunks, bogus sizes, wrong bit depth, etc.).
+static func _build_wav_bytes(channels: int, rate: int, bits: int, format_tag: int, data: PackedByteArray, prefix_chunks: PackedByteArray = PackedByteArray(), block_align: int = -1, data_size_field: int = -1, extra_fmt_bytes: PackedByteArray = PackedByteArray()) -> PackedByteArray:
+	var fmt_payload := PackedByteArray()
+	fmt_payload.resize(16)
+	fmt_payload.encode_u16(0, format_tag)
+	fmt_payload.encode_u16(2, channels)
+	fmt_payload.encode_u32(4, rate)
+	fmt_payload.encode_u32(8, rate * channels * (bits / 8))
+	var align: int = block_align if block_align >= 0 else channels * (bits / 8)
+	fmt_payload.encode_u16(12, align)
+	fmt_payload.encode_u16(14, bits)
+	if not extra_fmt_bytes.is_empty():
+		fmt_payload.append_array(extra_fmt_bytes)
+	var body := PackedByteArray()
+	body.append_array(prefix_chunks)
+	body.append_array("fmt ".to_ascii_buffer())
+	body.append_array(_u32_bytes(fmt_payload.size()))
+	body.append_array(fmt_payload)
+	if fmt_payload.size() % 2 == 1:
+		body.append(0)
+	body.append_array("data".to_ascii_buffer())
+	var declared_size: int = data_size_field if data_size_field >= 0 else data.size()
+	body.append_array(_u32_bytes(declared_size))
+	body.append_array(data)
+	var out := PackedByteArray()
+	out.append_array("RIFF".to_ascii_buffer())
+	out.append_array(_u32_bytes(4 + body.size()))
+	out.append_array("WAVE".to_ascii_buffer())
+	out.append_array(body)
+	return out
+
+
+# ===========================================================================
+# WAV tests
+# ===========================================================================
+
+static func run_wav_tests() -> Array[String]:
+	var errors: Array[String] = []
+	_test_wav_roundtrip(errors)
+	_test_wav_stereo_and_chunks(errors)
+	_test_wav_malformed(errors)
+	_test_resample(errors)
+	_test_pcm_helpers(errors)
+	_test_wav_files(errors)
+	return errors
+
+
+static func _test_wav_roundtrip(errors: Array[String]) -> void:
+	var n: int = 1600
+	var samples := _make_sine(n, 440.0, 16000, 0.8)
+	var wav: PackedByteArray = WavUtils.encode_wav_16k_mono(samples)
+	_check(wav.size() == 44 + n * 2, "wav: encoded size %d != %d" % [wav.size(), 44 + n * 2], errors)
+	_check(wav.slice(0, 4).get_string_from_ascii() == "RIFF", "wav: missing RIFF magic", errors)
+	_check(wav.slice(8, 12).get_string_from_ascii() == "WAVE", "wav: missing WAVE magic", errors)
+	_check(wav.decode_u16(20) == 1, "wav: fmt audio format should be PCM (1)", errors)
+	_check(wav.decode_u16(22) == 1, "wav: fmt channels should be 1", errors)
+	_check(wav.decode_u32(24) == 16000, "wav: fmt sample rate should be 16000", errors)
+	_check(wav.decode_u32(28) == 32000, "wav: fmt byte rate should be 32000", errors)
+	_check(wav.decode_u16(32) == 2, "wav: fmt block align should be 2", errors)
+	_check(wav.decode_u16(34) == 16, "wav: fmt bits per sample should be 16", errors)
+	_check(wav.decode_u32(40) == n * 2, "wav: data chunk size mismatch", errors)
+	_check(wav.decode_u32(4) == 36 + n * 2, "wav: RIFF chunk size mismatch", errors)
+
+	var info: Dictionary = WavUtils.decode_wav(wav)
+	_check(bool(info.get("ok", false)), "wav: roundtrip decode failed: %s" % str(info.get("error", "")), errors)
+	_check(int(info.get("sample_rate", 0)) == 16000, "wav: decoded sample rate should be 16000", errors)
+	_check(int(info.get("channels", 0)) == 1, "wav: decoded channels should be 1", errors)
+	_check(int(info.get("bits", 0)) == 16, "wav: decoded bits should be 16", errors)
+	var out: PackedFloat32Array = info.get("samples", PackedFloat32Array())
+	_check(out.size() == n, "wav: decoded sample count %d != %d" % [out.size(), n], errors)
+	var max_err: float = 0.0
+	for i in mini(out.size(), n):
+		max_err = maxf(max_err, absf(out[i] - samples[i]))
+	_check(max_err < 0.001, "wav: roundtrip max sample error %.5f exceeds 0.001" % max_err, errors)
+	_check(absf(float(info.get("duration", 0.0)) - float(n) / 16000.0) < 0.0001, "wav: duration mismatch", errors)
+
+	# Empty sample list still encodes to a valid 44-byte WAV.
+	var empty_wav: PackedByteArray = WavUtils.encode_wav_16k_mono(PackedFloat32Array())
+	var empty_info: Dictionary = WavUtils.decode_wav(empty_wav)
+	var empty_samples: PackedFloat32Array = empty_info.get("samples", PackedFloat32Array())
+	_check(empty_wav.size() == 44, "wav: empty encode should be 44 bytes (got %d)" % empty_wav.size(), errors)
+	_check(bool(empty_info.get("ok", false)) and empty_samples.is_empty(), "wav: empty encode/decode should be valid and empty", errors)
+
+	# Custom sample rate (8 kHz) roundtrips and converts through decode_wav_to_16k_mono.
+	var wav8: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_sine(800, 300.0, 8000, 0.5), 8000)
+	var info8: Dictionary = WavUtils.decode_wav(wav8)
+	_check(bool(info8.get("ok", false)) and int(info8.get("sample_rate", 0)) == 8000, "wav: 8 kHz sample rate should roundtrip", errors)
+	_check(absf(float(info8.get("duration", 0.0)) - 0.1) < 0.0001, "wav: 800 samples @ 8 kHz should be 0.1 s", errors)
+	var up: PackedFloat32Array = WavUtils.decode_wav_to_16k_mono(wav8)
+	_check(up.size() == 1600, "wav: decode_wav_to_16k_mono should upsample 800 -> 1600 samples (got %d)" % up.size(), errors)
+	var wav32: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_sine(1600, 300.0, 32000, 0.5), 32000)
+	var down: PackedFloat32Array = WavUtils.decode_wav_to_16k_mono(wav32)
+	_check(down.size() == 800, "wav: decode_wav_to_16k_mono should downsample 1600 -> 800 samples (got %d)" % down.size(), errors)
+	var direct16: PackedFloat32Array = WavUtils.decode_wav_to_16k_mono(wav)
+	_check(direct16.size() == n, "wav: decode_wav_to_16k_mono should pass 16 kHz audio through unchanged", errors)
+	_check(WavUtils.decode_wav_to_16k_mono(PackedByteArray()).is_empty(), "wav: decode_wav_to_16k_mono on empty input should be empty", errors)
+	_check(WavUtils.decode_wav_to_16k_mono("garbage".to_ascii_buffer()).is_empty(), "wav: decode_wav_to_16k_mono on garbage should be empty", errors)
+
+
+static func _test_wav_stereo_and_chunks(errors: Array[String]) -> void:
+	# Interleaved stereo PCM16 @ 44.1 kHz, 4 frames, plus an odd-sized JUNK chunk before fmt.
+	var frame_count: int = 4
+	var left: Array[int] = [1000, -2000, 3000, -4000]
+	var right: Array[int] = [111, -222, 333, -444]
+	var stereo_data := PackedByteArray()
+	stereo_data.resize(frame_count * 4)
+	for i in frame_count:
+		stereo_data.encode_s16(i * 4, left[i])
+		stereo_data.encode_s16(i * 4 + 2, right[i])
+	var prefix := PackedByteArray()
+	prefix.append_array("JUNK".to_ascii_buffer())
+	prefix.append_array(_u32_bytes(3))
+	prefix.append_array(PackedByteArray([1, 2, 3, 0]))   # odd chunk data + pad byte
+	var stereo_bytes: PackedByteArray = _build_wav_bytes(2, 44100, 16, 1, stereo_data, prefix)
+	var stereo: Dictionary = WavUtils.decode_wav(stereo_bytes)
+	_check(bool(stereo.get("ok", false)), "wav: stereo decode failed: %s" % str(stereo.get("error", "")), errors)
+	_check(int(stereo.get("channels", 0)) == 2, "wav: stereo channels should be 2", errors)
+	_check(int(stereo.get("sample_rate", 0)) == 44100, "wav: stereo sample rate should be 44100", errors)
+	var stereo_samples: PackedFloat32Array = stereo.get("samples", PackedFloat32Array())
+	_check(stereo_samples.size() == frame_count, "wav: stereo should return %d first-channel frames (got %d)" % [frame_count, stereo_samples.size()], errors)
+	if stereo_samples.size() == frame_count:
+		_check(absf(stereo_samples[0] - 1000.0 / 32768.0) < 0.0001, "wav: stereo first-channel frame 0 mismatch", errors)
+		_check(absf(stereo_samples[1] + 2000.0 / 32768.0) < 0.0001, "wav: stereo first-channel frame 1 mismatch", errors)
+		_check(absf(stereo_samples[2] - 3000.0 / 32768.0) < 0.0001, "wav: stereo first-channel frame 2 mismatch", errors)
+		_check(absf(stereo_samples[3] + 4000.0 / 32768.0) < 0.0001, "wav: stereo first-channel frame 3 mismatch", errors)
+	_check(absf(float(stereo.get("duration", 0.0)) - float(frame_count) / 44100.0) < 0.00001, "wav: stereo duration mismatch", errors)
+	var stereo_16k: PackedFloat32Array = WavUtils.decode_wav_to_16k_mono(stereo_bytes)
+	_check(stereo_16k.size() == int(round(float(frame_count) * 16000.0 / 44100.0)), "wav: stereo decode_wav_to_16k_mono size mismatch (got %d)" % stereo_16k.size(), errors)
+
+	# Mono @ 16 kHz, 8 frames of data (16 bytes) used for size-field robustness checks.
+	var mono_data := PackedByteArray()
+	mono_data.resize(16)
+	for i in 8:
+		mono_data.encode_s16(i * 2, (i + 1) * 100)
+
+	# data size field 0 (streamed writer) -> clamp to available bytes.
+	var zero_size_bytes: PackedByteArray = _build_wav_bytes(1, 16000, 16, 1, mono_data, PackedByteArray(), -1, 0)
+	var zero_size: Dictionary = WavUtils.decode_wav(zero_size_bytes)
+	var zero_samples: PackedFloat32Array = zero_size.get("samples", PackedFloat32Array())
+	_check(bool(zero_size.get("ok", false)) and zero_samples.size() == 8, "wav: data size 0 should clamp to available payload (got %d samples)" % zero_samples.size(), errors)
+
+	# data size field 0xFFFFFFFF (oversized) -> clamp to available bytes.
+	var huge_size_bytes: PackedByteArray = _build_wav_bytes(1, 16000, 16, 1, mono_data, PackedByteArray(), -1, 0x7FFFFFFF)
+	var huge_size: Dictionary = WavUtils.decode_wav(huge_size_bytes)
+	var huge_samples: PackedFloat32Array = huge_size.get("samples", PackedFloat32Array())
+	_check(bool(huge_size.get("ok", false)) and huge_samples.size() == 8, "wav: oversized data size should clamp to available payload (got %d samples)" % huge_samples.size(), errors)
+
+	# WAVE_FORMAT_EXTENSIBLE (0xFFFE) with PCM sub-format and 22 extra fmt bytes.
+	var ext_fmt := PackedByteArray()
+	ext_fmt.resize(24)
+	ext_fmt.encode_u16(0, 22)          # cbSize
+	ext_fmt.encode_u16(2, 16)          # valid bits
+	ext_fmt.encode_u32(4, 3)           # channel mask
+	ext_fmt.encode_u16(8, 1)           # sub-format: PCM
+	ext_fmt.encode_u16(10, 0)
+	ext_fmt.encode_u32(12, 0)
+	ext_fmt.encode_u32(16, 0x00100000) # trailing GUID bytes
+	ext_fmt.encode_u16(20, 0xAA)
+	ext_fmt.encode_u16(22, 0x38)
+	var ext_bytes: PackedByteArray = _build_wav_bytes(1, 16000, 16, 0xFFFE, mono_data, PackedByteArray(), -1, -1, ext_fmt)
+	var ext_info: Dictionary = WavUtils.decode_wav(ext_bytes)
+	var ext_samples: PackedFloat32Array = ext_info.get("samples", PackedFloat32Array())
+	_check(bool(ext_info.get("ok", false)) and ext_samples.size() == 8, "wav: WAVE_FORMAT_EXTENSIBLE PCM16 should decode (%s)" % str(ext_info.get("error", "")), errors)
+
+	# Wrong block_align (some writers leave it 0) must not break decoding.
+	var bad_align: Dictionary = WavUtils.decode_wav(_build_wav_bytes(1, 16000, 16, 1, mono_data, PackedByteArray(), 0))
+	var bad_align_samples: PackedFloat32Array = bad_align.get("samples", PackedFloat32Array())
+	_check(bool(bad_align.get("ok", false)) and bad_align_samples.size() == 8, "wav: block_align 0 should be tolerated", errors)
+
+	# Trailing partial frame is ignored.
+	var odd_payload := mono_data.duplicate()
+	odd_payload.append(0x7F)
+	var odd_info: Dictionary = WavUtils.decode_wav(_build_wav_bytes(1, 16000, 16, 1, odd_payload))
+	var odd_samples: PackedFloat32Array = odd_info.get("samples", PackedFloat32Array())
+	_check(bool(odd_info.get("ok", false)) and odd_samples.size() == 8, "wav: trailing partial frame should be ignored (got %d samples)" % odd_samples.size(), errors)
+
+
+static func _expect_decode_fail(bytes: PackedByteArray, label: String, errors: Array[String]) -> void:
+	var info: Dictionary = WavUtils.decode_wav(bytes)
+	_check(not bool(info.get("ok", true)), "wav malformed: %s should be rejected" % label, errors)
+	_check(not str(info.get("error", "")).is_empty(), "wav malformed: %s should report an error message" % label, errors)
+	_check(info.has("samples") and info.has("duration") and info.has("channels") and info.has("bits") and info.has("sample_rate"), "wav malformed: %s should still return the full result shape" % label, errors)
+	_check(WavUtils.decode_wav_to_16k_mono(bytes).is_empty(), "wav malformed: %s decode_wav_to_16k_mono should be empty" % label, errors)
+
+
+static func _test_wav_malformed(errors: Array[String]) -> void:
+	var good_data := PackedByteArray()
+	good_data.resize(16)
+	good_data.encode_s16(0, 1234)
+	_expect_decode_fail(PackedByteArray(), "empty input", errors)
+	_expect_decode_fail("not a wav file at all, just some text".to_ascii_buffer(), "random text", errors)
+	_expect_decode_fail("RIFF".to_ascii_buffer(), "truncated RIFF", errors)
+	var rifx := "RIFX".to_ascii_buffer()
+	rifx.append_array(_u32_bytes(36))
+	rifx.append_array("WAVE".to_ascii_buffer())
+	_expect_decode_fail(rifx, "wrong RIFF magic", errors)
+	var no_chunks := PackedByteArray()
+	no_chunks.append_array("RIFF".to_ascii_buffer())
+	no_chunks.append_array(_u32_bytes(4))
+	no_chunks.append_array("WAVE".to_ascii_buffer())
+	_expect_decode_fail(no_chunks, "RIFF/WAVE without chunks", errors)
+
+	# fmt chunk only, no data chunk.
+	var fmt_only := PackedByteArray()
+	fmt_only.append_array("RIFF".to_ascii_buffer())
+	fmt_only.append_array(_u32_bytes(28))
+	fmt_only.append_array("WAVE".to_ascii_buffer())
+	fmt_only.append_array("fmt ".to_ascii_buffer())
+	fmt_only.append_array(_u32_bytes(16))
+	fmt_only.append_array(_build_wav_bytes(1, 16000, 16, 1, PackedByteArray()).slice(20, 36))
+	_expect_decode_fail(fmt_only, "missing data chunk", errors)
+
+	# data chunk before fmt chunk.
+	var data_first := PackedByteArray()
+	data_first.append_array("RIFF".to_ascii_buffer())
+	data_first.append_array(_u32_bytes(4 + 8 + 4 + 24))
+	data_first.append_array("WAVE".to_ascii_buffer())
+	data_first.append_array("data".to_ascii_buffer())
+	data_first.append_array(_u32_bytes(4))
+	data_first.append_array(PackedByteArray([1, 2, 3, 4]))
+	data_first.append_array("fmt ".to_ascii_buffer())
+	data_first.append_array(_u32_bytes(16))
+	data_first.append_array(_build_wav_bytes(1, 16000, 16, 1, PackedByteArray()).slice(20, 36))
+	_expect_decode_fail(data_first, "data chunk before fmt chunk", errors)
+
+	var valid: PackedByteArray = _build_wav_bytes(1, 16000, 16, 1, good_data)
+	_expect_decode_fail(valid.slice(0, 30), "truncated fmt chunk", errors)
+	_expect_decode_fail(valid.slice(0, 44), "truncated data chunk (header only)", errors)
+	_expect_decode_fail("RIFF".to_ascii_buffer() + _u32_bytes(1000) + "WAVE".to_ascii_buffer() + "fmt ".to_ascii_buffer() + _u32_bytes(16) + PackedByteArray([0, 0, 1, 0, 0x80, 0x3E]), "fmt chunk shorter than 16 bytes", errors)
+	_expect_decode_fail(_build_wav_bytes(1, 16000, 8, 1, good_data), "8-bit PCM", errors)
+	_expect_decode_fail(_build_wav_bytes(1, 16000, 24, 1, good_data), "24-bit PCM", errors)
+	_expect_decode_fail(_build_wav_bytes(1, 16000, 32, 1, good_data), "32-bit PCM", errors)
+	_expect_decode_fail(_build_wav_bytes(1, 16000, 16, 3, good_data), "IEEE float format tag", errors)
+	_expect_decode_fail(_build_wav_bytes(1, 16000, 16, 6, good_data), "A-law format tag", errors)
+	_expect_decode_fail(_build_wav_bytes(0, 16000, 16, 1, good_data), "zero channels", errors)
+	_expect_decode_fail(_build_wav_bytes(1, 0, 16, 1, good_data), "zero sample rate", errors)
+	_expect_decode_fail(_build_wav_bytes(1, 500000, 16, 1, good_data), "absurd sample rate", errors)
+	_expect_decode_fail(_build_wav_bytes(99, 16000, 16, 1, good_data), "absurd channel count", errors)
+	# fmt chunk claiming a huge size must not hang or crash the parser.
+	_expect_decode_fail("RIFF".to_ascii_buffer() + _u32_bytes(64) + "WAVE".to_ascii_buffer() + "fmt ".to_ascii_buffer() + _u32_bytes(0x7FFFFFFF) + _build_wav_bytes(1, 16000, 16, 1, PackedByteArray()).slice(20, 36), "fmt chunk size 0x7FFFFFFF", errors)
+	# Chunk with a bogus huge size before a valid fmt/data pair must fail cleanly.
+	_expect_decode_fail("RIFF".to_ascii_buffer() + _u32_bytes(100) + "WAVE".to_ascii_buffer() + "LIST".to_ascii_buffer() + _u32_bytes(0x7FFFFFFF) + PackedByteArray([0, 0, 0, 0]) + "fmt ".to_ascii_buffer() + _u32_bytes(16) + _build_wav_bytes(1, 16000, 16, 1, good_data).slice(20, 44), "bogus chunk size before fmt", errors)
+
+
+static func _test_resample(errors: Array[String]) -> void:
+	var sine := _make_sine(1600, 440.0, 16000, 0.9)
+	var same: PackedFloat32Array = WavUtils.resample_mono(sine, 16000, 16000)
+	_check(same.size() == sine.size(), "resample: same-rate output size mismatch", errors)
+	var same_diff: float = 0.0
+	for i in mini(same.size(), sine.size()):
+		same_diff = maxf(same_diff, absf(same[i] - sine[i]))
+	_check(same_diff == 0.0, "resample: same-rate output must equal input", errors)
+	same[0] = 123.0
+	_check(absf(sine[0] - 0.0) < 0.0001, "resample: same-rate must return a copy, not alias the input", errors)
+
+	var half: PackedFloat32Array = WavUtils.resample_mono(sine, 16000, 8000)
+	_check(half.size() == 800, "resample: 16k -> 8k should halve the sample count (got %d)" % half.size(), errors)
+	var up: PackedFloat32Array = WavUtils.resample_mono(sine, 8000, 16000)
+	_check(up.size() == 3200, "resample: 8k -> 16k should double the sample count (got %d)" % up.size(), errors)
+	var x3: PackedFloat32Array = WavUtils.resample_mono(sine, 16000, 48000)
+	_check(x3.size() == 4800, "resample: 16k -> 48k should triple the sample count (got %d)" % x3.size(), errors)
+	var to_441: PackedFloat32Array = WavUtils.resample_mono(sine, 16000, 44100)
+	_check(to_441.size() == int(round(1600.0 * 44100.0 / 16000.0)), "resample: 16k -> 44.1k size mismatch (got %d)" % to_441.size(), errors)
+
+	var dc := PackedFloat32Array()
+	dc.resize(480)
+	dc.fill(0.5)
+	var dc_out: PackedFloat32Array = WavUtils.resample_mono(dc, 48000, 16000)
+	_check(dc_out.size() == 160, "resample: 48k -> 16k size mismatch (got %d)" % dc_out.size(), errors)
+	var dc_bad: int = 0
+	for i in dc_out.size():
+		if absf(dc_out[i] - 0.5) > 0.00001:
+			dc_bad += 1
+	_check(dc_bad == 0, "resample: constant signal should stay constant (%d deviations)" % dc_bad, errors)
+
+	var peak: float = 0.0
+	var non_finite: int = 0
+	for i in half.size():
+		var v: float = half[i]
+		if is_nan(v) or is_inf(v):
+			non_finite += 1
+			continue
+		peak = maxf(peak, absf(v))
+	_check(non_finite == 0, "resample: output must not contain NaN/Inf", errors)
+	_check(peak > 0.6 and peak <= 1.0, "resample: sine peak %.3f out of expected range" % peak, errors)
+
+	_check(WavUtils.resample_mono(PackedFloat32Array(), 16000, 8000).is_empty(), "resample: empty input should return empty", errors)
+	_check(WavUtils.resample_mono(sine, 0, 8000).is_empty(), "resample: zero source rate should return empty", errors)
+	_check(WavUtils.resample_mono(sine, 16000, 0).is_empty(), "resample: zero target rate should return empty", errors)
+	_check(WavUtils.resample_mono(sine, -16000, 8000).is_empty(), "resample: negative rate should return empty", errors)
+	var tiny: PackedFloat32Array = WavUtils.resample_mono(PackedFloat32Array([0.25]), 16000, 8000)
+	_check(tiny.size() >= 1 and tiny.size() == 1, "resample: single sample should not crash", errors)
+
+
+static func _test_pcm_helpers(errors: Array[String]) -> void:
+	var bytes: PackedByteArray = WavUtils.float_to_s16(PackedFloat32Array([1.0, -1.0, 0.0, 0.5, 2.0, -3.0]))
+	_check(bytes.size() == 12, "pcm: 6 samples should encode to 12 bytes (got %d)" % bytes.size(), errors)
+	if bytes.size() == 12:
+		_check(bytes[0] == 0xFF and bytes[1] == 0x7F, "pcm: +1.0 should encode to 0x7FFF little-endian", errors)
+		_check(bytes[2] == 0x01 and bytes[3] == 0x80, "pcm: -1.0 should encode to -32767 (0x8001 little-endian, got %02X %02X)" % [bytes[2], bytes[3]], errors)
+		_check(bytes[4] == 0x00 and bytes[5] == 0x00, "pcm: 0.0 should encode to 0x0000", errors)
+		_check(bytes[6] == 0x00 and bytes[7] == 0x40, "pcm: 0.5 should encode to 0x4000 little-endian (got %02X %02X)" % [bytes[6], bytes[7]], errors)
+		_check(bytes[8] == 0xFF and bytes[9] == 0x7F, "pcm: > 1.0 should clamp to 0x7FFF", errors)
+		_check(bytes[10] == 0x01 and bytes[11] == 0x80, "pcm: < -1.0 should clamp to -32767 (0x8001 little-endian, got %02X %02X)" % [bytes[10], bytes[11]], errors)
+	var back: PackedFloat32Array = WavUtils.s16_to_float(bytes)
+	_check(back.size() == 6, "pcm: decoding 12 bytes should give 6 samples (got %d)" % back.size(), errors)
+	if back.size() == 6:
+		_check(absf(back[0] - 1.0) < 0.0001, "pcm: +1.0 roundtrip mismatch", errors)
+		_check(absf(back[1] + 1.0) < 0.0001, "pcm: -1.0 roundtrip mismatch", errors)
+		_check(absf(back[2]) < 0.0001, "pcm: 0.0 roundtrip mismatch", errors)
+		_check(absf(back[3] - 0.5) < 0.001, "pcm: 0.5 roundtrip mismatch", errors)
+	var odd: PackedFloat32Array = WavUtils.s16_to_float(PackedByteArray([0x00, 0x40, 0x7F]))
+	_check(odd.size() == 1 and absf(odd[0] - 0.5) < 0.001, "pcm: odd trailing byte should be ignored", errors)
+	_check(WavUtils.float_to_s16(PackedFloat32Array()).is_empty(), "pcm: empty float input should give empty bytes", errors)
+	_check(WavUtils.s16_to_float(PackedByteArray()).is_empty(), "pcm: empty bytes should give empty samples", errors)
+	var nan_bytes: PackedByteArray = WavUtils.float_to_s16(PackedFloat32Array([NAN]))
+	_check(nan_bytes.size() == 2 and nan_bytes[0] == 0 and nan_bytes[1] == 0, "pcm: NaN should encode as silence", errors)
+	# Full-range sweep must stay finite and in range.
+	var sweep := PackedFloat32Array()
+	sweep.resize(256)
+	for i in 256:
+		sweep[i] = -1.1 + 2.2 * float(i) / 255.0
+	var sweep_back: PackedFloat32Array = WavUtils.s16_to_float(WavUtils.float_to_s16(sweep))
+	var sweep_bad: int = 0
+	for i in sweep_back.size():
+		if is_nan(sweep_back[i]) or sweep_back[i] < -1.0 or sweep_back[i] > 1.0:
+			sweep_bad += 1
+	_check(sweep_back.size() == 256 and sweep_bad == 0, "pcm: full-range sweep should stay finite and in [-1, 1]", errors)
+
+
+static func _test_wav_files(errors: Array[String]) -> void:
+	var suffix: String = "%d_%d" % [Time.get_ticks_usec(), randi() % 100000]
+	var path: String = "user://test_net_wav_%s.wav" % suffix
+	var samples := _make_sine(800, 220.0, 16000, 0.6)
+	var wrote: bool = WavUtils.write_wav_file(path, samples, 16000)
+	_check(wrote, "wav file: write_wav_file should succeed", errors)
+	_check(FileAccess.file_exists(path), "wav file: written file should exist", errors)
+	var read_bytes: PackedByteArray = WavUtils.read_wav_file(path)
+	var expected: PackedByteArray = WavUtils.encode_wav_16k_mono(samples, 16000)
+	_check(read_bytes == expected, "wav file: read_wav_file should return the encoded bytes", errors)
+	var info: Dictionary = WavUtils.decode_wav(read_bytes)
+	var decoded: PackedFloat32Array = info.get("samples", PackedFloat32Array())
+	_check(bool(info.get("ok", false)) and decoded.size() == 800, "wav file: written file should decode back to 800 samples", errors)
+	_remove_file(path)
+	_check(not FileAccess.file_exists(path), "wav file: temp file should be cleaned up", errors)
+
+	# Parent directories are created automatically.
+	var dir_path: String = "user://test_net_%s" % suffix
+	var nested_path: String = "%s/nested/cal.wav" % dir_path
+	var nested_ok: bool = WavUtils.write_wav_file(nested_path, _make_sine(160, 300.0, 16000, 0.4), 16000)
+	_check(nested_ok and FileAccess.file_exists(nested_path), "wav file: write_wav_file should create missing parent directories", errors)
+	_remove_file(nested_path)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("%s/nested" % dir_path))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(dir_path))
+
+	_check(WavUtils.read_wav_file("user://definitely_missing_%s.wav" % suffix).is_empty(), "wav file: reading a missing file should return empty", errors)
+	_check(WavUtils.read_wav_file("").is_empty(), "wav file: reading an empty path should return empty", errors)
+	_check(WavUtils.read_wav_file("%s/missing.wav" % dir_path).is_empty(), "wav file: reading from a missing directory should return empty", errors)
+	_check(not WavUtils.write_wav_file("", samples), "wav file: writing an empty path should fail", errors)
+
+
+# ===========================================================================
+# Profile / meta-progression tests (NetworkManager script instantiated detached)
+# ===========================================================================
+
+static func run_profile_tests() -> Array[String]:
+	var errors: Array[String] = []
+	var nm_script: Script = load(NETWORK_MANAGER_SCRIPT)
+	if nm_script == null:
+		errors.append("profile: could not load %s" % NETWORK_MANAGER_SCRIPT)
+		return errors
+	var suffix: String = "%d_%d" % [Time.get_ticks_usec(), randi() % 100000]
+	var temp_path: String = "user://test_net_profile_%s.cfg" % suffix
+	var abs_path: String = ProjectSettings.globalize_path(temp_path)
+	if FileAccess.file_exists(temp_path):
+		DirAccess.remove_absolute(abs_path)
+
+	var nm: Node = nm_script.new()
+	nm.set("profile_path", temp_path)
+
+	# --- Fresh profile creation ------------------------------------------------
+	nm.call("_load_or_create_profile")
+	var prof: Dictionary = nm.get("profile")
+	var uuid: String = str(prof.get("uuid", ""))
+	_check(_is_valid_uuid(uuid), "profile: generated uuid '%s' is invalid" % uuid, errors)
+	_check(uuid.length() >= 16, "profile: uuid should look like a UUID (got '%s')" % uuid, errors)
+	_check(str(prof.get("name", "")) != "", "profile: default name should be non-empty", errors)
+	_check(prof.get("suit_color", null) is Color, "profile: suit_color should be a Color", errors)
+	_check(["standard", "split", "halo", "veteran"].has(str(prof.get("visor", ""))), "profile: default visor should be a valid style", errors)
+	_check(int(prof.get("core_data", -1)) == 0, "profile: new profile core_data should be 0", errors)
+	var meta: Dictionary = prof.get("meta_upgrades", {})
+	_check(meta.size() == 3 and int(meta.get("vitality", -1)) == 0 and int(meta.get("battery", -1)) == 0 and int(meta.get("stamina", -1)) == 0, "profile: new meta_upgrades should be {vitality:0, battery:0, stamina:0}", errors)
+	_check(FileAccess.file_exists(temp_path), "profile: user profile file should be created", errors)
+
+	var cfg := ConfigFile.new()
+	var load_err: int = cfg.load(temp_path)
+	_check(load_err == OK and cfg.has_section("profile"), "profile: cfg file should contain [profile]", errors)
+	for key in ["uuid", "name", "suit_color", "visor", "core_data", "meta_vitality", "meta_battery", "meta_stamina"]:
+		_check(cfg.has_section_key("profile", key), "profile: cfg missing key '%s'" % key, errors)
+	var cfg_color: Variant = cfg.get_value("profile", "suit_color", "")
+	_check(cfg_color is String and (cfg_color as String).length() == 8, "profile: suit_color should be stored as 8-digit html rgba (got '%s')" % str(cfg_color), errors)
+
+	# --- UUID persists across instances ---------------------------------------
+	var nm_persist: Node = nm_script.new()
+	nm_persist.set("profile_path", temp_path)
+	nm_persist.call("_load_or_create_profile")
+	var prof_persist: Dictionary = nm_persist.get("profile")
+	_check(str(prof_persist.get("uuid", "")) == uuid, "profile: uuid should persist across loads", errors)
+	nm_persist.free()
+
+	# --- update_profile --------------------------------------------------------
+	var updated_count: Array[int] = [0]
+	var on_profile_updated: Callable = func(_p: Dictionary) -> void:
+		updated_count[0] += 1
+	nm.connect("profile_updated", on_profile_updated)
+
+	var long_name: String = "  Commander\n\t" + "X".repeat(40) + "  "
+	nm.call("update_profile", {"name": long_name, "visor": "halo", "suit_color": Color(0.8, 0.2, 0.1, 1.0)})
+	prof = nm.get("profile")
+	var stored_name: String = str(prof.get("name", ""))
+	_check(stored_name.length() <= 20 and stored_name.length() > 0, "profile: name should be sanitized to <= 20 chars (got '%s')" % stored_name, errors)
+	_check(not stored_name.contains("\n") and not stored_name.contains("\t"), "profile: name should not contain control characters", errors)
+	_check(stored_name.begins_with("Commander"), "profile: sanitized name should keep the readable prefix (got '%s')" % stored_name, errors)
+	_check(str(prof.get("visor", "")) == "halo", "profile: visor update should apply", errors)
+	var updated_color: Color = prof.get("suit_color", Color.BLACK)
+	_check(absf(updated_color.r - 0.8) < 0.01 and absf(updated_color.g - 0.2) < 0.01 and absf(updated_color.b - 0.1) < 0.01 and is_equal_approx(updated_color.a, 1.0), "profile: suit_color update should apply", errors)
+	_check(updated_count[0] == 1, "profile: update_profile should emit profile_updated once (got %d)" % updated_count[0], errors)
+
+	# Invalid / empty fields are ignored and emit nothing.
+	nm.call("update_profile", {"name": "", "visor": "bogus", "suit_color": "not-a-color", "uuid": "hacked", "core_data": 999999, "meta_upgrades": {"vitality": 3}})
+	prof = nm.get("profile")
+	_check(str(prof.get("visor", "")) == "halo", "profile: invalid visor should be ignored", errors)
+	_check(str(prof.get("name", "")) == stored_name, "profile: empty name should be ignored", errors)
+	_check(str(prof.get("uuid", "")) == uuid, "profile: update_profile must not change uuid", errors)
+	_check(int(prof.get("core_data", -1)) == 0, "profile: update_profile must not change core_data", errors)
+	_check(int((prof.get("meta_upgrades", {}) as Dictionary).get("vitality", -1)) == 0, "profile: update_profile must not change meta upgrades", errors)
+	_check(updated_count[0] == 1, "profile: ignored-only patch should not emit profile_updated", errors)
+
+	# Color accepted as an html string; alpha is normalized to 1.
+	nm.call("update_profile", {"suit_color": "336699ff"})
+	var html_color: Color = (nm.get("profile") as Dictionary).get("suit_color", Color.BLACK)
+	_check(absf(html_color.r - 0.2) < 0.01 and absf(html_color.g - 0.4) < 0.01 and absf(html_color.b - 0.6) < 0.01, "profile: html string suit_color should be accepted", errors)
+	nm.call("update_profile", {"name": "Nova", "visor": "veteran", "suit_color": Color(0.2, 0.4, 0.6, 1.0)})
+	_check(updated_count[0] == 3, "profile: valid patches should each emit profile_updated (got %d)" % updated_count[0], errors)
+
+	# Persistence of the updated profile.
+	var nm_reload: Node = nm_script.new()
+	nm_reload.set("profile_path", temp_path)
+	nm_reload.call("_load_or_create_profile")
+	var reloaded: Dictionary = nm_reload.get("profile")
+	_check(str(reloaded.get("uuid", "")) == uuid, "profile: uuid should persist after updates", errors)
+	_check(str(reloaded.get("name", "")) == "Nova", "profile: updated name should persist (got '%s')" % str(reloaded.get("name", "")), errors)
+	_check(str(reloaded.get("visor", "")) == "veteran", "profile: updated visor should persist", errors)
+	var reloaded_color: Color = reloaded.get("suit_color", Color.BLACK)
+	_check(absf(reloaded_color.r - 0.2) < 0.01 and absf(reloaded_color.g - 0.4) < 0.01 and absf(reloaded_color.b - 0.6) < 0.01, "profile: updated suit_color should persist", errors)
+	nm_reload.free()
+
+	# --- Offline API surface ---------------------------------------------------
+	_check(not bool(nm.call("is_host")), "profile: detached NetworkManager is_host() should be false", errors)
+	_check(not bool(nm.call("is_online")), "profile: detached NetworkManager is_online() should be false", errors)
+	_check(int(nm.call("get_local_peer_id")) == 1, "profile: offline get_local_peer_id() should be 1", errors)
+	var local_info: Dictionary = nm.call("get_local_info")
+	_check(int(local_info.get("peer_id", 0)) == 1 and str(local_info.get("uuid", "")) == uuid and str(local_info.get("name", "")) == "Nova" and bool(local_info.get("alive", false)) and local_info.get("suit_color", null) is Color and str(local_info.get("visor", "")) == "veteran", "profile: get_local_info() shape/content mismatch", errors)
+	_check((nm.call("get_players") as Dictionary).is_empty(), "profile: offline get_players() should be empty", errors)
+	_check((nm.call("get_player", 1) as Dictionary).is_empty(), "profile: offline get_player(1) should be empty", errors)
+	_check(nm.call("get_visor_styles") == ["standard", "split", "halo", "veteran"], "profile: get_visor_styles() mismatch", errors)
+
+	# --- Meta upgrade definitions ----------------------------------------------
+	var defs: Array = nm.call("get_meta_upgrade_defs")
+	_check(defs.size() == 3, "meta: expected 3 upgrade defs (got %d)" % defs.size(), errors)
+	var def_ids: Array = []
+	for d in defs:
+		var def_dict: Dictionary = d
+		var def_id: String = str(def_dict.get("id", ""))
+		def_ids.append(def_id)
+		_check(str(def_dict.get("name", "")) != "" and str(def_dict.get("desc", "")) != "", "meta: def '%s' should have name and desc" % def_id, errors)
+		_check(int(def_dict.get("max_level", 0)) == 3, "meta: def '%s' max_level should be 3" % def_id, errors)
+		_check(def_dict.get("costs", []) == [40, 80, 140], "meta: def '%s' costs should be [40, 80, 140]" % def_id, errors)
+		_check(float(def_dict.get("per_level", 0.0)) > 0.0, "meta: def '%s' per_level should be > 0" % def_id, errors)
+	_check(def_ids == ["vitality", "battery", "stamina"], "meta: def order should be vitality, battery, stamina (got %s)" % str(def_ids), errors)
+	_check((nm.call("get_meta_upgrade_def", "nope") as Dictionary).is_empty(), "meta: unknown upgrade def should be {}", errors)
+	var vitality_def: Dictionary = nm.call("get_meta_upgrade_def", "vitality")
+	_check(is_equal_approx(float(vitality_def.get("per_level", 0.0)), 10.0), "meta: vitality per_level should be 10", errors)
+	_check(is_equal_approx(float((nm.call("get_meta_upgrade_def", "battery") as Dictionary).get("per_level", 0.0)), 0.15), "meta: battery per_level should be 0.15", errors)
+	_check(is_equal_approx(float((nm.call("get_meta_upgrade_def", "stamina") as Dictionary).get("per_level", 0.0)), 10.0), "meta: stamina per_level should be 10", errors)
+	# Returned defs must be copies (mutating them must not corrupt future calls).
+	var costs_ref: Array = vitality_def.get("costs", [])
+	costs_ref.append(999)
+	var vitality_def_again: Dictionary = nm.call("get_meta_upgrade_def", "vitality")
+	_check(vitality_def_again.get("costs", []) == [40, 80, 140], "meta: get_meta_upgrade_def should return a fresh copy", errors)
+
+	# --- Core Data + purchases --------------------------------------------------
+	var bonuses0: Dictionary = nm.call("get_meta_bonuses")
+	_check(is_zero_approx(float(bonuses0.get("max_health_add", -1.0))) and is_equal_approx(float(bonuses0.get("battery_mult", -1.0)), 1.0) and is_zero_approx(float(bonuses0.get("stamina_add", -1.0))), "meta: base bonuses should be {0, 1.0, 0} (got %s)" % str(bonuses0), errors)
+
+	var count_before: int = updated_count[0]
+	nm.call("add_core_data", -25)
+	nm.call("add_core_data", 0)
+	_check(int(nm.call("get_core_data")) == 0, "meta: add_core_data must never make Core Data negative", errors)
+	_check(updated_count[0] == count_before, "meta: non-positive add_core_data should not emit profile_updated", errors)
+	nm.call("add_core_data", 100)
+	_check(int(nm.call("get_core_data")) == 100, "meta: add_core_data(100) should yield 100", errors)
+	_check(updated_count[0] == count_before + 1, "meta: add_core_data should emit profile_updated", errors)
+
+	# Vitality: level 1 costs 40, level 2 costs 80, level 3 costs 140.
+	_check(bool(nm.call("purchase_meta_upgrade", "vitality")), "meta: first vitality purchase should succeed", errors)
+	_check(int(nm.call("get_core_data")) == 60, "meta: vitality level 1 should cost 40 (core should be 60, got %d)" % int(nm.call("get_core_data")), errors)
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 1, "meta: vitality should be level 1", errors)
+	_check(is_equal_approx(float((nm.call("get_meta_bonuses") as Dictionary).get("max_health_add", 0.0)), 10.0), "meta: vitality level 1 should give +10 max health", errors)
+
+	var second_buy: bool = bool(nm.call("purchase_meta_upgrade", "vitality"))   # costs 80, only 60 left
+	_check(not second_buy, "meta: second vitality purchase with 60 Core Data should fail", errors)
+	_check(int(nm.call("get_core_data")) == 60, "meta: failed purchase must not deduct Core Data", errors)
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 1, "meta: failed purchase must not raise the level", errors)
+
+	nm.call("add_core_data", 20)   # -> 80
+	_check(bool(nm.call("purchase_meta_upgrade", "vitality")), "meta: second vitality purchase (cost 80) should succeed", errors)
+	_check(int(nm.call("get_core_data")) == 0 and int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 2, "meta: vitality level 2 should leave 0 Core Data", errors)
+	_check(is_equal_approx(float((nm.call("get_meta_bonuses") as Dictionary).get("max_health_add", 0.0)), 20.0), "meta: vitality level 2 should give +20 max health", errors)
+
+	# Insufficient funds / unknown ids.
+	_check(not bool(nm.call("purchase_meta_upgrade", "battery")), "meta: purchase with 0 Core Data should fail", errors)
+	_check(not bool(nm.call("purchase_meta_upgrade", "stamina")), "meta: stamina purchase with 0 Core Data should fail", errors)
+	_check(not bool(nm.call("purchase_meta_upgrade", "does_not_exist")), "meta: unknown upgrade id should fail", errors)
+	_check(not bool(nm.call("spend_core_data", 1)), "meta: spend_core_data above balance should fail", errors)
+	_check(not bool(nm.call("spend_core_data", 0)), "meta: spend_core_data(0) should fail", errors)
+	_check(not bool(nm.call("spend_core_data", -5)), "meta: spend_core_data(negative) should fail", errors)
+
+	# Battery level 1 costs 40; spend_core_data success path.
+	nm.call("add_core_data", 50)   # -> 50
+	_check(bool(nm.call("purchase_meta_upgrade", "battery")), "meta: battery level 1 purchase should succeed", errors)
+	_check(int(nm.call("get_core_data")) == 10 and int((nm.call("get_meta_upgrades") as Dictionary).get("battery", 0)) == 1, "meta: battery level 1 should cost 40 (core should be 10)", errors)
+	_check(is_equal_approx(float((nm.call("get_meta_bonuses") as Dictionary).get("battery_mult", 0.0)), 1.15), "meta: battery level 1 should give x1.15 capacity", errors)
+	_check(not bool(nm.call("spend_core_data", 11)), "meta: spend_core_data above balance (11 > 10) should fail", errors)
+	_check(bool(nm.call("spend_core_data", 4)), "meta: spend_core_data(4) with 10 Core Data should succeed", errors)
+	_check(int(nm.call("get_core_data")) == 6, "meta: spend_core_data(4) should leave 6 Core Data", errors)
+
+	# Fund generously, then walk battery to max level (costs 80 + 140 after level 1).
+	nm.call("add_core_data", 1000)   # -> 1006
+	var battery_buys: int = 0
+	for _i in 6:
+		if bool(nm.call("purchase_meta_upgrade", "battery")):
+			battery_buys += 1
+	_check(battery_buys == 2, "meta: battery should accept exactly 2 more levels (got %d)" % battery_buys, errors)
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("battery", 0)) == 3, "meta: battery should be max level 3", errors)
+	_check(int(nm.call("get_core_data")) == 1006 - 80 - 140, "meta: battery levels 2+3 should cost 80+140 (core should be 786, got %d)" % int(nm.call("get_core_data")), errors)
+	_check(is_equal_approx(float((nm.call("get_meta_bonuses") as Dictionary).get("battery_mult", 0.0)), 1.45), "meta: battery level 3 should give x1.45 capacity", errors)
+
+	# Vitality level 3 costs 140; further purchases are rejected at max level.
+	_check(bool(nm.call("purchase_meta_upgrade", "vitality")), "meta: vitality level 3 purchase should succeed", errors)
+	_check(int(nm.call("get_core_data")) == 786 - 140, "meta: vitality level 3 should cost 140 (core should be 646)", errors)
+	_check(not bool(nm.call("purchase_meta_upgrade", "vitality")), "meta: vitality past max level should fail", errors)
+	_check(int(nm.call("get_core_data")) == 646, "meta: rejected max-level purchase must not deduct Core Data", errors)
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 3, "meta: vitality should be max level 3", errors)
+
+	# Stamina: 3 levels cost 40 + 80 + 140 = 260 -> core 386.
+	var stamina_buys: int = 0
+	for _i in 5:
+		if bool(nm.call("purchase_meta_upgrade", "stamina")):
+			stamina_buys += 1
+	_check(stamina_buys == 3, "meta: stamina should accept exactly 3 levels (got %d)" % stamina_buys, errors)
+	_check(int(nm.call("get_core_data")) == 646 - 260, "meta: stamina 3 levels should cost 40+80+140 (core should be 386, got %d)" % int(nm.call("get_core_data")), errors)
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("stamina", 0)) == 3, "meta: stamina should be max level 3", errors)
+
+	var bonuses: Dictionary = nm.call("get_meta_bonuses")
+	_check(is_equal_approx(float(bonuses.get("max_health_add", 0.0)), 30.0), "meta: vitality 3 should give +30 max health (got %s)" % str(bonuses.get("max_health_add", null)), errors)
+	_check(is_equal_approx(float(bonuses.get("battery_mult", 0.0)), 1.45), "meta: battery 3 should give x1.45 capacity (got %s)" % str(bonuses.get("battery_mult", null)), errors)
+	_check(is_equal_approx(float(bonuses.get("stamina_add", 0.0)), 30.0), "meta: stamina 3 should give +30 max stamina (got %s)" % str(bonuses.get("stamina_add", null)), errors)
+
+	# --- Persistence of meta progression ---------------------------------------
+	var core_final: int = int(nm.call("get_core_data"))
+	_check(core_final == 386, "meta: expected 386 Core Data after purchases (got %d)" % core_final, errors)
+	var nm_check: Node = nm_script.new()
+	nm_check.set("profile_path", temp_path)
+	nm_check.call("_load_or_create_profile")
+	_check(int(nm_check.call("get_core_data")) == core_final, "meta: core_data should persist (expected %d, got %d)" % [core_final, int(nm_check.call("get_core_data"))], errors)
+	var persisted_ups: Dictionary = nm_check.call("get_meta_upgrades")
+	_check(int(persisted_ups.get("vitality", 0)) == 3 and int(persisted_ups.get("battery", 0)) == 3 and int(persisted_ups.get("stamina", 0)) == 3, "meta: upgrade levels should persist (got %s)" % str(persisted_ups), errors)
+	var persisted_bonuses: Dictionary = nm_check.call("get_meta_bonuses")
+	_check(is_equal_approx(float(persisted_bonuses.get("max_health_add", 0.0)), 30.0) and is_equal_approx(float(persisted_bonuses.get("battery_mult", 0.0)), 1.45) and is_equal_approx(float(persisted_bonuses.get("stamina_add", 0.0)), 30.0), "meta: persisted bonuses mismatch", errors)
+	_check(cfg.load(temp_path) == OK and int(cfg.get_value("profile", "meta_vitality", -1)) == 3 and int(cfg.get_value("profile", "meta_battery", -1)) == 3 and int(cfg.get_value("profile", "meta_stamina", -1)) == 3, "meta: cfg keys meta_vitality/meta_battery/meta_stamina should hold levels", errors)
+	_check(int(cfg.get_value("profile", "core_data", -1)) == core_final, "meta: cfg core_data should match", errors)
+	nm_check.free()
+
+	# spend_core_data drains the balance and persists; further spending fails.
+	_check(bool(nm.call("spend_core_data", core_final)), "meta: spend_core_data of the full balance should succeed", errors)
+	_check(int(nm.call("get_core_data")) == 0, "meta: spend_core_data should deduct the cost", errors)
+	_check(not bool(nm.call("spend_core_data", 1)), "meta: spend_core_data with an empty balance should fail", errors)
+	var nm_after_spend: Node = nm_script.new()
+	nm_after_spend.set("profile_path", temp_path)
+	nm_after_spend.call("_load_or_create_profile")
+	_check(int(nm_after_spend.call("get_core_data")) == 0, "meta: spend_core_data should persist", errors)
+	_check(int((nm_after_spend.call("get_meta_upgrades") as Dictionary).get("battery", 0)) == 3, "meta: spending Core Data must not reset upgrade levels", errors)
+	nm_after_spend.free()
+
+	# Manually corrupted / out-of-range cfg values are clamped on load.
+	var clamp_path: String = "user://test_net_profile_clamp_%s.cfg" % suffix
+	var clamp_cfg := ConfigFile.new()
+	clamp_cfg.set_value("profile", "uuid", "bad uuid!! with spaces")
+	clamp_cfg.set_value("profile", "name", "   ")
+	clamp_cfg.set_value("profile", "suit_color", "not-a-color")
+	clamp_cfg.set_value("profile", "visor", "bogus")
+	clamp_cfg.set_value("profile", "core_data", -500)
+	clamp_cfg.set_value("profile", "meta_vitality", 99)
+	clamp_cfg.set_value("profile", "meta_battery", -3)
+	clamp_cfg.set_value("profile", "meta_stamina", "abc")
+	clamp_cfg.save(clamp_path)
+	var nm_clamp: Node = nm_script.new()
+	nm_clamp.set("profile_path", clamp_path)
+	nm_clamp.call("_load_or_create_profile")
+	var clamp_prof: Dictionary = nm_clamp.get("profile")
+	var clamp_ups: Dictionary = nm_clamp.call("get_meta_upgrades")
+	_check(_is_valid_uuid(str(clamp_prof.get("uuid", ""))), "profile: invalid cfg uuid should be sanitized", errors)
+	_check(str(clamp_prof.get("name", "")) != "", "profile: blank cfg name should fall back to a default", errors)
+	_check(str(clamp_prof.get("visor", "")) == "standard", "profile: bogus cfg visor should fall back to standard", errors)
+	_check(int(clamp_prof.get("core_data", -1)) == 0, "profile: negative cfg core_data should clamp to 0", errors)
+	_check(int(clamp_ups.get("vitality", 0)) == 3 and int(clamp_ups.get("battery", 0)) == 0 and int(clamp_ups.get("stamina", 0)) == 0, "profile: out-of-range cfg meta levels should clamp (got %s)" % str(clamp_ups), errors)
+	nm_clamp.free()
+	_remove_file(clamp_path)
+
+	# NOTE: A syntactically corrupt profile file is repaired by _load_or_create_profile()
+	# (cfg.load() != OK -> fresh UUID/profile, then saved). Not exercised here because
+	# ConfigFile.load() prints an engine-level parse error that would pollute test logs.
+
+	# Cleanup.
+	if nm.is_connected("profile_updated", on_profile_updated):
+		nm.disconnect("profile_updated", on_profile_updated)
+	nm.free()
+	_remove_file(temp_path)
+	return errors
+
+
+static func _is_valid_uuid(u: String) -> bool:
+	if u.length() < 1 or u.length() > 64:
+		return false
+	for i in u.length():
+		var c: int = u.unicode_at(i)
+		var ok_char: bool = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 45
+		if not ok_char:
+			return false
+	return true
+
+
+# ===========================================================================
+# Transport tests
+# ===========================================================================
+
+static func run_transport_tests() -> Array[String]:
+	var errors: Array[String] = []
+
+	# Abstract base: interface only, no sessions.
+	var base := NetworkTransport.new()
+	_check(not base.create_server(0, 7), "transport: abstract create_server should fail", errors)
+	_check(not base.create_client("127.0.0.1", 8910), "transport: abstract create_client should fail", errors)
+	_check(base.get_peer() == null, "transport: abstract get_peer should be null", errors)
+	_check(not base.is_server(), "transport: abstract is_server should be false", errors)
+	_check(not base.get_transport_name().is_empty(), "transport: abstract needs a transport name", errors)
+	base.close()
+
+	# Steam stub: documents the swap and always fails cleanly.
+	var steam := SteamTransportStub.new()
+	_check(SteamTransportStub.STEAM_APP_ID == 480, "transport: SteamTransportStub App ID should be 480", errors)
+	_check(not steam.is_available(), "transport: SteamTransportStub should report unavailable", errors)
+	_check(not steam.create_server(8910, 7), "transport: steam stub create_server should fail", errors)
+	var steam_reason: String = steam.get_last_error()
+	_check(steam_reason.to_lower().contains("steam") and steam_reason.length() > 20, "transport: steam stub error should explain the missing Steam integration (got '%s')" % steam_reason, errors)
+	_check(not steam.create_client("127.0.0.1", 8910), "transport: steam stub create_client should fail", errors)
+	_check(steam.get_peer() == null and not steam.is_server(), "transport: steam stub must not expose a peer", errors)
+	steam.close()
+
+	# ENet transport: validation + real ephemeral server.
+	var enet := EnetTransport.new()
+	_check(not enet.create_server(-1, 7), "transport: enet should reject port -1", errors)
+	_check(not str(enet.get_last_error()).is_empty(), "transport: enet failure should set last_error", errors)
+	_check(not enet.create_server(70000, 7), "transport: enet should reject port 70000", errors)
+	_check(enet.get_peer() == null and not enet.is_server(), "transport: failed enet server must not expose a peer", errors)
+
+	var ok: bool = enet.create_server(0, 7)
+	_check(ok, "transport: enet create_server(0, 7) should succeed (%s)" % enet.get_last_error(), errors)
+	if ok:
+		var peer: MultiplayerPeer = enet.get_peer()
+		_check(peer is ENetMultiplayerPeer, "transport: enet get_peer should be an ENetMultiplayerPeer", errors)
+		_check(enet.is_server(), "transport: enet is_server should be true after create_server", errors)
+		_check(enet.is_active(), "transport: enet is_active should be true after create_server", errors)
+		_check(peer != null and peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED, "transport: enet server peer should report CONNECTED", errors)
+		_check(peer != null and peer.get_unique_id() == 1, "transport: enet server unique id should be 1", errors)
+		# Re-creating on the same instance must close the previous server cleanly.
+		var ok_again: bool = enet.create_server(0, 2)
+		_check(ok_again and enet.is_server(), "transport: enet should recreate a server on the same instance", errors)
+		enet.close()
+		_check(enet.get_peer() == null, "transport: close() should drop the peer", errors)
+		_check(not enet.is_server(), "transport: close() should clear is_server", errors)
+		_check(not enet.is_active(), "transport: close() should clear is_active", errors)
+
+	# Client argument validation (no real connection attempt needed).
+	_check(not enet.create_client("", 8910), "transport: enet should reject an empty IP", errors)
+	_check(not enet.create_client("127.0.0.1", 0), "transport: enet should reject client port 0", errors)
+	_check(not enet.create_client("127.0.0.1", 70000), "transport: enet should reject client port 70000", errors)
+	_check(enet.get_peer() == null and not enet.is_server(), "transport: failed enet client must not expose a peer", errors)
+
+	# Starting a client to a closed localhost port is a valid "attempt started" (true);
+	# we immediately close it again so no background connection lingers.
+	var started: bool = enet.create_client("127.0.0.1", 1)
+	_check(started, "transport: enet create_client should accept a valid IP/port", errors)
+	_check(enet.get_peer() is ENetMultiplayerPeer, "transport: enet client should expose an ENetMultiplayerPeer", errors)
+	_check(not enet.is_server(), "transport: enet client must not report is_server", errors)
+	enet.close()
+	_check(enet.get_peer() == null, "transport: enet client close() should drop the peer", errors)
+	return errors
+
+
+# ===========================================================================
+# Live autoload tests (only when the project is booted and NetworkManager is offline)
+# ===========================================================================
+
+static func run_live_tests(nm: Node) -> Array[String]:
+	var errors: Array[String] = []
+	if nm == null or not nm.has_method("host_game"):
+		return errors
+	if not nm.is_inside_tree():
+		errors.append("live: NetworkManager is not inside the scene tree yet (await a frame before calling run_live_tests)")
+		return errors
+	if bool(nm.call("is_online")):
+		errors.append("live: skipped because NetworkManager is already online")
+		return errors
+
+	var started_count: Array[int] = [0]
+	var roster_count: Array[int] = [0]
+	var closed_count: Array[int] = [0]
+	var failed_count: Array[int] = [0]
+	var on_started: Callable = func() -> void:
+		started_count[0] += 1
+	var on_roster: Callable = func(_r: Dictionary) -> void:
+		roster_count[0] += 1
+	var on_closed: Callable = func() -> void:
+		closed_count[0] += 1
+	var on_failed: Callable = func(_reason: String) -> void:
+		failed_count[0] += 1
+	nm.connect("host_started", on_started)
+	nm.connect("roster_updated", on_roster)
+	nm.connect("connection_closed", on_closed)
+	nm.connect("host_failed", on_failed)
+
+	# Invalid host arguments fail loudly.
+	_check(not bool(nm.call("host_game", -5, 7)), "live: host_game(-5) should fail", errors)
+	_check(not bool(nm.call("host_game", 70000, 7)), "live: host_game(70000) should fail", errors)
+	_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "live: failed host_game must leave NetworkManager offline", errors)
+	_check(failed_count[0] == 2, "live: failed host_game calls should each emit host_failed (got %d)" % failed_count[0], errors)
+
+	# Host on an ephemeral port with an oversized max_clients (clamped to 7 -> 8 players).
+	var host_ok: bool = bool(nm.call("host_game", 0, 50))
+	_check(host_ok, "live: host_game(0, 50) should succeed", errors)
+	if host_ok:
+		_check(bool(nm.call("is_host")), "live: is_host() should be true while hosting", errors)
+		_check(bool(nm.call("is_online")), "live: is_online() should be true while hosting", errors)
+		_check(int(nm.call("get_local_peer_id")) == 1, "live: host peer id should be 1", errors)
+		_check(int(nm.call("get_max_players")) == 8, "live: max_clients 50 should clamp to 8 total players (got %d)" % int(nm.call("get_max_players")), errors)
+		_check(int(nm.call("get_max_clients")) == 7, "live: max_clients should clamp to 7 (got %d)" % int(nm.call("get_max_clients")), errors)
+		_check(str(nm.call("get_session_mode")) == "hosting", "live: session mode should be 'hosting'", errors)
+		_check(started_count[0] == 1, "live: host_started should be emitted once (got %d)" % started_count[0], errors)
+		_check(roster_count[0] >= 1, "live: roster_updated should be emitted on host start", errors)
+
+		var players: Dictionary = nm.call("get_players")
+		_check(players.size() == 1 and players.has(1), "live: host roster should contain exactly peer 1", errors)
+		var me: Dictionary = nm.call("get_player", 1)
+		_check(not me.is_empty() and int(me.get("peer_id", 0)) == 1, "live: get_player(1) should return the host entry", errors)
+		for key in ["peer_id", "uuid", "name", "suit_color", "visor", "alive"]:
+			_check(me.has(key), "live: host roster entry missing key '%s'" % key, errors)
+		_check(bool(me.get("alive", false)), "live: host should be alive on registration", errors)
+		var prof: Dictionary = nm.get("profile")
+		_check(str(me.get("uuid", "")) == str(prof.get("uuid", "")), "live: host roster uuid should match the profile uuid", errors)
+		_check(str(me.get("name", "")) == str(prof.get("name", "")), "live: host roster name should match the profile name", errors)
+		_check(me.get("suit_color", null) is Color, "live: host roster suit_color should be a Color", errors)
+
+		var local_info: Dictionary = nm.call("get_local_info")
+		_check(int(local_info.get("peer_id", 0)) == 1 and bool(local_info.get("alive", false)), "live: get_local_info should report peer 1 alive", errors)
+		_check((nm.call("get_player", 99) as Dictionary).is_empty(), "live: get_player(unknown) should be {}", errors)
+
+		# set_player_alive updates the roster and get_local_info.
+		var roster_before: int = roster_count[0]
+		nm.call("set_player_alive", 1, false)
+		var me_dead: Dictionary = nm.call("get_player", 1)
+		_check(not bool(me_dead.get("alive", true)), "live: set_player_alive(1, false) should mark host dead", errors)
+		_check(not bool((nm.call("get_local_info") as Dictionary).get("alive", true)), "live: get_local_info should reflect alive=false", errors)
+		_check(roster_count[0] > roster_before, "live: set_player_alive should emit roster_updated", errors)
+		nm.call("set_player_alive", 1, true)
+		_check(bool((nm.call("get_player", 1) as Dictionary).get("alive", false)), "live: set_player_alive(1, true) should revive host", errors)
+		nm.call("set_player_alive", 99, false)   # unknown peer: ignored
+
+		# get_players returns a deep copy.
+		var roster_copy: Dictionary = nm.call("get_players")
+		roster_copy.clear()
+		_check((nm.call("get_players") as Dictionary).size() == 1, "live: mutating get_players() result must not affect the roster", errors)
+
+		# Local profile edit while hosting updates the host roster entry, then restore it.
+		# (Capture the original strings first: profile is mutated in place by update_profile.)
+		var local_before: Dictionary = nm.call("get_local_info")
+		var original_name: String = str(local_before.get("name", "Survivor"))
+		var original_visor: String = str(local_before.get("visor", "standard"))
+		var temp_name: String = "TestPilot" if original_name != "TestPilot" else "TestPilot2"
+		nm.call("update_profile", {"name": temp_name})
+		_check(str((nm.call("get_player", 1) as Dictionary).get("name", "")) == temp_name, "live: update_profile while hosting should update the host roster entry", errors)
+		nm.call("update_profile", {"name": original_name, "visor": original_visor})
+		_check(str((nm.call("get_player", 1) as Dictionary).get("name", "")) == original_name, "live: restoring the profile name should restore the host roster entry", errors)
+
+		# join_game while hosting fails cleanly.
+		_check(not bool(nm.call("join_game", "127.0.0.1", 8910)), "live: join_game while hosting should fail", errors)
+		_check(bool(nm.call("is_host")), "live: failed join must not disturb the active host session", errors)
+
+		nm.call("leave_game")
+		_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "live: leave_game should return to offline", errors)
+		_check(str(nm.call("get_session_mode")) == "offline", "live: session mode should be 'offline' after leave", errors)
+		_check((nm.call("get_players") as Dictionary).is_empty(), "live: leave_game should clear the roster", errors)
+		_check(int(nm.call("get_local_peer_id")) == 1, "live: get_local_peer_id should be 1 offline", errors)
+		_check(closed_count[0] == 1, "live: leave_game on an active session should emit connection_closed once (got %d)" % closed_count[0], errors)
+		_check(roster_count[0] > 0, "live: leave_game should emit roster_updated", errors)
+
+		# Leave when offline is a silent no-op.
+		nm.call("leave_game")
+		_check(closed_count[0] == 1, "live: leave_game while offline should not emit connection_closed", errors)
+
+		# Hosting again immediately proves multiplayer_peer was reset cleanly.
+		var host_again: bool = bool(nm.call("host_game", 0, 7))
+		_check(host_again and bool(nm.call("is_host")), "live: host_game should work again after leave_game", errors)
+		if host_again:
+			_check(int(nm.call("get_max_players")) == 8, "live: host_game(0, 7) should allow 8 total players", errors)
+			nm.call("leave_game")
+
+	# --- join_game argument validation (offline again) -------------------------
+	failed_count[0] = 0
+	var join_fail_reasons: Array[String] = []
+	var on_join_failed: Callable = func(reason: String) -> void:
+		join_fail_reasons.append(reason)
+	nm.connect("join_failed", on_join_failed)
+	_check(not bool(nm.call("join_game", "", 8910)), "live: join_game with an empty IP should return false", errors)
+	_check(not bool(nm.call("join_game", "   ", 8910)), "live: join_game with a blank IP should return false", errors)
+	_check(not bool(nm.call("join_game", "127.0.0.1", 0)), "live: join_game with port 0 should return false", errors)
+	_check(not bool(nm.call("join_game", "127.0.0.1", 70000)), "live: join_game with port 70000 should return false", errors)
+	_check(join_fail_reasons.size() == 4, "live: each invalid join_game should emit join_failed once (got %d)" % join_fail_reasons.size(), errors)
+	for reason in join_fail_reasons:
+		_check(not reason.is_empty(), "live: join_failed reason should be non-empty", errors)
+	_check(not bool(nm.call("is_online")) and str(nm.call("get_session_mode")) == "offline", "live: rejected joins must leave NetworkManager offline", errors)
+
+	if nm.is_connected("join_failed", on_join_failed):
+		nm.disconnect("join_failed", on_join_failed)
+	if nm.is_connected("host_started", on_started):
+		nm.disconnect("host_started", on_started)
+	if nm.is_connected("roster_updated", on_roster):
+		nm.disconnect("roster_updated", on_roster)
+	if nm.is_connected("connection_closed", on_closed):
+		nm.disconnect("connection_closed", on_closed)
+	if nm.is_connected("host_failed", on_failed):
+		nm.disconnect("host_failed", on_failed)
+	return errors
+
+
+# ===========================================================================
+# VoiceService foundation tests (autoload only; headless-safe)
+# ===========================================================================
+
+static func run_voice_tests(vs: Node) -> Array[String]:
+	var errors: Array[String] = []
+	if vs == null or not vs.has_method("report_noise"):
+		return errors
+	if not vs.is_inside_tree():
+		errors.append("voice: VoiceService is not inside the scene tree yet (await a frame before calling run_voice_tests)")
+		return errors
+
+	for method_name in [
+		"refresh_input_devices", "set_input_device", "is_radio_transmitting",
+		"set_local_player_context", "get_local_player_context", "start_calibration",
+		"cancel_calibration", "report_calibration_finished", "report_noise",
+		"request_radio_transmit", "set_radio_transmit", "play_radio_clip",
+		"play_spatial_clip_from_node", "play_phantom_whisper", "_host_dispatch_alarm",
+		"_rpc_voice_chunk", "_rpc_voice_delivery", "_rpc_report_noise",
+	]:
+		_check(vs.has_method(method_name), "voice: missing method %s" % method_name, errors)
+	for signal_name in [
+		"mic_status_changed", "calibration_progress", "calibration_finished",
+		"audio_tuning_changed", "radio_state_changed", "speech_segment_captured",
+	]:
+		_check(vs.has_signal(signal_name), "voice: missing signal %s" % signal_name, errors)
+
+	# Device list is always safe (headless returns at least "Default").
+	var devices: Array = vs.call("refresh_input_devices")
+	_check(devices.size() >= 1 and str(devices[0]) == "Default", "voice: refresh_input_devices should start with 'Default' (got %s)" % str(devices), errors)
+	vs.call("set_input_device", "")
+	_check(str(vs.get("input_device_name")) == "Default", "voice: set_input_device('') should keep 'Default'", errors)
+
+	# Tuning change emits audio_tuning_changed with the new value exactly once.
+	var tuning_events: Array[float] = []
+	var on_tuning: Callable = func(max_distance: float) -> void:
+		tuning_events.append(max_distance)
+	vs.connect("audio_tuning_changed", on_tuning)
+	var old_max: float = float(vs.get("voip_max_distance"))
+	var probe_distance: float = 32.0 if not is_equal_approx(old_max, 32.0) else 30.0
+	vs.set("voip_max_distance", probe_distance)
+	vs.set("voip_max_distance", probe_distance)
+	_check(tuning_events.size() == 1 and is_equal_approx(tuning_events[0], probe_distance), "voice: voip_max_distance change should emit audio_tuning_changed once with %.1f (got %s)" % [probe_distance, str(tuning_events)], errors)
+	vs.set("voip_max_distance", old_max)
+	_check(tuning_events.size() == 2 and is_equal_approx(tuning_events[1], old_max), "voice: restoring voip_max_distance should emit audio_tuning_changed", errors)
+	vs.set("voip_max_distance", 99999.0)
+	_check(float(vs.get("voip_max_distance")) <= 200.0, "voice: voip_max_distance should be clamped to a sane maximum", errors)
+	vs.set("voip_max_distance", old_max)
+	if vs.is_connected("audio_tuning_changed", on_tuning):
+		vs.disconnect("audio_tuning_changed", on_tuning)
+
+	# Radio PTT state machine.
+	var radio_events: Array[bool] = []
+	var on_radio: Callable = func(is_tx: bool) -> void:
+		radio_events.append(is_tx)
+	vs.connect("radio_state_changed", on_radio)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	vs.call("request_radio_transmit", false)
+	_check(not bool(vs.call("is_radio_transmitting")) and radio_events.is_empty(), "voice: request_radio_transmit(false) from idle should not emit", errors)
+	vs.call("request_radio_transmit", true)
+	_check(bool(vs.call("is_radio_transmitting")), "voice: request_radio_transmit(true) with walkie should transmit", errors)
+	vs.call("request_radio_transmit", true)
+	_check(radio_events.size() == 1 and radio_events[0], "voice: radio_state_changed(true) should be emitted once (got %d events)" % radio_events.size(), errors)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, false)
+	_check(not bool(vs.call("is_radio_transmitting")), "voice: dropping the walkie should stop radio transmission", errors)
+	_check(radio_events.size() == 2 and not radio_events[1], "voice: radio_state_changed(false) should be emitted when the walkie is lost", errors)
+	vs.call("request_radio_transmit", true)
+	_check(not bool(vs.call("is_radio_transmitting")), "voice: radio must stay off without a walkie", errors)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, false, true)
+	vs.call("request_radio_transmit", true)
+	_check(not bool(vs.call("is_radio_transmitting")), "voice: radio must stay off while dead", errors)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	vs.call("set_radio_transmit", true)
+	_check(bool(vs.call("is_radio_transmitting")), "voice: set_radio_transmit(true) should start transmitting", errors)
+	vs.call("set_radio_transmit", false)
+	_check(not bool(vs.call("is_radio_transmitting")), "voice: set_radio_transmit(false) should stop transmitting", errors)
+	if vs.is_connected("radio_state_changed", on_radio):
+		vs.disconnect("radio_state_changed", on_radio)
+
+	# Calibration: invalid durations and missing microphone fail gracefully with signals.
+	var calib_events: Array[Dictionary] = []
+	var on_calib: Callable = func(ok: bool, path: String, message: String) -> void:
+		calib_events.append({"ok": ok, "path": path, "message": message})
+	vs.connect("calibration_finished", on_calib)
+	var is_headless: bool = DisplayServer.get_name() == "headless"
+	var has_mic: bool = bool(vs.get("mic_available"))
+	_check(not bool(vs.call("start_calibration", -1.0)), "voice: negative calibration duration should be rejected", errors)
+	_check(not bool(vs.call("start_calibration", 999.0)), "voice: oversized calibration duration should be rejected", errors)
+	_check(not bool(vs.call("start_calibration", NAN)), "voice: NaN calibration duration should be rejected", errors)
+	_check(calib_events.size() == 3 and not bool(calib_events[0]["ok"]) and not str(calib_events[0]["message"]).is_empty(), "voice: rejected calibration should emit calibration_finished(false, ..., message)", errors)
+	calib_events.clear()
+	if is_headless or not has_mic:
+		var started_no_mic: bool = bool(vs.call("start_calibration", 1.0))
+		_check(not started_no_mic, "voice: start_calibration should fail without a microphone (headless: %s, mic_available: %s)" % [str(is_headless), str(has_mic)], errors)
+		_check(calib_events.size() == 1 and not bool(calib_events[0]["ok"]) and str(calib_events[0]["message"]).length() > 0, "voice: failed calibration should emit calibration_finished(false, '', message)", errors)
+	else:
+		var started_real: bool = bool(vs.call("start_calibration", 1.0))
+		_check(started_real, "voice: start_calibration(1.0) should start when a microphone is available", errors)
+		if started_real:
+			vs.call("cancel_calibration")
+			_check(calib_events.size() == 1 and not bool(calib_events[0]["ok"]), "voice: cancel_calibration should emit calibration_finished(false, ...)", errors)
+			vs.call("cancel_calibration")
+			_check(calib_events.size() == 1, "voice: cancel_calibration without an active recording should not emit", errors)
+	if vs.is_connected("calibration_finished", on_calib):
+		vs.disconnect("calibration_finished", on_calib)
+
+	# Noise reporting and clip playback placeholders must never crash in any context.
+	vs.call("report_noise", 0.5, Vector3(1.0, 0.0, 2.0), "voice")
+	vs.call("report_noise", 1.0, Vector3.ZERO, "alarm")
+	vs.call("report_noise", 0.6, Vector3.ZERO, "footstep")
+	vs.call("report_noise", 0.8, Vector3.ZERO, "combat")
+	vs.call("report_noise", 0.0, Vector3.ZERO, "footstep")
+	vs.call("report_noise", NAN, Vector3.ZERO, "footstep")
+	vs.call("report_noise", 2.5, Vector3.ZERO, "unknown_kind")
+	vs.call("report_noise", 0.4, Vector3.ZERO)
+	vs.call("_host_dispatch_alarm", Vector3(1.0, 0.0, 1.0))
+	var clip: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_sine(320, 440.0, 16000, 0.3))
+	vs.call("play_radio_clip", clip, 900)
+	vs.call("play_radio_clip", PackedByteArray(), 900)
+	vs.call("play_radio_clip", "garbage".to_ascii_buffer(), 900)
+	vs.call("play_spatial_clip_from_node", null, clip)
+	var detached_anchor := Node3D.new()
+	vs.call("play_spatial_clip_from_node", detached_anchor, clip)   # not in tree: rejected without crashing
+	detached_anchor.free()
+	vs.call("play_phantom_whisper", 2.0)
+	vs.call("play_phantom_whisper", -1.0)
+	vs.call("play_phantom_whisper", 0.0)
+	vs.call("_rpc_voice_chunk", 0, clip.slice(0, 640))
+	vs.call("_rpc_voice_delivery", 2, 0, clip.slice(0, 640))
+	vs.call("_rpc_voice_delivery", 2, 5, PackedByteArray())   # invalid channel: ignored
+
+	# Leave the service in a clean, neutral context.
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	vs.call("request_radio_transmit", false)
+	return errors

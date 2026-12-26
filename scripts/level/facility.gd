@@ -1,0 +1,1225 @@
+extends Node3D
+## Echo Descent — procedural facility level (ROADMAP §5.11).
+##
+## Builds the deterministic floor from `GameSession.run_seed` + `GameSession.floor_depth`
+## identically on host and clients: geometry, WorldItems, enemies, traps, CoopConsoles,
+## SupplyCaches and the AirlockElevator interactable.
+##
+## Facility progress (Power Cells inserted, Co-op Console online, elevator unlocked,
+## opened caches) is host-authoritative and replicated via `_rpc_facility_progress`.
+
+const SOLO_ARM_SECONDS := 4.0
+const COOP_CONSOLE_WINDOW_SECONDS := 12.0
+const ELEVATOR_DEPART_RADIUS := 6.5
+const ELEVATOR_INSERT_RADIUS := 9.0
+const CONSOLE_USE_RADIUS := 9.0
+const CACHE_OPEN_RADIUS := 5.5
+
+# ---- Public state (synced on all peers; mutated on host only) --------------
+var run_seed: int = 0
+var floor_num: int = 1
+var plan: Dictionary = {}
+var power_cells_required: int = 2
+var power_cells_inserted: int = 0
+var console_online: bool = false
+var elevator_unlocked: bool = false
+var caches_opened: Array = []
+
+# ---- Internals --------------------------------------------------------------
+var generator: FacilityGenerator = null
+var _spawn_points: Array[Transform3D] = []
+var _world_root: Node3D = null
+var _items_root: Node3D = null
+var _enemies_root: Node3D = null
+var _traps_root: Node3D = null
+var _consoles_root: Node3D = null
+var _caches_root: Node3D = null
+var _decor_root: Node3D = null
+var _elevator: ElevatorInteractable = null
+var _elevator_pos: Vector3 = Vector3.ZERO
+var _console_room_ids: Array[int] = []
+var _console_nodes: Array = []
+var _console_labels: Array = []
+var _cache_nodes: Dictionary = {}
+var _point_rng: RandomNumberGenerator = null
+
+# Host-only console arming state.
+var _host_clock: float = 0.0
+var _pending_console_id: int = -1
+var _pending_peer: int = -1
+var _coop_wait_left: float = 0.0
+var _arm_console_active: bool = false
+var _arm_time_left: float = 0.0
+var _arm_last_bucket: int = -1
+var _departing: bool = false
+
+
+# ===========================================================================
+# Airlock elevator interactable (inner class; built runtime at exit room center)
+# ===========================================================================
+
+class ElevatorInteractable extends Area3D:
+	var facility: Node = null
+	var _beacon_mat: StandardMaterial3D = null
+	var _ring_mat: StandardMaterial3D = null
+	var _light: OmniLight3D = null
+	var _name_label: Label3D = null
+	var _status_label: Label3D = null
+	var _state: Dictionary = {"unlocked": false, "inserted": 0, "required": 2, "console_online": false, "arm": false}
+	var _t: float = 0.0
+	var _built: bool = false
+
+	func _ready() -> void:
+		collision_layer = GameConfig.COLLISION_INTERACT
+		collision_mask = 0
+		monitoring = false
+		monitorable = true
+		input_ray_pickable = false
+		add_to_group("interactables")
+		_build_visuals()
+		_refresh_visuals()
+
+	func _process(delta: float) -> void:
+		if not _built:
+			return
+		_t += delta
+		var unlocked: bool = bool(_state.get("unlocked", false))
+		var arm: bool = bool(_state.get("arm", false))
+		var speed: float = 4.2 if arm else (1.7 if unlocked else 2.4)
+		var wave: float = 0.5 + 0.5 * sin(_t * speed)
+		if _light != null:
+			var base_energy: float = 2.1 if unlocked else 1.3
+			_light.light_energy = base_energy + 0.55 * wave
+		if _beacon_mat != null:
+			_beacon_mat.emission_energy_multiplier = 2.2 + 1.3 * wave
+
+	func interact(player: Node = null) -> void:
+		if facility != null and is_instance_valid(facility):
+			facility.elevator_interact(player)
+
+	func get_interact_prompt(player: Node = null) -> String:
+		if facility != null and is_instance_valid(facility) and facility.has_method("get_elevator_prompt"):
+			return str(facility.get_elevator_prompt(player))
+		return "Airlock Elevator"
+
+	func set_state(st: Dictionary) -> void:
+		_state = st.duplicate(true)
+		if _built:
+			_refresh_visuals()
+
+	func _refresh_visuals() -> void:
+		if not _built:
+			return
+		var unlocked: bool = bool(_state.get("unlocked", false))
+		var online: bool = bool(_state.get("console_online", false))
+		var arm: bool = bool(_state.get("arm", false))
+		var inserted: int = int(_state.get("inserted", 0))
+		var required: int = maxi(1, int(_state.get("required", 2)))
+		var col := Color(1.0, 0.24, 0.2, 1.0)
+		if unlocked:
+			col = Color(0.28, 1.0, 0.52, 1.0)
+		elif online or arm:
+			col = Color(1.0, 0.72, 0.26, 1.0)
+		if _beacon_mat != null:
+			_beacon_mat.albedo_color = col.darkened(0.55)
+			_beacon_mat.emission = col
+		if _ring_mat != null:
+			_ring_mat.albedo_color = col.darkened(0.6)
+			_ring_mat.emission = col
+		if _light != null:
+			_light.light_color = col
+		var status := ""
+		if unlocked:
+			status = "UNLOCKED  ·  PRESS E TO DEPART"
+		elif inserted < required:
+			status = "LOCKED  ·  POWER CELLS %d / %d" % [inserted, required]
+		elif not online:
+			status = "LOCKED  ·  CO-OP CONSOLE OFFLINE"
+		else:
+			status = "LOCKED"
+		if _status_label != null:
+			_status_label.text = status
+			_status_label.modulate = Color(0.76, 1.0, 0.82, 1.0) if unlocked else Color(1.0, 0.84, 0.72, 1.0)
+
+	func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:
+		var m := StandardMaterial3D.new()
+		m.albedo_color = color
+		m.roughness = roughness
+		m.metallic = metallic
+		if energy > 0.0:
+			m.emission_enabled = true
+			m.emission = emission
+			m.emission_energy_multiplier = energy
+		return m
+
+	func _box(parent: Node3D, box_name: String, pos: Vector3, size: Vector3, mat: Material) -> MeshInstance3D:
+		var mi := MeshInstance3D.new()
+		mi.name = box_name
+		var bm := BoxMesh.new()
+		bm.size = size
+		mi.mesh = bm
+		mi.material_override = mat
+		mi.position = pos
+		parent.add_child(mi)
+		return mi
+
+	func _build_visuals() -> void:
+		if _built:
+			return
+		_built = true
+		var mat_dark := _make_mat(Color(0.09, 0.11, 0.13), 0.45, 0.7)
+		var mat_steel := _make_mat(Color(0.31, 0.36, 0.41), 0.35, 0.8)
+		var mat_pad := _make_mat(Color(0.14, 0.17, 0.2), 0.5, 0.55)
+		var mat_door := _make_mat(Color(0.17, 0.2, 0.24), 0.3, 0.85)
+		_beacon_mat = _make_mat(Color(0.45, 0.08, 0.06), 0.3, 0.0, Color(1.0, 0.24, 0.2), 2.4)
+		_ring_mat = _make_mat(Color(0.3, 0.08, 0.06), 0.3, 0.1, Color(1.0, 0.24, 0.2), 2.2)
+
+		# Interact collider (generous cube around the pad so the raycast lands easily).
+		var shape := BoxShape3D.new()
+		shape.size = Vector3(3.3, 3.0, 3.4)
+		var col := CollisionShape3D.new()
+		col.name = "InteractShape"
+		col.shape = shape
+		col.position = Vector3(0, 1.5, 0.1)
+		add_child(col)
+
+		var root := Node3D.new()
+		root.name = "Visuals"
+		add_child(root)
+
+		# Floor pad + glowing rings.
+		var pad_mesh := CylinderMesh.new()
+		pad_mesh.top_radius = 1.9
+		pad_mesh.bottom_radius = 1.96
+		pad_mesh.height = 0.08
+		pad_mesh.radial_segments = 36
+		pad_mesh.rings = 1
+		var pad := MeshInstance3D.new()
+		pad.name = "Pad"
+		pad.mesh = pad_mesh
+		pad.material_override = mat_pad
+		pad.position = Vector3(0, 0.04, 0)
+		root.add_child(pad)
+		var ring := TorusMesh.new()
+		ring.inner_radius = 1.95
+		ring.outer_radius = 2.1
+		ring.rings = 40
+		ring.ring_segments = 6
+		var ring_mi := MeshInstance3D.new()
+		ring_mi.name = "PadRing"
+		ring_mi.mesh = ring
+		ring_mi.material_override = _ring_mat
+		ring_mi.position = Vector3(0, 0.09, 0)
+		root.add_child(ring_mi)
+		var ring2 := TorusMesh.new()
+		ring2.inner_radius = 1.2
+		ring2.outer_radius = 1.27
+		ring2.rings = 36
+		ring2.ring_segments = 6
+		var ring2_mi := MeshInstance3D.new()
+		ring2_mi.name = "PadRingInner"
+		ring2_mi.mesh = ring2
+		ring2_mi.material_override = _ring_mat
+		ring2_mi.position = Vector3(0, 0.09, 0)
+		root.add_child(ring2_mi)
+
+		# Arch frame + lift doors on the back panel (back = local +Z, approach = local -Z).
+		_box(root, "PillarL", Vector3(-1.35, 1.3, 1.0), Vector3(0.3, 2.6, 0.3), mat_steel)
+		_box(root, "PillarR", Vector3(1.35, 1.3, 1.0), Vector3(0.3, 2.6, 0.3), mat_steel)
+		_box(root, "PillarGlowL", Vector3(-1.17, 1.3, 1.0), Vector3(0.04, 2.1, 0.04), _ring_mat)
+		_box(root, "PillarGlowR", Vector3(1.17, 1.3, 1.0), Vector3(0.04, 2.1, 0.04), _ring_mat)
+		_box(root, "TopBeam", Vector3(0, 2.72, 1.0), Vector3(3.0, 0.24, 0.34), mat_steel)
+		_box(root, "BackPanel", Vector3(0, 1.3, 1.16), Vector3(2.5, 2.6, 0.14), mat_dark)
+		_box(root, "DoorSlabL", Vector3(-0.42, 0.85, 1.07), Vector3(0.8, 1.2, 0.06), mat_door)
+		_box(root, "DoorSlabR", Vector3(0.42, 0.85, 1.07), Vector3(0.8, 1.2, 0.06), mat_door)
+		_box(root, "DoorSeam", Vector3(0, 0.85, 1.03), Vector3(0.05, 1.2, 0.03), mat_steel)
+		_box(root, "SideStripL", Vector3(-1.02, 1.05, 1.07), Vector3(0.06, 1.9, 0.04), _ring_mat)
+		_box(root, "SideStripR", Vector3(1.02, 1.05, 1.07), Vector3(0.06, 1.9, 0.04), _ring_mat)
+
+		# Beacon on the arch (top stays below the 3.2 m ceiling).
+		var sph := SphereMesh.new()
+		sph.radius = 0.17
+		sph.height = 0.34
+		sph.radial_segments = 18
+		sph.rings = 9
+		var beacon := MeshInstance3D.new()
+		beacon.name = "Beacon"
+		beacon.mesh = sph
+		beacon.material_override = _beacon_mat
+		beacon.position = Vector3(0, 2.96, 1.0)
+		root.add_child(beacon)
+
+		# Labels face local -Z (toward the approach).
+		_name_label = Label3D.new()
+		_name_label.name = "ElevatorName"
+		_name_label.text = "AIRLOCK ELEVATOR"
+		_name_label.font_size = 56
+		_name_label.pixel_size = 0.0052
+		_name_label.modulate = Color(0.86, 0.96, 1.0, 1.0)
+		_name_label.outline_size = 16
+		_name_label.outline_modulate = Color(0.01, 0.02, 0.03, 1.0)
+		_name_label.shaded = false
+		_name_label.position = Vector3(0, 2.34, 1.04)
+		_name_label.rotation.y = PI
+		root.add_child(_name_label)
+
+		_status_label = Label3D.new()
+		_status_label.name = "ElevatorStatus"
+		_status_label.font_size = 32
+		_status_label.pixel_size = 0.0044
+		_status_label.modulate = Color(1.0, 0.84, 0.72, 1.0)
+		_status_label.outline_size = 12
+		_status_label.outline_modulate = Color(0.01, 0.02, 0.03, 1.0)
+		_status_label.shaded = false
+		_status_label.position = Vector3(0, 2.0, 1.04)
+		_status_label.rotation.y = PI
+		root.add_child(_status_label)
+
+		# State-colored beacon light.
+		_light = OmniLight3D.new()
+		_light.name = "ElevatorLight"
+		_light.position = Vector3(0, 2.55, 0.2)
+		_light.light_color = Color(1.0, 0.24, 0.2)
+		_light.light_energy = 1.6
+		_light.omni_range = 9.0
+		_light.omni_attenuation = 1.15
+		_light.shadow_enabled = false
+		root.add_child(_light)
+
+
+# ===========================================================================
+# Lifecycle
+# ===========================================================================
+
+func _ready() -> void:
+	add_to_group("facility_map")
+	run_seed = int(GameSession.run_seed)
+	floor_num = int(GameSession.floor_depth)
+	if run_seed == 0:
+		run_seed = 1234
+	if floor_num <= 0:
+		floor_num = 1
+
+	generator = FacilityGenerator.new()
+	plan = generator.generate(run_seed, floor_num)
+	power_cells_required = maxi(1, int(plan.get("power_cells_required", 2)))
+	power_cells_inserted = 0
+	console_online = false
+	elevator_unlocked = false
+	caches_opened.clear()
+
+	var rooms: Array = plan["rooms"]
+	var exit_id: int = int(plan["exit_room"])
+	var exit_center: Vector3 = (rooms[exit_id] as Dictionary)["center"]
+	_elevator_pos = Vector3(exit_center.x, 0.0, exit_center.z)
+	_console_room_ids.clear()
+	for cid in (plan["console_rooms"] as Array):
+		_console_room_ids.append(int(cid))
+	_point_rng = _make_point_rng()
+
+	var geo: Dictionary = generator.build_geometry(self, plan)
+	_world_root = geo.get("world_root", null) as Node3D
+	_spawn_points.assign(geo.get("spawn_points", []))
+
+	_items_root = _make_container("Items")
+	_enemies_root = _make_container("Enemies")
+	_traps_root = _make_container("Traps")
+	_consoles_root = _make_container("Consoles")
+	_caches_root = _make_container("Caches")
+	_decor_root = _make_container("Decor")
+
+	_build_items()
+	_build_enemies()
+	_build_traps()
+	_build_consoles()
+	_build_caches()
+	_build_elevator()
+	_update_state_visuals()
+
+	GameSession.register_scene(self, _spawn_points)
+
+	# Late join / safety: ask the host for the authoritative progress snapshot as soon
+	# as this node exists on the client (complements GameSession's delayed sync call).
+	if not _is_host() and NetworkManager.is_online():
+		rpc_id(1, "_rpc_req_progress")
+
+
+func _make_container(container_name: String) -> Node3D:
+	var node := Node3D.new()
+	node.name = container_name
+	add_child(node)
+	return node
+
+
+func _make_point_rng() -> RandomNumberGenerator:
+	var rng := RandomNumberGenerator.new()
+	var s: int = absi(run_seed % 2147483647)
+	var mixed: int = (s * 69069 + floor_num * 362437 + 777) % 2147483647
+	if mixed < 0:
+		mixed = -mixed
+	rng.seed = mixed if mixed > 0 else 1
+	return rng
+
+
+# ===========================================================================
+# Deterministic world population
+# ===========================================================================
+
+func _build_items() -> void:
+	var loot: Array = plan.get("loot", [])
+	for i in loot.size():
+		var ld: Dictionary = loot[i]
+		var item := WorldItem.new()
+		item.name = str(ld.get("name", "Item_%03d" % i))
+		item.setup(str(ld.get("item_id", "")), int(ld.get("count", 1)))
+		var pos: Vector3 = ld.get("position", Vector3.ZERO)
+		item.position = Vector3(pos.x, 0.45, pos.z)
+		_items_root.add_child(item)
+
+
+func _build_enemies() -> void:
+	var enemies: Array = plan.get("enemies", [])
+	for i in enemies.size():
+		var ed: Dictionary = enemies[i]
+		var kind: String = str(ed.get("kind", "lurker"))
+		var enemy: Variant = null
+		if kind == "mimic":
+			enemy = MimicEnemy.new()
+		elif kind == "listener":
+			enemy = ListenerEnemy.new()
+		else:
+			enemy = LurkerEnemy.new()
+		if enemy == null:
+			continue
+		var spawn_name := str(ed.get("name", "Enemy_%03d" % i))
+		enemy.name = spawn_name
+		if enemy.has_method("setup_enemy"):
+			enemy.setup_enemy(spawn_name, floor_num)
+		var epos: Vector3 = ed.get("position", Vector3.ZERO)
+		enemy.position = Vector3(epos.x, 0.0, epos.z)
+		_enemies_root.add_child(enemy)
+
+
+func _build_traps() -> void:
+	var traps: Array = plan.get("traps", [])
+	for i in traps.size():
+		var td: Dictionary = traps[i]
+		var kind: String = str(td.get("kind", ""))
+		var tname := str(td.get("name", "Trap_%02d" % i))
+		var cfg: Dictionary = (td.get("config", {}) as Dictionary).duplicate(true)
+		if kind == "blast_door":
+			var blast := LockdownBlastDoorTrap.new()
+			blast.name = tname
+			var door_center: Vector3 = cfg.get("door_center", Vector3.ZERO)
+			var bpos := Vector3(door_center.x, 0.0, door_center.z)
+			blast.position = bpos
+			blast.configure(cfg)
+			blast.position = bpos
+			_traps_root.add_child(blast)
+		elif kind == "tripwire":
+			var trip := LaserTripwireTrap.new()
+			trip.name = tname
+			var wa: Vector3 = cfg.get("a", Vector3.ZERO)
+			var wb: Vector3 = cfg.get("b", Vector3.ZERO)
+			var tpos := Vector3((wa.x + wb.x) * 0.5, 0.0, (wa.z + wb.z) * 0.5)
+			trip.position = tpos
+			trip.configure(cfg)
+			trip.position = tpos
+			_traps_root.add_child(trip)
+		elif kind == "vent":
+			var vent := HallucinationVentTrap.new()
+			vent.name = tname
+			var vp: Vector3 = cfg.get("position", Vector3.ZERO)
+			var vpos := Vector3(vp.x, 0.0, vp.z)
+			vent.position = vpos
+			vent.configure(cfg)
+			vent.position = vpos
+			_traps_root.add_child(vent)
+
+
+func _build_consoles() -> void:
+	var rooms: Array = plan["rooms"]
+	for i in _console_room_ids.size():
+		var rid: int = _console_room_ids[i]
+		var room: Dictionary = rooms[rid]
+		var rc: Vector3 = room["center"]
+		var console_name := "CoopConsole_A" if i == 0 else "CoopConsole_B"
+		var console := CoopConsole.new()
+		console.name = console_name
+		console.setup(i, self)
+		var console_pos := Vector3(rc.x, 0.0, rc.z)
+		var toward := _approach_direction_for_room(rid)
+		console.transform = Transform3D(Basis.looking_at(toward, Vector3.UP), console_pos)
+		_consoles_root.add_child(console)
+		_console_nodes.append(console)
+
+		# Floating hint sign above the console.
+		var letter := "A" if i == 0 else "B"
+		var hint := Label3D.new()
+		hint.name = "%s_Hint" % console_name
+		hint.text = "CO-OP CONSOLE %s\nOFFLINE — PRESS E" % letter
+		hint.font_size = 40
+		hint.pixel_size = 0.0042
+		hint.modulate = Color(0.55, 0.9, 1.0, 0.95) if i == 0 else Color(1.0, 0.8, 0.5, 0.95)
+		hint.outline_size = 12
+		hint.outline_modulate = Color(0.02, 0.02, 0.03, 1.0)
+		hint.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		hint.shaded = false
+		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		hint.position = console_pos + Vector3(0.0, 2.55, 0.0)
+		_decor_root.add_child(hint)
+		_console_labels.append(hint)
+
+
+func _build_caches() -> void:
+	var caches: Array = plan.get("caches", [])
+	var rooms: Array = plan["rooms"]
+	for i in caches.size():
+		var cd: Dictionary = caches[i]
+		var cache := SupplyCache.new()
+		cache.name = str(cd.get("name", "Cache_%02d" % i))
+		cache.setup(i, cd.get("contents", []))
+		var cp: Vector3 = cd.get("position", Vector3.ZERO)
+		var cache_pos := Vector3(cp.x, 0.0, cp.z)
+		var rid: int = int(cd.get("room", 0))
+		var rc: Vector3 = (rooms[rid] as Dictionary)["center"]
+		var toward := Vector3(rc.x - cache_pos.x, 0.0, rc.z - cache_pos.z)
+		if toward.length_squared() < 0.01:
+			toward = Vector3(0, 0, 1)
+		cache.transform = Transform3D(Basis.looking_at(toward.normalized(), Vector3.UP), cache_pos)
+		_caches_root.add_child(cache)
+		_cache_nodes[i] = cache
+
+
+func _build_elevator() -> void:
+	var rooms: Array = plan["rooms"]
+	var epos := Vector3(_elevator_pos.x, 0.0, _elevator_pos.z)
+	var start_center: Vector3 = (rooms[int(plan["start_room"])] as Dictionary)["center"]
+	var face := Vector3(0.0, 0.0, -1.0)
+	var pts: PackedVector3Array = FacilityGenerator.compute_path(plan, epos, start_center)
+	if pts.size() >= 2:
+		var d := Vector3(pts[1].x - epos.x, 0.0, pts[1].z - epos.z)
+		if d.length_squared() > 0.01:
+			face = d.normalized()
+	_elevator = ElevatorInteractable.new()
+	_elevator.name = "AirlockElevator"
+	_elevator.facility = self
+	_elevator.transform = Transform3D(Basis.looking_at(face, Vector3.UP), epos)
+	add_child(_elevator)
+
+
+func _approach_direction_for_room(rid: int) -> Vector3:
+	var rooms: Array = plan["rooms"]
+	var rc: Vector3 = (rooms[rid] as Dictionary)["center"]
+	var sc: Vector3 = (rooms[int(plan["start_room"])] as Dictionary)["center"]
+	var pts: PackedVector3Array = FacilityGenerator.compute_path(plan, rc, sc)
+	if pts.size() >= 2:
+		var d := Vector3(pts[1].x - rc.x, 0.0, pts[1].z - rc.z)
+		if d.length_squared() > 0.01:
+			return d.normalized()
+	return Vector3(0.0, 0.0, 1.0)
+
+
+# ===========================================================================
+# Visual state sync
+# ===========================================================================
+
+func _update_state_visuals() -> void:
+	var arm: bool = _arm_console_active or _coop_wait_left > 0.0
+	if _elevator != null and is_instance_valid(_elevator):
+		_elevator.set_state({
+			"unlocked": elevator_unlocked,
+			"inserted": power_cells_inserted,
+			"required": power_cells_required,
+			"console_online": console_online,
+			"arm": arm,
+		})
+	for i in _console_nodes.size():
+		var c: Variant = _console_nodes[i]
+		if c != null and is_instance_valid(c) and c.has_method("set_online"):
+			c.set_online(console_online)
+	for i in _console_labels.size():
+		var lbl: Label3D = _console_labels[i]
+		if lbl == null or not is_instance_valid(lbl):
+			continue
+		var letter := "A" if i == 0 else "B"
+		if console_online:
+			lbl.text = "CO-OP CONSOLE %s\nONLINE" % letter
+			lbl.modulate = Color(0.5, 1.0, 0.65, 0.95)
+		elif _is_host() and _coop_wait_left > 0.0:
+			if _pending_console_id == i:
+				lbl.text = "CO-OP CONSOLE %s\nARMED — PRESS THE OTHER CONSOLE (%d s)" % [letter, int(ceil(_coop_wait_left))]
+			else:
+				lbl.text = "CO-OP CONSOLE %s\nPRESS E TO SYNC (%d s left)" % [letter, int(ceil(_coop_wait_left))]
+			lbl.modulate = Color(1.0, 0.85, 0.4, 1.0)
+		elif arm:
+			lbl.text = "CO-OP CONSOLE %s\nSYNCING… %d s" % [letter, int(ceil(_arm_time_left))]
+			lbl.modulate = Color(1.0, 0.85, 0.4, 1.0)
+		else:
+			lbl.text = "CO-OP CONSOLE %s\nOFFLINE — PRESS E" % letter
+			lbl.modulate = Color(0.55, 0.9, 1.0, 0.95) if i == 0 else Color(1.0, 0.8, 0.5, 0.95)
+	for cid in _cache_nodes.keys():
+		if caches_opened.has(int(cid)):
+			var cache: Variant = _cache_nodes[cid]
+			if cache != null and is_instance_valid(cache) and not bool(cache.opened):
+				cache.set_opened()
+
+
+# ===========================================================================
+# Progress payload + RPCs
+# ===========================================================================
+
+func _build_progress_data(msg: String = "") -> Dictionary:
+	var arm: bool = _arm_console_active or _coop_wait_left > 0.0
+	var tleft: float = _arm_time_left if _arm_console_active else _coop_wait_left
+	return {
+		"inserted": power_cells_inserted,
+		"required": power_cells_required,
+		"console_online": console_online,
+		"unlocked": elevator_unlocked,
+		"arm_console": arm,
+		"arm_time_left": maxf(0.0, tleft),
+		"caches_opened": caches_opened.duplicate(),
+		"msg": msg,
+	}
+
+
+func _broadcast_progress(msg: String = "") -> void:
+	if not _is_host():
+		return
+	var data: Dictionary = _build_progress_data(msg)
+	_apply_progress(data)
+	if NetworkManager.is_host():
+		rpc("_rpc_facility_progress", data)
+
+
+func _notify_peer(peer_id: int, text: String) -> void:
+	if peer_id == _local_peer() or not NetworkManager.is_host():
+		GameSession.post_notification(text)
+		return
+	rpc_id(peer_id, "_rpc_facility_progress", _build_progress_data(text))
+
+
+## Host helper: re-send current facility progress to one peer (late join).
+func sync_progress_to_peer(peer_id: int) -> void:
+	if not NetworkManager.is_host():
+		return
+	if peer_id <= 0 or not NetworkManager.get_players().has(peer_id):
+		return
+	rpc_id(peer_id, "_rpc_facility_progress", _build_progress_data(""))
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_req_insert_cell() -> void:
+	if not NetworkManager.is_host() or _departing:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if not _is_valid_remote_sender(sender):
+		return
+	_host_insert_cell(sender)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_req_console(console_id: int) -> void:
+	if not NetworkManager.is_host() or _departing:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if not _is_valid_remote_sender(sender):
+		return
+	_host_console_press(clampi(console_id, 0, 1), sender)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_req_elevator_use() -> void:
+	if not NetworkManager.is_host() or _departing:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if not _is_valid_remote_sender(sender):
+		return
+	_host_elevator_use(sender)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_req_cache(cache_id: int) -> void:
+	if not NetworkManager.is_host() or _departing:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if not _is_valid_remote_sender(sender):
+		return
+	_host_cache_open(cache_id, sender)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_req_progress() -> void:
+	if not NetworkManager.is_host():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if sender <= 0 or not NetworkManager.get_players().has(sender):
+		return
+	rpc_id(sender, "_rpc_facility_progress", _build_progress_data(""))
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_facility_progress(data: Dictionary) -> void:
+	_apply_progress(data)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_cache_opened(cache_id: int) -> void:
+	_apply_cache_opened(cache_id)
+
+
+func _apply_progress(data: Dictionary) -> void:
+	power_cells_required = maxi(1, int(data.get("required", power_cells_required)))
+	power_cells_inserted = clampi(int(data.get("inserted", 0)), 0, power_cells_required)
+	console_online = bool(data.get("console_online", false))
+	elevator_unlocked = bool(data.get("unlocked", false))
+	caches_opened.clear()
+	var raw_caches = data.get("caches_opened", [])
+	if raw_caches is Array:
+		for x in raw_caches:
+			var cid := int(x)
+			if not caches_opened.has(cid):
+				caches_opened.append(cid)
+	caches_opened.sort()
+	if not _is_host():
+		_arm_console_active = bool(data.get("arm_console", false))
+		_arm_time_left = maxf(0.0, float(data.get("arm_time_left", 0.0)))
+		_pending_console_id = -1
+		_coop_wait_left = 0.0
+	_update_state_visuals()
+	var msg := str(data.get("msg", ""))
+	if msg != "":
+		GameSession.post_notification(msg)
+
+
+# ===========================================================================
+# Player interaction entry points (local caller)
+# ===========================================================================
+
+## Elevator interact: insert a carried Power Cell (owner consumes it locally) or
+## request departure when all cells are in.
+func elevator_interact(player: Node = null) -> void:
+	var p: Node = player
+	if p == null or not is_instance_valid(p):
+		p = GameSession.local_player
+	var peer_id := _peer_of(p)
+	if _is_host():
+		if power_cells_inserted < power_cells_required:
+			if _consume_local_item(p, "power_cell", 1):
+				_host_insert_cell(peer_id)
+			else:
+				GameSession.post_notification("Power Cell required — %d/%d inserted at the elevator." % [power_cells_inserted, power_cells_required])
+		else:
+			_host_elevator_use(peer_id)
+		return
+	if power_cells_inserted < power_cells_required:
+		if not _local_has_item(p, "power_cell"):
+			GameSession.post_notification("Power Cell required — %d/%d inserted at the elevator." % [power_cells_inserted, power_cells_required])
+			return
+		if _consume_local_item(p, "power_cell", 1):
+			rpc_id(1, "_rpc_req_insert_cell")
+	else:
+		rpc_id(1, "_rpc_req_elevator_use")
+
+
+func console_interact(console_id: int, player: Node = null) -> void:
+	var cid := clampi(console_id, 0, 1)
+	if _is_host():
+		_host_console_press(cid, _peer_of(player))
+	else:
+		rpc_id(1, "_rpc_req_console", cid)
+
+
+func cache_interact(cache_id: int, player: Node = null) -> void:
+	if not _is_cache_valid(cache_id):
+		return
+	if caches_opened.has(cache_id):
+		GameSession.post_notification("Supply cache already opened.")
+		return
+	var p: Node = player
+	if p == null or not is_instance_valid(p):
+		p = GameSession.local_player
+	if not _consume_local_item(p, "keycard", 1):
+		GameSession.post_notification("Keycard required to open this Supply Cache.")
+		return
+	if _is_host():
+		_host_cache_open(cache_id, _peer_of(p))
+	else:
+		rpc_id(1, "_rpc_req_cache", cache_id)
+
+
+func get_elevator_prompt(player: Node = null) -> String:
+	if elevator_unlocked:
+		return "Press E — Depart to Airlock"
+	if power_cells_inserted < power_cells_required:
+		var p: Node = player
+		if p == null or not is_instance_valid(p):
+			p = GameSession.local_player
+		if _local_has_item(p, "power_cell"):
+			return "Press E — Insert Power Cell (%d/%d)" % [power_cells_inserted, power_cells_required]
+		return "Airlock Elevator — Power Cells %d/%d (find a Power Cell)" % [power_cells_inserted, power_cells_required]
+	if not console_online:
+		return "Airlock Elevator — Locked (Co-op Console offline)"
+	return "Airlock Elevator — Locked"
+
+
+# ===========================================================================
+# Host-authoritative progress logic
+# ===========================================================================
+
+func _process(delta: float) -> void:
+	if not _is_host() or _departing:
+		return
+	_host_clock += delta
+	if _arm_console_active and not console_online:
+		_arm_time_left = maxf(0.0, _arm_time_left - delta)
+		if _arm_time_left <= 0.0:
+			_arm_console_active = false
+			_arm_time_left = 0.0
+			_arm_last_bucket = -1
+			_complete_console_online()
+			return
+		var bucket: int = int(ceil(_arm_time_left))
+		if bucket != _arm_last_bucket:
+			_arm_last_bucket = bucket
+			_broadcast_progress("")
+	if _coop_wait_left > 0.0 and not console_online:
+		_coop_wait_left = maxf(0.0, _coop_wait_left - delta)
+		if _coop_wait_left <= 0.0:
+			_coop_wait_left = 0.0
+			_pending_console_id = -1
+			_pending_peer = -1
+			_arm_last_bucket = -1
+			_broadcast_progress("Console sync window expired — press both consoles again.")
+		else:
+			var bucket2: int = int(ceil(_coop_wait_left))
+			if bucket2 != _arm_last_bucket:
+				_arm_last_bucket = bucket2
+				_broadcast_progress("")
+
+
+func _complete_console_online() -> void:
+	if console_online:
+		return
+	console_online = true
+	_coop_wait_left = 0.0
+	_pending_console_id = -1
+	_pending_peer = -1
+	var msg := "Co-op Console sync complete — consoles online!"
+	if power_cells_inserted >= power_cells_required and not elevator_unlocked:
+		elevator_unlocked = true
+		msg = "Co-op Console online! Elevator unlocked — gather at the Airlock Elevator!"
+	_broadcast_progress(msg)
+
+
+func _host_insert_cell(peer_id: int) -> void:
+	if not _is_host() or _departing:
+		return
+	if power_cells_inserted >= power_cells_required:
+		_refund_item(peer_id, "power_cell", 1)
+		_notify_peer(peer_id, "All Power Cells are already inserted — cell returned.")
+		return
+	if not _host_player_near(peer_id, _elevator_pos, ELEVATOR_INSERT_RADIUS):
+		_refund_item(peer_id, "power_cell", 1)
+		_notify_peer(peer_id, "Move closer to the Airlock Elevator to insert a Power Cell.")
+		return
+	power_cells_inserted = clampi(power_cells_inserted + 1, 0, power_cells_required)
+	var msg := "Power Cell inserted (%d/%d)." % [power_cells_inserted, power_cells_required]
+	if power_cells_inserted >= power_cells_required and console_online and not elevator_unlocked:
+		elevator_unlocked = true
+		msg = "Power Cell inserted (%d/%d). Elevator unlocked — gather at the Airlock Elevator!" % [power_cells_inserted, power_cells_required]
+	_broadcast_progress(msg)
+
+
+func _host_console_press(console_id: int, peer_id: int) -> void:
+	if not _is_host() or _departing:
+		return
+	console_id = clampi(console_id, 0, 1)
+	var letter := "A" if console_id == 0 else "B"
+	if console_online:
+		_notify_peer(peer_id, "Co-op Console is already online.")
+		return
+	if not _host_player_near(peer_id, _console_position(console_id), CONSOLE_USE_RADIUS):
+		_notify_peer(peer_id, "Move closer to Co-op Console %s." % letter)
+		return
+	var living := _living_peer_ids()
+	if living.size() <= 1:
+		# Solo fallback: one press arms a 4 s auto-complete timer.
+		if _arm_console_active:
+			_notify_peer(peer_id, "Console sync already in progress…")
+			return
+		_coop_wait_left = 0.0
+		_pending_console_id = -1
+		_pending_peer = -1
+		_arm_console_active = true
+		_arm_time_left = SOLO_ARM_SECONDS
+		_arm_last_bucket = int(ceil(_arm_time_left))
+		_broadcast_progress("Console %s armed — sync completes in %d s." % [letter, int(SOLO_ARM_SECONDS)])
+		return
+
+	# Multi-player: two different peers on the two consoles within 12 s.
+	if _coop_wait_left > 0.0:
+		if _pending_console_id == console_id:
+			_notify_peer(peer_id, "Console %s is already armed — activate Console %s." % [letter, ("B" if console_id == 0 else "A")])
+			return
+		if _pending_peer == peer_id:
+			_notify_peer(peer_id, "Two different operators are required — Console %s needs another survivor." % letter)
+			return
+		# Different peer + different console inside the window: success.
+		_coop_wait_left = 0.0
+		_pending_console_id = -1
+		_pending_peer = -1
+		_arm_last_bucket = -1
+		_complete_console_online()
+		return
+
+	# First press: open the 12 s window.
+	_pending_console_id = console_id
+	_pending_peer = peer_id
+	_coop_wait_left = COOP_CONSOLE_WINDOW_SECONDS
+	_arm_last_bucket = int(ceil(_coop_wait_left))
+	_broadcast_progress("Console %s armed by %s — activate the other console within %d s." % [letter, _peer_name(peer_id), int(COOP_CONSOLE_WINDOW_SECONDS)])
+
+
+func _host_elevator_use(peer_id: int) -> void:
+	if not _is_host() or _departing:
+		return
+	if not elevator_unlocked:
+		var msg := ""
+		if power_cells_inserted < power_cells_required:
+			msg = "Elevator locked — Power Cells %d/%d inserted." % [power_cells_inserted, power_cells_required]
+		else:
+			msg = "Elevator locked — bring the Co-op Console online first."
+		_notify_peer(peer_id, msg)
+		return
+	# Every living connected player must be within 6.5 m of the elevator.
+	var missing: Array[String] = []
+	var living := _living_peer_ids()
+	if living.is_empty():
+		living.append(_local_peer())
+	for pid_v in living:
+		var pid: int = int(pid_v)
+		var node: Node = _player_node_for(pid)
+		var near := false
+		if node != null and node is Node3D:
+			var p: Vector3 = (node as Node3D).global_position
+			near = Vector2(p.x - _elevator_pos.x, p.z - _elevator_pos.z).length() <= ELEVATOR_DEPART_RADIUS
+		if not near:
+			missing.append(_peer_name(pid))
+	if not missing.is_empty():
+		_broadcast_progress("Waiting for survivors at the elevator: %s" % ", ".join(missing))
+		return
+	_departing = true
+	_broadcast_progress("All survivors aboard — descending to the Airlock.")
+	GameSession.facility_request_airlock()
+
+
+func _host_cache_open(cache_id: int, peer_id: int) -> void:
+	if not _is_host() or _departing:
+		return
+	if not _is_cache_valid(cache_id):
+		_refund_item(peer_id, "keycard", 1)
+		return
+	if caches_opened.has(cache_id):
+		_refund_item(peer_id, "keycard", 1)
+		_notify_peer(peer_id, "Supply cache was already opened — keycard returned.")
+		return
+	if not _host_player_near(peer_id, _cache_position(cache_id), CACHE_OPEN_RADIUS):
+		_refund_item(peer_id, "keycard", 1)
+		_notify_peer(peer_id, "Move closer to the Supply Cache.")
+		return
+	_apply_cache_opened(cache_id)
+	if NetworkManager.is_host():
+		rpc("_rpc_cache_opened", cache_id)
+	var contents: Array = _cache_contents(cache_id)
+	for entry in contents:
+		var entry_d: Dictionary = entry
+		var item_id: String = str(entry_d.get("item_id", ""))
+		var cnt: int = maxi(1, int(entry_d.get("count", 1)))
+		if item_id == "research_data":
+			GameSession.add_run_currency("research", cnt)
+		elif item_id == "scrap":
+			GameSession.add_run_currency("scrap", cnt)
+		elif item_id != "":
+			GameSession.grant_item_to_peer(peer_id, item_id, cnt)
+	_broadcast_progress("%s opened a Supply Cache." % _peer_name(peer_id))
+
+
+func _apply_cache_opened(cache_id: int) -> void:
+	if not _is_cache_valid(cache_id):
+		return
+	if not caches_opened.has(cache_id):
+		caches_opened.append(cache_id)
+		caches_opened.sort()
+	var cache: Variant = _cache_nodes.get(cache_id, null)
+	if cache != null and is_instance_valid(cache) and cache.has_method("set_opened"):
+		cache.set_opened()
+
+
+func _refund_item(peer_id: int, item_id: String, count: int) -> void:
+	if count <= 0:
+		return
+	if NetworkManager.is_host():
+		GameSession.grant_item_to_peer(peer_id, item_id, count)
+		return
+	# Offline debug fallback: grant directly to the local player's inventory if possible.
+	if peer_id == _local_peer():
+		var p: Node = _local_player_node(null)
+		if p != null:
+			var inv = p.get("inventory")
+			if inv != null and inv.has_method("add_item"):
+				inv.add_item(item_id, count)
+
+
+# ===========================================================================
+# Host helper queries
+# ===========================================================================
+
+func _is_host() -> bool:
+	# Offline editor/debug runs behave as an authoritative host.
+	return NetworkManager.is_host() or not NetworkManager.is_online()
+
+
+func _local_peer() -> int:
+	return int(NetworkManager.get_local_peer_id())
+
+
+func _peer_of(player: Variant) -> int:
+	if player != null and player is Node and is_instance_valid(player):
+		var pid: Variant = (player as Node).get("peer_id")
+		if pid is int:
+			return int(pid)
+	return _local_peer()
+
+
+func _is_valid_remote_sender(sender: int) -> bool:
+	if sender <= 0:
+		return false
+	var roster: Dictionary = NetworkManager.get_players()
+	if not roster.has(sender):
+		return false
+	var info: Variant = roster[sender]
+	if info is Dictionary and not bool((info as Dictionary).get("alive", true)):
+		return false
+	return true
+
+
+func _player_node_for(peer_id: int) -> Node:
+	var nodes: Dictionary = GameSession.player_nodes
+	if nodes.has(peer_id):
+		var n: Variant = nodes[peer_id]
+		if n != null and is_instance_valid(n) and n is Node:
+			return n as Node
+	return null
+
+
+func _host_player_near(peer_id: int, center: Vector3, radius: float) -> bool:
+	var node: Node = _player_node_for(peer_id)
+	if node == null or not (node is Node3D):
+		# Local peer without a spawned body (offline debug/tests) is allowed.
+		return peer_id == _local_peer()
+	if not node.is_inside_tree():
+		return peer_id == _local_peer()
+	var p: Vector3 = (node as Node3D).global_position
+	return Vector2(p.x - center.x, p.z - center.z).length() <= radius
+
+
+func _living_peer_ids() -> Array:
+	var out: Array = []
+	var roster: Dictionary = NetworkManager.get_players()
+	var keys: Array = roster.keys()
+	keys.sort()
+	for pid_v in keys:
+		var pid: int = int(pid_v)
+		var info: Variant = roster[pid_v]
+		if info is Dictionary and not bool((info as Dictionary).get("alive", true)):
+			continue
+		var cached: Dictionary = GameSession.get_cached_state(pid)
+		if not cached.is_empty() and not bool(cached.get("alive", true)):
+			continue
+		out.append(pid)
+	return out
+
+
+func _peer_name(peer_id: int) -> String:
+	var roster: Dictionary = NetworkManager.get_players()
+	if roster.has(peer_id):
+		var info: Variant = roster[peer_id]
+		if info is Dictionary:
+			return str((info as Dictionary).get("name", "Operator %d" % peer_id))
+	return "Operator %d" % peer_id
+
+
+func _local_player_node(player: Variant) -> Node:
+	if player != null and player is Node and is_instance_valid(player):
+		return player as Node
+	var lp: Variant = GameSession.local_player
+	if lp != null and lp is Node and is_instance_valid(lp):
+		return lp as Node
+	return null
+
+
+func _local_has_item(player: Variant, item_id: String) -> bool:
+	var p: Node = _local_player_node(player)
+	if p == null:
+		return false
+	var inv: Variant = p.get("inventory")
+	if inv != null and inv.has_method("count_item"):
+		return int(inv.count_item(item_id)) > 0
+	return false
+
+
+func _consume_local_item(player: Variant, item_id: String, count: int = 1) -> bool:
+	var p: Node = _local_player_node(player)
+	if p == null:
+		return false
+	var inv: Variant = p.get("inventory")
+	if inv != null and inv.has_method("remove_item"):
+		var removed: Variant = inv.remove_item(item_id, count)
+		if removed is int:
+			return int(removed) >= count
+		if removed is bool:
+			return bool(removed)
+		return false
+	return false
+
+
+# ===========================================================================
+# Plan queries
+# ===========================================================================
+
+func _is_cache_valid(cache_id: int) -> bool:
+	var caches: Array = plan.get("caches", [])
+	return cache_id >= 0 and cache_id < caches.size()
+
+
+func _cache_position(cache_id: int) -> Vector3:
+	var caches: Array = plan.get("caches", [])
+	if not _is_cache_valid(cache_id):
+		return Vector3.ZERO
+	var cd: Dictionary = caches[cache_id]
+	var cp: Vector3 = cd.get("position", Vector3.ZERO)
+	return Vector3(cp.x, 0.0, cp.z)
+
+
+func _cache_contents(cache_id: int) -> Array:
+	var caches: Array = plan.get("caches", [])
+	if not _is_cache_valid(cache_id):
+		return []
+	var cd: Dictionary = caches[cache_id]
+	return cd.get("contents", [])
+
+
+func _console_position(console_id: int) -> Vector3:
+	var rooms: Array = plan.get("rooms", [])
+	if console_id < 0 or console_id >= _console_room_ids.size() or rooms.is_empty():
+		return Vector3.ZERO
+	var rid: int = _console_room_ids[console_id]
+	var rc: Vector3 = (rooms[rid] as Dictionary)["center"]
+	return Vector3(rc.x, 0.0, rc.z)
+
+
+# ===========================================================================
+# Public API (ROADMAP §5.11)
+# ===========================================================================
+
+## NOTE: ROADMAP §5.11 names this `get_path(from, to)`, but Godot 4.3 rejects a script
+## method named `get_path` on a Node3D because it collides with the native
+## `Node.get_path() -> NodePath` (signature mismatch is a hard parse error). The path API
+## therefore lives on `get_floor_path(from, to)` (alias: `find_path`). Both return room
+## centers + doorway waypoints as a PackedVector3Array (y = 0).
+func get_floor_path(from: Vector3, to: Vector3) -> PackedVector3Array:
+	return FacilityGenerator.compute_path(plan, from, to)
+
+
+func find_path(from: Vector3, to: Vector3) -> PackedVector3Array:
+	return FacilityGenerator.compute_path(plan, from, to)
+
+
+func get_room_center_for_position(pos: Vector3) -> Vector3:
+	var idx: int = FacilityGenerator.find_room_index_for_position(plan, pos)
+	var rooms: Array = plan.get("rooms", [])
+	if idx < 0 or idx >= rooms.size():
+		return Vector3.ZERO
+	var c: Vector3 = (rooms[idx] as Dictionary)["center"]
+	return Vector3(c.x, 0.0, c.z)
+
+
+func get_random_floor_point() -> Vector3:
+	var rooms: Array = plan.get("rooms", [])
+	if rooms.is_empty() or _point_rng == null:
+		return Vector3.ZERO
+	var rid: int = _point_rng.randi_range(0, rooms.size() - 1)
+	var room: Dictionary = rooms[rid]
+	var c: Vector3 = room["center"]
+	var sz: Vector2 = room["size"]
+	var lx: float = maxf(0.5, sz.x * 0.5 - 2.6)
+	var lz: float = maxf(0.5, sz.y * 0.5 - 2.6)
+	for _i in 8:
+		var p := Vector3(c.x + _point_rng.randf_range(-lx, lx), 0.0, c.z + _point_rng.randf_range(-lz, lz))
+		if Vector2(p.x - c.x, p.z - c.z).length() > 2.2:
+			return p
+	return Vector3(c.x + lx * 0.7, 0.0, c.z)
+
+
+func get_hiding_spots() -> Array:
+	return (plan.get("hide_spots", []) as Array).duplicate()
+
+
+func get_objective_text() -> String:
+	if elevator_unlocked:
+		return "Elevator unlocked — gather at the Airlock Elevator and depart."
+	var head := "Power Cells %d/%d inserted · Co-op Console %s" % [power_cells_inserted, power_cells_required, ("online" if console_online else "offline")]
+	if console_online:
+		return head + " — reach the Airlock Elevator."
+	if power_cells_inserted >= power_cells_required:
+		return head + " — bring both Co-op Consoles online (A + B within 12 s) to unlock the elevator."
+	return head + " — insert Power Cells at the Airlock Elevator and sync both consoles."
+
+
+func get_elevator_position() -> Vector3:
+	return _elevator_pos
+
+
+func get_player_spawn_points() -> Array[Transform3D]:
+	var out: Array[Transform3D] = []
+	out.assign(_spawn_points)
+	return out
+
+
+# ---- Extra debug / test helpers ---------------------------------------------
+
+func get_plan() -> Dictionary:
+	return plan
+
+func get_elevator_node() -> Node:
+	return _elevator
+
+func get_console_node(console_id: int) -> Node:
+	if console_id < 0 or console_id >= _console_nodes.size():
+		return null
+	return _console_nodes[console_id]
+
+func get_cache_node(cache_id: int) -> Node:
+	var v: Variant = _cache_nodes.get(cache_id, null)
+	return v as Node if v != null and is_instance_valid(v) else null
+
+func get_cache_count() -> int:
+	return (plan.get("caches", []) as Array).size()
+
+func get_cache_pos(cache_id: int) -> Vector3:
+	return _cache_position(cache_id)
+
+func get_console_pos(console_id: int) -> Vector3:
+	return _console_position(console_id)
+
+func get_host_arm_state() -> Dictionary:
+	return {
+		"arm_active": _arm_console_active,
+		"arm_time_left": _arm_time_left,
+		"coop_wait_left": _coop_wait_left,
+		"pending_console": _pending_console_id,
+		"pending_peer": _pending_peer,
+		"departing": _departing,
+	}

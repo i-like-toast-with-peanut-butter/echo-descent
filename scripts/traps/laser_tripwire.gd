@@ -1,0 +1,316 @@
+class_name LaserTripwireTrap
+extends BaseTrap
+## Echo Descent — Laser Tripwire trap.
+## A red beam strung across a corridor at chest height. Standing players crossing
+## the beam take damage and trigger a loud alarm noise that attracts Listeners.
+## Crouching passes safely underneath. Recharges after 6 s (beam visibly dims).
+## Contract: ROADMAP.md §5.12.
+
+const TRIGGER_HALF_WIDTH := 0.4
+const COOLDOWN_TIME := 6.0
+const BEAM_THICKNESS := 0.035
+const BEAM_HEIGHT := 1.0
+const CAPSULE_CENTER_HEIGHT := 0.9
+const VERTICAL_TOLERANCE := 1.1
+const BASE_DAMAGE := 25.0
+const DAMAGE_PER_FLOOR := 3.0
+
+# Config-derived world space
+var _a: Vector3 = Vector3(-2.0, 1.0, 0.0)
+var _b: Vector3 = Vector3(2.0, 1.0, 0.0)
+var _beam_a: Vector3 = Vector3(-2.0, 1.0, 0.0)
+var _beam_b: Vector3 = Vector3(2.0, 1.0, 0.0)
+var _floor_y: float = 0.0
+var _damage: float = BASE_DAMAGE + DAMAGE_PER_FLOOR
+
+# Host logic state
+var _cooldown: float = 0.0
+# Replicated visual timer (all peers)
+var _visual_cooldown: float = 0.0
+var _trigger_count: int = 0
+
+# Runtime nodes
+var _beam_root: Node3D = null
+var _beam_mesh: MeshInstance3D = null
+var _beam_mat: StandardMaterial3D = null
+var _lens_mat: StandardMaterial3D = null
+var _beam_light: OmniLight3D = null
+var _beep_player: AudioStreamPlayer3D = null
+var _beep_stream: AudioStreamWAV = null
+
+
+func _init() -> void:
+	display_name = "Laser Tripwire"
+	trigger_radius = TRIGGER_HALF_WIDTH
+
+
+# ===========================================================================
+# Configuration
+# ===========================================================================
+
+func _apply_config(cfg: Dictionary) -> void:
+	_a = _as_vec3(cfg.get("a", Vector3(-2.0, 1.0, 0.0)), Vector3(-2.0, 1.0, 0.0))
+	_b = _as_vec3(cfg.get("b", Vector3(2.0, 1.0, 0.0)), Vector3(2.0, 1.0, 0.0))
+	# The facility generator supplies endpoints at beam height (y = 1.0). Floor-level
+	# endpoints (y = 0) are lifted so the beam always sits at chest height.
+	if absf(_a.y) > 0.05 or absf(_b.y) > 0.05:
+		_beam_a = _a
+		_beam_b = _b
+		_floor_y = minf(_a.y, _b.y) - BEAM_HEIGHT
+	else:
+		_floor_y = minf(_a.y, _b.y)
+		_beam_a = _a + Vector3(0.0, BEAM_HEIGHT, 0.0)
+		_beam_b = _b + Vector3(0.0, BEAM_HEIGHT, 0.0)
+	var dmg_cfg: float = _as_float(cfg.get("damage", 0.0), 0.0)
+	if dmg_cfg > 0.0:
+		_damage = clampf(dmg_cfg, 1.0, 500.0)
+	else:
+		_damage = _default_damage_for_floor()
+	trigger_radius = TRIGGER_HALF_WIDTH
+
+
+func _default_damage_for_floor() -> float:
+	var floor_num: int = 1
+	var gs: Node = _autoload_node("GameSession")
+	if gs != null:
+		var fv: Variant = gs.get("floor_depth")
+		if (fv is int or fv is float) and int(fv) >= 1:
+			floor_num = int(fv)
+	return BASE_DAMAGE + DAMAGE_PER_FLOOR * float(floor_num)
+
+
+# ===========================================================================
+# Build
+# ===========================================================================
+
+func _build() -> void:
+	var mat_dark: StandardMaterial3D = _make_material(Color(0.1, 0.11, 0.13), Color(0.0, 0.0, 0.0), 0.0, 0.5, 0.7)
+	var mat_steel: StandardMaterial3D = _make_material(Color(0.3, 0.32, 0.35), Color(0.0, 0.0, 0.0), 0.0, 0.4, 0.8)
+	_lens_mat = _make_material(Color(0.5, 0.05, 0.05), Color(1.0, 0.12, 0.08), 3.5, 0.3, 0.0)
+	_lens_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_beam_mat = _make_material(Color(0.9, 0.1, 0.08), Color(1.0, 0.1, 0.07), 3.2, 0.3, 0.0)
+	_beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	_build_emitter_post(_beam_a, _beam_b, mat_dark, mat_steel)
+	_build_emitter_post(_beam_b, _beam_a, mat_dark, mat_steel)
+
+	var mid_world: Vector3 = _beam_mid_world()
+	var diff: Vector3 = _beam_b - _beam_a
+	var flat_len: float = Vector2(diff.x, diff.z).length()
+	if flat_len > 0.1:
+		_beam_root = Node3D.new()
+		_beam_root.name = "BeamRig"
+		_beam_root.position = _world_to_local(mid_world)
+		_beam_root.rotation.y = atan2(-diff.z, diff.x)
+		add_child(_beam_root)
+		_beam_mesh = _add_box_mesh(_beam_root, Vector3(flat_len, BEAM_THICKNESS, BEAM_THICKNESS), Vector3.ZERO, _beam_mat, Vector3.ZERO, "LaserBeam")
+		_beam_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if not GameConfig.is_headless():
+			_beam_light = OmniLight3D.new()
+			_beam_light.name = "BeamGlow"
+			_beam_light.light_color = Color(1.0, 0.16, 0.1)
+			_beam_light.light_energy = 0.7
+			_beam_light.omni_range = 3.2
+			_beam_light.omni_attenuation = 1.4
+			_beam_light.shadow_enabled = false
+			_beam_root.add_child(_beam_light)
+
+	# Procedural alarm beep (headless-safe streams / player).
+	_beep_stream = _make_tone_stream(0.42, 920.0, 620.0, 0.42, 0.12)
+	_beep_player = _create_audio_player(_world_to_local(mid_world), 28.0, 4.0)
+
+
+func _build_emitter_post(top_world: Vector3, other_world: Vector3, mat_dark: StandardMaterial3D, mat_steel: StandardMaterial3D) -> void:
+	var base_world := Vector3(top_world.x, _floor_y, top_world.z)
+	var base_local: Vector3 = _world_to_local(base_world)
+	var pole_h: float = maxf(0.3, top_world.y - _floor_y)
+	_add_box_mesh(self, Vector3(0.3, 0.09, 0.3), base_local + Vector3(0.0, 0.045, 0.0), mat_dark, Vector3.ZERO, "EmitterFoot")
+	_add_cylinder_mesh(self, 0.04, 0.055, pole_h, base_local + Vector3(0.0, 0.09 + (pole_h - 0.09) * 0.5, 0.0), mat_steel, Vector3.ZERO, "EmitterPole")
+	var head_local: Vector3 = base_local + Vector3(0.0, pole_h - 0.06, 0.0)
+	_add_box_mesh(self, Vector3(0.18, 0.16, 0.18), head_local, mat_dark, Vector3.ZERO, "EmitterHead")
+	var toward: Vector3 = other_world - top_world
+	toward.y = 0.0
+	if toward.length() > 0.001:
+		toward = toward.normalized()
+	else:
+		toward = Vector3.RIGHT
+	var lens: MeshInstance3D = _add_sphere_mesh(self, 0.055, head_local + toward * 0.09, _lens_mat, "EmitterLens")
+	lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+# ===========================================================================
+# Visual state
+# ===========================================================================
+
+func _refresh_visuals() -> void:
+	_update_beam_visual()
+
+
+func _update_beam_visual() -> void:
+	var charging: bool = _visual_cooldown > 0.0
+	if _beam_mat != null:
+		if charging:
+			var frac: float = clampf(_visual_cooldown / COOLDOWN_TIME, 0.0, 1.0)
+			var pulse: float = 0.5 + 0.5 * sin(_visual_cooldown * 11.0)
+			_beam_mat.emission_energy_multiplier = 0.12 + 0.14 * pulse * (1.0 - frac * 0.4)
+			_beam_mat.albedo_color = Color(0.3, 0.05, 0.04)
+		else:
+			_beam_mat.emission_energy_multiplier = 3.2
+			_beam_mat.albedo_color = Color(0.9, 0.1, 0.08)
+	if _lens_mat != null:
+		_lens_mat.emission_energy_multiplier = 0.4 if charging else 3.5
+	if _beam_light != null and is_instance_valid(_beam_light):
+		_beam_light.light_energy = (0.06 + 0.04 * sin(_visual_cooldown * 11.0)) if charging else 0.7
+
+
+func _process(delta: float) -> void:
+	# Replicated cooldown -> dimmed / recharging beam (all peers, visual only).
+	if _visual_cooldown > 0.0:
+		_visual_cooldown = maxf(0.0, _visual_cooldown - delta)
+		_update_beam_visual()
+
+
+# ===========================================================================
+# Events (host local + clients)
+# ===========================================================================
+
+func _handle_trap_event(kind: String, data: Dictionary) -> void:
+	match kind:
+		"alarm":
+			_visual_cooldown = COOLDOWN_TIME
+			_trigger_count += 1
+			_update_beam_visual()
+			_play_audio(_beep_player, _beep_stream)
+		"rearm":
+			_visual_cooldown = 0.0
+			if _is_host():
+				_cooldown = 0.0
+			_update_beam_visual()
+		"sync":
+			_cooldown = clampf(_as_float(data.get("cooldown", 0.0), 0.0), 0.0, COOLDOWN_TIME)
+			_visual_cooldown = clampf(_as_float(data.get("visual_cooldown", _cooldown), _cooldown), 0.0, COOLDOWN_TIME)
+			_update_beam_visual()
+		_:
+			pass
+	super._handle_trap_event(kind, data)
+
+
+func _send_sync_to_peer(peer_id: int) -> void:
+	rpc_id(peer_id, "_rpc_trap_event", "sync", {"cooldown": _cooldown, "visual_cooldown": _visual_cooldown})
+
+
+# ===========================================================================
+# Host logic
+# ===========================================================================
+
+func _host_process(delta: float) -> void:
+	if _cooldown > 0.0:
+		_cooldown = maxf(0.0, _cooldown - delta)
+		if _cooldown <= 0.0:
+			_cooldown = 0.0
+			_host_broadcast("rearm", {})
+		return
+	for p in _living_players():
+		if _is_crouching(p):
+			continue
+		if _player_touches_beam(p):
+			_host_trigger(p)
+			return
+
+
+func _is_crouching(p: Node) -> bool:
+	## PlayerController exposes `crouched`; also tolerate `crouching` / is_crouched().
+	var c1: Variant = p.get("crouching")
+	if c1 is bool and bool(c1):
+		return true
+	var c2: Variant = p.get("crouched")
+	if c2 is bool and bool(c2):
+		return true
+	if p.has_method("is_crouched"):
+		var c3: Variant = p.call("is_crouched")
+		if c3 is bool and bool(c3):
+			return true
+	return false
+
+
+func _player_touches_beam(p: Node) -> bool:
+	if p == null or not is_instance_valid(p) or not (p is Node3D):
+		return false
+	var ppos: Vector3 = (p as Node3D).global_position
+	var beam_y: float = (_beam_a.y + _beam_b.y) * 0.5
+	if absf((ppos.y + CAPSULE_CENTER_HEIGHT) - beam_y) > VERTICAL_TOLERANCE:
+		return false
+	var center := Vector3(ppos.x, beam_y, ppos.z)
+	return _dist_point_to_segment_xz(center, _beam_a, _beam_b) <= TRIGGER_HALF_WIDTH
+
+
+static func _dist_point_to_segment_xz(p: Vector3, a: Vector3, b: Vector3) -> float:
+	var p2 := Vector2(p.x, p.z)
+	var a2 := Vector2(a.x, a.z)
+	var b2 := Vector2(b.x, b.z)
+	var ab: Vector2 = b2 - a2
+	var len2: float = ab.length_squared()
+	if len2 < 0.0001:
+		return p2.distance_to(a2)
+	var t: float = clampf((p2 - a2).dot(ab) / len2, 0.0, 1.0)
+	return p2.distance_to(a2 + ab * t)
+
+
+func _host_trigger(p: Node) -> void:
+	_cooldown = COOLDOWN_TIME
+	if p.has_method("apply_damage_from_host"):
+		p.call("apply_damage_from_host", _damage, display_name)
+	_host_broadcast("alarm", {"peer_id": _peer_of(p), "damage": _damage})
+	_host_alarm(_beam_mid_world())
+
+
+func _host_alarm(pos: Vector3) -> void:
+	## Loud alarm noise: VoiceService.report_noise dispatches to group "enemies" on the
+	## host/offline (Listeners converge). Direct fallback if VoiceService is unavailable.
+	var vs: Node = _autoload_node("VoiceService")
+	if vs != null and vs.has_method("report_noise"):
+		vs.call("report_noise", 1.0, pos, "alarm")
+		return
+	if is_inside_tree():
+		for n in get_tree().get_nodes_in_group("enemies"):
+			if n != null and is_instance_valid(n) and n.has_method("apply_noise"):
+				n.call("apply_noise", pos, 1.0, 0, "alarm")
+
+
+func _beam_mid_world() -> Vector3:
+	return (_beam_a + _beam_b) * 0.5
+
+
+# ===========================================================================
+# Info / bestiary
+# ===========================================================================
+
+func get_state_info() -> Dictionary:
+	var info: Dictionary = super.get_state_info()
+	info["cooldown"] = _cooldown
+	info["armed"] = _cooldown <= 0.0
+	info["damage"] = _damage
+	info["a"] = _a
+	info["b"] = _b
+	info["beam_a"] = _beam_a
+	info["beam_b"] = _beam_b
+	info["trigger_count"] = _trigger_count
+	info["visual_cooldown"] = _visual_cooldown
+	info["has_beam"] = _beam_mesh != null and is_instance_valid(_beam_mesh)
+	return info
+
+
+static func get_bestiary_entry() -> Dictionary:
+	var tips: Array[String] = [
+		"Crouch (Ctrl or C) to pass cleanly underneath the beam.",
+		"Never sprint through a corridor with a red glint — the alarm pulls Listeners straight to you.",
+		"After it fires, the beam dims and recharges for 6 seconds; cross only while it is dim.",
+		"Look for the paired emitter posts on opposite walls before stepping into a doorway.",
+	]
+	return {
+		"name": "Laser Tripwire",
+		"category": "trap",
+		"lore": "A thin red line strung at chest height between two emitter posts. It looks almost decorative until it lances through your suit and screams an alarm across the whole floor.",
+		"survival_tips": tips,
+	}

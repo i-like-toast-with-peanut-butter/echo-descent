@@ -1,0 +1,191 @@
+# Echo Descent
+
+**An 8-player 3D first-person co-op roguelite horror descent built with Godot 4.3+ and GDScript.**
+
+You and up to seven operators descend from the Surface Command Staging Hub into an endless, procedurally stitched research facility. Scavenge batteries, Power Cells and keycards, hold the line with two-person console syncs, and reach the Airlock Elevator before the things down there learn your voice. The Mimic copies your suit, your callsign, your flashlight, and — if the host has the AI features configured — the voices of your dead teammates.
+
+> **Status:** complete playable loop (Hub → procedural floors → Airlock → endless next floor), 8-player ENet networking, proximity VOIP + Walkie-Talkie radio, modular enemy/trap base classes, host-only AI Director with Cloudflare Whisper transcription, LLM decisions and hybrid spliced/TTS voice generation. All verification is headless (`tools/check.ps1`).
+
+---
+
+## Quick Start
+
+1. Install **Godot 4.3 or newer** (standard build; .NET not required). The project was built and verified against Godot 4.3.stable.
+2. Open `project.godot` in Godot, or run from this folder:
+   ```powershell
+   godot --path .
+   ```
+   Alternatively set `GODOT_BIN` to your Godot console executable and use the bundled script (which points at the local Godot 4.3 binary on this machine if present).
+3. On the main menu enter a **callsign**, then choose:
+   - **Host Game** — starts an ENet server on the chosen UDP port (default `8910`, max 8 players total) and drops you into the Surface Hub. Solo play is just hosting and starting the descent yourself.
+   - **Join Game** — enter the host's LAN IP (or public IP/forwarded port) and join. Clients do **not** need API keys, models, TTS, or any host configuration.
+4. In the **Surface Hub**, walk to a terminal and press **E**:
+   - **Mic Calibration** — records a clean 10 s calibration clip for your persistent `player_uuid`.
+   - **Suit & Visor Locker** — customize suit color and visor style; Mimics copy this look.
+   - **Meta-Progression** — spend Core Data on permanent Vitality / Battery / Stamina perks.
+   - **Field Manual** — browse every enemy/trap automatically discovered from `BaseEnemy` / `BaseTrap` subclasses.
+   - **Descent Elevator** (Host) — start Floor 1, or load one of three saved Airlock runs.
+   - **Host Console** (Host) — configure Cloudflare Whisper / LLM / voice cloning keys locally.
+5. **Floor loop:** scavenge → collect and insert **Power Cells** at the Airlock Elevator → complete the **Co-op Console Sync** (Console A + Console B by two different players within 12 s; a lone survivor gets a 4 s bypass) → all living players gather at the elevator → ride to the Airlock.
+6. **Airlock:** everyone receives Core Data, the Host auto-saves the run, and players spend Research Data at the Vending Terminal. Toggle the Ready-Check switch (`E`). When every connected survivor is ready, a 3 s countdown takes the team to the next floor. The Host can use the Override console to descend immediately. Saved runs resume from this Airlock.
+
+---
+
+## Controls
+
+| Action | Binding |
+|---|---|
+| Move / look | `W A S D` / Mouse |
+| Sprint (drains stamina, makes footstep noise) | `Shift` |
+| Crouch (quieter, avoids laser beams) | `Ctrl` or `C` |
+| Flashlight toggle (drains battery) | `F` or use Flashlight in hotbar |
+| Interact / pick up | `E` |
+| Use / attack with selected hotbar item | Left Mouse |
+| Drop selected stack | `G` |
+| Hotbar slots | `1` `2` `3` `4` |
+| Walkie-Talkie push-to-talk (hold, requires Walkie-Talkie) | `V` |
+| Pause / release mouse | `Esc` (click the game window to recapture) |
+
+### Items
+| Item | Use |
+|---|---|
+| Flashlight | Toggle light; drains 0.5% battery/s. |
+| Walkie-Talkie | While carried, hold `V` to transmit on the global radio channel. |
+| Battery Pack | Restores 60% flashlight battery. Stacks up to 3. |
+| Power Cell | Insert at the Airlock Elevator. Stacks up to 2. |
+| Keycard | Consumed to open Supply Caches. |
+| Stun Baton | Stuns the nearest enemy in a 2.4 m forward cone for 5 s (1 s cooldown). |
+| Motion Sensor | Consumes one; HUD shows enemy pings within 16 m for 25 s. |
+| Research Data | Auto-banked pickup (+15–35 Research Data). |
+| Scrap | Auto-banked pickup (+5–12 Scrap); 5 Scrap converts to 12 Research Data at vending. |
+
+Starting kit: Flashlight + Walkie-Talkie, two empty slots.
+
+---
+
+## Enemies & Traps
+
+Enemies inherit `BaseEnemy` (`scripts/enemies/base_enemy.gd`); traps inherit `BaseTrap` (`scripts/traps/base_trap.gd`). New subclasses with `static func get_bestiary_entry()` are discovered automatically by the Field Manual — no UI edits required.
+
+- **The Mimic** — copies a player's exact third-person model, suit, visor, callsign, flashlight and voice identity (voice pools of dead teammates are prioritized). It shadows and isolates prey, then speaks through proximity audio **or hijacks the Walkie-Talkie channel** with lines directed by the host's AI Director. It holds conversations to lure isolated players into traps or ambushes.
+- **The Listener** — blind, fast. It homes on noise: sprint footsteps and loud microphone input (reported from each client's VAD) draw it across the floor.
+- **The Lurker** — skittish. Looking straight at it or catching it in a flashlight beam makes it flee to vents and dark corners. It watches for lowered flashlights and players who turn away, then ambushes.
+- **Lockdown Blast Door** — slams shut on a leaf room; the trapped player cannot use the outside override. Another player must hack the external console (2.5 s). A failsafe releases it after 18 s if nobody is outside.
+- **Laser Tripwire Alarm** — crossing the beam hurts and triggers a loud alarm that attracts Listeners. Crouch under it. Resets after 6 s.
+- **Hallucination Gas Vent** — distorts the victim's vision and audio for 8 s and plays phantom whispers. 12 s cooldown.
+
+---
+
+## Host-Only AI Director (optional, degrades gracefully)
+
+**Rule:** 100% of external AI configuration and calls run on the Host. Clients only record local WAV clips, stream gated live snippets, and receive synced manifests/clips. Nothing breaks without keys — the Mimic still uses heuristic lures, subtitles, radio hijack business and movement directives.
+
+Open **Host Settings** on the main menu or at the Hub Host Console. Settings are stored in `user://host_settings.cfg` on the host machine only.
+
+| Setting | Purpose |
+|---|---|
+| Cloudflare Account ID / API Token | Host transcription via `https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/run/@cf/openai/whisper-large-v3-turbo` (segment timestamps). |
+| LLM Endpoint URL / API Key / Model | OpenAI-compatible chat completions endpoint (default model `deepseek-v4.1-flash`). If the URL does not already contain `/chat/completions`, that path is appended. |
+| Director enabled / Whisper enabled / LLM enabled | Independently toggle host features. |
+| TTS Provider / URL / API Key / Model | `local_http` (default `http://127.0.0.1:8000`) or `openai`. Used only when audio splicing cannot cover enough of a line. |
+
+### Contextual audio gating (anti-spam / rate-limit protection)
+1. Each client resamples its microphone to 16 kHz mono and runs VAD.
+2. A finished speech segment is sent to the host's Whisper queue **only if**:
+   - the speaker is within an active Mimic's `mimic_hearing_range` (kept in sync with `VoiceService.voip_max_distance`, default 24 m), **or**
+   - the speaker is holding radio PTT while a Mimic is actively hijacking the radio channel.
+3. All other banter is saved locally under `user://voice_pool/<uuid>/pending/` and batch-uploaded when the team enters an Airlock, growing the voice pool without adding live latency or API load.
+4. The host re-checks the gate before transcribing a live snippet.
+
+### Hybrid voice engine
+- **AudioSplicer** first tries to reuse a complete pooled clip or reconstructs the line word-by-word from timestamped transcript segments of the chosen voice UUID.
+- If splicing covers too little of the line, **VoiceCloneProvider** asks the configured TTS service (default local F5-TTS/Chatterbox-compatible HTTP server).
+- Newly generated/spliced audio becomes a permanent clip in the voice pool and is distributed to all clients in ≤ 16 KB reliable chunks.
+
+#### Local TTS HTTP contract (`tts_provider = local_http`)
+`POST <tts_url>/synthesize` with JSON:
+```json
+{ "text": "...", "voice_id": "<player_uuid>", "format": "wav", "reference_audio_base64": "<optional calibration.wav>" }
+```
+Respond with raw `audio/wav` bytes (`Content-Type: audio/wav`) **or** JSON `{ "audio_base64": "<wav bytes>" }`. Default URL is `http://127.0.0.1:8000`; point it at any local bridge that wraps F5-TTS, Chatterbox, XTTS, etc. `tts_provider = openai` posts `{model, input, voice, response_format:"wav"}` to `<tts_url>/audio/speech` with a Bearer token.
+
+---
+
+## Multiplayer & Networking
+
+- **Transport:** ENet direct IP, host + up to 7 clients. `NetworkManager` depends only on a small `NetworkTransport` interface (`scripts/net/network_transport.gd`); `EnetTransport` is active and `SteamTransportStub` documents where to attach `SteamMultiplayerPeer` (App ID 480) later without touching game logic.
+- **Persistent identity:** `user://profile.cfg` stores `player_uuid` (generated once), callsign, suit/visor, Core Data and meta perks. The UUID is your voice identity across lobbies and renames.
+- **Ports:** default UDP `8910`. LAN works directly. For internet play the host must forward the UDP port (or use a virtual LAN such as ZeroTier/Radmin).
+- **State ownership:** Host simulates and replicates enemies, traps, facility progress, world drops, vending, airlock readiness and AI. Each client simulates its own movement/camera and reports transforms, inventory/health/battery state, and noise.
+- **Networking limits:** WAV transfers are chunked (`GameConfig.RPC_CHUNK_BYTES = 16384`), live voice uses 20 ms/640-byte unreliable ordered packets, all run saves and voice-pool data stay under `user://`.
+
+### User data paths
+| Path | Contents |
+|---|---|
+| `user://profile.cfg` | UUID, callsign, suit/visor, Core Data, meta perks. |
+| `user://host_settings.cfg` | Host-only API keys / director & TTS settings. |
+| `user://saves/run_slot_<1..3>.json` | Airlock run saves (seed, floor, economy, upgrades, player inventories/health/battery). |
+| `user://voice_pool/<player_uuid>/manifest.json` | Clip metadata, transcripts and segment timestamps. |
+| `user://voice_pool/<player_uuid>/<clip_id>.wav` | 16 kHz, 16-bit, mono clips (recorded, calibration, spliced, generated). |
+| `user://voice_pool/<player_uuid>/pending/` | Locally harvested clips awaiting Airlock batch upload. |
+
+---
+
+## Architecture
+
+```
+project.godot                      Autoloads, InputMap, GL Compatibility renderer
+scenes/*.tscn                      Minimal root+script scenes (no uid://, no binary assets)
+scripts/core/
+  game_config.gd                   Shared constants (layers, VOIP limits, chunk size)
+  game_session.gd                  Lead-owned orchestrator: scene flow, run state, economy,
+                                   airlock readiness, player spawning, RPC glue
+scripts/autoload/
+  network_manager.gd               ENet host/join, roster, profile, meta progression
+  voice_service.gd                 Mic capture, VAD, 3D VOIP relay, radio, noise reporting
+  voice_pool_manager.gd            Clip store, pending harvest, chunk upload/download, manifests
+  ai_director.gd                   Host-only Whisper/LLM/TTS director + settings
+  save_manager.gd                  JSON run slots
+scripts/player/                    PlayerController, PlayerAvatar, InventoryComponent
+scripts/items/                     ItemDatabase, WorldItem, CoopConsole
+scripts/level/                     Hub, FacilityGenerator, Facility, Airlock, SupplyCache
+scripts/enemies/  scripts/traps/   BaseEnemy + Mimic/Listener/Lurker; BaseTrap + 3 traps
+scripts/voice/                     WhisperClient, LLMClient, AudioSplicer, VoiceCloneProvider
+scripts/ui/                        MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, Bestiary, FieldManual, PauseMenu
+tests/                             Headless test runner + domain helpers
+tools/check.ps1                    Full verification pipeline
+ROADMAP.md                         Design spec, contracts, ownership matrix, milestone checklist
+```
+
+Every visual is assembled at runtime from primitive meshes, materials, lights, and UI controls. The `.tscn` files intentionally contain only a root node and script attachment, which eliminates broken `.tscn` UIDs / `load_steps` corruption.
+
+---
+
+## Verification
+
+Run the full suite from the repository root:
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/check.ps1
+```
+Stages:
+1. `godot --headless --path . --import --quit` — imports and parses the project.
+2. `godot --headless --path . --check-only --script res://tests/check_project.gd` — standalone parse probe (`--check-only` mode does not register autoloads, so project-wide checks run in stage 3).
+3. `godot --headless --path . res://tests/test_runner.tscn` — runs inside the real project tree with autoloads: loads every script, validates WAV utilities, inventory/items, AudioSplicer, deterministic facility generation and scaling, bestiary auto-discovery, save round-trips/corruption safety, autoload contracts, and domain tests.
+4. `godot --headless --path . --quit-after 30` — boots the main menu and fails on script errors.
+
+Headless environments have no audio device. Microphone/capture initialization detects headless/empty device lists and disables capture cleanly; all gameplay and tests remain functional.
+
+---
+
+## Design & Implementation Notes / Known Limitations
+
+- **Voice activity + gating** relies on the host having the listed Mimics instantiated (`group "mimics"`). If no Mimic is nearby and radio is not hijacked, live speech is harvested only at the Airlock.
+- **Whisper / LLM / TTS** require the host's own credentials and network access; without them, transcription is skipped, heuristic Mimic lines play with subtitles, and no audio clip may be attached to a line if there is no pooled audio or TTS. The game never blocks waiting for an external service.
+- **Cloudflare Workers AI** endpoint availability/response schema is subject to Cloudflare's service; parsing supports `text` + `segments` and falls back to a single segment.
+- **Steam transport** is intentionally a stub; ENet direct IP is the shipping transport for this version.
+- **Local UI** is built in code with the default Godot theme and custom colors; there are no imported fonts/textures/audio assets.
+- **Port forwarding / NAT traversal** is manual. For internet play use port forwarding or a virtual LAN.
+
+---
+
+*See `ROADMAP.md` for the full design specification, interface contracts, RPC table, and milestone history.*
