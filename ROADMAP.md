@@ -1,0 +1,797 @@
+# Echo Descent — Architectural Roadmap & Single Source of Truth
+
+> **Project:** Echo Descent — an 8-player 3D first-person co-op roguelite horror game.
+> **Engine:** Godot 4.3+ (GDScript, Forward+ not required; project uses Compatibility renderer for broad hardware support).
+> **Root:** `res://` = this repository. All runtime-generated data lives under `user://`.
+> **Baseline binary for verification:** Godot 4.3.stable (path noted in `tools/check.ps1`; override with `GODOT_BIN`).
+
+This roadmap is the contract between the Lead Orchestrator, six parallel subagents, and the verification pipeline. If code and this document disagree, fix the code (or explicitly change this document in the same commit). Every subagent must read its ownership and interface sections before writing code.
+
+---
+
+## 1. Game Design Specification (authoritative summary)
+
+### 1.1 Core loop
+1. **Surface Command Staging Hub** (safe, outside runs)
+   - Mic Calibration Terminal: records a clean 10 s `calibration.wav` (16 kHz, 16-bit, mono) for the local `player_uuid` and syncs voice manifests.
+   - Suit & Visor Locker: edits suit color and visor style (`standard`, `split`, `halo`, `veteran`), saved in profile. Mimics copy these exactly.
+   - Meta-Progression Terminal: spends permanent **Core Data** on persistent starting perks (Vitality, Battery, Stamina; 3 levels each).
+   - Field Manual (Bestiary): auto-discovers lore + survival tips from every `BaseEnemy` / `BaseTrap` subclass in the project.
+   - Descent Elevator: starts Floor 1 or loads a saved Airlock run from one of three slots.
+2. **Endless Procedural Descent**
+   - Each floor is a deterministic, seed-based facility (room count, hazard density, and AI aggression rise with depth).
+   - Scavenge loot, collect/insert **Power Cells**, and solve the two-person **Co-op Console Sync** (solo fallback exists) to unlock the Airlock Elevator.
+3. **Airlock Intermission & Savepoint**
+   - Sealed room; doors stay locked until every surviving connected player triggers Ready-Check **or** the Host uses Override.
+   - Vending Terminal spends **Research Data** on run-wide upgrades. Scrap converts to Research Data.
+   - Host auto-saves `user://saves/run_slot_<1..3>.json` at the Airlock with seed, floor depth, inventories, upgrades, economy, and player states. A saved run resumes from the Airlock.
+   - On reaching the Airlock from a floor, every client receives Core Data (`20 + 10 * floor`).
+
+### 1.2 Controls (InputMap, owned by Lead)
+| Action | Default binding | Notes |
+|---|---|---|
+| Move | `W A S D` | `move_forward/back/left/right` |
+| Look | Mouse | Captured while playing |
+| Sprint | `Shift` | Drains stamina; emits sprint footstep noise |
+| Crouch | `Ctrl` or `C` | Lowers camera/collider, avoids laser beams |
+| Flashlight | `F` | Toggles light, drains battery |
+| Interact / pickup | `E` | Raycast within 2.8 m |
+| Use / attack | Left Mouse | Uses selected hotbar slot |
+| Drop | `G` | Drops selected stack as a networked `WorldItem` |
+| Hotbar 1–4 | `1 2 3 4` | `slot_1` … `slot_4` |
+| Radio PTT | `V` (hold) | Requires Walkie-Talkie; sends global radio |
+| Pause / UI release | `Esc` | Pause menu / close top UI |
+
+### 1.3 Inventory, items, world items
+- 4-slot hotbar (`InventoryComponent`), starting kit: `flashlight`, `walkie_talkie` (two empty slots).
+- Item IDs: `flashlight`, `walkie_talkie`, `battery_pack`, `power_cell`, `keycard`, `stun_baton`, `motion_sensor`, `research_data`, `scrap`.
+- Stackables: `battery_pack` (max 3), `power_cell` (max 2), `research_data`/`scrap` are auto-banked currency pickups and never occupy a slot.
+- Item uses:
+  - `flashlight` (use toggles light, same as F), `walkie_talkie` (holding V transmits while carried).
+  - `battery_pack` restores 60% flashlight battery, consumes one.
+  - `stun_baton` stuns nearest enemy in a 2.4 m forward cone for 5 s (1.0 s cooldown).
+  - `motion_sensor` consumes one, HUD shows enemy pings within 16 m for 25 s.
+  - `keycard` is consumed to open a `SupplyCache` (guaranteed loot).
+  - `power_cell` is consumed at the elevator to power it.
+  - `research_data` pickup adds 15–35 Research Data; `scrap` pickup adds 5–12 Scrap.
+
+### 1.4 Roster & roles (all balance values live in owning scripts)
+- **Mimic** (`MimicEnemy`): copies a roster player's exact 3D avatar, suit, visor, nameplate, flashlight and voice UUID (dead players' voice pools preferred). Speaks via 3D proximity or hijacks the radio. Receives directives from `AIDirector`. `mimic_hearing_range` defaults to and follows `VoiceService.voip_max_distance` (24 m).
+- **Listener** (`ListenerEnemy`): blind, fast; hears noise events (`apply_noise`) from sprint footsteps and loud microphones; investigates last noise, chases and attacks when close.
+- **Lurker** (`LurkerEnemy`): skittish; flees and relocates to hiding spots when directly observed or caught by a flashlight beam; ambushes players who look away or whose flashlight battery is low.
+- **Lockdown Blast Door** (`LockdownBlastDoorTrap`): seals a leaf room's only doorway; outside override console (2.5 s hack / E) reopens it; failsafe auto-release after 18 s if no other living player is outside.
+- **Laser Tripwire** (`LaserTripwireTrap`): crossing the beam triggers an alarm noise (attracts Listeners), deals 25 + 3×floor damage, resets after 6 s. Crouching passes under.
+- **Hallucination Gas Vent** (`HallucinationVentTrap`): triggers in radius, applies 8 s of visual/audio distortion plus phantom whispers on that player, 12 s cooldown.
+
+### 1.5 Multiplayer / audio / AI rules (hard requirements)
+- 8 players max: host + 7 clients over ENet direct IP. Transport is isolated behind `NetworkTransport` so `SteamMultiplayerPeer` (App ID 480) can be swapped in later.
+- Persistent `player_uuid` generated once in `user://profile.cfg`.
+- Proximity VOIP: 3D audio, 16 kHz mono 16-bit PCM, 20 ms packets, distance shared with `mimic_hearing_range` via `VoiceService.voip_max_distance`.
+- Radio: global channel, static/noise polish, PTT requires a carried Walkie-Talkie.
+- **Host-only AI:** clients never load API keys, models, transcription, LLM, or TTS code paths. Only the host stores keys in `user://host_settings.cfg`, transcribes with Cloudflare Workers AI Whisper, reasons with an OpenAI-compatible LLM, splices cached audio, and optionally calls a pluggable TTS clone provider.
+- **Contextual audio gating:** a live speech segment reaches the host transcription queue only if VAD passes **and** (a) the speaker is within an active Mimic's `mimic_hearing_range`, **or** (b) the speaker is transmitting on radio while a Mimic is hijacking radio. Everything else is stored locally as pending harvest clips and uploaded/transcribed in a batch at the Airlock.
+- **Chunked transfers:** every `.wav`/manifest binary payload is sent in `PackedByteArray` chunks ≤ 16 KB over reliable RPCs.
+- **Headless:** all audio/device code fails gracefully when `AudioServer.get_device_list()` is empty or no capture effect exists.
+
+---
+
+## 2. Technical Guardrails (strict)
+
+1. **No subagent edits `project.godot`.** Only the Lead updates autoloads/InputMap/renderer settings.
+2. **No file collisions.** Subagents only edit files listed as theirs in §4. Never edit another owner's `.gd`/`.tscn`. Cross-system signals are wired by the Lead in `GameSession.gd` and scripts owned by the Lead.
+3. **Minimal `.tscn` files** (Lead-owned): `format=3`, `load_steps=2`, one root node + script. No `uid://`, no imported resources, no external meshes/audio. Everything else (meshes, materials, lights, collision shapes, `Area3D`, `AudioStreamPlayer3D`, `RayCast3D`, UI) is built in GDScript.
+4. **No binary assets required.** UI uses Godot default theme; visuals use primitive meshes and runtime materials; audio uses capture/synthesis/WAV pool plus procedural tones.
+5. **WAV format:** PCM 16-bit, 16 kHz, mono. Use `WavUtils.encode_wav_16k_mono`, `decode_wav`, `write_wav_file`, `read_wav_file`.
+6. **RPC payload cap:** data RPCs ≤ 16,384 bytes; chunk large payloads. No arrays of clips in one RPC. Voice chunks are 640-byte payloads (unreliable_ordered); control/UI/manifest/transfers are reliable.
+7. **Host authority:** game state mutations that change run economy, facility progress, airlock flow, enemy/trap state, or drops happen on the host (`multiplayer.is_server()`), then replicate. Input-driven local player state (transform, use of own items) is owner-authoritative and reported to the host.
+8. **Parsing:** avoid Godot >4.3 APIs. Do not rely on static typing of autoload singletons before `project.godot` registers them. Guard tree lookups with `has_node` / `is_instance_valid`.
+9. **Headless safety:** check `DisplayServer.get_name() == "headless"` or empty device list before creating microphones/capture. Do not call `get_stream_playback()` before playback exists. Never crash in `_ready` when audio hardware is absent.
+10. **Verification commands** (run from repo root):
+    - `godot --headless --path . --import --quit` (import + project parse)
+    - `godot --headless --path . --check-only --script res://tests/check_project.gd` (script/resource load check)
+    - `godot --headless --path . -s res://tests/test_runner.gd` (logic/unit smoke tests)
+    - `godot --headless --path . --quit-after 120` (boot smoke)
+    - `powershell -ExecutionPolicy Bypass -File tools/check.ps1` runs all of the above with the bundled Godot 4.3 binary.
+11. **Commits:** at every milestone end the Lead marks the milestone checkboxes, runs verification, and commits `git add -A && git commit -m "Milestone X: <Summary>"`.
+
+---
+
+## 3. Project Layout, Autoloads, Scenes, Layers
+
+### 3.1 Directory layout
+```
+project.godot                     (Lead)
+icon.svg                          (Lead)
+ROADMAP.md  README.md  .gitignore
+scenes/
+  main_menu.tscn hub.tscn facility.tscn airlock.tscn player.tscn   (Lead)
+scripts/
+  core/game_config.gd game_session.gd                              (Lead)
+  autoload/network_manager.gd voice_service.gd                     (Net)
+  autoload/voice_pool_manager.gd ai_director.gd                    (VoiceAI)
+  autoload/save_manager.gd                                         (UI)
+  net/network_transport.gd enet_transport.gd steam_transport_stub.gd (Net)
+  util/wav_utils.gd                                                (Net)
+  player/player_controller.gd player_avatar.gd inventory_component.gd (Gameplay)
+  items/item_database.gd world_item.gd coop_console.gd             (Gameplay)
+  level/hub.gd hub_terminal.gd facility.gd facility_generator.gd airlock.gd supply_cache.gd (Level)
+  enemies/base_enemy.gd mimic_enemy.gd listener_enemy.gd lurker_enemy.gd (Enemies)
+  traps/base_trap.gd lockdown_blast_door.gd laser_tripwire.gd hallucination_vent.gd (Enemies)
+  voice/whisper_client.gd llm_client.gd audio_splicer.gd voice_clone_provider.gd (VoiceAI)
+  ui/main_menu.gd hud.gd hub_ui.gd airlock_ui.gd host_settings_ui.gd field_manual.gd bestiary.gd pause_menu.gd (UI)
+tests/
+  check_project.gd test_runner.gd                                  (Lead)
+  test_net.gd test_gameplay.gd test_level.gd test_enemies.gd test_voice.gd test_ui_save.gd (respective owners)
+tools/check.ps1                                                   (Lead)
+```
+
+### 3.2 Autoloads (order matters)
+| # | Name | Script | Owner | Purpose |
+|---|---|---|---|---|
+| 1 | `NetworkManager` | `res://scripts/autoload/network_manager.gd` | Net | ENet host/join, roster, profile, transport abstraction |
+| 2 | `VoiceService` | `res://scripts/autoload/voice_service.gd` | Net | Mic capture, VAD, proximity/radio VOIP, noise events, audio gating |
+| 3 | `VoicePool` | `res://scripts/autoload/voice_pool_manager.gd` | VoiceAI | Persistent voice clips/manifests, pending harvest, chunk RPC sync |
+| 4 | `AIDirector` | `res://scripts/autoload/ai_director.gd` | VoiceAI | Host-only Whisper/LLM/TTS/splice director + host settings store |
+| 5 | `SaveManager` | `res://scripts/autoload/save_manager.gd` | UI | JSON run slots 1–3 |
+| 6 | `GameSession` | `res://scripts/core/game_session.gd` | Lead | Scene flow, run state, economy, player spawning, airlock flow, UI/glue |
+
+### 3.3 Minimal scenes (node trees)
+All scenes are tiny; scripts build children in `_ready()`.
+```
+main_menu.tscn : Control "MainMenu"  [script main_menu.gd; full-rect anchors]
+hub.tscn       : Node3D  "Hub"       [script hub.gd]
+facility.tscn  : Node3D  "Facility"  [script facility.gd]
+airlock.tscn   : Node3D  "Airlock"   [script airlock.gd]
+player.tscn    : CharacterBody3D "Player" [script player_controller.gd]
+```
+Runtime layout inside playable scenes (created by Lead in `GameSession.register_scene`):
+```
+<SceneRoot>/
+  Players/Player_<peer_id>      (instances of player.tscn)
+  WorldItems/                   (extra dropped items, created by Lead on demand)
+```
+`register_scene(scene_root, spawn_points: Array[Transform3D])` must be called by `hub.gd`, `facility.gd`, `airlock.gd` at the end of `_ready()`.
+
+### 3.4 Collision layers / masks (`GameConfig`)
+| Layer | Value | Used by |
+|---|---|---|
+| world | 1 (bit 0) | walls, floors, ceilings, props |
+| interact | 2 (bit 1) | Area3D pickups, terminals, consoles, elevator panels, caches, override panels |
+| player | 4 (bit 2) | local player `CharacterBody3D` |
+| enemy | 8 (bit 3) | enemy `CharacterBody3D` |
+| door | 16 (bit 4) | lockdown blast door blocker, unlocked elevator/door blockers |
+- Local player body: layer 4, mask 1|16 (world + doors). Remote player proxies: layer 0, mask 0, `collision_layer = 0`, no physics movement.
+- Player interact `RayCast3D`: mask 1|2, `collide_with_areas = true`, distance 2.8 m. First hit must be on layer 2; resolve interactable via `collider.has_method("interact")` or climb up to 2 parents.
+- Enemies: layer 8, mask 1 (steer around world; attack by distance). Traps/doors add layer 16 blockers.
+- Interactables: Area3D layer 2, mask 0, `monitoring = false`, `monitorable = true`, `input_ray_pickable = false`, `add_to_group("interactables")`.
+
+### 3.5 Groups
+`players` (all player nodes), `local_player` (only local), `enemies`, `mimics`, `traps`, `interactables`, `facility_map` (facility root), `hud` (HUD node), `hub_ui`, `airlock_ui`, `director_speech` (optional).
+
+### 3.6 Shared constants (`scripts/core/game_config.gd`, Lead)
+```gdscript
+class_name GameConfig
+const GAME_NAME := "Echo Descent"
+const VERSION := "1.0.0"
+const MAX_PLAYERS := 8
+const DEFAULT_PORT := 8910
+const VOIP_SAMPLE_RATE := 16000
+const VOIP_FRAME_SAMPLES := 320          # 20 ms @ 16 kHz
+const RPC_CHUNK_BYTES := 16384
+const VOIP_MAX_DISTANCE := 24.0
+const MIMIC_HEARING_RANGE := 24.0
+const SAVE_SLOTS: Array[int] = [1, 2, 3]
+const COLLISION_WORLD := 1
+const COLLISION_INTERACT := 2
+const COLLISION_PLAYER := 4
+const COLLISION_ENEMY := 8
+const COLLISION_DOOR := 16
+const LAYER_MASK_WORLD := 1
+const LAYER_MASK_INTERACT := 2
+const LAYER_MASK_PLAYER := 4
+const LAYER_MASK_ENEMY := 8
+const LAYER_MASK_DOOR := 16
+```
+Layer values are the bit weights used directly in `collision_layer`/`collision_mask` (e.g. player layer = 4, mask = 1|16 = 17).
+
+---
+
+## 4. File Ownership Matrix (strict, collision-free)
+
+| Owner | Files (only these may be edited by that owner) |
+|---|---|
+| **Lead / Orchestrator** | `project.godot`, `icon.svg`, `.gitignore`, `ROADMAP.md`, `README.md`, `scenes/*.tscn`, `scripts/core/game_config.gd`, `scripts/core/game_session.gd`, `tests/check_project.gd`, `tests/test_runner.gd`, `tools/check.ps1` |
+| **NetworkAndVOIPAgent** | `scripts/autoload/network_manager.gd`, `scripts/autoload/voice_service.gd`, `scripts/net/network_transport.gd`, `scripts/net/enet_transport.gd`, `scripts/net/steam_transport_stub.gd`, `scripts/util/wav_utils.gd`, `tests/test_net.gd` |
+| **GameplayAndInventoryAgent** | `scripts/player/player_controller.gd`, `scripts/player/player_avatar.gd`, `scripts/player/inventory_component.gd`, `scripts/items/item_database.gd`, `scripts/items/world_item.gd`, `scripts/items/coop_console.gd`, `tests/test_gameplay.gd` |
+| **LevelAndHubAgent** | `scripts/level/hub.gd`, `scripts/level/hub_terminal.gd`, `scripts/level/facility.gd`, `scripts/level/facility_generator.gd`, `scripts/level/airlock.gd`, `scripts/level/supply_cache.gd`, `tests/test_level.gd` |
+| **EnemiesAndTrapsAgent** | `scripts/enemies/base_enemy.gd`, `mimic_enemy.gd`, `listener_enemy.gd`, `lurker_enemy.gd`, `scripts/traps/base_trap.gd`, `lockdown_blast_door.gd`, `laser_tripwire.gd`, `hallucination_vent.gd`, `tests/test_enemies.gd` |
+| **VoicePoolAndDirectorAgent** | `scripts/autoload/voice_pool_manager.gd`, `scripts/autoload/ai_director.gd`, `scripts/voice/whisper_client.gd`, `llm_client.gd`, `audio_splicer.gd`, `voice_clone_provider.gd`, `tests/test_voice.gd` |
+| **UIAndSaveSystemAgent** | `scripts/autoload/save_manager.gd`, `scripts/ui/main_menu.gd`, `hud.gd`, `hub_ui.gd`, `airlock_ui.gd`, `host_settings_ui.gd`, `field_manual.gd`, `bestiary.gd`, `pause_menu.gd`, `tests/test_ui_save.gd` |
+
+Subagents may create no other files. Temporary scratch scripts go under the OS temp dir, never the repo.
+
+---
+
+## 5. Cross-System Interface Contracts
+
+These signatures are binding. Extra helpers are welcome; do not rename/remove these.
+
+### 5.1 `NetworkManager` (autoload, Net)
+```gdscript
+signal host_started
+signal host_failed(reason: String)
+signal join_succeeded
+signal join_failed(reason: String)
+signal connection_closed
+signal roster_updated(roster: Dictionary)
+signal profile_updated(profile: Dictionary)
+signal player_registered(peer_id: int)
+
+var profile: Dictionary            # {uuid, name, suit_color: Color, visor: String, core_data: int, meta_upgrades: Dictionary}
+func host_game(port: int = GameConfig.DEFAULT_PORT, max_clients: int = 7) -> bool
+func join_game(ip: String, port: int = GameConfig.DEFAULT_PORT) -> bool
+func leave_game() -> void
+func is_host() -> bool              # true only when server peer active
+func is_online() -> bool            # server or connected client
+func get_local_peer_id() -> int
+func get_local_info() -> Dictionary # {peer_id, uuid, name, suit_color, visor, alive}
+func get_players() -> Dictionary    # deep copy: peer_id(int) -> {peer_id, uuid, name, suit_color, visor, alive}
+func get_player(peer_id: int) -> Dictionary
+func update_profile(patch: Dictionary) -> void   # name/suit_color/visor; persists & broadcasts
+func set_player_alive(peer_id: int, alive: bool) -> void  # host only; broadcasts roster
+# Meta progression (local profile, persisted in user://profile.cfg):
+func get_core_data() -> int
+func add_core_data(amount: int) -> void            # local reward; never negative
+func spend_core_data(cost: int) -> bool
+func get_meta_upgrades() -> Dictionary              # id -> level
+func get_meta_upgrade_def(id: String) -> Dictionary # {id,name,desc,max_level,costs:Array[int],per_level:float/…}
+func get_meta_upgrade_defs() -> Array[Dictionary]
+func purchase_meta_upgrade(id: String) -> bool      # uses core_data; persists; emits profile_updated
+func get_meta_bonuses() -> Dictionary               # {max_health_add, battery_mult, stamina_add}
+```
+- Profile file: `user://profile.cfg` `[profile]` keys `uuid, name, suit_color (html rgba string), visor, core_data, meta_vitality, meta_battery, meta_stamina`.
+- Meta upgrade ids: `vitality` (+10 max health / level), `battery` (+15% battery capacity / level), `stamina` (+10 max stamina / level). 3 levels each; costs `[40, 80, 140]`.
+- Transport abstraction: `NetworkTransport` (`scripts/net/network_transport.gd`) defines `create_server(port,max_clients)`, `create_client(ip,port)`, `close()`, `get_peer()`, `is_server()`. `EnetTransport` uses `ENetMultiplayerPeer`. `SteamTransportStub` documents the future `SteamMultiplayerPeer` swap (App ID 480) and returns false with a clear message.
+- Host sets own roster entry at peer id 1, calls `multiplayer.multiplayer_peer = transport.get_peer()`. On client `connected_to_server`, client sends `_register_player(get_local_info())`, then emits `join_succeeded`; host updates roster and emits `player_registered(peer_id)`.
+- RPCs:
+  - `@rpc("any_peer","call_remote","reliable") func _register_player(info: Dictionary)` (validate types/limits, sanitize name ≤ 20 chars, uuid `[A-Za-z0-9_-]{1,64}`, force `alive = true`).
+  - `@rpc("any_peer","call_remote","reliable") func _request_profile_update(patch: Dictionary)` (host applies to sender roster entry and re-broadcasts; sender also updates local profile).
+  - `@rpc("authority","call_remote","reliable") func _sync_roster(roster: Dictionary)`.
+- Disconnect handling: remove peer entry; emit `roster_updated`, `connection_closed` (clients) / `host_started` false situations via reasons. `leave_game()` resets state to OfflineMultiplayerPeer cleanly.
+
+### 5.2 `VoiceService` (autoload, Net)
+```gdscript
+signal mic_status_changed(available: bool, message: String)
+signal calibration_progress(elapsed: float, total: float, rms_db: float)
+signal calibration_finished(ok: bool, path: String, message: String)
+signal audio_tuning_changed(max_distance: float)
+signal radio_state_changed(is_transmitting: bool)
+signal speech_segment_captured(gating: String)   # "live:earshot" | "live:radio" | "harvest"
+
+@export var voip_max_distance: float = GameConfig.VOIP_MAX_DISTANCE
+@export var vad_threshold_db: float = -38.0
+@export var mic_enabled: bool = true
+var mic_available: bool = false
+var input_device_name: String = "Default"
+
+func refresh_input_devices() -> Array[String]
+func set_input_device(device_name: String) -> void
+func is_radio_transmitting() -> bool
+func set_local_player_context(peer_id: int, world_pos: Vector3, alive: bool, has_walkie: bool) -> void
+# PlayerController calls the above each frame (position/state).
+func start_calibration(seconds: float = 10.0) -> bool
+func cancel_calibration() -> void
+func report_calibration_finished(...)  # internal
+func report_noise(loudness: float, world_pos: Vector3, kind: String = "footstep") -> void
+# Noise kinds: "footstep" (sprint), "voice" (mic dB), "alarm" (trap), "combat".
+func request_radio_transmit(enabled: bool) -> void   # PlayerController sets from PTT + has walkie + alive
+func play_radio_clip(wav_bytes: PackedByteArray, speaker_id: int = -1) -> void  # local non-spatial playback (Mimic/AIDirector)
+func play_spatial_clip_from_node(anchor: Node3D, wav_bytes: PackedByteArray) -> void # local 3D playback for Mimic speech
+```
+- Audio buses created lazily: `VoiceCapture` (AudioEffectCapture), `VOIP` (dry), `Radio` (`AudioEffectHighPassFilter` + `AudioEffectDistortion` + `AudioEffectLowPassFilter` approximation of static). Headless guard: if `AudioServer.get_device_list().is_empty()` → `mic_available=false`, emit `mic_status_changed`, never instantiate microphone.
+- Capture pipeline: 20 ms chunks at 16 kHz mono. Proximity chunks sent only when VAD passes. Radio PTT chunks sent while transmitting. Sender → server relay via unreliable_ordered; server rebroadcasts to other peers. Each remote peer keeps a 3D `AudioStreamPlayer3D` (AudioStreamGenerator, `mix_rate=16000`, generated on demand under the current scene root, positioned each frame at the speaker's player node + 1.5 m) with `max_distance = voip_max_distance`, `unit_size = 5.0`, `attenuation_model = ATTENUATION_INVERSE_DISTANCE`; a non-spatial radio `AudioStreamPlayer` on the Radio bus mixes static. Radio audio only plays locally if the local player has a Walkie-Talkie (context flag).
+- `@export` tuning values are the single source of truth; `voip_max_distance` change emits `audio_tuning_changed(value)`. Mimics keep `mimic_hearing_range = VoiceService.voip_max_distance`.
+- VAD speech segmentation: pre-roll 0.2 s, ends after 0.45 s below threshold, max 8 s. At segment end:
+  1. Compute gate: any active node in group `mimics` where (`mimic.is_radio_hijacking()` and radio PTT active) → `"live:radio"`; else any active Mimic with distance(mimic, local player) ≤ `mimic.mimic_hearing_range` → `"live:earshot"`; else `"harvest"`.
+  2. Live → `VoicePool.submit_live_snippet(wav_bytes, meta)` with meta `{speaker_uuid, speaker_name, radio: bool, position: Vector3, purpose:"live"}`.
+  3. Harvest → `VoicePool.stage_harvest_clip(samples, meta)` (local pending).
+- Live speech noise for Listeners: while VAD active and every 0.25 s, call `report_noise(loudness 0.35..1.0, pos, "voice")`.
+- Calibration: records exactly `seconds` at 16 kHz mono; saves `user://voice_pool/<uuid>/calibration.wav`; calls `VoicePool.register_calibration_clip(samples)`. Fails cleanly without mic.
+- RPCs (on `VoiceService` autoload):
+  - `@rpc("any_peer","call_remote","unreliable_ordered") func _rpc_voice_chunk(channel: int, data: PackedByteArray)` (server validates sender; rebroadcast via `rpc("_rpc_voice_delivery", sender, channel, data)`).
+  - `@rpc("authority","call_remote","unreliable_ordered") func _rpc_voice_delivery(sender_peer: int, channel: int, data: PackedByteArray)` (channel 0 proximity, 1 radio).
+  - `@rpc("any_peer","call_remote","reliable") func _rpc_report_noise(loudness: float, world_pos: Vector3, kind: String)` (server dispatches to all group `enemies` via `apply_noise(world_pos, loudness, sender, kind)`; also triggers `AIDirector` if needed).
+
+### 5.3 `WavUtils` (class_name, Net; `scripts/util/wav_utils.gd`)
+```gdscript
+class_name WavUtils
+static func encode_wav_16k_mono(samples: PackedFloat32Array, sample_rate: int = 16000) -> PackedByteArray
+static func decode_wav(bytes: PackedByteArray) -> Dictionary
+# returns {ok, error, sample_rate, channels, bits, samples: PackedFloat32Array (mono, resampled? NO: raw first-channel at file rate), duration}
+static func decode_wav_to_16k_mono(bytes: PackedByteArray) -> PackedFloat32Array
+static func read_wav_file(path: String) -> PackedByteArray
+static func write_wav_file(path: String, samples: PackedFloat32Array, sample_rate: int = 16000) -> bool
+static func resample_mono(samples: PackedFloat32Array, from_rate: int, to_rate: int) -> PackedFloat32Array
+static func float_to_s16(samples: PackedFloat32Array) -> PackedByteArray   # little-endian PCM16
+static func s16_to_float(data: PackedByteArray) -> PackedFloat32Array
+```
+- Standard RIFF/WAVE PCM header (44 bytes), clamped floats. Decoder accepts PCM16 mono/stereo at any rate; `decode_wav_to_16k_mono` converts. Must not crash on malformed input (returns `{ok=false,error=…}`).
+
+### 5.4 `VoicePool` (autoload, VoiceAI)
+```gdscript
+signal manifests_updated(manifests: Dictionary)
+signal clip_added(clip: Dictionary)
+signal clip_transcribed(clip_id: String, text: String, segments: Array)
+signal live_snippet_ready(clip: Dictionary, wav_bytes: PackedByteArray, meta: Dictionary)
+signal harvest_progress(done: int, total: int)
+
+# Storage
+func get_local_uuid() -> String
+func get_manifests() -> Dictionary                 # uuid -> {uuid, clips:[clip,...]}
+func get_all_clips() -> Array                      # clip dicts
+func get_clips_for_uuid(uuid: String) -> Array
+func get_clip_meta(clip_id: String) -> Dictionary
+func get_clip_path(clip_id: String) -> String
+func get_clip_bytes(clip_id: String) -> PackedByteArray
+func get_clip_samples(clip_id: String) -> PackedFloat32Array
+func get_decoded_clips_for_uuid(uuid: String) -> Array  # [{clip_id,samples,sample_rate,text,segments}]
+func is_host() -> bool
+
+# Recording / harvesting / calibration
+func add_local_clip(samples: PackedFloat32Array, meta: Dictionary = {}, mode: String = "immediate") -> Dictionary
+# mode "immediate": host registers+transcribes; client uploads immediately to host.
+# mode "harvest": saved under pending/ and uploaded by flush_pending_harvest() at Airlock.
+func register_calibration_clip(samples: PackedFloat32Array) -> Dictionary   # use add_local_clip(..., {"purpose":"calibration","source":"calibration"})
+func submit_live_snippet(wav_bytes: PackedByteArray, meta: Dictionary) -> void
+func stage_harvest_clip(samples: PackedFloat32Array, meta: Dictionary = {}) -> Dictionary
+func flush_pending_harvest() -> int
+func begin_airlock_harvest() -> void               # all peers: flush pending, host advances own pending + transcription queue
+func get_pending_count() -> int
+func host_add_generated_clip(samples: PackedFloat32Array, meta: Dictionary) -> Dictionary # host only, broadcasts clip
+func apply_transcript(clip_id: String, text: String, segments: Array) -> void             # host only, updates + broadcasts
+```
+- Clip metadata (JSON-safe): `{clip_id, uuid, file, text, segments:[{start,end,text}], duration: float, source: "recorded"|"calibration"|"spliced"|"generated", purpose: "calibration"|"live"|"harvest"|"generated"|"manual", created_at: int, transcribed: bool}`. `file` is always `<clip_id>.wav` relative to `user://voice_pool/<uuid>/` (sanitize IDs; never trust paths).
+- Local pending harvest: `user://voice_pool/<uuid>/pending/index.json` + `<clip_id>.wav`.
+- Upload/Download chunk RPCs on `VoicePool`:
+  - Any→server: `@rpc("any_peer","call_remote","reliable") _upload_begin(xfer_id: String, uuid: String, clip_id: String, meta: Dictionary, total_bytes: int, purpose: String)`, `_upload_chunk(xfer_id: String, offset: int, data: PackedByteArray)`, `_upload_end(xfer_id: String)`.
+  - Server→clients: `@rpc("authority","call_remote","reliable") _download_begin(xfer_id: String, meta: Dictionary, total_bytes: int)`, `_download_chunk(xfer_id: String, offset: int, data: PackedByteArray)`, `_download_end(xfer_id: String)`, `_manifest_sync(manifest: Dictionary)`, `_clip_transcript(clip_id: String, text: String, segments: Array)`.
+  - `_request_clip(clip_id)` any→server: host streams missing clip to requester via download RPCs.
+- Limits: uploads accepted only from registered peers; clip UUID matches sender's roster uuid (host-generated clips excepted); max 1,000,000 bytes/clip; chunk ≤ `GameConfig.RPC_CHUNK_BYTES`; one active transfer per xfer_id. Validate WAV header before saving.
+- On host upload end: save to `user://voice_pool/<uuid>/<clip_id>.wav`, update manifest, `_manifest_sync` to clients, stream file to all clients (chunked; skip host), emit `clip_added`; transcribe via `AIDirector.queue_transcription(clip_id)` (only if `purpose` ∈ calibration/live/harvest/manual, not already transcribed); for `purpose == "live"` also emit `live_snippet_ready(clip, wav_bytes, runtime_meta)`.
+- On new peer registration (`NetworkManager.player_registered`): host sends all manifests (`_manifest_sync`) and streams clips the peer does not have (best effort, skip files > 1 MB). Clients persist `manifest.json` and wavs locally under `user://voice_pool/`.
+- Live transcription gating is re-checked by `AIDirector.ingest_live_snippet`.
+
+### 5.5 `AIDirector` (autoload, VoiceAI)
+```gdscript
+signal settings_changed(settings: Dictionary)
+signal director_action(action: Dictionary)
+signal transcription_done(clip_id: String, ok: bool)
+
+const SETTINGS_PATH := "user://host_settings.cfg"
+const DEFAULT_SETTINGS := {
+  "cloudflare_account_id": "", "cloudflare_api_token": "",
+  "llm_endpoint_url": "", "llm_api_key": "", "llm_model": "deepseek-v4.1-flash",
+  "director_enabled": true, "llm_enabled": true, "whisper_enabled": true,
+  "tts_provider": "local_http", "tts_url": "http://127.0.0.1:8000",
+  "tts_api_key": "", "tts_model": "f5-tts", "tts_timeout_sec": 12.0,
+  "director_interval_sec": 11.0
+}
+func load_settings() -> Dictionary
+func get_settings() -> Dictionary
+func save_settings(patch: Dictionary) -> bool      # merges + writes cfg + emits
+func reset_settings() -> void
+func is_whisper_configured() -> bool
+func is_llm_configured() -> bool
+func queue_transcription(clip_id: String) -> void  # host only; serial queue (max 2 in flight)
+func ingest_live_snippet(clip: Dictionary, wav_bytes: PackedByteArray, meta: Dictionary) -> void
+func request_director_action(trigger: String = "timer", context: Dictionary = {}) -> void
+func get_last_action() -> Dictionary
+```
+- **Host-only:** guard every external call (Whisper/LLM/TTS) with `NetworkManager.is_host()`; clients only read settings in UI when editing before hosting. `_process` returns immediately if not host or `not GameSession.run_active` or `GameSession.phase != "facility"`.
+- Live snippet flow: save clip (done by VoicePool) → re-check gating using meta (`radio` + any active Mimic `is_radio_hijacking()`, OR distance(meta.position, active Mimic) ≤ mimic.mimic_hearing_range) → if fails, queue as harvest (no live response); if passes, `queue_transcription(clip_id)` and set a pending live event. When transcript arrives (or immediately with `""` if Whisper is not configured/fails), call `_handle_live_speech(text, clip, meta)`.
+- **Whisper** (`WhisperClient.transcribe(wav_bytes, settings)`): POST multipart to `https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/run/@cf/openai/whisper-large-v3-turbo`, header `Authorization: Bearer <token>`, multipart field `file` (`clip.wav`, `audio/wav`), fields `task=transcribe`, `vad_filter=true`. Parse `result.text` and `result.segments` (`start`, `end`, `text`); fall back to single segment; on failure return `{ok:false,error}`. Never called on clients.
+- **LLM** (`LLMClient.complete(settings, messages, max_tokens)`): OpenAI-compatible chat completions. Normalize endpoint: if URL already contains `/chat/completions` use as-is; else trim trailing `/` and append `/chat/completions`. POST JSON `{model, messages, temperature: 0.8, max_tokens}` with `Authorization: Bearer <key>`. Return `{ok, content, error}`.
+- **Decision loop:** triggers on live transcript and on a host timer (`director_interval_sec`) only when at least one Mimic exists and at least one living player; prefer isolated targets (nearest living teammate > 8 m or no teammate). Build compact state: floor, alive/dead players (peer, name, uuid, position, isolated, health, battery, has_walkie), mimics (index, radio_hijack, copied uuid, position), recent speech text. Ask LLM for strict JSON (if configured and enabled) or use heuristic fallback. Action schema:
+```json
+{"type":"speak|lure|ambush|radio_hijack|silent","target_peer":1,"mode":"proximity|radio","line":"...","voice_uuid":"...","duration":3.5}
+```
+Validate/clamp; heuristic fallback chooses a target and line from a hardcoded set when LLM unavailable. Prefer `voice_uuid` of a dead player (most recent first) if any, else target's uuid. Without any usable voice audio the Mimic still gets the action and shows subtitle + static stage business.
+- **Hybrid voice:** `_voice_line(line, voice_uuid)`:
+  1. `AudioSplicer.compose(line, VoicePool.get_decoded_clips_for_uuid(voice_uuid))`. If `full_clip_id` is returned, reuse that clip. If spliced with coverage ≥ 0.6, persist via `VoicePool.host_add_generated_clip(samples, {uuid, text:line, segments:synthetic_segments, source:"spliced", purpose:"generated", transcribed:true})`.
+  2. Else call `VoiceCloneProvider.synthesize(settings, line, voice_uuid, calibration_wav_path)`; on success persist via `host_add_generated_clip(..., source:"generated")`.
+  3. Else no audio; action proceeds with subtitle only (`clip_id=""`).
+  After generating a new clip, allow 0.35 s for VoicePool download RPCs before calling the Mimic. Then pick a living Mimic (prefer one that can reach target radio if mode radio), call `mimic.receive_director_action(action + {clip_id, display_name})`. Emit `director_action(action)`.
+- **VoiceCloneProvider** (`class_name`, `scripts/voice/voice_clone_provider.gd`): `static func synthesize(settings, text, voice_uuid, reference_wav_path = "") -> Dictionary` → `{ok, samples, wav_bytes, error}`. Providers: `local_http` → POST `<tts_url>/synthesize` JSON `{text, voice_id: voice_uuid, format:"wav", reference_audio_base64: <optional ref wav>}`; `openai` → POST `<tts_url>/audio/speech` JSON `{model, input:text, voice, response_format:"wav"}` with Bearer key. Accept response as raw RIFF WAV or JSON containing `audio_base64`/`audio`/`wav_base64`. Timeout from settings. Pluggable: adding a provider = new branch in `synthesize`.
+- **AudioSplicer** (`class_name`, `scripts/voice/audio_splicer.gd`): `static func compose(line: String, voice_clips: Array) -> Dictionary` (16 kHz). Exact/substring match of a clip transcript → `{ok:true, full_clip_id:clip_id, samples:PackedFloat32Array(), coverage:1.0, missing_words:[]}`. Otherwise word-by-word: normalize alphanumeric lowercase, for each word find a segment containing it, estimate word time slice proportionally by character index within segment, copy samples with 8 ms fades and 40 ms gaps, peak-normalize; return `{ok, full_clip_id:"", samples, coverage, missing_words}`. Must never error on empty clips/bad segments.
+
+### 5.6 `GameSession` (autoload, Lead) — public API used by other systems
+```gdscript
+signal scene_changed(scene_id: String, payload: Dictionary)
+signal local_player_spawned(player: Node)
+signal players_changed()
+signal terminal_requested(terminal_type: String, player: Node)
+signal subtitle_shown(speaker_name: String, text: String, duration: float)
+signal notification_posted(text: String)
+signal economy_changed(research: int, scrap: int)
+signal run_upgrades_changed(upgrades: Dictionary)
+signal phase_changed(phase: String)
+signal airlock_state_changed(state: Dictionary)
+
+var scene_id: String = "main_menu"      # "main_menu" | "hub" | "facility" | "airlock"
+var phase: String = "menu"              # "menu" | "hub" | "facility" | "airlock"
+var run_active: bool = false
+var run_seed: int = 0
+var floor_depth: int = 0
+var active_slot: int = 1
+var research_total: int = 0
+var scrap_total: int = 0
+var run_upgrades: Dictionary = {}       # id -> level
+var core_awarded_floor: int = 0
+var current_scene_root: Node = null
+var local_player: Node = null
+var player_nodes: Dictionary = {}       # peer_id -> node (local instances on this peer)
+
+# Host-only run flow
+func host_fresh_lobby(port: int = GameConfig.DEFAULT_PORT) -> bool
+func host_start_descent(seed_override: int = 0) -> bool
+func host_load_saved_run(slot: int) -> bool
+func host_return_to_menu() -> void
+func client_return_to_menu() -> void
+func facility_request_airlock() -> void          # host only, called by Facility elevator
+func host_next_floor() -> void                   # host only (airlock -> next facility)
+func host_force_descent() -> void                # host override from Airlock
+# Airlock ready-check
+func request_ready_toggle() -> void
+func request_host_override() -> void
+func get_airlock_status() -> Dictionary           # {ready: {peer:bool}, ready_count, total, countdown, override, all_ready}
+func is_local_ready() -> bool
+# Economy / vending (usable by any peer; host validates)
+func add_run_currency(kind: String, amount: int) -> void   # "research"|"scrap" (routes to host)
+func get_vending_offerings() -> Array[Dictionary]           # [{id,name,desc,cost,level,max_level,is_heal,is_convert}]
+func request_purchase(offer_id: String) -> void            # routes to host
+func get_upgrade_bonuses() -> Dictionary          # {max_health_add, max_stamina_add, battery_mult, flashlight_range_mult}
+# Player state plumbing
+func register_scene(scene_root: Node, spawn_points: Array) -> void
+func grant_item_to_peer(peer_id: int, item_id: String, count: int = 1) -> void  # host only
+func report_player_state(inv: Array, health: float, battery: float) -> void     # local -> host cache
+func get_cached_state(peer_id: int) -> Dictionary
+func notify_all(text: String) -> void             # host: local + rpc
+func net_show_subtitle(speaker_name: String, text: String, duration: float = 3.5) -> void  # host only
+# UI helpers
+func push_ui_block() -> void
+func pop_ui_block() -> void
+func is_ui_blocked() -> bool
+func post_notification(text: String) -> void
+```
+- Scenes call `GameSession.register_scene(self, spawn_points)` at the end of `_ready()`.
+- `GameSession` spawns `players.tscn` for every roster peer, names `Player_<peer_id>`, adds to `<root>/Players`, sets up local/remote, applies saved state to local player (`player.apply_restore_state(state)` before/after add is PlayerController's contract), instantiates HUD (`res://scripts/ui/hud.gd`) for all playable scenes plus `HubUI` (`hub_ui.gd`) in the Hub and `AirlockUI` (`airlock_ui.gd`) in the Airlock; removes them when returning to main menu. UI scripts must not be added anywhere else.
+- `GameSession` owns HUD instantiation. HUD/AirlockUI/HubUI read/write GameSession and autoloads.
+- Subtitle broadcast: host `net_show_subtitle` → local emit + RPC to clients (`_rpc_subtitle`, authority reliable).
+- `grant_item_to_peer`: host calls target player's `grant_item_from_host(item_id, count)` (PlayerController handles local vs RPC); currency pickups are handled through `add_run_currency`.
+- `host_spawn_world_item(item_id, count, position, initial_velocity, drop_id="")` (host only) is implemented by Lead in `GameSession._spawn_world_item` and exposed for PlayerController drops; replicated to clients with reliable RPC creating `WorldItems/<drop_id>`.
+- `report_player_state` caches inventory/health/battery into `peer_states` on host for saves and restore.
+
+### 5.7 `SaveManager` (autoload, UI)
+```gdscript
+const SAVE_VERSION := 1
+func slot_path(slot: int) -> String                 # user://saves/run_slot_<slot>.json
+func save_run(slot: int, state: Dictionary) -> bool
+func load_run(slot: int) -> Dictionary              # {} if missing/corrupt
+func list_saves() -> Array[Dictionary]              # [{slot, exists, floor_depth, seed, saved_at, players, research}]
+func delete_save(slot: int) -> bool
+func has_save(slot: int) -> bool
+```
+- Atomic-ish write: temp file + rename. JSON pretty, sorted keys optional. Slots 1–3 only. Never crashes on corrupt JSON (returns `{}` / metadata with exists=false+error). Run-state schema (Lead builds, SaveManager stores verbatim):
+```json
+{"version":1,"seed":123,"floor_depth":2,"active_slot":1,"research":140,"scrap":22,
+ "upgrades":{"suit_plating":1},"core_awarded_floor":2,"saved_at":"ISO",
+ "players":{"<uuid>":{"peer_id":1,"name":"...","inventory":[{"id":"flashlight","count":1},null,{"id":"battery_pack","count":2},null],"health":100.0,"battery":80.0}}}
+```
+
+### 5.8 `ItemDatabase` (class_name, Gameplay)
+```gdscript
+class_name ItemDatabase
+static func get_item(id: String) -> Dictionary
+# {id,name,description,color:Color,stackable:bool,max_stack:int,usable:bool,auto_bank:bool,use_kind:String,slot_priority:int}
+static func all_items() -> Array[Dictionary]
+static func item_ids() -> PackedStringArray
+```
+Use kinds consumed by PlayerController: `toggle_flashlight`, `battery`, `stun`, `motion_sensor`, `none_currency`, `none_power_cell`, `none_keycard`, `none_walkie`.
+
+### 5.9 `InventoryComponent` (class_name Node, Gameplay)
+```gdscript
+signal changed
+signal slot_changed(index: int, item: Dictionary)
+var slots: Array = [null, null, null, null]   # entries: {id:String, count:int} or null
+func add_item(item_id: String, count: int = 1) -> int      # returns leftover count (0 = all added)
+func can_add(item_id: String, count: int = 1) -> bool
+func remove_item(item_id: String, count: int = 1) -> int   # returns removed count
+func remove_from_slot(index: int, count: int = -1) -> Dictionary # returns removed entry or {}
+func get_slot(index: int) -> Dictionary                    # copy or {}
+func has_item(item_id: String) -> bool
+func count_item(item_id: String) -> int
+func first_slot_of(item_id: String) -> int
+func to_array() -> Array                                    # JSON-safe copies
+func from_array(data: Array) -> void
+```
+
+### 5.10 `PlayerController` (`player_controller.gd`) + `PlayerAvatar` (Gameplay)
+- Scene root `CharacterBody3D`, built runtime: collision capsule (height 1.8 crouch 1.1, radius 0.35), `Head` Node3D, local-only `Camera3D`, `AudioListener3D`, interact `RayCast3D`, flashlight `SpotLight3D` (local camera-mounted) or `PlayerAvatar` (remote/Mimic).
+- `setup(peer_id: int, info: Dictionary, is_local: bool) -> void` called by GameSession before `add_child`. `_ready()` builds runtime parts. Local: adds to group `local_player`, captures mouse only if no UI block, owns camera/listener/inventory component (`inventory: InventoryComponent`). Remote: builds `PlayerAvatar` only, no input/camera/collision, interpolates network state, joins group `players` too.
+- Public properties: `peer_id`, `player_uuid`, `callsign`, `alive`, `health`, `max_health`, `flashlight_on`, `flashlight_battery`, `max_battery`, `stamina`, `max_stamina`, `is_local_player`, `inventory`, `selected_slot`, `radio_active`, `victim`.
+- Public API:
+  - `apply_restore_state(state: Dictionary) -> void` (local: inventory/health/battery; called once by GameSession after spawn; before or after add_child supported).
+  - `interact_with(world_item_or_interactable: Node) -> void` or simply calls target's `interact(self)` from interact handling.
+  - `apply_damage_from_host(amount: float, source_name: String = "Unknown") -> void` (host only; routes RPC to owner, owner applies locally, death handling).
+  - `heal_from_host(amount: float) -> void` (host only).
+  - `apply_hallucination_from_host(duration: float) -> void` (host only; routes to owner).
+  - `apply_hallucination_local(duration: float) -> void` (owner: camera/audio distortion via HUD `apply_hallucination(duration)` + VoiceService phantom whispers).
+  - `grant_item_from_host(item_id: String, count: int = 1) -> void` (host only; routes to owner; owner adds to inventory, posts "Inventory full" if leftover).
+  - `request_stun_attack() -> void` (local use of stun baton; finds enemies group and calls `enemy.request_stun(peer_id, global_position, look_dir, 2.4)`).
+  - `request_drop_selected() -> void` (local G / drop flow via `GameSession`).
+  - `get_look_direction() -> Vector3`; `get_look_origin() -> Vector3`; `is_flashlight_active() -> bool` (true only when on and battery > 0); `get_light_range() -> float`; `get_max_health()`, `get_max_stamina()`, `get_max_battery()` (meta + run upgrades).
+- State sync RPCs on player node (`set_multiplayer_authority(1)` always; trust via sender checks):
+  - Owner→server: `@rpc("any_peer","call_remote","unreliable_ordered") func _rpc_submit_state(pos: Vector3, yaw: float, pitch: float, flags: int, health_ratio: float, battery_ratio: float, halluc: float)`; host validates sender and relays.
+  - Server→clients: `@rpc("authority","call_remote","unreliable_ordered") func _rpc_apply_remote_state(peer_id: int, pos: Vector3, yaw: float, pitch: float, flags: int, health_ratio: float, battery_ratio: float, halluc: float)`. Host's own state is sent to clients with `peer_id=1`; host applies client states to its proxy nodes.
+  - Flags bits: 1 crouch, 2 sprint, 4 flashlight_on, 8 alive, 16 radio_active, 32 speaking (unused/reserved).
+  - `@rpc("authority","call_remote","reliable") func _rpc_host_damage(amount: float, source_name: String)`
+  - `@rpc("authority","call_remote","reliable") func _rpc_host_heal(amount: float)`
+  - `@rpc("authority","call_remote","reliable") func _rpc_host_hallucinate(duration: float)`
+  - `@rpc("authority","call_remote","reliable") func _rpc_grant_item(item_id: String, count: int)`
+- Local player reports inventory/health/battery to `GameSession.report_player_state(...)` on inventory change, death, heal, battery threshold changes, and at most once per second otherwise. On death: `alive=false`, drops inventory as world items, reports alive false via `GameSession.report_local_alive(false)` (Lead API), spectates (character stays, input disabled, HUD overlay). Revival happens at next scene via restore (health = at least 50%).
+- Input/camera: ignore movement/look/use when `GameSession.is_ui_blocked()` or mouse not captured; mouse capture toggle on click in gameplay. Footstep noise: sprint every ~0.42 s → `VoiceService.report_noise(0.6, global_position, "footstep")`; walk/crouch no Listener noise. Flashlight battery drain 0.5%/s (max 100; 200 s). Stamina 100: sprint −14/s (requires >1), regen +12/s after 1 s delay. Fall gravity. No jump.
+- HUD binding: HUD reads `GameSession.local_player`; PlayerController must emit `signal stats_changed` / inventory signals; HUD can poll in `_process` at 10 Hz.
+- `PlayerAvatar` (`scripts/player/player_avatar.gd`, `class_name PlayerAvatar extends Node3D`):
+  - Runtime primitives: torso/arms/legs/helmet/visor/backpack boxes/capsules, suit material from color, visor glow style, `Label3D` billboard callsign nameplate, attached `SpotLight3D` flashlight (spot_range, spot_angle, energy) and indicator. `configure(info: Dictionary) -> void` (info keys `name`, `suit_color`, `visor`), `set_callsign(text)`, `set_suit_color(color, visor_style)`, `set_flashlight(on: bool, range: float = 12.0)`, `set_crouched(crouched: bool)`, `set_first_person(hidden: bool)` (local player: hide body meshes but keep node; local flashlight is owned by PlayerController), `set_alive(alive: bool)`, `set_radio_indicator(on: bool)`. Mimic uses a full (non-first-person) avatar to copy appearance.
+- `WorldItem` (`scripts/items/world_item.gd`, `class_name WorldItem extends Area3D`):
+  - Setup: `func setup(item_id: String, count: int = 1) -> void` before add_child; `_ready()` builds layer-2 Area3D visuals (colored box/mesh + rotating icon + Label3D). Groups `world_items`, `interactables`. `interact(player)` → check local inventory/currency needs; route pickup request to host; host validates distance (≤ 3.5 m) and alive, then consumes: currency via `GameSession.add_run_currency`, normal items via `GameSession.grant_item_to_peer`; then remove on all peers. RPCs on the item: `@rpc("any_peer","call_remote","reliable") _rpc_req_pickup(player_pos: Vector3)`, `@rpc("authority","call_remote","call_local","reliable") _rpc_remove(picked_by: int)` (call_local so host also frees; RPC authority on dynamically spawned nodes requires host authority; set `set_multiplayer_authority(1)` after creation on all peers). Since item nodes are created locally at identical paths on host/clients during scene build, RPC node paths resolve only if names match. Facility generator and GameSession drop spawner must use identical names (`Item_<id>` deterministic; drops `drop_<drop_id>`). `interact` must show `(E) Pick up ...` via `get_interact_prompt(player)`.
+- `CoopConsole` (`scripts/items/coop_console.gd`, `class_name CoopConsole extends Area3D`): visual terminal built runtime, configured with `console_id: int` (0/1) and holder reference; `interact(player)` forwards to `GameSession.current_scene_root.console_interact(console_id, player)`; prompt "Activate Console A/B". Kept in `interactables`.
+
+### 5.11 Level scripts (Level)
+- `hub.gd` (Node3D root): builds Surface Command Staging Hub geometry, lighting, spawn points (`Array[Transform3D]` ≥ 8), and `HubTerminal` interactables with `terminal_type` values: `"mic_calibration"`, `"locker"`, `"meta_progression"`, `"field_manual"`, `"descent_elevator"`, `"host_settings"`. Calls `GameSession.register_scene(self, spawn_points)`. `HubTerminal.interact(player)` → `GameSession.request_terminal(terminal_type, player)`. `HubTerminal` exposes `get_interact_prompt(player)`.
+- `airlock.gd` (Node3D root): sealed airlock room, 8 player pods/spawn points, displays showing floor/ready count, and `HubTerminal` interactables: `"vending"`, `"ready_check"`, `"host_override"`. Calls `GameSession.register_scene(self, spawn_points)`.
+- `facility_generator.gd` (`class_name FacilityGenerator extends RefCounted`): pure deterministic planner + geometry helper. Public:
+  - `func generate(seed_value: int, floor_num: int) -> Dictionary` returns plan:
+    ```gdscript
+    {"seed": int, "floor": int, "rooms": [Room...], "edges": [{a:int,b:int,door_a:Vector3,door_b:Vector3}],
+     "room_count": int, "power_cells_required": int, "start_room": int, "exit_room": int,
+     "console_rooms": [int,int], "loot": [{item_id, count, room, position, name}],
+     "enemies": [{kind:"mimic"|"listener"|"lurker", room, position, name}],
+     "traps": [{kind:"blast_door"|"tripwire"|"vent", room:int, config:Dictionary, name}],
+     "caches": [{room, position, name, contents:[{item_id,count}]}],
+     "hide_spots": [Vector3...], "lights": [{pos, color, energy, room}], "props": [{pos, size, room}]}
+    ```
+    Room dict: `{id, cell:Vector2i, center:Vector3, size:Vector2, type:"start"|"exit"|"console_a"|"console_b"|"normal", edges:[{to, door_self:Vector3, door_other:Vector3}]}`. Grid spacing 18 m, room footprint 10–14 m, wall height 3.2 m, corridor width 3 m. Tree growth from start cell, farthest room = exit, two distinct console rooms, leaf rooms for blast doors. Scales: rooms = `clampi(6 + floor_num * 2, 6, 20)`; power cells required = `clampi(2 + floor_num / 2, 2, 4)`; hazards scale with floor but every floor contains at least 1 Mimic, 1 Listener, 1 Lurker (total enemies = `clampi(3 + floor_num / 2, 3, 9)`), at least 1 blast door, tripwire, vent (caps: blast ≤ 2, tripwire ≤ 4, vent ≤ 4). Exactly `power_cells_required` Power Cell loot entries, plus batteries, 1–2 keycards, stun batons, motion sensors, research/scrap, a guaranteed walkie pickable near the start if desired. All random choices use one `RandomNumberGenerator` seeded from `seed_value` + `floor_num`.
+  - `func build_geometry(parent: Node3D, plan: Dictionary) -> Dictionary` builds static floors/walls/ceilings/corridors, lights, props, spawn points array (start room, ≥ 8). Material palette dark concrete/steel with emissive emergency strips. Adds static bodies on layer 1. No `.tscn` editing.
+- `facility.gd` (Node3D root, group `facility_map`): in `_ready()` reads `GameSession.run_seed` / `GameSession.floor_depth` (payload from scene transition sets them before load), generates plan, builds geometry, spawns `WorldItem`, `MimicEnemy/ListenerEnemy/LurkerEnemy`, traps (`LockdownBlastDoorTrap`, `LaserTripwireTrap`, `HallucinationVentTrap`), `CoopConsole`s, `SupplyCache`s, and the airlock elevator (interactable built runtime, named `AirlockElevator`). All deterministic nodes must have identical names/paths on host and clients. Calls `GameSession.register_scene(self, spawn_points)`.
+  - API: `get_path(from: Vector3, to: Vector3) -> PackedVector3Array` (room-center + doorway waypoints from plan graph), `get_room_center_for_position(pos) -> Vector3`, `get_random_floor_point() -> Vector3`, `get_hiding_spots() -> Array`, `get_objective_text() -> String`, `get_elevator_position() -> Vector3`, `get_player_spawn_points() -> Array[Transform3D]`.
+  - Progress (host authoritative): `power_cells_required`, `power_cells_inserted`, `console_online`, `elevator_unlocked`. Interact API: `elevator_interact(player)`, `console_interact(console_id, player)`, `cache_interact(cache_id, player)`. Consoles: host handles; two different peers press Console A and B within 12 s → `console_online`; if only 1 living peer, holding via single press arms a 4 s completion timer. Elevator: players insert carried Power Cells (owner consumes locally, requests host); when required cells inserted AND console online → `elevator_unlocked=true`; once unlocked, `elevator_interact` requests departure; host verifies every living connected player is within 6.5 m of elevator, then calls `GameSession.facility_request_airlock()`, else notifies who is missing. RPCs on facility root: `_rpc_req_insert_cell()`, `_rpc_req_console(console_id)`, `_rpc_req_elevator_use()`, `_rpc_req_cache(cache_id)`, `_rpc_facility_progress(data)`, `_rpc_cache_opened(cache_id)` (all reliable; server-side handlers validate sender).
+  - Supply cache: local player must carry `keycard` (consumed locally + report); host marks opened, grants listed contents to opener and adds research/scrap via `GameSession.add_run_currency`, syncs.
+  - Trap configs from plan: blast door `{room_id, room_center, door_center, outside_dir, corridor_axis, width}`; tripwire `{a, b, damage}`; vent `{position, radius: 2.0, duration: 8.0}`.
+- `hub_terminal.gd` (`class_name HubTerminal extends Area3D`): generic terminal visual + prompt; fields `terminal_type`, `display_name`; `setup(terminal_type, display_name)`; `interact(player)` → `GameSession.request_terminal(terminal_type, player)`; group `interactables`.
+- `supply_cache.gd` (`class_name SupplyCache extends Area3D`): visual crate with keycard light; `setup(cache_id, contents)`; `interact(player)` forwards to facility root `cache_interact`; `get_interact_prompt(player)`; group `interactables`; `set_opened()`.
+
+### 5.12 Enemies (Enemies)
+- `base_enemy.gd` (`class_name BaseEnemy extends CharacterBody3D`): base AI + networking + bestiary. Set `collision_layer = 8`, `collision_mask = 1`, group `enemies`; host simulates, clients interpolate. Exports: `display_name`, `max_health`, `move_speed`, `attack_damage`, `attack_range`, `attack_cooldown`, `stun_duration`. Virtuals: `_setup_enemy()`, `_ai_tick(delta)`, `_on_stunned(duration)`, `_get_bestiary_entry()`. Public: `setup_enemy(enemy_id: String, spawn_floor: int)`, `apply_noise(world_pos: Vector3, loudness: float, source_peer: int = 0, kind: String = "noise")` (host), `request_stun(source_peer: int, origin: Vector3, direction: Vector3, reach: float)`, `apply_damage_from_host(amount, source_peer)`, `get_state_info()`, `get_interact_target()` not needed. Static: `static func get_bestiary_entry() -> Dictionary` returns `{name, category:"enemy", lore, survival_tips:Array[String]}`. Network RPCs (authority→clients): `_rpc_enemy_state(pos, yaw, state_id, flags)` unreliable_ordered; `_rpc_enemy_event(kind, data)` reliable; `_rpc_request_stun(source_peer, origin, direction, reach)` is any→server (name `_rpc_req_stun`). Visuals built at runtime (primitive mesh, glowing eyes, lights optional). `state_id` ints defined in base: 0 idle/spawn, 1 patrol, 2 investigate, 3 chase, 4 attack, 5 flee/hide, 6 stunned, 7 special. Flags bit 1 visible, 2 radio_hijack, 4 aggressive, 8 speaking. `set_net_visibility(bool)` helper RPC.
+- `mimic_enemy.gd` (`class_name MimicEnemy extends BaseEnemy`, group `mimics`): exported `mimic_hearing_range: float = GameConfig.MIMIC_HEARING_RANGE`; `_ready` syncs from `VoiceService.voip_max_distance` and `VoiceService.audio_tuning_changed`. Copies target using `PlayerAvatar`; callsign, uuid, suit, visor, flashlight; voice pool preference: dead roster players first (NetworkManager roster `alive == false`), else living isolated target. Behavior states: shadow target, close distance, lure, ambush when target isolated; attack with claw when in range. Host selects disguise; RPC `_rpc_mimic_disguise(info)` on change. Implements `is_active() -> bool` (alive & host run active), `is_radio_hijacking() -> bool` (replicated flag), `receive_director_action(action: Dictionary) -> void` (host only): sets target/mode/directive; if `clip_id` non-empty fetches WAV via `VoicePool.get_clip_bytes(clip_id)`, calls local playback + `_rpc_mimic_voice(clip_id, line, mode, display_name, target_peer, duration)`; on clients fetch same bytes and call `VoiceService.play_spatial_clip_from_node(self, bytes)` (preferred anchor: a child Marker3D at head) or `VoiceService.play_radio_clip(bytes, 900+index)` for radio; calls `GameSession.net_show_subtitle(display_name, line, max(2.5, duration))` when line non-empty; radio hijack holds `_radio_hijack=true` for duration+2 s (replicated via state flags). Even with empty clip_id the action controls behavior/subtitles. Must not call AIDirector directly for external APIs on clients.
+- `listener_enemy.gd` (`class_name ListenerEnemy extends BaseEnemy`): blind; ignores vision; `apply_noise` sets investigate target when loudness × distance score qualifies; fast chase to last noise; attacks players within attack_range; loses target after ~4 s without noise, patrols.
+- `lurker_enemy.gd` (`class_name LurkerEnemy extends BaseEnemy`): host checks every living player's look direction/flashlight (`player.get_look_direction()`, `player.global_position`, `player.is_flashlight_active()`, `player.flashlight_battery`, `player.get_light_range()`): observed if angle < 32° and unobstructed (raycast world layer 1) within 16 m, or flashlight cone/range hits it. If observed → FLEE/HIDE (fast) to `facility.get_hiding_spots()`, hidden flag via network (visual hidden + collision disabled); while hidden waits; emerges/ambushes when no observer or target battery < 20%; attacks isolated/low-battery players. Bestiary explains.
+- `base_trap.gd` (`class_name BaseTrap extends Node3D`): exports `display_name`, `trigger_radius`; `func configure(config: Dictionary) -> void` (subclass extends); `_ready()` builds runtime geometry/collision; group `traps`; host runs logic, state replicated with `@rpc("authority","call_remote","reliable") func _rpc_trap_event(kind: String, data: Dictionary)`; `static func get_bestiary_entry() -> Dictionary` `{name, category:"trap", lore, survival_tips}`. Helper for proximity to players.
+- `lockdown_blast_door.gd` (`class_name LockdownBlastDoorTrap extends BaseTrap`): door blocker on layer 16, red emissive strips, external override console Area3D on layer 2 with `interact(player)`. Triggers when a player (other than the one who just left) is inside room (within room half extents) and door open; closes blocker on all peers via RPC state; inside player's interact on override is rejected ("Override is on the outside"). Outside player uses override: E starts/counts 2.5 s hack (host-validated) then opens. Failsafe: if no other living peer is outside the room for 18 s, opens automatically. Do not retrigger for 8 s.
+- `laser_tripwire.gd` (`class_name LaserTripwireTrap extends BaseTrap`): builds emitter posts + red beam box at y=1.0; trigger when living non-crouched player's capsule center is within 0.4 m of segment a–b; host calls `player.apply_damage_from_host(damage, "Laser Tripwire")`, `VoiceService._host_dispatch_alarm(pos)` (use `VoiceService.report_noise(1.0, pos, "alarm")` host local helper / direct enemy apply_noise on host), sets cooldown 6 s, plays alarm tone local/networked. Bestiary warns crouch.
+- `hallucination_vent.gd` (`class_name HallucinationVentTrap`): gas vent Area/visual + CPUParticles3D (guarded); triggers living player within radius; calls `player.apply_hallucination_from_host(duration)`; cooldown 12 s; noise/visual sync RPC.
+
+### 5.13 UI & bestiary (UI)
+- `main_menu.gd`: full menu built in code: title, callsign, host port + Host button (calls `GameSession.host_fresh_lobby(port)`), join IP/port + Join button (calls `NetworkManager.join_game`), Host Settings button (opens `HostSettingsUI`), controls summary, status label. Updates profile callsign before hosting/joining. Reacts to `NetworkManager.join_succeeded` ("Connected — waiting for host…"), `join_failed`, `connection_closed`, `host_failed`. Must not reference any host API keys except via HostSettingsUI.
+- `host_settings_ui.gd` (`class_name HostSettingsUI extends Control`): modal panel with fields for Cloudflare Account ID / API Token (secret), LLM Endpoint URL / API Key (secret) / model, Director enabled, Whisper enabled, LLM enabled, TTS provider (`local_http`/`openai`), TTS URL (default `http://127.0.0.1:8000`), TTS API key, TTS model, Save button (`AIDirector.save_settings`), Reset, Close, status labels ("Stored locally on this host only; clients never receive keys"). Methods `open_panel()`, `close_panel()`, signal `closed`. Calls `GameSession.push_ui_block()`/`pop_ui_block()` when used inside a run (guard if GameSession exists).
+- `hub_ui.gd` (`extends CanvasLayer`, group `hub_ui`): listens to `GameSession.terminal_requested`; opens modal panels:
+  - `mic_calibration`: device dropdown (`VoiceService.refresh_input_devices`), VAD threshold slider (`VoiceService.vad_threshold_db`), Record/Cancel button, 10 s progress bar + dB label, result message. Calls `VoiceService.start_calibration(10.0)`, `cancel_calibration`.
+  - `locker`: ColorPickerButton / preset palette + visor style OptionButton; Apply calls `NetworkManager.update_profile({...})`.
+  - `meta_progression`: Core Data balance, three upgrade rows from `NetworkManager.get_meta_upgrade_defs()` with level/cost and Buy buttons → `NetworkManager.purchase_meta_upgrade(id)`.
+  - `field_manual`: uses `FieldManual`/`Bestiary` helper to show enemy + trap tabs/columns.
+  - `descent_elevator`: host-only controls: slot selector 1–3, Start New Descent (`GameSession.host_start_descent()`), Load Saved Slot (`GameSession.host_load_saved_run(slot)` using `SaveManager.list_saves()`), plus disable/explain for clients. Also a `host_settings` panel embedding `HostSettingsUI`.
+  - Modal management uses `push_ui_block`/`pop_ui_block` and releases mouse.
+- `airlock_ui.gd` (`extends CanvasLayer`, group `airlock_ui`): listens for `terminal_requested`:
+  - `vending`: Research/Scrap balance, offerings from `GameSession.get_vending_offerings()`, Buy buttons → `GameSession.request_purchase(id)`, Convert Scrap button (`offer_id == "convert_scrap"`). Refresh on `economy_changed` / `run_upgrades_changed`.
+  - `ready_check`: local Ready toggle button (`GameSession.request_ready_toggle()`), per-player ready list, countdown; "All survivors must ready up — Host override available."
+  - `host_override`: host-only confirm panel → `GameSession.request_host_override()`; non-host sees "Host only".
+- `hud.gd` (`extends CanvasLayer`, group `hud`): built in code; binds to `GameSession.local_player` via signals/polling. Shows crosshair, health/stamina/battery bars, 4-slot hotbar (name, count, selected highlight; listens inventory `changed` or polls), interaction prompt (from local player raycast prompt signal), Research/Scrap, floor and objective (`facility.get_objective_text()`), alive team list with Ready markers in airlock, radio indicator/static icon, motion sensor pings, hallucination overlay (pulsing purple/dark vignette + camera sway request handled by PlayerController; HUD just draws overlay), damage vignette, death/spectator overlay, notifications, subtitle queue (bottom center, duration), airlock countdown banner, control hints. Methods: `apply_hallucination(duration: float)`, `show_subtitle(speaker, text, duration)`, `post_notification(text)`. Handles `Esc` → `PauseMenu` (resume, host return to hub/menu via `GameSession.host_return_to_menu()`, client leave via `GameSession.client_return_to_menu()`, controls). Never pauses the SceneTree in multiplayer.
+- `pause_menu.gd` (`extends Control` or CanvasLayer): resume, controls, leave/return; manages UI block and mouse. 
+- `bestiary.gd` (`class_name Bestiary extends RefCounted`): `static func scan_entries() -> Array[Dictionary]`: uses `ProjectSettings.get_global_class_list()` to find every class whose base chain includes `BaseEnemy` or `BaseTrap`; loads script, instantiates or calls static `get_bestiary_entry()`, returns sorted entries (enemies then traps, alphabetical). Must include newly added subclasses with no edits to the UI. `field_manual.gd` (`class_name FieldManualPanel extends Control` or similar) renders entries in scrollable cards/tabs; HubUI uses it.
+
+### 5.14 Vending offer catalog (GameSession)
+| offer_id | Name | Effect | Cost (Research) | Max level |
+|---|---|---|---|---|
+| `flashlight_overcharge` | Halide Overcharge | +20% battery capacity & +15% light range per level | 55, 90 | 2 |
+| `suit_plating` | Suit Plating | +30 max health per level (heals 30 on purchase) | 50, 85 | 2 |
+| `runner_serum` | Runner's Serum | +25 max stamina & +20% regen per level | 45, 75 | 2 |
+| `med_gel` | Med-Gel Infusion | Heals all survivors to full (repeatable) | 25 | — |
+| `convert_scrap` | Recycle Scrap | 5 Scrap → 12 Research | — | — |
+`get_upgrade_bonuses()` (run upgrades only) = `{max_health_add: 30*lvl, max_stamina_add: 25*lvl, stamina_regen_mult: 1.0+0.2*lvl, battery_mult: 1.0+0.2*lvl, flashlight_range_mult: 1.0+0.15*lvl}`.
+
+---
+
+## 6. Milestones (sequential, each ends with verification + commit)
+
+> Subagents work in parallel on their own milestone bullets. Lead integrates, runs verification, marks checkboxes, and commits. Do not start milestone N+1 until milestone N's commit exists.
+
+### Milestone 0 — Repo & Architectural Roadmap
+- [x] `git init`, Godot `.gitignore`.
+- [x] Author `ROADMAP.md` with design, guardrails, ownership, contracts, milestones.
+- [x] Commit: `Milestone 0: Initialize repo and detailed architectural roadmap`.
+
+### Milestone 1 — Core Runtime Foundation & Domain Primitives
+**Goal:** project boots headless, all autoloads exist and parse, core classes/primitives compile, single-player shell constructs.
+- **Lead**
+  - [ ] Create `icon.svg`, `project.godot` (autoloads in order, InputMap, 1280×720 window, Compatibility renderer, main scene `res://scenes/main_menu.tscn`).
+  - [ ] Create minimal `scenes/*.tscn` per §3.3; `scripts/core/game_config.gd`; initial full `GameSession.gd` (state, RPC shell, scene flow, player spawning, notifications/subtitles, economy/airlock base).
+  - [ ] Create `tests/check_project.gd`, `tests/test_runner.gd`, `tools/check.ps1`.
+- **NetworkAndVOIPAgent**
+  - [ ] `scripts/util/wav_utils.gd` (encode/decode/read/write/resample/PCM helpers, malformed-input safe).
+  - [ ] `scripts/net/network_transport.gd`, `enet_transport.gd`, `steam_transport_stub.gd`.
+  - [ ] `scripts/autoload/network_manager.gd`: profile load/save (`user://profile.cfg`), UUID, host/join/leave, roster registration/sync, profile updates, meta-progression API, signals.
+  - [ ] `scripts/autoload/voice_service.gd` foundation: signals, tuning exports, headless-safe init, device list stub; full VOIP implementation lands in M3.
+- **GameplayAndInventoryAgent**
+  - [ ] `scripts/player/inventory_component.gd` (4 slots, stacking, serialization, signals).
+  - [ ] `scripts/items/item_database.gd` (all 9 item IDs, descriptions, colors, stack rules, use kinds).
+  - [ ] `scripts/player/player_avatar.gd` (procedural third-person avatar, visor styles, nameplate, flashlight; first-person hiding).
+  - [ ] `scripts/items/world_item.gd` (runtime visual + `interact` pickup skeleton; full network in M2).
+  - [ ] `scripts/player/player_controller.gd` core: runtime body/camera, movement/sprint/crouch/stamina, flashlight/battery, mouse look, interact ray + prompt signal, inventory integration, item use, drop; network state/RPC scaffolding.
+- **LevelAndHubAgent**
+  - [ ] `scripts/level/hub_terminal.gd`; `scripts/level/hub.gd` (full hub room geometry, lighting, 6 terminals, ≥8 spawn points, register_scene).
+  - [ ] `scripts/level/facility_generator.gd` (deterministic plan + geometry builder + loot/enemy/trap/caches/hide-spot placement; API per §5.11).
+  - [ ] `scripts/level/facility.gd` (builds plan, items, enemies, traps, consoles, elevator, progress skeleton, path API, register_scene).
+  - [ ] `scripts/level/airlock.gd` (sealed room, terminals vending/ready_check/host_override, 8 spawn pods, register_scene); `supply_cache.gd`.
+- **EnemiesAndTrapsAgent**
+  - [ ] `scripts/enemies/base_enemy.gd` + `mimic_enemy.gd`, `listener_enemy.gd`, `lurker_enemy.gd` functional host AI and RPC scaffolding; bestiary entries.
+  - [ ] `scripts/traps/base_trap.gd` + `lockdown_blast_door.gd`, `laser_tripwire.gd`, `hallucination_vent.gd`; bestiary entries.
+- **VoicePoolAndDirectorAgent**
+  - [ ] `scripts/voice/audio_splicer.gd`; `scripts/voice/voice_clone_provider.gd`; `scripts/voice/whisper_client.gd`; `scripts/voice/llm_client.gd`.
+  - [ ] `scripts/autoload/ai_director.gd` foundation: host settings load/save, defaults, helper queries, transcription queue skeleton; full director loop lands in M4.
+  - [ ] `scripts/autoload/voice_pool_manager.gd` foundation: local dirs/manifests, clip metadata helpers, WAV save/read, chunk transfer scaffolding, pending harvest storage API.
+- **UIAndSaveSystemAgent**
+  - [ ] `scripts/autoload/save_manager.gd` (slots 1–3, JSON read/write/list/delete, corrupt-file safe).
+  - [ ] `scripts/ui/bestiary.gd` (global class scan); `scripts/ui/field_manual.gd`; `scripts/ui/main_menu.gd` (complete primary flow, Host Settings button placeholder wired).
+  - [ ] `scripts/ui/hud.gd` functional baseline (bars, hotbar, prompts, subtitles, notifications).
+- **Verification**
+  - [ ] `tools/check.ps1` passes: import + check-only + tests + headless boot.
+
+### Milestone 2 — Playable Solo Core Loop (Hub → Facility → Airlock → Hub)
+**Goal:** one player can host, use all Hub terminals, descend, loot, solve consoles/elevator, reach Airlock, use vending, ready up, and go deeper.
+- **Lead**
+  - [ ] Finish GameSession transitions, elevator→airlock, airlock→next floor, floor reset, autosave hooks, HUD/UI instantiation, player spawn/restore, remote/console RPC routing; verify solo loop headlessly via test harness (simulate calls).
+- **NetworkAndVOIPAgent**
+  - [ ] Harden NetworkManager roster/profile/meta APIs under solo host; add `tests/test_net.gd`; ensure leave/join errors are surfaced.
+- **GameplayAndInventoryAgent**
+  - [ ] Complete item use (battery, stun baton, motion sensor, keycard, power cell), drop flow, `WorldItem` networked pickup, coop console node, upgrade-aware stats/restore, death/spectator and revive state.
+- **LevelAndHubAgent**
+  - [ ] Complete hub visuals/prompts; facility interactions (elevator insertion/departure, co-op sync + solo fallback, supply caches, objective text, lock/door blockers), airlock terminals geometry.
+- **EnemiesAndTrapsAgent**
+  - [ ] Complete solo-host enemy behaviors (Mimic stalking/attacking, Listener noise chase, Lurker observe/flee/hide/ambush) and all three traps; state sync RPCs; test via `tests/test_enemies.gd`.
+- **VoicePoolAndDirectorAgent**
+  - [ ] Local clip store + calibration clip registration + pending harvest capture; settings UI backend; no live network needed yet. Unit tests in `tests/test_voice.gd`.
+- **UIAndSaveSystemAgent**
+  - [ ] Complete `hub_ui.gd` (mic, locker, meta, manual, descent), `airlock_ui.gd` (vending, ready, override), `field_manual.gd`, `pause_menu.gd`; HUD objective/team/airlock updates; test save manager.
+- **Verification**
+  - [ ] Full check suite passes; scripted solo loop test passes headless; commit.
+
+### Milestone 3 — Multiplayer, Proximity VOIP, Radio & Chunked Voice Sync
+**Goal:** up to 8 peers share the run; position/state/enemy/trap/facility/airlock state replicates; proximity VOIP + radio work and gate speech correctly.
+- **Lead**
+  - [ ] Host relay/spawn for all roster peers, late join scene sync, restore-on-airlock local states, RPC validation helpers, player leave/disconnect cleanup, run-flow tests.
+- **NetworkAndVOIPAgent**
+  - [ ] Full VoiceService: microphone capture with headless guards, 16 k/16-bit/mono pipeline, VAD, proximity chunks, host relay, 3D receivers, radio PTT/static, calibration recording, speech segmentation/gating + live submit + pending harvest, noise reporting; tests.
+- **GameplayAndInventoryAgent**
+  - [ ] Full PlayerController network sync (submit/relay/apply, interpolation, flags), host damage/heal/hallucinate/grant RPCs, inventory reports, remote proxies, drop/pickup network; ensure no local/remote input leaks.
+- **LevelAndHubAgent**
+  - [ ] Facility RPC handlers + progress sync for consoles/elevator/caches/cells, multi-peer elevator departure check, deterministic node names verified; Airlock UI pacing.
+- **EnemiesAndTrapsAgent**
+  - [ ] Finish enemy/trap network replication, Mimic radio-hijack flag + voice playback RPC + subtitle, Lurker visibility sync, trap event sync; ensure clients never run host AI.
+- **VoicePoolAndDirectorAgent**
+  - [ ] Complete VoicePool chunk upload/download, manifests sync, new-peer sync, pending harvest flush; debug commands; tests.
+- **UIAndSaveSystemAgent**
+  - [ ] Complete `host_settings_ui.gd`, HUD radio/motion/team/subtitle/notification indicators, host override/ready UI, connection error handling.
+- **Verification**
+  - [ ] Check suite passes; two-instance manual/headless protocol test script in `tests/test_net.gd` (where feasible) or simulated RPC unit tests; commit.
+
+### Milestone 4 — Host-Only AI Director, Transcription & Hybrid Voice Engine
+**Goal:** contextual gating, Cloudflare Whisper, LLM director, splicing, TTS cloning, Mimic directives work end-to-end when configured and degrade gracefully offline.
+- **Lead**
+  - [ ] Wire AIDirector/Mimic/GameSession subtitles, verify clients never access host settings or external HTTP; integration debug output.
+- **NetworkAndVOIPAgent**
+  - [ ] Finalize earshot/radio gating using live Mimic nodes, VAD noise events, radio playback hooks for Mimic clips, calibration manifest sync; tuning docs.
+- **GameplayAndInventoryAgent**
+  - [ ] Stun/motion sensor/hallucination polish, full heal RPC handling, stat refresh on upgrade changes, avatar flashlight/crouch/dead visual sync.
+- **LevelAndHubAgent**
+  - [ ] Hiding spot quality, lighting darkness balance, hazard scaling verified across floors 1–10, generator stress test.
+- **EnemiesAndTrapsAgent**
+  - [ ] Complete Mimic `receive_director_action`, radio hijack window, voice playback via VoicePool clips, proximity/radio selection, targeting; Traps feel/fairness and telegraphs.
+- **VoicePoolAndDirectorAgent**
+  - [ ] Complete AIDirector: gating recheck, Whisper queue/parsing, LLM prompt/validation, heuristic fallback, hybrid splice→TTS pipeline, generated clip persistence/distribution, host-only guards; tests with mocked responses.
+- **UIAndSaveSystemAgent**
+  - [ ] Subtitles, bestiary entries, host settings test/status helpers, no-key degraded mode messaging, radio/HUD cues.
+- **Verification**
+  - [ ] Check suite passes; mocked director/whisper/splice unit tests pass; commit.
+
+### Milestone 5 — Meta-Progression, Save/Load Resume & Endless Scaling
+**Goal:** full roguelite loop: Core Data, meta perks, Research upgrades, scrap conversion, save slots, resume at Airlock, next floor, scaling.
+- **Lead**
+  - [ ] Implement Core Data award at airlock, meta/run upgrade bonus consumption, save/load restore flow, active slot selection, autosave, floor progression, max-8 validations, solo/8-player state invariants.
+- **NetworkAndVOIPAgent**
+  - [ ] Meta-progression profile API verified, core data updates UI, profile persists across launches/lobbies; disconnect cleanup tests.
+- **GameplayAndInventoryAgent**
+  - [ ] Apply meta + run bonuses to stats, upgrade refresh, power cell/keycard flows, death/revive/drop edge cases, inventory persistence.
+- **LevelAndHubAgent**
+  - [ ] Multi-floor scaling and deterministic seeds verified across floors 1–12, loot distribution, solo/co-op console edge cases, airlock/hub slot displays.
+- **EnemiesAndTrapsAgent**
+  - [ ] Floor scaling per enemy/trap, Mimic dead-voice priority, trap failsafes, balance pass.
+- **VoicePoolAndDirectorAgent**
+  - [ ] Airlock batch harvest + transcription, manifests/transcripts persist across lobbies, generated clips added permanently, storage cleanup/caps.
+- **UIAndSaveSystemAgent**
+  - [ ] Complete meta terminal UI, descent slot list/load UI, vending UI polish, Core Data reward feedback, saved-run display.
+- **Verification**
+  - [ ] Simulated save→quit→reload→airlock→next-floor test; check suite; commit.
+
+### Milestone 6 — Experience Polish, Audio/Visual Feedback & UX
+- **Lead**
+  - [ ] Menu visual polish (background, typography), README controls/features, run/manual test notes, version metadata.
+- **NetworkAndVOIPAgent**
+  - [ ] Network error messaging, reconnect-safe cleanup, transport swap documentation, audio tuning UI hooks (device, VAD threshold).
+- **GameplayAndInventoryAgent**
+  - [ ] Head bob, footstep audio cues, visor styles, flashlight flicker at low battery, hotbar/swap UX, spectator polish.
+- **LevelAndHubAgent**
+  - [ ] Lighting/signage/props pass, hub identity, airlock countdown display, emergency lights, visual polish for traps/elevator states.
+- **EnemiesAndTrapsAgent**
+  - [ ] Procedural audio cues for enemies/traps, attack telegraphs, death/stun feedback, hiding visuals.
+- **VoicePoolAndDirectorAgent**
+  - [ ] Radio static/verb filters, phantom whisper generation, volume caps, graceful no-key/no-mic messaging, richer heuristic lines.
+- **UIAndSaveSystemAgent**
+  - [ ] Full layout polish, control help overlay, tooltips, error toasts, menu backgrounds, consistent panel styling, pause menu.
+- **Verification**
+  - [ ] Check suite + boot smoke + visual sanity via windowed run if available; commit.
+
+### Milestone 7 — Automated Verification, Hardening & Balance QA
+- **Lead**
+  - [ ] Expand `tests/test_runner.gd` to cover generator determinism (floors 1–12), inventory, WAV roundtrip, splicer, bestiary count, save/load, economy, ready/override flow, 8-peer roster simulation, static guardrail scan (no `.tscn` uid, no oversized RPC chunk constants, no client API paths).
+  - [ ] Run stress/logic checks, fix integration defects, audit host-only guards, payload limits, headless safety.
+- **All agents**
+  - [ ] Add/finish domain tests in owned `tests/test_<domain>.gd`; fix defects only in owned files; report pass/fail evidence.
+- **Verification**
+  - [ ] All `tools/check.ps1` stages pass; 8-player simulated logic checks; commit.
+
+### Milestone 8 — Release Candidate, Documentation & Final Sign-off
+- **Lead**
+  - [ ] Final README (setup, Godot 4.3+, host/join, controls, host API key setup, local TTS endpoint contract, LAN/port forwarding, save/voice pool paths, test commands, architecture summary, known limitations).
+  - [ ] Run full verification, tag `v1.0.0` candidate state, ensure clean `git status`.
+- **All agents**
+  - [ ] Final audit of owned files against ROADMAP contracts; fix any remaining issues; confirm check suite green.
+- **Verification**
+  - [ ] Final suite passes; commit `Milestone 8: Release candidate, documentation and final verification`.
+
+---
+
+## 7. Start / Join / Run Flow (reference)
+
+1. **Host app boot** → MainMenu. Click *Host Game* → `NetworkManager.host_game(port)` (roster peer 1) → `GameSession.host_fresh_lobby(port)` sets phase `hub` and loads `hub.tscn`; HUD + HubUI created; local Player spawned; scene registers spawn points.
+2. **Client boot** → MainMenu → *Join Game* → `NetworkManager.join_game(ip, port)` → on connected sends registration; host roster updated + broadcasts. Client stays on MainMenu until `GameSession._rpc_go_scene("hub", …)` arrives, then loads hub, creates scene-specific UI/players from roster.
+3. **Hub**: interactions open local HubUI terminals. Host starts new descent via elevator (slot active) or loads slot. Host transitions all peers: facility payload `{seed, floor, restore}` (restore only when coming from Airlock).
+4. **Facility**: deterministic build on all peers; host simulates enemies/traps/facility state and replicates; players loot, solve consoles, insert Power Cells, then request elevator departure; host validates conditions + all living players within 6.5 m → `facility_request_airlock()` → constructs airlock payload `{restore, award, from_facility:true}` → transitions all peers; clients locally add Core Data award, revive, apply restore.
+5. **Airlock**: host auto-saves after 0.8 s; clients flush pending voice harvest (`VoicePool.begin_airlock_harvest`). Vending purchases via host. Ready toggles sync; when all alive connected players ready → 3 s countdown → `host_next_floor()`; host override immediate. Next floor = same seed lineage, `floor_depth += 1`, inventories preserved, health ≥ 50%, Research/Scrap/upgrades preserved. Slots overwritten at next Airlock.
+6. **Quit/Resume**: host quitting/returning ends lobby (clients get `connection_closed` and return to MainMenu); saved run remains in `user://saves/run_slot_X.json`; reload from Hub Descent Elevator.
+
+## 8. Done Definition / Acceptance Checklist
+- [ ] 8-player ENet host/join with profile UUID, roster sync, max 8 clamp, transport abstraction.
+- [ ] First-person controller complete; 4-slot inventory; all 9 items usable; networked drops/pickups.
+- [ ] Hub with all 6 terminals functional; lobby → descent → airlock → next floor loop works solo and multiplayer.
+- [ ] Procedural facility scales rooms/hazards/enemies with floor and is deterministic from seed; 2-person console sync + solo fallback; power-cell elevator.
+- [ ] Airlock readiness + host override; autosave/load slot resume; vending + scrap conversion + upgrades; Core Data + meta perks.
+- [ ] Mimic (avatar/flashlight/callsign/voice UUID copy, radio hijack), Listener (noise), Lurker (gaze/light flee + ambush); 3 traps.
+- [ ] Bestiary auto-discovers every BaseEnemy/BaseTrap subclass.
+- [ ] Proximity VOIP 16 kHz mono, radio PTT, VAD, gating at client+host, harvest at airlock, chunked manifests/clips.
+- [ ] Host-only Cloudflare Whisper + OpenAI-compatible LLM + AudioSplicer + VoiceCloneProvider; clients never require keys; graceful offline degradation.
+- [ ] All `.tscn` minimal/Uid-free; all large RPC payloads chunked ≤ 16 KB; headless audio safe.
+- [ ] `tools/check.ps1` green; every milestone committed; README complete.
+
+---
+
+*End of ROADMAP.md — update checkboxes as milestones close.*

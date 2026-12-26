@@ -1,0 +1,25 @@
+# Godot 4 generated files
+.godot/
+*.translation
+export_credentials.cfg
+
+# Local builds and exports
+build/
+dist/
+export/
+*.exe
+*.pck
+*.zip
+*.log
+
+# Editors / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local runtime data (never store user:// contents in the repo)
+saves/
+voice_pool/
+*.cfg.bak
