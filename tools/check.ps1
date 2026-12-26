@@ -1,6 +1,9 @@
 # Echo Descent verification pipeline.
-# Usage: powershell -ExecutionPolicy Bypass -File tools/check.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File tools/check.ps1 [-SkipMP]
 # Set GODOT_BIN to override the Godot 4.3+ console executable.
+param(
+    [switch]$SkipMP
+)
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 
@@ -56,6 +59,16 @@ try {
     $bootOut = & $godot --headless --path $root --quit-after 30 2>&1 | Out-String
     Write-Host $bootOut.Trim()
     if ($LASTEXITCODE -ne 0 -or $bootOut -match $errorPattern) { Write-Host 'Boot smoke failed.' -ForegroundColor Red; $failed = $true }
+
+    if (-not $SkipMP) {
+        Write-Host "`n[+MP] Multi-process ENet integration probe" -ForegroundColor Cyan
+        $mpScript = Join-Path $root 'tools\mp_check.ps1'
+        $mpOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $mpScript 2>&1 | Out-String
+        Write-Host $mpOut.Trim()
+        if ($LASTEXITCODE -ne 0 -or $mpOut -notmatch 'MP VERIFICATION PASSED') { Write-Host 'Multi-process probe failed.' -ForegroundColor Red; $failed = $true }
+    } else {
+        Write-Host "`n[+MP] Multi-process ENet integration probe skipped (-SkipMP)" -ForegroundColor Yellow
+    }
 }
 finally {
     Pop-Location

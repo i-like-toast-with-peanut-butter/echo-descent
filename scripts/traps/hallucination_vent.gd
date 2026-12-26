@@ -194,6 +194,7 @@ func _process(delta: float) -> void:
 func _handle_trap_event(kind: String, data: Dictionary) -> void:
 	match kind:
 		"gas":
+			_trigger_count += 1
 			_start_gas_visual()
 		_:
 			pass
@@ -236,7 +237,6 @@ func _host_process(delta: float) -> void:
 			p.call("apply_hallucination_from_host", _duration)
 		_notify_peer(_peer_of(p), "Hallucinogenic gas floods the vent!")
 	_cooldown = COOLDOWN_TIME
-	_trigger_count += 1
 	_affected_total += affected.size()
 	_host_broadcast("gas", {"duration": _duration, "radius": _radius, "affected": affected.size()})
 

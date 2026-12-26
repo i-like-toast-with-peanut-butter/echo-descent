@@ -52,6 +52,9 @@ var _arm_console_active: bool = false
 var _arm_time_left: float = 0.0
 var _arm_last_bucket: int = -1
 var _departing: bool = false
+# Per-peer refund tally ("<item_id>:<peer_id>" -> count) so rejection refunds stay
+# bounded and an RPC spammer cannot mint items (legit races need at most one refund).
+var _refund_counts: Dictionary = {}
 
 
 # ===========================================================================
@@ -293,6 +296,8 @@ class ElevatorInteractable extends Area3D:
 
 func _ready() -> void:
 	add_to_group("facility_map")
+	if not NetworkManager.roster_updated.is_connected(_on_roster_updated):
+		NetworkManager.roster_updated.connect(_on_roster_updated)
 	run_seed = int(GameSession.run_seed)
 	floor_num = int(GameSession.floor_depth)
 	if run_seed == 0:
@@ -307,6 +312,7 @@ func _ready() -> void:
 	console_online = false
 	elevator_unlocked = false
 	caches_opened.clear()
+	_refund_counts.clear()
 
 	var rooms: Array = plan["rooms"]
 	var exit_id: int = int(plan["exit_room"])
@@ -582,8 +588,37 @@ func _build_progress_data(msg: String = "") -> Dictionary:
 		"arm_console": arm,
 		"arm_time_left": maxf(0.0, tleft),
 		"caches_opened": caches_opened.duplicate(),
+		"items_gone": _collect_items_gone(),
 		"msg": msg,
 	}
+
+
+## Host: indices of loot entries whose WorldItem no longer exists (already picked up).
+## Sent with every progress snapshot so late joiners remove the ghost items that their
+## fresh deterministic facility build spawned (WorldItem removal RPCs predate their join).
+func _collect_items_gone() -> Array:
+	var gone: Array = []
+	if _items_root == null or not is_instance_valid(_items_root):
+		return gone
+	var loot: Array = plan.get("loot", [])
+	for i in loot.size():
+		var node: Node = _items_root.get_node_or_null("Item_%03d" % i)
+		if node == null or node.is_queued_for_deletion():
+			gone.append(i)
+	return gone
+
+
+func _remove_gone_item(idx: int) -> void:
+	if _items_root == null or not is_instance_valid(_items_root):
+		return
+	var node: Node = _items_root.get_node_or_null("Item_%03d" % idx)
+	if node == null or node.is_queued_for_deletion():
+		return
+	# Reuse WorldItem's own local removal path (cleanup + queue_free) when available.
+	if node.has_method("_rpc_remove"):
+		node.call("_rpc_remove", 0)
+	else:
+		node.queue_free()
 
 
 func _broadcast_progress(msg: String = "") -> void:
@@ -602,13 +637,48 @@ func _notify_peer(peer_id: int, text: String) -> void:
 	rpc_id(peer_id, "_rpc_facility_progress", _build_progress_data(text))
 
 
-## Host helper: re-send current facility progress to one peer (late join).
+## Host helper: re-send current facility progress + run economy state to one peer
+## (ROADMAP §5.11: "re-sends current facility progress/economy state to one peer").
 func sync_progress_to_peer(peer_id: int) -> void:
 	if not NetworkManager.is_host():
 		return
-	if peer_id <= 0 or not NetworkManager.get_players().has(peer_id):
+	if peer_id <= 0 or peer_id == _local_peer() or not NetworkManager.get_players().has(peer_id):
 		return
-	rpc_id(peer_id, "_rpc_facility_progress", _build_progress_data(""))
+	rpc_id(peer_id, "_rpc_facility_progress", _build_sync_data())
+
+
+## Progress payload for late-join snapshots: also carries the host's authoritative run
+## economy (research, scrap, run upgrades) because GameSession's facility late-join payload
+## only carries seed/floor. Regular progress broadcasts stay lean (no economy fields).
+func _build_sync_data() -> Dictionary:
+	var data: Dictionary = _build_progress_data("")
+	var upgrades: Dictionary = {}
+	var raw_up: Variant = GameSession.run_upgrades
+	if raw_up is Dictionary:
+		upgrades = (raw_up as Dictionary).duplicate(true)
+	data["economy"] = {
+		"research": int(GameSession.research_total),
+		"scrap": int(GameSession.scrap_total),
+		"upgrades": upgrades,
+	}
+	return data
+
+
+## Client: adopt the host's economy snapshot carried by a late-join progress sync.
+func _apply_economy_snapshot(eco: Dictionary) -> void:
+	var research: int = maxi(0, int(eco.get("research", 0)))
+	var scrap: int = maxi(0, int(eco.get("scrap", 0)))
+	var upgrades: Dictionary = {}
+	var raw_up: Variant = eco.get("upgrades", {})
+	if raw_up is Dictionary:
+		upgrades = (raw_up as Dictionary).duplicate(true)
+	if GameSession.has_method("_apply_economy"):
+		GameSession.call("_apply_economy", upgrades, research, scrap)
+	else:
+		# Fallback if the private helper is ever renamed: set fields directly.
+		GameSession.set("run_upgrades", upgrades)
+		GameSession.set("research_total", research)
+		GameSession.set("scrap_total", scrap)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -658,7 +728,7 @@ func _rpc_req_progress() -> void:
 	var sender := multiplayer.get_remote_sender_id()
 	if sender <= 0 or not NetworkManager.get_players().has(sender):
 		return
-	rpc_id(sender, "_rpc_facility_progress", _build_progress_data(""))
+	rpc_id(sender, "_rpc_facility_progress", _build_sync_data())
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -684,11 +754,18 @@ func _apply_progress(data: Dictionary) -> void:
 			if not caches_opened.has(cid):
 				caches_opened.append(cid)
 	caches_opened.sort()
+	var raw_gone = data.get("items_gone", [])
+	if raw_gone is Array:
+		for idx_v in raw_gone:
+			_remove_gone_item(int(idx_v))
 	if not _is_host():
 		_arm_console_active = bool(data.get("arm_console", false))
 		_arm_time_left = maxf(0.0, float(data.get("arm_time_left", 0.0)))
 		_pending_console_id = -1
 		_coop_wait_left = 0.0
+		var eco: Variant = data.get("economy", null)
+		if eco is Dictionary:
+			_apply_economy_snapshot(eco as Dictionary)
 	_update_state_visuals()
 	var msg := str(data.get("msg", ""))
 	if msg != "":
@@ -801,6 +878,19 @@ func _process(delta: float) -> void:
 				_broadcast_progress("")
 
 
+## Host: react to roster changes (peer left / died) so a pending console press from an
+## operator who is no longer living is cancelled immediately instead of ticking down.
+func _on_roster_updated(_roster: Dictionary) -> void:
+	if not _is_host() or _departing:
+		return
+	if _coop_wait_left > 0.0 and _pending_peer > 0 and not _living_peer_ids().has(_pending_peer):
+		_coop_wait_left = 0.0
+		_pending_console_id = -1
+		_pending_peer = -1
+		_arm_last_bucket = -1
+		_broadcast_progress("Console sync cancelled — the other operator is gone. Press both consoles again.")
+
+
 func _complete_console_online() -> void:
 	if console_online:
 		return
@@ -819,11 +909,11 @@ func _host_insert_cell(peer_id: int) -> void:
 	if not _is_host() or _departing:
 		return
 	if power_cells_inserted >= power_cells_required:
-		_refund_item(peer_id, "power_cell", 1)
+		_refund_item_capped(peer_id, "power_cell", 1)
 		_notify_peer(peer_id, "All Power Cells are already inserted — cell returned.")
 		return
 	if not _host_player_near(peer_id, _elevator_pos, ELEVATOR_INSERT_RADIUS):
-		_refund_item(peer_id, "power_cell", 1)
+		_refund_item_capped(peer_id, "power_cell", 1)
 		_notify_peer(peer_id, "Move closer to the Airlock Elevator to insert a Power Cell.")
 		return
 	power_cells_inserted = clampi(power_cells_inserted + 1, 0, power_cells_required)
@@ -928,14 +1018,14 @@ func _host_cache_open(cache_id: int, peer_id: int) -> void:
 	if not _is_host() or _departing:
 		return
 	if not _is_cache_valid(cache_id):
-		_refund_item(peer_id, "keycard", 1)
+		# No client ever consumes a keycard for an invalid cache id: reject silently, no refund.
 		return
 	if caches_opened.has(cache_id):
-		_refund_item(peer_id, "keycard", 1)
+		_refund_item_capped(peer_id, "keycard", 1)
 		_notify_peer(peer_id, "Supply cache was already opened — keycard returned.")
 		return
 	if not _host_player_near(peer_id, _cache_position(cache_id), CACHE_OPEN_RADIUS):
-		_refund_item(peer_id, "keycard", 1)
+		_refund_item_capped(peer_id, "keycard", 1)
 		_notify_peer(peer_id, "Move closer to the Supply Cache.")
 		return
 	_apply_cache_opened(cache_id)
@@ -964,6 +1054,18 @@ func _apply_cache_opened(cache_id: int) -> void:
 	var cache: Variant = _cache_nodes.get(cache_id, null)
 	if cache != null and is_instance_valid(cache) and cache.has_method("set_opened"):
 		cache.set_opened()
+
+
+## Bounded refund for legitimate host/client race rejections (capped per peer per floor).
+func _refund_item_capped(peer_id: int, item_id: String, count: int, max_per_peer: int = 2) -> void:
+	if count <= 0:
+		return
+	var key := "%s:%d" % [item_id, peer_id]
+	var used: int = int(_refund_counts.get(key, 0))
+	if used >= max_per_peer:
+		return
+	_refund_counts[key] = used + 1
+	_refund_item(peer_id, item_id, count)
 
 
 func _refund_item(peer_id: int, item_id: String, count: int) -> void:

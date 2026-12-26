@@ -79,6 +79,23 @@ var _xfer_seq: int = 0
 var _fallback_uuid: String = ""
 var _local_uuid_override: String = ""  # test hook; leave empty in production
 
+# Lightweight debug counters (read-only snapshot via get_debug_stats()).
+var _stat_manifest_syncs_sent: int = 0
+var _stat_manifest_syncs_received: int = 0
+var _stat_upload_begins_accepted: int = 0
+var _stat_upload_begins_rejected: int = 0
+var _stat_upload_chunks: int = 0
+var _stat_uploads_completed: int = 0
+var _stat_uploads_dropped: int = 0
+var _stat_download_chunks: int = 0
+var _stat_downloads_completed: int = 0
+var _stat_downloads_dropped: int = 0
+var _stat_clips_streamed: int = 0
+var _stat_clip_requests_served: int = 0
+var _stat_transcripts_sent: int = 0
+var _stat_transcripts_received: int = 0
+var _stat_max_chunk_bytes: int = 0
+
 
 func _init() -> void:
 	_rng.randomize()
@@ -106,6 +123,10 @@ func _connect_network_signals() -> void:
 		var cb: Callable = Callable(self, "_on_player_registered")
 		if not net.is_connected("player_registered", cb):
 			net.connect("player_registered", cb)
+	if net.has_signal("connection_closed"):
+		var cb2: Callable = Callable(self, "_on_connection_closed")
+		if not net.is_connected("connection_closed", cb2):
+			net.connect("connection_closed", cb2)
 
 
 # ===========================================================================
@@ -235,6 +256,34 @@ func is_host() -> bool:
 	return _net_is_host()
 
 
+## Debug snapshot of VoicePool transfer/sync counters and in-memory queue sizes (M3 diagnostics).
+func get_debug_stats() -> Dictionary:
+	return {
+		"manifest_syncs_sent": _stat_manifest_syncs_sent,
+		"manifest_syncs_received": _stat_manifest_syncs_received,
+		"upload_begins_accepted": _stat_upload_begins_accepted,
+		"upload_begins_rejected": _stat_upload_begins_rejected,
+		"upload_chunks": _stat_upload_chunks,
+		"uploads_completed": _stat_uploads_completed,
+		"uploads_dropped": _stat_uploads_dropped,
+		"download_chunks": _stat_download_chunks,
+		"downloads_completed": _stat_downloads_completed,
+		"downloads_dropped": _stat_downloads_dropped,
+		"clips_streamed": _stat_clips_streamed,
+		"clip_requests_served": _stat_clip_requests_served,
+		"transcripts_sent": _stat_transcripts_sent,
+		"transcripts_received": _stat_transcripts_received,
+		"max_chunk_bytes": _stat_max_chunk_bytes,
+		"chunk_cap_bytes": _chunk_bytes(),
+		"active_uploads": _uploads.size(),
+		"active_downloads": _downloads.size(),
+		"outbox": _outbox.size(),
+		"pending": _pending.size(),
+		"manifests": _manifests.size(),
+		"clips": _clip_index.size(),
+	}
+
+
 # ===========================================================================
 # Recording / harvesting / calibration
 # ===========================================================================
@@ -245,6 +294,10 @@ func is_host() -> bool:
 ## mode "harvest":   saved under pending/ and uploaded/transcribed in a batch at the Airlock.
 func add_local_clip(samples: PackedFloat32Array, meta: Dictionary = {}, mode: String = "immediate") -> Dictionary:
 	if samples.is_empty():
+		return {}
+	# Canonical 16 kHz PCM16 WAV = 44-byte header + 2 bytes per sample. Reject clips that would
+	# exceed the 1 MB storage/transfer cap before spending time encoding them.
+	if samples.size() * 2 + 44 > MAX_CLIP_BYTES:
 		return {}
 	var uuid: String = get_local_uuid()
 	if uuid.is_empty():
@@ -271,6 +324,11 @@ func add_local_clip(samples: PackedFloat32Array, meta: Dictionary = {}, mode: St
 		else:
 			source = "recorded"
 	if not VALID_SOURCES.has(source):
+		source = "recorded"
+	if mode == "harvest":
+		# Pending harvest clips are always recorded speech awaiting host transcription; a stray
+		# caller-supplied purpose/source (e.g. "live") must not change how they are flushed.
+		purpose = "harvest"
 		source = "recorded"
 	raw["purpose"] = purpose
 	raw["source"] = source
@@ -372,6 +430,8 @@ func flush_pending_harvest() -> int:
 			if not (meta_v is Dictionary):
 				continue
 			var meta: Dictionary = _normalize_clip_meta(meta_v as Dictionary, cid, uuid, "recorded", "harvest")
+			meta["purpose"] = "harvest"
+			meta["source"] = "recorded"
 			var bytes: PackedByteArray = _read_file_bytes(_pending_wav_path(uuid, cid))
 			if bytes.is_empty() or bytes.size() > MAX_CLIP_BYTES or not _has_riff_magic(bytes):
 				_erase_pending(cid)
@@ -389,6 +449,8 @@ func flush_pending_harvest() -> int:
 		if not (meta_v2 is Dictionary):
 			continue
 		var cm: Dictionary = _normalize_clip_meta(meta_v2 as Dictionary, cid2, uuid, "recorded", "harvest")
+		cm["purpose"] = "harvest"
+		cm["source"] = "recorded"
 		cm["transcribed"] = false
 		cm["text"] = ""
 		cm["segments"] = []
@@ -429,6 +491,8 @@ func get_pending_count() -> int:
 ## offline this stores the clip locally (useful for tests / solo tooling).
 func host_add_generated_clip(samples: PackedFloat32Array, meta: Dictionary) -> Dictionary:
 	if samples.is_empty():
+		return {}
+	if samples.size() * 2 + 44 > MAX_CLIP_BYTES:
 		return {}
 	if _net_is_online() and not _net_is_host():
 		return {}
@@ -562,8 +626,10 @@ func _apply_transcript_local(clip_id: String, text: String, segments: Array, bro
 	clip_transcribed.emit(clip_id, clean_text, segs_clean.duplicate(true))
 	manifests_updated.emit(get_manifests())
 	if broadcast and _am_online_host():
-		if not multiplayer.get_peers().is_empty():
+		var peers: Array = multiplayer.get_peers()
+		if not peers.is_empty():
 			rpc("_clip_transcript", clip_id, clean_text, segs_clean)
+			_stat_transcripts_sent += peers.size()
 	return true
 
 
@@ -580,25 +646,29 @@ func _upload_begin(xfer_id: String, uuid: String, clip_id: String, meta: Diction
 		return
 	_prune_transfers()
 	if not _is_valid_xfer_id(xfer_id) or _uploads.has(xfer_id):
+		_stat_upload_begins_rejected += 1
 		return
 	if not _is_valid_uuid(uuid) or not _is_valid_clip_id(clip_id):
-		return
-	if not (meta is Dictionary):
+		_stat_upload_begins_rejected += 1
 		return
 	if total_bytes < 44 or total_bytes > MAX_TRANSFER_BYTES:
+		_stat_upload_begins_rejected += 1
 		return
 	var roster: Dictionary = _roster()
 	if not roster.has(sender):
+		_stat_upload_begins_rejected += 1
 		return
 	var sender_uuid: String = _roster_uuid(roster, sender)
 	if sender_uuid.is_empty() or uuid != sender_uuid:
+		_stat_upload_begins_rejected += 1
 		return
-	var p: String = purpose.strip_edges().to_lower() if purpose is String else ""
+	var p: String = purpose.strip_edges().to_lower()
 	if not VALID_PURPOSES.has(p):
 		p = "manual"
 	# A peer may not overwrite a clip id that belongs to a different voice uuid.
 	var existing_v: Variant = _clip_index.get(clip_id, null)
 	if existing_v is Dictionary and _as_string((existing_v as Dictionary).get("uuid", "")) != uuid:
+		_stat_upload_begins_rejected += 1
 		return
 	var per_peer: int = 0
 	for key_v in _uploads.keys():
@@ -606,17 +676,21 @@ func _upload_begin(xfer_id: String, uuid: String, clip_id: String, meta: Diction
 		if t_v is Dictionary and int((t_v as Dictionary).get("peer_id", 0)) == sender:
 			per_peer += 1
 	if per_peer >= MAX_ACTIVE_UPLOADS_PER_PEER or _uploads.size() >= MAX_ACTIVE_UPLOADS:
+		_stat_upload_begins_rejected += 1
 		return
+	# Keep only the bounded runtime fields the host cares about; ignore client text, segments,
+	# timestamps, file names and other metadata (the host is authoritative for stored metadata).
 	_uploads[xfer_id] = {
 		"peer_id": sender,
 		"uuid": uuid,
 		"clip_id": clip_id,
-		"meta": meta.duplicate(true),
+		"meta": _sanitize_upload_meta(meta),
 		"total_bytes": total_bytes,
 		"data": PackedByteArray(),
 		"purpose": p,
 		"created": _now_sec(),
 	}
+	_stat_upload_begins_accepted += 1
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -638,16 +712,22 @@ func _upload_chunk(xfer_id: String, offset: int, data: PackedByteArray) -> void:
 	if acc_v is PackedByteArray:
 		acc = acc_v as PackedByteArray
 	if data.is_empty() or data.size() > _chunk_bytes():
+		_stat_uploads_dropped += 1
 		_uploads.erase(xfer_id)
 		return
 	if offset != acc.size():
+		_stat_uploads_dropped += 1
 		_uploads.erase(xfer_id)
 		return
 	if acc.size() + data.size() > int(tr.get("total_bytes", 0)):
+		_stat_uploads_dropped += 1
 		_uploads.erase(xfer_id)
 		return
 	acc.append_array(data)
 	tr["data"] = acc
+	_stat_upload_chunks += 1
+	if data.size() > _stat_max_chunk_bytes:
+		_stat_max_chunk_bytes = data.size()
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -670,36 +750,50 @@ func _upload_end(xfer_id: String) -> void:
 	if data_v is PackedByteArray:
 		data = data_v as PackedByteArray
 	if data.size() != int(tr.get("total_bytes", -1)):
+		_stat_uploads_dropped += 1
 		return
 	if data.size() > MAX_CLIP_BYTES or data.size() < 44 or not _has_riff_magic(data):
+		_stat_uploads_dropped += 1
 		return
 	if not _roster().has(sender):
+		_stat_uploads_dropped += 1
 		return
 	var uuid: String = _as_string(tr.get("uuid", ""))
 	var clip_id: String = _as_string(tr.get("clip_id", ""))
 	if not _is_valid_uuid(uuid) or not _is_valid_clip_id(clip_id):
+		_stat_uploads_dropped += 1
 		return
 	var purpose: String = _as_string(tr.get("purpose", "manual"))
 	var raw_meta: Dictionary = {}
 	var raw_meta_v: Variant = tr.get("meta", null)
 	if raw_meta_v is Dictionary:
-		raw_meta = (raw_meta_v as Dictionary).duplicate(true)
-	var meta_in: Dictionary = raw_meta.duplicate(true)
-	meta_in["clip_id"] = clip_id
-	meta_in["uuid"] = uuid
-	meta_in["file"] = clip_id + ".wav"
-	meta_in["purpose"] = purpose
-	meta_in["duration"] = _wav_duration(data)
-	# A client upload is always fresh audio (untranscribed); runtime keys are not persisted.
-	meta_in["text"] = _as_string(raw_meta.get("text", ""))
-	meta_in["segments"] = []
-	meta_in["transcribed"] = false
-	meta_in["created_at"] = int(Time.get_unix_time_from_system())
-	var cm: Dictionary = _normalize_clip_meta(meta_in, clip_id, uuid, "recorded", purpose)
+		raw_meta = raw_meta_v as Dictionary
+	var source: String = _as_string(raw_meta.get("source", "recorded"), "recorded")
+	if not VALID_SOURCES.has(source):
+		source = "recorded"
+	# A client upload is always fresh, untranscribed audio. Stored metadata (text, segments,
+	# transcribed flag, created_at, file path, uuid) is rebuilt host-side and never trusted from
+	# the uploading peer.
+	var meta_in: Dictionary = {
+		"clip_id": clip_id,
+		"uuid": uuid,
+		"source": source,
+		"purpose": purpose,
+		"duration": _wav_duration(data),
+		"text": "",
+		"segments": [],
+		"transcribed": false,
+		"created_at": int(Time.get_unix_time_from_system()),
+	}
+	var cm: Dictionary = _normalize_clip_meta(meta_in, clip_id, uuid, source, purpose)
 	var runtime_meta: Dictionary = {}
 	if purpose == "live":
 		runtime_meta = _runtime_live_meta(raw_meta)
-	_host_commit_clip(uuid, clip_id, cm, data, runtime_meta)
+	var committed: Dictionary = _host_commit_clip(uuid, clip_id, cm, data, runtime_meta)
+	if committed.is_empty():
+		_stat_uploads_dropped += 1
+	else:
+		_stat_uploads_completed += 1
 
 
 # ===========================================================================
@@ -742,16 +836,22 @@ func _download_chunk(xfer_id: String, offset: int, data: PackedByteArray) -> voi
 	if acc_v is PackedByteArray:
 		acc = acc_v as PackedByteArray
 	if data.is_empty() or data.size() > _chunk_bytes():
+		_stat_downloads_dropped += 1
 		_downloads.erase(xfer_id)
 		return
 	if offset != acc.size():
+		_stat_downloads_dropped += 1
 		_downloads.erase(xfer_id)
 		return
 	if acc.size() + data.size() > int(tr.get("total_bytes", 0)):
+		_stat_downloads_dropped += 1
 		_downloads.erase(xfer_id)
 		return
 	acc.append_array(data)
 	tr["data"] = acc
+	_stat_download_chunks += 1
+	if data.size() > _stat_max_chunk_bytes:
+		_stat_max_chunk_bytes = data.size()
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -770,22 +870,28 @@ func _download_end(xfer_id: String) -> void:
 	if data_v is PackedByteArray:
 		data = data_v as PackedByteArray
 	if data.size() != int(tr.get("total_bytes", -1)) or data.size() < 44 or data.size() > MAX_CLIP_BYTES:
+		_stat_downloads_dropped += 1
 		return
 	if not _has_riff_magic(data):
+		_stat_downloads_dropped += 1
 		return
 	var meta_v: Variant = tr.get("meta", null)
 	if not (meta_v is Dictionary):
+		_stat_downloads_dropped += 1
 		return
 	var cm: Dictionary = meta_v as Dictionary
 	var uuid: String = _as_string(cm.get("uuid", ""))
 	var cid: String = _as_string(cm.get("clip_id", ""))
 	if not _is_valid_uuid(uuid) or not _is_valid_clip_id(cid):
+		_stat_downloads_dropped += 1
 		return
 	var path: String = _clip_path(uuid, cid)
 	var was_known: bool = _clip_index.has(cid) and FileAccess.file_exists(path)
 	var saved: Dictionary = _save_clip_record(uuid, cid, cm, data)
 	if saved.is_empty():
+		_stat_downloads_dropped += 1
 		return
+	_stat_downloads_completed += 1
 	_outbox.erase(cid)
 	if not was_known:
 		clip_added.emit(saved.duplicate(true))
@@ -809,13 +915,15 @@ func _manifest_sync(manifest: Dictionary) -> void:
 	if not (manifest is Dictionary):
 		return
 	_apply_manifest_snapshot(manifest, true)
+	_stat_manifest_syncs_received += 1
 
 
 @rpc("authority", "call_remote", "reliable")
 func _clip_transcript(clip_id: String, text: String, segments: Array) -> void:
 	if _net_is_host():
 		return
-	_apply_transcript_local(clip_id, text, segments, false)
+	if _apply_transcript_local(clip_id, text, segments, false):
+		_stat_transcripts_received += 1
 
 
 ## Any peer -> host: stream a clip the client is missing (e.g. manifest arrived before the
@@ -841,6 +949,7 @@ func _request_clip(clip_id: String) -> void:
 	if bytes.is_empty() or bytes.size() > MAX_CLIP_BYTES:
 		return
 	_stream_clip_to_peer(sender, clip_id, meta, bytes)
+	_stat_clip_requests_served += 1
 
 
 # ===========================================================================
@@ -854,9 +963,11 @@ func _chunk_bytes() -> int:
 func _broadcast_manifest_sync() -> void:
 	if not _am_online_host():
 		return
-	if multiplayer.get_peers().is_empty():
+	var peers: Array = multiplayer.get_peers()
+	if peers.is_empty():
 		return
 	rpc("_manifest_sync", _manifests.duplicate(true))
+	_stat_manifest_syncs_sent += peers.size()
 
 
 func _stream_clip_to_all_clients(clip_id: String, meta: Dictionary, wav_bytes: PackedByteArray) -> void:
@@ -895,6 +1006,7 @@ func _stream_clip_to_peer(peer_id: int, clip_id: String, meta: Dictionary, wav_b
 		rpc_id(peer_id, "_download_chunk", xfer_id, offset, wav_bytes.slice(offset, end))
 		offset = end
 	rpc_id(peer_id, "_download_end", xfer_id)
+	_stat_clips_streamed += 1
 
 
 func _send_client_upload(uuid: String, clip_id: String, upload_meta: Dictionary, wav_bytes: PackedByteArray, purpose: String) -> bool:
@@ -910,6 +1022,10 @@ func _send_client_upload(uuid: String, clip_id: String, upload_meta: Dictionary,
 	while offset < wav_bytes.size():
 		var end: int = mini(offset + chunk, wav_bytes.size())
 		rpc_id(1, "_upload_chunk", xfer_id, offset, wav_bytes.slice(offset, end))
+		_stat_upload_chunks += 1
+		var sent_len: int = end - offset
+		if sent_len > _stat_max_chunk_bytes:
+			_stat_max_chunk_bytes = sent_len
 		offset = end
 	rpc_id(1, "_upload_end", xfer_id)
 	return true
@@ -974,6 +1090,16 @@ func _maybe_request_clip(clip_id: String) -> void:
 	request_clip(clip_id)
 
 
+## NetworkManager.connection_closed: drop half-received downloads, unfinished uploads, pending
+## clip requests and unconfirmed optimistic-outbox entries so nothing stale survives a peer
+## leaving the lobby or losing the host.
+func _on_connection_closed() -> void:
+	_downloads.clear()
+	_uploads.clear()
+	_outbox.clear()
+	_clip_requests.clear()
+
+
 ## Host: when a peer registers, send the full manifest snapshot and stream every stored clip.
 func _on_player_registered(peer_id: int) -> void:
 	if not _am_online_host():
@@ -987,6 +1113,7 @@ func _sync_all_to_peer(peer_id: int) -> void:
 	if not _am_online_host() or not _roster().has(peer_id):
 		return
 	rpc_id(peer_id, "_manifest_sync", _manifests.duplicate(true))
+	_stat_manifest_syncs_sent += 1
 	var tree: SceneTree = get_tree()
 	if tree != null:
 		await tree.process_frame
@@ -1454,11 +1581,24 @@ func _runtime_live_meta(raw: Dictionary) -> Dictionary:
 		out["radio"] = false
 	var pos_v: Variant = raw.get("position", null)
 	if pos_v is Vector3:
-		out["position"] = pos_v as Vector3
+		var pos: Vector3 = pos_v as Vector3
+		if is_finite(pos.x) and is_finite(pos.y) and is_finite(pos.z):
+			out["position"] = pos
 	for key in ["speaker_name", "speaker_uuid"]:
 		var sv: Variant = raw.get(key, null)
 		if sv is String:
-			out[key] = sv as String
+			var s: String = (sv as String).strip_edges()
+			if s.length() > 64:
+				s = s.substr(0, 64)
+			out[key] = s
+	return out
+
+
+## Reduce a client-supplied upload meta dictionary to the small set of bounded runtime fields the
+## host actually consumes (gating/display + source). Everything else is discarded.
+func _sanitize_upload_meta(raw: Dictionary) -> Dictionary:
+	var out: Dictionary = _runtime_live_meta(raw)
+	# Upload non-live transport metadata only needs the source hint; runtime keys are harmless.
 	return out
 
 

@@ -66,6 +66,11 @@ const FLAG_FLASHLIGHT := 4
 const FLAG_ALIVE := 8
 const FLAG_RADIO := 16
 const FLAG_SPEAKING := 32
+# Scene-ready handshake (M3): a client's local player announces itself to the host's proxy for
+# the same peer; the host only starts streaming remote-state RPCs to peers that are ready and
+# still connected, which removes "Node not found" noise while a client is loading a scene.
+const READY_PING_INTERVAL := 0.4
+const READY_PING_MAX_ATTEMPTS := 40
 
 const DEFAULT_SUIT_COLOR := Color(0.24, 0.46, 0.64, 1.0)
 const DEFAULT_KIT := [
@@ -144,6 +149,12 @@ var _net_battery_ratio: float = 1.0
 var _has_remote_state: bool = false
 var _avatar_rot_y: float = 0.0
 var _avatar_pitch: float = 0.0
+
+# Scene-ready handshake state
+var _peer_scene_ready: bool = false      # host proxy: this peer's local player node is live
+var _client_ready_acked: bool = false    # client local: host proxy acknowledged our ping
+var _ready_ping_timer: float = 0.0
+var _ready_ping_attempts: int = 0
 
 
 # ===========================================================================
@@ -325,6 +336,9 @@ func _initialize_local() -> void:
 
 	_report_now()
 	stats_changed.emit()
+	# Online client: tell the host's proxy for this peer that our scene node is live.
+	if _net_online() and not _is_host():
+		_send_scene_ready_ping()
 
 
 func _initialize_remote() -> void:
@@ -436,7 +450,7 @@ func _stamina_regen_mult() -> float:
 
 
 func _meta_bonuses() -> Dictionary:
-	if has_node("/root/NetworkManager") and NetworkManager.has_method("get_meta_bonuses"):
+	if is_inside_tree() and has_node("/root/NetworkManager") and NetworkManager.has_method("get_meta_bonuses"):
 		var mb = NetworkManager.get_meta_bonuses()
 		if mb is Dictionary:
 			return mb as Dictionary
@@ -444,7 +458,7 @@ func _meta_bonuses() -> Dictionary:
 
 
 func _run_bonuses() -> Dictionary:
-	if has_node("/root/GameSession") and GameSession.has_method("get_upgrade_bonuses"):
+	if is_inside_tree() and has_node("/root/GameSession") and GameSession.has_method("get_upgrade_bonuses"):
 		var rb = GameSession.get_upgrade_bonuses()
 		if rb is Dictionary:
 			return rb as Dictionary
@@ -503,6 +517,7 @@ func _process(delta: float) -> void:
 		_stats_poll_timer = 0.0
 		_refresh_max_stats()
 	_update_radio()
+	_update_scene_ready_ping(delta)
 	if alive and not _is_ui_blocked():
 		_handle_action_input()
 
@@ -1101,7 +1116,7 @@ func apply_hallucination_from_host(duration: float) -> void:
 		return
 	if is_local_player:
 		apply_hallucination_local(d)
-	else:
+	elif _owner_rpc_allowed():
 		rpc_id(peer_id, "_rpc_host_hallucinate", d)
 
 
@@ -1170,7 +1185,7 @@ func apply_damage_from_host(amount: float, source_name: String = "Unknown") -> v
 		return
 	if is_local_player:
 		_apply_damage_local(dmg, source_name)
-	else:
+	elif _owner_rpc_allowed():
 		rpc_id(peer_id, "_rpc_host_damage", dmg, source_name)
 
 
@@ -1201,7 +1216,7 @@ func heal_from_host(amount: float) -> void:
 		return
 	if is_local_player:
 		heal_local(amt)
-	else:
+	elif _owner_rpc_allowed():
 		rpc_id(peer_id, "_rpc_host_heal", amt)
 
 
@@ -1237,7 +1252,7 @@ func grant_item_from_host(item_id: String, count: int = 1) -> void:
 	var c: int = mini(count, 999)
 	if is_local_player:
 		_grant_item_local(item_id, c)
-	else:
+	elif _owner_rpc_allowed():
 		rpc_id(peer_id, "_rpc_grant_item", item_id, c)
 
 
@@ -1352,9 +1367,6 @@ func build_state_flags() -> int:
 func _send_local_state() -> void:
 	if not is_local_player or not _net_online():
 		return
-	if _is_host() and _get_roster().size() <= 1:
-		# Solo host: nothing to replicate.
-		return
 	var flags: int = build_state_flags()
 	var hr: float = clampf(health / maxf(1.0, max_health), 0.0, 1.0)
 	var br: float = clampf(flashlight_battery / maxf(1.0, max_battery), 0.0, 1.0)
@@ -1363,8 +1375,10 @@ func _send_local_state() -> void:
 	var pitch_val: float = _pitch
 	var hl: float = hallucination_time
 	if _is_host():
-		# Host owns peer 1: broadcast own state directly to every client.
-		rpc("_rpc_apply_remote_state", peer_id, pos, yaw_val, pitch_val, flags, hr, br, hl)
+		# Host owns peer 1: send own state only to peers whose scene is loaded and ready.
+		var targets: Array[int] = _ready_relay_peers(peer_id)
+		for target_pid in targets:
+			rpc_id(target_pid, "_rpc_apply_remote_state", peer_id, pos, yaw_val, pitch_val, flags, hr, br, hl)
 	else:
 		rpc_id(1, "_rpc_submit_state", pos, yaw_val, pitch_val, flags, hr, br, hl)
 
@@ -1385,7 +1399,114 @@ func _rpc_submit_state(pos: Vector3, yaw_val: float, pitch_val: float, flags: in
 	if not _is_valid_state(pos, yaw_val, pitch_val, health_ratio, battery_ratio, halluc):
 		return
 	apply_remote_state(sender, pos, yaw_val, pitch_val, flags, health_ratio, battery_ratio, halluc)
-	rpc("_rpc_apply_remote_state", sender, pos, yaw_val, pitch_val, flags, health_ratio, battery_ratio, halluc)
+	# Relay to every other client whose scene is ready (never back to the sender or unready peers).
+	var targets: Array[int] = _ready_relay_peers(sender)
+	for target_pid in targets:
+		rpc_id(target_pid, "_rpc_apply_remote_state", sender, pos, yaw_val, pitch_val, flags, health_ratio, battery_ratio, halluc)
+
+
+# ---- Scene-ready handshake -------------------------------------------------
+
+## True when this node may receive/send relayed gameplay RPCs for its peer
+## (always true for the local player; on host proxies only after the client's ping).
+func is_scene_ready() -> bool:
+	if is_local_player:
+		return true
+	return _peer_scene_ready
+
+
+## Host proxy: true when the owning client is connected, in the roster, has acknowledged
+## its scene node, and we are actually online. Used before routing reliable owner RPCs.
+func _owner_rpc_allowed() -> bool:
+	if is_local_player:
+		return true
+	if not is_inside_tree() or not _net_online() or not _is_host():
+		return false
+	if not _peer_scene_ready:
+		return false
+	return multiplayer.get_peers().has(peer_id)
+
+
+## Client -> host: "my local player node for this scene is live". Arrives on the host's
+## proxy for the same peer; the host flags the proxy ready and acks so the client stops pinging.
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_scene_ready() -> void:
+	if not _is_host() or is_local_player or peer_id == 1:
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender <= 1 or sender != peer_id:
+		return
+	if not _get_roster().has(sender):
+		return
+	_peer_scene_ready = true
+	rpc_id(sender, "_rpc_scene_ready_ack")
+
+
+## Host -> client: acknowledgement of `_rpc_client_scene_ready`.
+@rpc("authority", "call_remote", "reliable")
+func _rpc_scene_ready_ack() -> void:
+	if not is_local_player:
+		return
+	_client_ready_acked = true
+
+
+func _send_scene_ready_ping() -> void:
+	if not _net_online() or _is_host():
+		return
+	_ready_ping_timer = READY_PING_INTERVAL
+	_ready_ping_attempts += 1
+	rpc_id(1, "_rpc_client_scene_ready")
+
+
+func _update_scene_ready_ping(delta: float) -> void:
+	if not is_local_player or _client_ready_acked:
+		return
+	if not _net_online() or _is_host():
+		return
+	if _ready_ping_attempts >= READY_PING_MAX_ATTEMPTS:
+		return
+	_ready_ping_timer -= delta
+	if _ready_ping_timer <= 0.0:
+		_send_scene_ready_ping()
+
+
+## Pure peer filter (unit-testable): picks connected peers (> 1, != exclude) whose player
+## node exists and reports `is_scene_ready()`.
+func _collect_ready_relay_peers(nodes: Dictionary, connected: PackedInt32Array, exclude_peer: int) -> Array[int]:
+	var out: Array[int] = []
+	for pid_v in nodes.keys():
+		var pid: int = int(pid_v)
+		if pid <= 1 or pid == exclude_peer:
+			continue
+		if not connected.has(pid):
+			continue
+		var n = nodes[pid_v]
+		if n == null or not is_instance_valid(n) or not (n is Node):
+			continue
+		var nn: Node = n as Node
+		if nn == self:
+			continue
+		if nn.has_method("is_scene_ready") and bool(nn.call("is_scene_ready")):
+			out.append(pid)
+	out.sort()
+	return out
+
+
+## Host only: peers that are still connected and have finished loading the current scene.
+func _ready_relay_peers(exclude_peer: int) -> Array[int]:
+	if not is_inside_tree() or not _is_host():
+		return []
+	var nodes: Dictionary = {}
+	if has_node("/root/GameSession"):
+		var raw_nodes = GameSession.get("player_nodes")
+		if raw_nodes is Dictionary:
+			nodes = raw_nodes as Dictionary
+	if nodes.is_empty():
+		return []
+	var connected: PackedInt32Array = multiplayer.get_peers()
+	if connected.is_empty():
+		return []
+	return _collect_ready_relay_peers(nodes, connected, exclude_peer)
 
 
 ## Server -> clients. Arrives on the node whose path matches the sender's node.
@@ -1473,18 +1594,26 @@ func _is_valid_state(pos: Vector3, yaw_val: float, pitch_val: float, hr: float, 
 # ===========================================================================
 
 func _is_host() -> bool:
+	if not is_inside_tree():
+		return false
 	return has_node("/root/NetworkManager") and NetworkManager.has_method("is_host") and NetworkManager.is_host()
 
 
 func _net_online() -> bool:
+	if not is_inside_tree():
+		return false
 	return has_node("/root/NetworkManager") and NetworkManager.has_method("is_online") and NetworkManager.is_online()
 
 
 func _is_ui_blocked() -> bool:
+	if not is_inside_tree():
+		return false
 	return has_node("/root/GameSession") and GameSession.has_method("is_ui_blocked") and GameSession.is_ui_blocked()
 
 
 func _get_roster() -> Dictionary:
+	if not is_inside_tree():
+		return {}
 	if has_node("/root/NetworkManager") and NetworkManager.has_method("get_players"):
 		var r = NetworkManager.get_players()
 		if r is Dictionary:
@@ -1493,7 +1622,7 @@ func _get_roster() -> Dictionary:
 
 
 func _default_kit() -> Array:
-	if has_node("/root/GameSession"):
+	if is_inside_tree() and has_node("/root/GameSession"):
 		var kit = GameSession.get("DEFAULT_INVENTORY")
 		if kit is Array and not (kit as Array).is_empty():
 			return (kit as Array).duplicate(true)

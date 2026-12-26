@@ -172,7 +172,10 @@ Stages:
 2. `godot --headless --path . --check-only --script res://tests/check_project.gd` — standalone parse probe (`--check-only` mode does not register autoloads, so project-wide checks run in stage 3).
 3. `godot --headless --path . res://tests/test_runner.tscn` — runs inside the real project tree with autoloads: loads every script, validates WAV utilities, inventory/items, AudioSplicer, deterministic facility generation and scaling, bestiary auto-discovery, save round-trips/corruption safety, autoload contracts, and domain tests.
 4. `godot --headless --path . res://tests/solo_loop_probe.tscn` — real solo-host integration: opens every Hub terminal modal, descends to Floor 1, opens a Supply Cache with a Keycard, completes the solo console fallback, inserts Power Cells, departs to the Airlock, checks Core Data/autosave/vending, readies up through the 3 s countdown to Floor 2, exercises the Host override to Floor 3, returns to the menu, and reloads the saved Airlock run. The probe restores the local profile, host settings, and test save slot afterward.
-5. `godot --headless --path . --quit-after 30` — boots the main menu and fails on script errors.
+5. `powershell -ExecutionPolicy Bypass -File tools/mp_check.ps1` — launches a real separate host process plus two client processes over ENet (each with isolated `APPDATA`): client join, roster/spawn/state sync, shared descent, client-opened Supply Cache, two-peer console sync, Power Cell insertion, departure validation, Airlock Core Data/autosave, client vending purchase, Ready-Check countdown to Floor 2, client leave, late-join resync of unlocked Floor 2 progress, and cleanup.
+6. `godot --headless --path . --quit-after 30` — boots the main menu and fails on script errors.
+
+`tools/check.ps1` runs stages 1–3 plus the solo and multiplayer probes and the boot smoke; pass `-SkipMP` if you only want the single-process stages.
 
 Headless environments have no audio device. Microphone/capture initialization detects headless/empty device lists and disables capture cleanly; all gameplay and tests remain functional.
 

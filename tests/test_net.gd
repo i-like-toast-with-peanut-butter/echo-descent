@@ -31,6 +31,7 @@ static func run_all() -> Array[String]:
 		var vs: Node = root.get_node_or_null("VoiceService")
 		if vs != null and vs.is_inside_tree() and vs.has_method("report_noise") and offline:
 			errors.append_array(run_voice_tests(vs))
+			errors.append_array(run_voice_pipeline_tests())
 	if errors.is_empty():
 		print("[test_net] OK - all checks passed")
 	else:
@@ -1303,3 +1304,621 @@ static func run_voice_tests(vs: Node) -> Array[String]:
 	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
 	vs.call("request_radio_transmit", false)
 	return errors
+
+
+# ===========================================================================
+# VoiceService M3 pipeline unit tests (in-tree, fake overrides, no real mic/network)
+# ===========================================================================
+
+const VOICE_SERVICE_SCRIPT := "res://scripts/autoload/voice_service.gd"
+const FRAME_SAMPLES_TEST := 320
+const FRAME_BYTES_TEST := 640
+const TONE_FREQ_TEST := 440.0
+const TONE_AMP_TEST := 0.5
+
+
+static func _free_test_node(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var parent: Node = node.get_parent()
+	if parent != null:
+		parent.remove_child(node)
+	node.free()
+
+
+static func _make_test_voice_service(root: Node, nm: Node, vp: Node, gs: Node) -> Node:
+	var script: Script = load(VOICE_SERVICE_SCRIPT)
+	if script == null:
+		return null
+	var svc: Node = script.new()
+	svc.name = "VoiceServiceUnitTest"
+	svc.set("network_manager_override", nm)
+	svc.set("voice_pool_override", vp)
+	svc.set("game_session_override", gs)
+	root.add_child(svc)
+	return svc
+
+
+static func _tone_frames(frames: int) -> PackedFloat32Array:
+	return _make_sine(frames * FRAME_SAMPLES_TEST, TONE_FREQ_TEST, 16000, TONE_AMP_TEST)
+
+
+static func _silence_frames(frames: int) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(frames * FRAME_SAMPLES_TEST)
+	return out
+
+
+## Pure/unit checks for the M3 VoiceService pipeline:
+##  - classify_speech_gate() with fake mimic nodes (inactive/near/far/hijack/custom range)
+##  - simulate_capture_16k(): VAD gating + hangover chunk counts, radio-continuous chunks,
+##    segment pre-roll/silence-close lengths, gating history, harvest/live VoicePool calls
+##    and meta keys (via fake VoicePool/NetworkManager/GameSession overrides)
+##  - host relay validation, client delivery, walkie gating, echo/invalid drops
+##  - calibration save path and clip WAV rate conversion with fakes
+## Runs only when the scene tree is active; skipped silently otherwise.
+static func run_voice_pipeline_tests() -> Array[String]:
+	var errors: Array[String] = []
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	if tree == null or tree.root == null or not tree.root.is_inside_tree():
+		return errors
+	var root: Window = tree.root
+	var real_vs: Node = root.get_node_or_null("VoiceService")
+	if real_vs == null or not real_vs.is_inside_tree():
+		return errors
+	_test_gate_classification(real_vs, root, errors)
+	_test_voice_simulation(root, errors)
+	_test_resampler_streaming(root, errors)
+	return errors
+
+
+static func _test_gate_classification(real_vs: Node, root: Window, errors: Array[String]) -> void:
+	var old_max: float = float(real_vs.get("voip_max_distance"))
+	real_vs.set("voip_max_distance", 24.0)
+	var holder := Node3D.new()
+	holder.name = "GateTestHolder"
+	root.add_child(holder)
+	var mimic := FakeMimic.new()
+	mimic.name = "GateTestMimic"
+	mimic.mimic_hearing_range = 24.0
+	holder.add_child(mimic)
+	mimic.global_position = Vector3(10, 0, 0)
+	mimic.add_to_group("mimics")
+
+	mimic.active = false
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3.ZERO)) == "harvest", "gate: inactive mimic must not count (got %s)" % str(real_vs.call("classify_speech_gate", false, Vector3.ZERO)), errors)
+	mimic.hijacking = true
+	_check(str(real_vs.call("classify_speech_gate", true, Vector3.ZERO)) == "harvest", "gate: inactive hijacking mimic must not count", errors)
+
+	mimic.active = true
+	mimic.hijacking = false
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3.ZERO)) == "live:earshot", "gate: active mimic within range should give live:earshot (got %s)" % str(real_vs.call("classify_speech_gate", false, Vector3.ZERO)), errors)
+	_check(str(real_vs.call("classify_speech_gate", true, Vector3.ZERO)) == "live:earshot", "gate: radio active without hijack + mimic in range -> live:earshot", errors)
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3(40, 0, 0))) == "harvest", "gate: mimic out of range -> harvest", errors)
+
+	mimic.hijacking = true
+	_check(str(real_vs.call("classify_speech_gate", true, Vector3(40, 0, 0))) == "live:radio", "gate: radio active + active hijacking mimic -> live:radio (got %s)" % str(real_vs.call("classify_speech_gate", true, Vector3(40, 0, 0))), errors)
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3(40, 0, 0))) == "harvest", "gate: hijack without radio active does not count as live:radio", errors)
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3.ZERO)) == "live:earshot", "gate: radio inactive + hijacking mimic in range -> live:earshot", errors)
+	mimic.active = false
+	_check(str(real_vs.call("classify_speech_gate", true, Vector3(40, 0, 0))) == "harvest", "gate: inactive hijacking mimic must be ignored for live:radio", errors)
+
+	# Custom mimic_hearing_range is honoured (and must not follow the global distance blindly).
+	mimic.active = true
+	mimic.hijacking = false
+	mimic.mimic_hearing_range = 5.0
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3.ZERO)) == "harvest", "gate: mimic_hearing_range should narrow earshot (5 m range, 10 m away)", errors)
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3(7, 0, 0))) == "live:earshot", "gate: 3 m from mimic within 5 m range -> live:earshot", errors)
+	# Boundary: exactly at range counts (<=).
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3(5, 0, 0))) == "live:earshot", "gate: distance == mimic_hearing_range should count as earshot", errors)
+
+	# Nodes in group "mimics" without is_active() are ignored.
+	mimic.mimic_hearing_range = 24.0
+	var plain := Node3D.new()
+	plain.name = "GateTestPlain"
+	holder.add_child(plain)
+	plain.global_position = Vector3(40, 0, 1)
+	plain.add_to_group("mimics")
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3(40, 0, 0))) == "harvest", "gate: group member without is_active() must be ignored", errors)
+	_check(str(real_vs.call("classify_speech_gate", false, Vector3(20, 0, 6))) == "live:earshot", "gate: only the active mimic counts (11.7 m from the 10 m mimic -> earshot, plain group node ignored)", errors)
+
+	plain.remove_from_group("mimics")
+	mimic.remove_from_group("mimics")
+	holder.remove_child(plain)
+	plain.free()
+	holder.remove_child(mimic)
+	mimic.free()
+	root.remove_child(holder)
+	holder.free()
+	real_vs.set("voip_max_distance", old_max)
+
+
+static func _test_voice_simulation(root: Window, errors: Array[String]) -> void:
+	var nm := FakeNetworkManager.new()
+	nm.name = "FakeNetForVoice"
+	nm.online = false
+	nm.host = false
+	nm.local_id = 1
+	nm.roster = {1: {"peer_id": 1, "uuid": "unit-test-uuid", "name": "UnitTester", "alive": true}}
+	var vp := FakeVoicePool.new()
+	vp.name = "FakeVoicePoolForVoice"
+	var gs := FakeGameSession.new()
+	gs.name = "FakeGameSessionForVoice"
+	root.add_child(nm)
+	root.add_child(vp)
+	root.add_child(gs)
+	var svc: Node = _make_test_voice_service(root, nm, vp, gs)
+	if svc == null:
+		errors.append("voice pipeline: could not instantiate %s" % VOICE_SERVICE_SCRIPT)
+		root.remove_child(nm); nm.free()
+		root.remove_child(vp); vp.free()
+		root.remove_child(gs); gs.free()
+		return
+
+	svc.set("vad_threshold_db", -38.0)
+	svc.call("reset_voip_stats")
+	svc.call("set_local_player_context", 1, Vector3(2, 0, 3), true, true)
+	svc.call("request_radio_transmit", false)
+	svc.call("_reset_segmenter")
+
+	var gate_events: Array[String] = []
+	var on_gate: Callable = func(gating: String) -> void:
+		gate_events.append(gating)
+	svc.connect("speech_segment_captured", on_gate)
+
+	# --- (a) 5 silence frames: nothing sent, no segment -------------------------
+	svc.call("simulate_capture_16k", _silence_frames(5), false)
+	var st: Dictionary = svc.call("get_voip_stats")
+	_check(int(st.get("frames_ingested", -1)) == 5, "sim: 5 frames ingested (got %d)" % int(st.get("frames_ingested", -1)), errors)
+	_check(int(st.get("chunks_sim", -1)) == 5 and int(st.get("chunks_mic", -1)) == 0, "sim: frames counted as simulated, not mic", errors)
+	_check(int(st.get("chunks_sent", -1)) == 0 and int(st.get("prox_chunks_sent", -1)) == 0, "sim: silence must not send chunks", errors)
+	_check(int(st.get("chunks_vad_skipped", -1)) == 5, "sim: 5 silence frames VAD-skipped (got %d)" % int(st.get("chunks_vad_skipped", -1)), errors)
+	_check(int(st.get("segments", -1)) == 0, "sim: silence must not open a segment", errors)
+
+	# --- (b) 30 speech frames + 25 silence frames, no mimics -> harvest ---------
+	var tones30: PackedFloat32Array = _tone_frames(30)
+	svc.call("simulate_capture_16k", tones30, false)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("chunks_sent", -1)) == 38, "sim: 30 speech + 8 hangover proximity chunks sent (got %d)" % int(st.get("chunks_sent", -1)), errors)
+	_check(int(st.get("prox_chunks_sent", -1)) == 38 and int(st.get("radio_chunks_sent", -1)) == 0, "sim: proximity channel used, radio idle", errors)
+	_check(int(st.get("chunks_vad_skipped", -1)) == 22, "sim: 5 + 17 silence frames VAD-skipped (got %d)" % int(st.get("chunks_vad_skipped", -1)), errors)
+	_check(int(st.get("vad_active_frames", -1)) == 30, "sim: 30 VAD-active frames (got %d)" % int(st.get("vad_active_frames", -1)), errors)
+	_check(int(st.get("chunks_sent_rpc", -1)) == 0, "sim: offline pipeline must not dispatch RPCs", errors)
+	_check(int(st.get("segments", -1)) == 1 and int(st.get("harvest_segments", -1)) == 1 and int(st.get("live_segments", -1)) == 0, "sim: no mimics -> 1 harvest segment (got %s)" % str(st.get("gating_history", [])), errors)
+	_check(str(st.get("last_gate", "")) == "harvest", "sim: last_gate should be harvest (got '%s')" % str(st.get("last_gate", "")), errors)
+	_check(vp.harvest_calls.size() == 1, "sim: harvest segment should call VoicePool.stage_harvest_clip once (got %d)" % vp.harvest_calls.size(), errors)
+	_check(vp.live_calls.is_empty(), "sim: harvest segment must not call VoicePool.submit_live_snippet", errors)
+	_check(int(st.get("voice_noise_events", -1)) == 3, "sim: 30 VAD frames should emit 3 live voice-noise events (got %d)" % int(st.get("voice_noise_events", -1)), errors)
+	_check(int(st.get("noise_reports", -1)) == 3, "sim: voice noise should go through report_noise (got %d reports)" % int(st.get("noise_reports", -1)), errors)
+	if vp.harvest_calls.size() == 1:
+		var hcall: Dictionary = vp.harvest_calls[0]
+		var hmeta: Dictionary = hcall.get("meta", {})
+		var hsamples: PackedFloat32Array = hcall.get("samples", PackedFloat32Array())
+		# pre-roll 5 + speech 30 + silence until close 23 = 58 frames = 18560 samples.
+		_check(hsamples.size() == 58 * FRAME_SAMPLES_TEST, "sim: harvest segment should be pre-roll(5)+speech(30)+close silence(23)=18560 samples (got %d)" % hsamples.size(), errors)
+		_check(str(hmeta.get("speaker_uuid", "")) == "unit-test-uuid" and str(hmeta.get("speaker_name", "")) == "UnitTester", "sim: harvest meta should carry speaker uuid/name (got %s)" % str(hmeta), errors)
+		_check(bool(hmeta.get("radio", true)) == false, "sim: harvest meta radio should be false for proximity speech", errors)
+		_check(hmeta.get("position", null) is Vector3 and (hmeta.get("position", Vector3.ZERO) as Vector3).is_equal_approx(Vector3(2, 0, 3)), "sim: harvest meta should carry local position Vector3(2,0,3)", errors)
+		if hsamples.size() >= 30 * FRAME_SAMPLES_TEST + 1600:
+			var preregion_ok: bool = true
+			for i in 1600:
+				if absf(hsamples[i]) > 0.00001:
+					preregion_ok = false
+					break
+			_check(preregion_ok, "sim: harvest segment pre-roll (first 0.2 s) should be the preceding silence", errors)
+			var tone_diff: float = 0.0
+			for i in 320:
+				tone_diff = maxf(tone_diff, absf(hsamples[1600 + i] - tones30[i]))
+			_check(tone_diff < 0.00001, "sim: speech starts right after the pre-roll (max diff %.6f)" % tone_diff, errors)
+
+	# --- (c) active Mimic near speaker -> live:earshot --------------------------
+	var holder := Node3D.new()
+	holder.name = "SimMimicHolder"
+	root.add_child(holder)
+	var mimic := FakeMimic.new()
+	mimic.name = "SimMimic"
+	mimic.mimic_hearing_range = 24.0
+	mimic.active = true
+	mimic.hijacking = false
+	holder.add_child(mimic)
+	mimic.global_position = Vector3(4, 0, 3)   # 2 m from the speaker at (2, 0, 3)
+	mimic.add_to_group("mimics")
+	svc.call("_reset_segmenter")
+	var tones10: PackedFloat32Array = _tone_frames(10)
+	svc.call("simulate_capture_16k", tones10, false)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("segments", -1)) == 2 and int(st.get("live_segments", -1)) == 1 and int(st.get("harvest_segments", -1)) == 1, "sim: earshot segment should count as live (got %s)" % str(st.get("gating_history", [])), errors)
+	_check(str(st.get("last_gate", "")) == "live:earshot", "sim: near active mimic -> live:earshot (got '%s')" % str(st.get("last_gate", "")), errors)
+	_check(vp.live_calls.size() == 1 and vp.harvest_calls.size() == 1, "sim: live:earshot should call submit_live_snippet, not stage_harvest_clip", errors)
+	_check(int(st.get("chunks_sent", -1)) == 56, "sim: cumulative sent chunks should be 38 + 18 = 56 (got %d)" % int(st.get("chunks_sent", -1)), errors)
+	if vp.live_calls.size() == 1:
+		var lcall: Dictionary = vp.live_calls[0]
+		var lmeta: Dictionary = lcall.get("meta", {})
+		var wav_bytes: PackedByteArray = lcall.get("bytes", PackedByteArray())
+		_check(str(lmeta.get("purpose", "")) == "live", "sim: live meta purpose must be 'live'", errors)
+		_check(str(lmeta.get("speaker_uuid", "")) == "unit-test-uuid" and str(lmeta.get("speaker_name", "")) == "UnitTester", "sim: live meta speaker uuid/name mismatch", errors)
+		_check(bool(lmeta.get("radio", true)) == false, "sim: proximity live meta radio should be false", errors)
+		_check(lmeta.get("position", null) is Vector3 and (lmeta.get("position", Vector3.ZERO) as Vector3).is_equal_approx(Vector3(2, 0, 3)), "sim: live meta position mismatch", errors)
+		var dec: Dictionary = WavUtils.decode_wav(wav_bytes)
+		var dec_samples: PackedFloat32Array = dec.get("samples", PackedFloat32Array())
+		# No pre-roll (segmenter was reset) + 10 speech + 23 close-silence = 33 frames = 10560 samples.
+		_check(bool(dec.get("ok", false)) and int(dec.get("sample_rate", 0)) == 16000 and int(dec.get("channels", 0)) == 1 and int(dec.get("bits", 0)) == 16, "sim: live WAV should be 16 kHz mono PCM16", errors)
+		_check(dec_samples.size() == 33 * FRAME_SAMPLES_TEST, "sim: live WAV should contain 10560 samples (got %d)" % dec_samples.size(), errors)
+		_check(wav_bytes.size() == 44 + dec_samples.size() * 2, "sim: live WAV byte size should be 44 + 2*samples (got %d)" % wav_bytes.size(), errors)
+
+	# --- (d) simulated radio + active radio-hijacking mimic (far away) -> live:radio
+	mimic.hijacking = true
+	mimic.global_position = Vector3(500, 0, 0)   # far out of earshot: only the hijack path can fire
+	svc.call("set_local_player_context", 1, Vector3(2, 0, 3), true, false)   # no walkie: sim override must still work
+	svc.call("_reset_segmenter")
+	svc.call("simulate_capture_16k", tones10, true)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("radio_chunks_sent", -1)) == 10, "sim: simulated radio should send 10 radio chunks continuously (got %d)" % int(st.get("radio_chunks_sent", -1)), errors)
+	_check(int(st.get("prox_chunks_sent", -1)) == 56, "sim: radio frames must not also be sent as proximity (got %d prox)" % int(st.get("prox_chunks_sent", -1)), errors)
+	_check(str(st.get("last_gate", "")) == "live:radio", "sim: radio + hijacking mimic -> live:radio (got '%s')" % str(st.get("last_gate", "")), errors)
+	_check(vp.live_calls.size() == 2 and vp.harvest_calls.size() == 1, "sim: live:radio should submit a live snippet (live calls %d)" % vp.live_calls.size(), errors)
+	if vp.live_calls.size() == 2:
+		var rmeta: Dictionary = vp.live_calls[1].get("meta", {})
+		_check(bool(rmeta.get("radio", false)) == true, "sim: live:radio meta radio should be true", errors)
+		_check(str(rmeta.get("purpose", "")) == "live", "sim: live:radio meta purpose should be 'live'", errors)
+
+	# --- (e) simulated radio, no hijack, mimic inside earshot -> live:earshot ---
+	mimic.hijacking = false
+	mimic.global_position = Vector3(4, 0, 3)
+	svc.call("_reset_segmenter")
+	svc.call("simulate_capture_16k", tones10, true)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	st = svc.call("get_voip_stats")
+	_check(str(st.get("last_gate", "")) == "live:earshot", "sim: radio + near mimic (no hijack) -> live:earshot (got '%s')" % str(st.get("last_gate", "")), errors)
+	_check(vp.live_calls.size() == 3, "sim: live:earshot over radio should submit a live snippet (live calls %d)" % vp.live_calls.size(), errors)
+	if vp.live_calls.size() == 3:
+		var emeta: Dictionary = vp.live_calls[2].get("meta", {})
+		_check(bool(emeta.get("radio", false)) == true, "sim: live:earshot over radio should keep meta radio=true", errors)
+
+	# --- (f) simulated radio, no hijack, mimic far -> harvest -------------------
+	mimic.global_position = Vector3(500, 0, 0)
+	svc.call("_reset_segmenter")
+	svc.call("simulate_capture_16k", tones10, true)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	st = svc.call("get_voip_stats")
+	_check(str(st.get("last_gate", "")) == "harvest", "sim: radio far from mimics -> harvest (got '%s')" % str(st.get("last_gate", "")), errors)
+	_check(vp.harvest_calls.size() == 2 and vp.live_calls.size() == 3, "sim: radio harvest should stage a harvest clip", errors)
+	if vp.harvest_calls.size() == 2:
+		var hmeta2: Dictionary = vp.harvest_calls[1].get("meta", {})
+		_check(bool(hmeta2.get("radio", false)) == true, "sim: harvest-over-radio meta radio should be true", errors)
+		var hsamples2: PackedFloat32Array = vp.harvest_calls[1].get("samples", PackedFloat32Array())
+		_check(hsamples2.size() == 33 * FRAME_SAMPLES_TEST, "sim: radio harvest segment length should be 33 frames (got %d)" % hsamples2.size(), errors)
+
+	# --- Aggregate pipeline counters (a..f) -------------------------------------
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("frames_ingested", -1)) == 200, "sim: total frames ingested should be 200 (got %d)" % int(st.get("frames_ingested", -1)), errors)
+	_check(int(st.get("chunks_sim", -1)) == 200, "sim: chunks_sim should be 200 (got %d)" % int(st.get("chunks_sim", -1)), errors)
+	_check(int(st.get("chunks_sent", -1)) == 86, "sim: total chunks sent should be 86 (got %d)" % int(st.get("chunks_sent", -1)), errors)
+	_check(int(st.get("prox_chunks_sent", -1)) == 56 and int(st.get("radio_chunks_sent", -1)) == 30, "sim: 56 prox + 30 radio chunks (got %d + %d)" % [int(st.get("prox_chunks_sent", -1)), int(st.get("radio_chunks_sent", -1))], errors)
+	_check(int(st.get("chunks_vad_skipped", -1)) == 114, "sim: 114 VAD-skipped frames (got %d)" % int(st.get("chunks_vad_skipped", -1)), errors)
+	_check(int(st.get("vad_active_frames", -1)) == 70, "sim: 70 VAD-active frames (got %d)" % int(st.get("vad_active_frames", -1)), errors)
+	_check(int(st.get("segments", -1)) == 5 and int(st.get("live_segments", -1)) == 3 and int(st.get("harvest_segments", -1)) == 2, "sim: 5 segments = 3 live + 2 harvest (got %d/%d/%d)" % [int(st.get("segments", -1)), int(st.get("live_segments", -1)), int(st.get("harvest_segments", -1))], errors)
+	_check(int(st.get("voice_noise_events", -1)) == 7 and int(st.get("noise_reports", -1)) == 7, "sim: 7 voice-noise events/reports across 30+10+10+10+10 VAD frames (got %d/%d)" % [int(st.get("voice_noise_events", -1)), int(st.get("noise_reports", -1))], errors)
+	_check(int(st.get("chunks_received", -1)) == 0 and int(st.get("chunks_played_prox", -1)) == 0, "sim: offline simulation must not count received/played chunks", errors)
+	var hist: Array = st.get("gating_history", [])
+	_check(hist == ["harvest", "live:earshot", "live:radio", "live:earshot", "harvest"], "sim: gating_history mismatch (got %s)" % str(hist), errors)
+	_check(gate_events == ["harvest", "live:earshot", "live:radio", "live:earshot", "harvest"], "sim: speech_segment_captured signal order mismatch (got %s)" % str(gate_events), errors)
+	# Mutating the returned stats copy must not affect the service.
+	hist.append("tampered")
+	var st_again: Dictionary = svc.call("get_voip_stats")
+	var hist_again: Array = st_again.get("gating_history", [])
+	_check(hist_again.size() == 5, "sim: get_voip_stats must return copies (gating_history)", errors)
+
+	# --- (g) relay / delivery validation with fake online host & client ---------
+	svc.call("reset_voip_stats")
+	st = svc.call("get_voip_stats")
+	var hist_reset: Array = st.get("gating_history", [])
+	_check(int(st.get("segments", -1)) == 0 and str(st.get("last_gate", "x")) == "" and hist_reset.is_empty() and int(st.get("chunks_sent", -1)) == 0, "sim: reset_voip_stats should clear counters and gating history", errors)
+
+	nm.online = true
+	nm.host = true
+	nm.local_id = 1
+	nm.roster = {
+		1: {"peer_id": 1, "uuid": "unit-test-uuid", "name": "UnitTester", "alive": true},
+		2: {"peer_id": 2, "uuid": "unit-peer-two", "name": "PeerTwo", "alive": true},
+		3: {"peer_id": 3, "uuid": "unit-peer-three", "name": "PeerThree", "alive": true},
+	}
+	var scene_root := Node3D.new()
+	scene_root.name = "FakeSceneRoot"
+	gs.add_child(scene_root)
+	gs.set("current_scene_root", scene_root)
+	var p1 := Node3D.new(); p1.name = "Player_1"; gs.add_child(p1)
+	var p2 := Node3D.new(); p2.name = "Player_2"; gs.add_child(p2)
+	var p3 := Node3D.new(); p3.name = "Player_3"; gs.add_child(p3)
+	gs.set("player_nodes", {1: p1, 2: p2, 3: p3})
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	var chunk: PackedByteArray = WavUtils.float_to_s16(_make_sine(FRAME_SAMPLES_TEST, 300.0, 16000, 0.4))
+	_check(chunk.size() == FRAME_BYTES_TEST, "relay: test chunk should be 640 bytes", errors)
+
+	# Host: client 2 proximity chunk -> received + relayed + played locally (headless logical).
+	svc.call("_handle_voice_chunk_from", 2, 0, chunk)
+	# Host: client 2 radio chunk with walkie -> received + relayed + played radio.
+	svc.call("_handle_voice_chunk_from", 2, 1, chunk)
+	# Host without walkie: radio chunk still received/relayed but not played.
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, false)
+	svc.call("_handle_voice_chunk_from", 2, 1, chunk)
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("chunks_received", -1)) == 3, "relay: host should count 3 received chunks (got %d)" % int(st.get("chunks_received", -1)), errors)
+	_check(int(st.get("chunks_relayed", -1)) == 3, "relay: host should count 3 relayed chunks (got %d)" % int(st.get("chunks_relayed", -1)), errors)
+	_check(int(st.get("chunks_relay_deliveries", -1)) == 0, "relay: no other peers connected -> 0 relay deliveries (got %d)" % int(st.get("chunks_relay_deliveries", -1)), errors)
+	_check(int(st.get("chunks_played_prox", -1)) == 1, "relay: host should play the proximity chunk locally (got %d)" % int(st.get("chunks_played_prox", -1)), errors)
+	_check(int(st.get("chunks_played_radio", -1)) == 1 and int(st.get("chunks_dropped", -1)) == 1, "relay: host radio with/without walkie -> 1 played, 1 dropped (got %d/%d)" % [int(st.get("chunks_played_radio", -1)), int(st.get("chunks_dropped", -1))], errors)
+
+	# Invalid chunks are rejected and never received/relayed/played.
+	var oversized := chunk.duplicate()
+	oversized.append(0)
+	oversized.append(0)
+	var odd := chunk.slice(0, 639)
+	svc.call("_handle_voice_chunk_from", 2, 0, PackedByteArray())
+	svc.call("_handle_voice_chunk_from", 2, 5, chunk)
+	svc.call("_handle_voice_chunk_from", 2, 0, oversized)
+	svc.call("_handle_voice_chunk_from", 2, 0, odd)
+	svc.call("_handle_voice_chunk_from", 99, 0, chunk)   # unregistered sender
+	svc.call("_handle_voice_chunk_from", 1, 0, chunk)    # host id is never a remote sender
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("chunks_rejected", -1)) == 6, "relay: 6 invalid host-side chunks should be rejected (got %d)" % int(st.get("chunks_rejected", -1)), errors)
+	_check(int(st.get("chunks_received", -1)) == 3 and int(st.get("chunks_relayed", -1)) == 3, "relay: rejected chunks must not count as received/relayed", errors)
+
+	# Non-host peer calling the host relay path: rejected.
+	nm.host = false
+	svc.call("_handle_voice_chunk_from", 2, 0, chunk)
+	nm.host = true
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("chunks_rejected", -1)) == 7 and int(st.get("chunks_received", -1)) == 3, "relay: non-host must reject _handle_voice_chunk_from", errors)
+
+	# Host with no speaker node for the sender: still relayed, local playback dropped.
+	gs.set("player_nodes", {1: p1, 3: p3})
+	svc.call("_handle_voice_chunk_from", 2, 0, chunk)
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("chunks_received", -1)) == 4 and int(st.get("chunks_relayed", -1)) == 4 and int(st.get("chunks_played_prox", -1)) == 1 and int(st.get("chunks_dropped", -1)) == 2, "relay: missing speaker node should drop local playback only (got recv %d relayed %d played %d dropped %d)" % [int(st.get("chunks_received", -1)), int(st.get("chunks_relayed", -1)), int(st.get("chunks_played_prox", -1)), int(st.get("chunks_dropped", -1))], errors)
+	gs.set("player_nodes", {1: p1, 2: p2, 3: p3})
+
+	# Client (local id 3): deliveries from host (1) and peer 2.
+	nm.host = false
+	nm.local_id = 3
+	svc.call("set_local_player_context", 3, Vector3.ZERO, true, true)
+	svc.call("_handle_voice_delivery_from", 1, 0, chunk)   # play prox
+	svc.call("_handle_voice_delivery_from", 2, 1, chunk)   # play radio (walkie)
+	svc.call("set_local_player_context", 3, Vector3.ZERO, true, false)
+	svc.call("_handle_voice_delivery_from", 2, 1, chunk)   # no walkie -> dropped
+	svc.call("set_local_player_context", 3, Vector3.ZERO, true, true)
+	svc.call("_handle_voice_delivery_from", 3, 0, chunk)   # own echo -> dropped
+	svc.call("_handle_voice_delivery_from", 2, 0, PackedByteArray())
+	svc.call("_handle_voice_delivery_from", 2, 9, chunk)
+	svc.call("_handle_voice_delivery_from", 2, 0, odd)
+	svc.call("_handle_voice_delivery_from", 77, 0, chunk)  # unknown speaker node
+	svc.call("_handle_voice_delivery_from", 1, 1, chunk)   # host radio -> play radio
+	st = svc.call("get_voip_stats")
+	_check(int(st.get("chunks_received", -1)) == 9, "delivery: total received should be 9 (got %d)" % int(st.get("chunks_received", -1)), errors)
+	_check(int(st.get("chunks_played_prox", -1)) == 2, "delivery: total played_prox should be 2 (got %d)" % int(st.get("chunks_played_prox", -1)), errors)
+	_check(int(st.get("chunks_played_radio", -1)) == 3, "delivery: total played_radio should be 3 (got %d)" % int(st.get("chunks_played_radio", -1)), errors)
+	_check(int(st.get("chunks_dropped", -1)) == 4, "delivery: total dropped should be 4 (got %d)" % int(st.get("chunks_dropped", -1)), errors)
+	_check(int(st.get("chunks_echo_dropped", -1)) == 1, "delivery: own-sender echo should be dropped once (got %d)" % int(st.get("chunks_echo_dropped", -1)), errors)
+	_check(int(st.get("chunks_rejected", -1)) == 10, "delivery: total rejected should be 10 (got %d)" % int(st.get("chunks_rejected", -1)), errors)
+	_check(int(st.get("chunks_relayed", -1)) == 4 and int(st.get("chunks_relay_deliveries", -1)) == 0, "delivery: relay counters unchanged by client deliveries", errors)
+	_check(int(st.get("chunks_audio_pushed", -1)) == 0 and int(st.get("audio_frames_pushed", -1)) == 0, "delivery: headless must not push audio frames (got %d/%d)" % [int(st.get("chunks_audio_pushed", -1)), int(st.get("audio_frames_pushed", -1))], errors)
+
+	# --- (h) calibration save path with fakes (no real microphone needed) -------
+	var unique_uuid: String = "unittest-%d-%d" % [Time.get_ticks_usec(), randi() % 100000]
+	nm.host = true
+	nm.online = false
+	nm.local_id = 1
+	nm.profile = {"uuid": unique_uuid, "name": "UnitTester"}
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	var cal_samples := _make_sine(16000, 220.0, 16000, 0.4)
+	var cal_res: Dictionary = svc.call("_save_calibration", cal_samples)
+	var cal_file: String = "user://voice_pool/%s/calibration.wav" % unique_uuid
+	_check(bool(cal_res.get("ok", false)), "calibration: _save_calibration should succeed (got %s)" % str(cal_res), errors)
+	_check(str(cal_res.get("path", "")) == "user://voice_pool/%s/fake_cal.wav" % unique_uuid, "calibration: reported path should use the VoicePool clip id (got '%s')" % str(cal_res.get("path", "")), errors)
+	_check(vp.calibration_calls == 1, "calibration: should call VoicePool.register_calibration_clip once (got %d)" % vp.calibration_calls, errors)
+	_check(FileAccess.file_exists(cal_file), "calibration: should write calibration.wav under the profile uuid", errors)
+	if FileAccess.file_exists(cal_file):
+		var cal_info: Dictionary = WavUtils.decode_wav(WavUtils.read_wav_file(cal_file))
+		var cal_dec: PackedFloat32Array = cal_info.get("samples", PackedFloat32Array())
+		_check(bool(cal_info.get("ok", false)) and cal_dec.size() == 16000 and int(cal_info.get("sample_rate", 0)) == 16000 and int(cal_info.get("channels", 0)) == 1, "calibration: saved WAV should be 16 kHz mono with 16000 samples", errors)
+		_remove_file(cal_file)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://voice_pool/%s" % unique_uuid))
+
+	# --- (i) clip WAV stream conversion (rate conversion + garbage safety) ------
+	var wav8: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_sine(800, 300.0, 8000, 0.5), 8000)
+	var stream8: Variant = svc.call("_make_wav_stream", wav8)
+	_check(stream8 is AudioStreamWAV, "clips: _make_wav_stream should decode 8 kHz WAV into an AudioStreamWAV", errors)
+	if stream8 is AudioStreamWAV:
+		var s8: AudioStreamWAV = stream8
+		_check(int(s8.mix_rate) == 16000 and s8.format == AudioStreamWAV.FORMAT_16_BITS and not s8.stereo, "clips: 8 kHz WAV should be resampled to 16 kHz mono PCM16 stream (rate %d)" % s8.mix_rate, errors)
+		_check(s8.data.size() == 3200, "clips: 800 samples @ 8 kHz should become 1600 samples = 3200 bytes @ 16 kHz (got %d)" % s8.data.size(), errors)
+	var wav16: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_sine(320, 440.0, 16000, 0.5), 16000)
+	var stream16: Variant = svc.call("_make_wav_stream", wav16)
+	_check(stream16 is AudioStreamWAV and (stream16 as AudioStreamWAV).data.size() == 640 and int((stream16 as AudioStreamWAV).mix_rate) == 16000, "clips: 16 kHz WAV should pass through as 640 bytes @ 16 kHz", errors)
+	_check(svc.call("_make_wav_stream", "not a wav".to_ascii_buffer()) == null, "clips: garbage bytes should yield a null stream", errors)
+	_check(svc.call("_make_wav_stream", PackedByteArray()) == null, "clips: empty bytes should yield a null stream", errors)
+
+	if svc.is_connected("speech_segment_captured", on_gate):
+		svc.disconnect("speech_segment_captured", on_gate)
+
+	# --- Cleanup ---------------------------------------------------------------
+	_free_test_node(svc)
+	_free_test_node(mimic)
+	_free_test_node(holder)
+	_free_test_node(p1)
+	_free_test_node(p2)
+	_free_test_node(p3)
+	_free_test_node(scene_root)
+	_free_test_node(gs)
+	_free_test_node(vp)
+	_free_test_node(nm)
+
+
+static func _test_resampler_streaming(root: Window, errors: Array[String]) -> void:
+	var nm := FakeNetworkManager.new()
+	var vp := FakeVoicePool.new()
+	var gs := FakeGameSession.new()
+	var svc: Node = _make_test_voice_service(root, nm, vp, gs)
+	if svc == null:
+		errors.append("resampler: could not instantiate %s" % VOICE_SERVICE_SCRIPT)
+		nm.free()
+		vp.free()
+		gs.free()
+		return
+
+	# --- 48 kHz, large multi-buffer input: 1 s buffer (48000 frames -> 16000 outputs,
+	#     far beyond the old 8192-iteration guard) followed by smaller / odd buffers.
+	svc.call("_reset_resampler")
+	var all_ok: bool = true
+	var concat := PackedFloat32Array()
+	var full48k := _make_sine(48000, 300.0, 48000, 0.5)
+	var buffers: Array = [full48k, full48k.slice(0, 800), full48k.slice(0, 24000), full48k.slice(0, 1), full48k.slice(0, 48000)]
+	for b in buffers:
+		var buf: PackedFloat32Array = b
+		var res_v: Variant = svc.call("_resample_stream", buf, 48000.0)
+		if not (res_v is PackedFloat32Array):
+			all_ok = false
+			break
+		var res48: PackedFloat32Array = res_v
+		var rs_pos: float = float(svc.get("_rs_pos"))
+		_check(rs_pos >= -1.001 and rs_pos <= 2.001, "resampler: _rs_pos should stay in [-1, ratio-1] after a %d-frame 48 kHz buffer (got %.4f)" % [buf.size(), rs_pos], errors)
+		concat.append_array(res48)
+	_check(all_ok, "resampler: large 48 kHz buffers must not raise out-of-bounds/script errors (call returned non-array)", errors)
+	_check(concat.size() == 40267, "resampler: 48 kHz multi-buffer run should produce 40267 outputs (got %d)" % concat.size(), errors)
+	var global_in := PackedFloat32Array()
+	for b2 in buffers:
+		var buf2: PackedFloat32Array = b2
+		global_in.append_array(buf2)
+	var expected := PackedFloat32Array()
+	var k: int = 0
+	while 3 * k < global_in.size() - 1:
+		expected.append(global_in[3 * k])
+		k += 1
+	_check(concat.size() == expected.size(), "resampler: 48 kHz streaming output count %d should match reference %d" % [concat.size(), expected.size()], errors)
+	var max_diff: float = 0.0
+	for i in mini(concat.size(), expected.size()):
+		max_diff = maxf(max_diff, absf(concat[i] - expected[i]))
+	_check(max_diff < 0.0001, "resampler: 48 kHz output should equal input[3k] across all buffer boundaries (max diff %.6f)" % max_diff, errors)
+
+	# --- 44.1 kHz fractional ratio across uneven buffers vs the analytic sine ------
+	svc.call("_reset_resampler")
+	var rate44: float = 44100.0
+	var freq: float = 300.0
+	var in44 := _make_sine(44100, freq, 44100, 0.5)
+	var chunk_sizes: Array[int] = [735, 4410, 17, 12345, 22050, 1, 5432]
+	var outs := PackedFloat32Array()
+	var off: int = 0
+	var ci: int = 0
+	var ok44: bool = true
+	var ratio44: float = rate44 / 16000.0
+	while off < in44.size():
+		var take: int = mini(chunk_sizes[ci % chunk_sizes.size()], in44.size() - off)
+		ci += 1
+		var piece: PackedFloat32Array = in44.slice(off, off + take)
+		off += take
+		var rv: Variant = svc.call("_resample_stream", piece, rate44)
+		if not (rv is PackedFloat32Array):
+			ok44 = false
+			break
+		var rr: PackedFloat32Array = rv
+		outs.append_array(rr)
+		var rp: float = float(svc.get("_rs_pos"))
+		if rp < -1.001 or rp > ratio44 + 0.001:
+			ok44 = false
+			break
+	_check(ok44, "resampler: 44.1 kHz uneven buffers should never fail or leave _rs_pos outside [-1, ratio-1]", errors)
+	_check(absf(float(outs.size()) - 16000.0) <= 2.0, "resampler: 1 s @ 44.1 kHz should yield ~16000 samples (got %d)" % outs.size(), errors)
+	var max_sine_err: float = 0.0
+	var checked: int = 0
+	for i in mini(outs.size(), 16000):
+		var expected_v: float = 0.5 * sin(TAU * freq * float(i) / 16000.0)
+		max_sine_err = maxf(max_sine_err, absf(outs[i] - expected_v))
+		checked += 1
+	_check(checked >= 15990 and max_sine_err < 0.01, "resampler: 44.1 kHz output should track the 300 Hz sine across buffers (max err %.5f over %d samples)" % [max_sine_err, checked], errors)
+
+	# --- Edge cases: empty buffer, repeated 1-sample buffers, bad mix rate ---------
+	svc.call("_reset_resampler")
+	var e_v: Variant = svc.call("_resample_stream", PackedFloat32Array(), 48000.0)
+	var e_empty: bool = false
+	if e_v is PackedFloat32Array:
+		var e_arr: PackedFloat32Array = e_v
+		e_empty = e_arr.is_empty()
+	_check(e_empty, "resampler: empty buffer should return an empty array", errors)
+	var one := PackedFloat32Array([0.25])
+	var one_ok: bool = true
+	for _i in 200:
+		var r1: Variant = svc.call("_resample_stream", one, 48000.0)
+		if not (r1 is PackedFloat32Array):
+			one_ok = false
+			break
+	_check(one_ok, "resampler: repeated single-sample buffers should stay safe (no out-of-bounds)", errors)
+	var b_v: Variant = svc.call("_resample_stream", one, 0.0)
+	var b_empty: bool = false
+	if b_v is PackedFloat32Array:
+		var b_arr: PackedFloat32Array = b_v
+		b_empty = b_arr.is_empty()
+	_check(b_empty, "resampler: zero mix rate should return empty", errors)
+
+	_free_test_node(svc)
+	nm.free()
+	vp.free()
+	gs.free()
+
+# --- Fake nodes injected through VoiceService's override hooks (unit tests only) ---
+
+class FakeVoicePool extends Node:
+	var live_calls: Array[Dictionary] = []
+	var harvest_calls: Array[Dictionary] = []
+	var calibration_calls: int = 0
+
+	func submit_live_snippet(wav_bytes: PackedByteArray, meta: Dictionary) -> void:
+		live_calls.append({"bytes": wav_bytes, "meta": meta.duplicate(true)})
+
+	func stage_harvest_clip(samples: PackedFloat32Array, meta: Dictionary = {}) -> Dictionary:
+		harvest_calls.append({"samples": samples, "meta": meta.duplicate(true)})
+		return {"clip_id": "fake_harvest_%d" % harvest_calls.size()}
+
+	func register_calibration_clip(_samples: PackedFloat32Array) -> Dictionary:
+		calibration_calls += 1
+		return {"clip_id": "fake_cal"}
+
+
+class FakeNetworkManager extends Node:
+	var online: bool = false
+	var host: bool = false
+	var local_id: int = 1
+	var roster: Dictionary = {}
+	var profile: Dictionary = {"uuid": "unit-test-uuid", "name": "UnitTester"}
+
+	func is_host() -> bool:
+		return host
+
+	func is_online() -> bool:
+		return online
+
+	func get_local_peer_id() -> int:
+		return local_id
+
+	func get_players() -> Dictionary:
+		return roster.duplicate(true)
+
+
+class FakeGameSession extends Node:
+	var current_scene_root: Node = null
+	var player_nodes: Dictionary = {}
+
+
+class FakeMimic extends Node3D:
+	var active: bool = true
+	var hijacking: bool = false
+	var mimic_hearing_range: float = 24.0
+
+	func is_active() -> bool:
+		return active
+
+	func is_radio_hijacking() -> bool:
+		return hijacking

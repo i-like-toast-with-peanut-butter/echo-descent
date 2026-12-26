@@ -33,6 +33,16 @@ const META_COSTS: Array[int] = [40, 80, 140]
 const META_MAX_LEVEL := 3
 const MAX_CORE_DATA := 1000000000
 const CONNECT_TIMEOUT_MSEC := 10000
+## ENet throttle tuning. ENet silently DROPS unreliable packets whenever its adaptive
+## packet throttle dips. The throttle decrements on every acknowledged packet whose RTT
+## exceeds the moving baseline (e.g. while the remote peer stalls loading the next scene)
+## and recovers only slowly, which randomly kills unreliable_ordered RPCs (voice chunks,
+## player/enemy state). Configuring acceleration=32 and deceleration=0 on every ENet peer
+## keeps the throttle at its 32/32 limit, so unreliable traffic is only lost to real
+## network loss.
+const ENET_THROTTLE_INTERVAL_MSEC := 5000
+const ENET_THROTTLE_ACCELERATION := 32
+const ENET_THROTTLE_DECELERATION := 0
 ## Host port range accepted by NetworkManager (matches MainMenu's host port field).
 const MIN_HOST_PORT := 1024
 const MAX_PORT := 65535
@@ -314,10 +324,25 @@ func get_last_error() -> String:
 # MultiplayerAPI signal handlers
 # ===========================================================================
 
-func _on_peer_connected(_peer_id: int) -> void:
+func _on_peer_connected(peer_id: int) -> void:
 	# Host: the new peer must still register via _register_player(). ENet already
-	# enforces the max_clients cap at the transport level.
-	pass
+	# enforces the max_clients cap at the transport level. Tune the ENet throttle right
+	# away so latency spikes during the client's scene load never start dropping
+	# unreliable RPCs.
+	if _mode == "hosting":
+		_tune_enet_peer(peer_id)
+
+
+## Applies the non-collapsing ENet throttle configuration to one connected peer.
+func _tune_enet_peer(peer_id: int) -> void:
+	if _transport == null:
+		return
+	var peer: MultiplayerPeer = _transport.get_peer()
+	if not (peer is ENetMultiplayerPeer):
+		return
+	var enet_peer: ENetPacketPeer = (peer as ENetMultiplayerPeer).get_peer(peer_id)
+	if enet_peer != null:
+		enet_peer.throttle_configure(ENET_THROTTLE_INTERVAL_MSEC, ENET_THROTTLE_ACCELERATION, ENET_THROTTLE_DECELERATION)
 
 
 func _on_peer_disconnected(peer_id: int) -> void:
@@ -342,6 +367,10 @@ func _on_connected_to_server() -> void:
 	_connect_deadline_msec = 0
 	_join_target = ""
 	_local_alive = true
+	# Stop ENet's adaptive throttle from collapsing during scene loads (it would drop
+	# unreliable_ordered voice/state RPCs); applies to both directions via ENet's
+	# THROTTLE_CONFIGURE command.
+	_tune_enet_peer(1)
 	# Register with the host right away; the host validates and replies with _sync_roster.
 	rpc_id(1, "_register_player", get_local_info())
 	join_succeeded.emit()

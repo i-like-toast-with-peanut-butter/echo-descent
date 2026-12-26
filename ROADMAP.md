@@ -80,7 +80,7 @@ This roadmap is the contract between the Lead Orchestrator, six parallel subagen
 1. **No subagent edits `project.godot`.** Only the Lead updates autoloads/InputMap/renderer settings.
 2. **No file collisions.** Subagents only edit files listed as theirs in Â§4. Never edit another owner's `.gd`/`.tscn`. Cross-system signals are wired by the Lead in `GameSession.gd` and scripts owned by the Lead.
 3. **Minimal `.tscn` files** (Lead-owned): `format=3`, `load_steps=2`, one root node + script. No `uid://`, no imported resources, no external meshes/audio. Everything else (meshes, materials, lights, collision shapes, `Area3D`, `AudioStreamPlayer3D`, `RayCast3D`, UI) is built in GDScript.
-4. **No binary assets required.** UI uses Godot default theme; visuals use primitive meshes and runtime materials; audio uses capture/synthesis/WAV pool plus procedural tones.
+4. **Art assets are optional imported resources under `assets/`** (Blender-generated low-poly `.glb` models, SVG icons, OFL fonts, generated textures) loaded at runtime through `scripts/art/asset_library.gd`. `.tscn` files stay minimal; scripts must fall back gracefully to procedural primitives if an asset is missing. No Blender binaries, caches, or other large/generated editor artifacts go in the repo; committed generation scripts live under `tools/art/`. All foundational gameplay/level/UI systems remain fully functional without the art pack.
 5. **WAV format:** PCM 16-bit, 16 kHz, mono. Use `WavUtils.encode_wav_16k_mono`, `decode_wav`, `write_wav_file`, `read_wav_file`.
 6. **RPC payload cap:** data RPCs â‰¤ 16,384 bytes; chunk large payloads. No arrays of clips in one RPC. Voice chunks are 640-byte payloads (unreliable_ordered); control/UI/manifest/transfers are reliable.
 7. **Host authority:** game state mutations that change run economy, facility progress, airlock flow, enemy/trap state, or drops happen on the host (`multiplayer.is_server()`), then replicate. Input-driven local player state (transform, use of own items) is owner-authoritative and reported to the host.
@@ -91,8 +91,9 @@ This roadmap is the contract between the Lead Orchestrator, six parallel subagen
     - `godot --headless --path . --check-only --script res://tests/check_project.gd` (standalone parse probe; note: Godot's standalone script mode does not register autoloads, so project-wide script loading is validated by the test runner)
     - `godot --headless --path . res://tests/test_runner.tscn` (runs inside the project tree with autoloads: loads every script, logic suites, contract checks)
     - `godot --headless --path . res://tests/solo_loop_probe.tscn` (real solo host integration: Hub terminals → Facility console/cache/elevator → Airlock autosave/vending/ready → floor 2 → host override floor 3 → return menu → load saved run; restores profile/settings/test slot)
+    - `powershell -ExecutionPolicy Bypass -File tools/mp_check.ps1` (two-process ENet integration: host + client Hub → shared descent → co-op consoles/cells/cache → Airlock purchases/ready → Floor 2 → client leave → late-join client with synced progress; isolated APPDATA per process)
     - `godot --headless --path . --quit-after 30` (boot smoke of the main menu)
-    - `powershell -ExecutionPolicy Bypass -File tools/check.ps1` runs all of the above with the bundled Godot 4.3 binary and fails on script errors.
+    - `powershell -ExecutionPolicy Bypass -File tools/check.ps1` runs the single-process stages plus the multi-process ENet probe (use `-SkipMP` to omit the latter), with the bundled Godot 4.3 binary; fails on script errors.
 11. **Commits:** at every milestone end the Lead marks the milestone checkboxes, runs verification, and commits `git add -A && git commit -m "Milestone X: <Summary>"`.
 
 ---
@@ -121,8 +122,8 @@ scripts/
   voice/whisper_client.gd llm_client.gd audio_splicer.gd voice_clone_provider.gd (VoiceAI)
   ui/main_menu.gd hud.gd hub_ui.gd airlock_ui.gd host_settings_ui.gd field_manual.gd bestiary.gd pause_menu.gd (UI)
 tests/
-  check_project.gd test_runner.gd test_runner.tscn solo_loop_probe.gd solo_loop_probe.tscn (Lead)
-  test_net.gd test_gameplay.gd test_level.gd test_enemies.gd test_voice.gd test_ui_save.gd (respective owners)
+  check_project.gd test_runner.gd test_runner.tscn solo_loop_probe.gd solo_loop_probe.tscn mp_probe.gd mp_probe.tscn (Lead)
+  test_net.gd test_gameplay.gd test_level.gd test_enemies.gd test_voice.gd test_ui_save.gd test_art.gd (respective owners)
 tools/check.ps1                                                   (Lead)
 ```
 
@@ -201,12 +202,13 @@ Layer values are the bit weights used directly in `collision_layer`/`collision_m
 
 | Owner | Files (only these may be edited by that owner) |
 |---|---|
-| **Lead / Orchestrator** | `project.godot`, `icon.svg`, `.gitignore`, `ROADMAP.md`, `README.md`, `scenes/*.tscn`, `scripts/core/game_config.gd`, `scripts/core/game_session.gd`, `tests/check_project.gd`, `tests/test_runner.gd`, `tests/test_runner.tscn`, `tests/solo_loop_probe.gd`, `tests/solo_loop_probe.tscn`, `tools/check.ps1` |
+| **Lead / Orchestrator** | `project.godot`, `icon.svg`, `.gitignore`, `ROADMAP.md`, `README.md`, `scenes/*.tscn`, `scripts/core/game_config.gd`, `scripts/core/game_session.gd`, `tests/check_project.gd`, `tests/test_runner.gd`, `tests/test_runner.tscn`, `tests/solo_loop_probe.gd`, `tests/solo_loop_probe.tscn`, `tests/mp_probe.gd`, `tests/mp_probe.tscn`, `tools/check.ps1`, `tools/mp_check.ps1` |
 | **NetworkAndVOIPAgent** | `scripts/autoload/network_manager.gd`, `scripts/autoload/voice_service.gd`, `scripts/net/network_transport.gd`, `scripts/net/enet_transport.gd`, `scripts/net/steam_transport_stub.gd`, `scripts/util/wav_utils.gd`, `tests/test_net.gd` |
 | **GameplayAndInventoryAgent** | `scripts/player/player_controller.gd`, `scripts/player/player_avatar.gd`, `scripts/player/inventory_component.gd`, `scripts/items/item_database.gd`, `scripts/items/world_item.gd`, `scripts/items/coop_console.gd`, `tests/test_gameplay.gd` |
 | **LevelAndHubAgent** | `scripts/level/hub.gd`, `scripts/level/hub_terminal.gd`, `scripts/level/facility.gd`, `scripts/level/facility_generator.gd`, `scripts/level/airlock.gd`, `scripts/level/supply_cache.gd`, `tests/test_level.gd` |
 | **EnemiesAndTrapsAgent** | `scripts/enemies/base_enemy.gd`, `mimic_enemy.gd`, `listener_enemy.gd`, `lurker_enemy.gd`, `scripts/traps/base_trap.gd`, `lockdown_blast_door.gd`, `laser_tripwire.gd`, `hallucination_vent.gd`, `tests/test_enemies.gd` |
 | **VoicePoolAndDirectorAgent** | `scripts/autoload/voice_pool_manager.gd`, `scripts/autoload/ai_director.gd`, `scripts/voice/whisper_client.gd`, `llm_client.gd`, `audio_splicer.gd`, `voice_clone_provider.gd`, `tests/test_voice.gd` |
+| **ArtAndAssetsAgent** | `assets/**`, `scripts/art/**`, `tools/art/**`, `ART_DIRECTION.md`, `tests/test_art.gd` (first phase); visual-polish edits inside existing domain files only during a Lead-coordinated art milestone with explicit handoff |
 | **UIAndSaveSystemAgent** | `scripts/autoload/save_manager.gd`, `scripts/ui/main_menu.gd`, `hud.gd`, `hub_ui.gd`, `airlock_ui.gd`, `host_settings_ui.gd`, `field_manual.gd`, `bestiary.gd`, `pause_menu.gd`, `tests/test_ui_save.gd` |
 
 Subagents may create no other files. Temporary scratch scripts go under the OS temp dir, never the repo.
@@ -684,21 +686,21 @@ func from_array(data: Array) -> void
 ### Milestone 3 â€” Multiplayer, Proximity VOIP, Radio & Chunked Voice Sync
 **Goal:** up to 8 peers share the run; position/state/enemy/trap/facility/airlock state replicates; proximity VOIP + radio work and gate speech correctly.
 - **Lead**
-  - [ ] Host relay/spawn for all roster peers, late join scene sync, restore-on-airlock local states, RPC validation helpers, player leave/disconnect cleanup, run-flow tests.
+  - [x] Host relay/spawn for all roster peers, late join scene sync, restore-on-airlock local states, RPC validation helpers, player leave/disconnect cleanup, run-flow tests.
 - **NetworkAndVOIPAgent**
-  - [ ] Full VoiceService: microphone capture with headless guards, 16 k/16-bit/mono pipeline, VAD, proximity chunks, host relay, 3D receivers, radio PTT/static, calibration recording, speech segmentation/gating + live submit + pending harvest, noise reporting; tests.
+  - [x] Full VoiceService: microphone capture with headless guards, 16 k/16-bit/mono pipeline, VAD, proximity chunks, host relay, 3D receivers, radio PTT/static, calibration recording, speech segmentation/gating + live submit + pending harvest, noise reporting; tests.
 - **GameplayAndInventoryAgent**
-  - [ ] Full PlayerController network sync (submit/relay/apply, interpolation, flags), host damage/heal/hallucinate/grant RPCs, inventory reports, remote proxies, drop/pickup network; ensure no local/remote input leaks.
+  - [x] Full PlayerController network sync (submit/relay/apply, interpolation, flags), host damage/heal/hallucinate/grant RPCs, inventory reports, remote proxies, drop/pickup network; ensure no local/remote input leaks.
 - **LevelAndHubAgent**
-  - [ ] Facility RPC handlers + progress sync for consoles/elevator/caches/cells, multi-peer elevator departure check, deterministic node names verified; Airlock UI pacing.
+  - [x] Facility RPC handlers + progress sync for consoles/elevator/caches/cells, multi-peer elevator departure check, deterministic node names verified; Airlock UI pacing.
 - **EnemiesAndTrapsAgent**
-  - [ ] Finish enemy/trap network replication, Mimic radio-hijack flag + voice playback RPC + subtitle, Lurker visibility sync, trap event sync; ensure clients never run host AI.
+  - [x] Finish enemy/trap network replication, Mimic radio-hijack flag + voice playback RPC + subtitle, Lurker visibility sync, trap event sync; ensure clients never run host AI.
 - **VoicePoolAndDirectorAgent**
-  - [ ] Complete VoicePool chunk upload/download, manifests sync, new-peer sync, pending harvest flush; debug commands; tests.
+  - [x] Complete VoicePool chunk upload/download, manifests sync, new-peer sync, pending harvest flush; debug commands; tests.
 - **UIAndSaveSystemAgent**
-  - [ ] Complete `host_settings_ui.gd`, HUD radio/motion/team/subtitle/notification indicators, host override/ready UI, connection error handling.
+  - [x] Complete `host_settings_ui.gd`, HUD radio/motion/team/subtitle/notification indicators, host override/ready UI, connection error handling.
 - **Verification**
-  - [ ] Check suite passes; two-instance manual/headless protocol test script in `tests/test_net.gd` (where feasible) or simulated RPC unit tests; commit.
+  - [x] Check suite passes; two-instance manual/headless protocol test script in `tests/test_net.gd` (where feasible) or simulated RPC unit tests; commit.
 
 ### Milestone 4 â€” Host-Only AI Director, Transcription & Hybrid Voice Engine
 **Goal:** contextual gating, Cloudflare Whisper, LLM director, splicing, TTS cloning, Mimic directives work end-to-end when configured and degrade gracefully offline.
@@ -739,8 +741,13 @@ func from_array(data: Array) -> void
   - [ ] Simulated saveâ†’quitâ†’reloadâ†’airlockâ†’next-floor test; check suite; commit.
 
 ### Milestone 6 â€” Experience Polish, Audio/Visual Feedback & UX
+- **ArtAndAssetsAgent**
+  - [ ] Blender-generated low-poly asset pack under `assets/` (operator/Mimic character, Listener, Lurker, props, terminal/cache/trap/item models, environment kit) with reproducible generation scripts in `tools/art/`.
+  - [ ] `scripts/art/asset_library.gd` + `material_library.gd` + `ui_theme.gd` + bundled OFL fonts and SVG icons; graceful fallback to existing primitives when assets are absent.
+  - [ ] `ART_DIRECTION.md` (palette, lighting, asset inventory, integration map) and `tests/test_art.gd`; rendered preview contact sheets inspected for quality.
 - **Lead**
-  - [ ] Menu visual polish (background, typography), README controls/features, run/manual test notes, version metadata.
+  - [ ] Coordinate art integration across domain owners (characters, level kit, traps/items, UI theme) after M3/M4/M5 commits; keep all tests green and repo lean.
+  - [ ] Menu visual polish (art-directed background, typography, theme), README controls/features, run/manual test notes, version metadata.
 - **NetworkAndVOIPAgent**
   - [ ] Network error messaging, reconnect-safe cleanup, transport swap documentation, audio tuning UI hooks (device, VAD threshold).
 - **GameplayAndInventoryAgent**

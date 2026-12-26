@@ -62,10 +62,23 @@ var _save_button: Button = null
 var _reset_button: Button = null
 var _close_button: Button = null
 
+# Saved-configuration status badges (mirror AIDirector state; never touch the network).
+var _status_whisper_badge: PanelContainer = null
+var _status_whisper_label: Label = null
+var _status_llm_badge: PanelContainer = null
+var _status_llm_label: Label = null
+var _status_tts_badge: PanelContainer = null
+var _status_tts_label: Label = null
+
 
 func _ready() -> void:
 	_ensure_built()
 	visible = _open
+	var ai: Node = _autoload_node("AIDirector")
+	if ai != null and ai.has_signal("settings_changed"):
+		var cb: Callable = Callable(self, "_on_ai_settings_changed")
+		if not ai.is_connected("settings_changed", cb):
+			ai.connect("settings_changed", cb)
 
 
 func _exit_tree() -> void:
@@ -99,6 +112,7 @@ func is_open() -> bool:
 func open_panel() -> void:
 	_ensure_built()
 	_load_fields(_current_settings())
+	_update_status_badges()
 	_set_status("", COL_MUTED)
 	visible = true
 	_open = true
@@ -187,6 +201,30 @@ func _ensure_built() -> void:
 	info_label.name = "InfoBanner"
 	info_panel.add_child(info_label)
 
+	# Saved-configuration badges: quick read on what the Director will actually use.
+	var status_row := HBoxContainer.new()
+	status_row.name = "StatusBadgeRow"
+	status_row.add_theme_constant_override("separation", 8)
+	status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(status_row)
+	var wb: Dictionary = _add_status_badge(status_row, "WhisperStatusBadge", "WhisperStatusLabel")
+	_status_whisper_badge = wb.get("badge") as PanelContainer
+	_status_whisper_label = wb.get("label") as Label
+	var lb: Dictionary = _add_status_badge(status_row, "LlmStatusBadge", "LlmStatusLabel")
+	_status_llm_badge = lb.get("badge") as PanelContainer
+	_status_llm_label = lb.get("label") as Label
+	var tb: Dictionary = _add_status_badge(status_row, "TtsStatusBadge", "TtsStatusLabel")
+	_status_tts_badge = tb.get("badge") as PanelContainer
+	_status_tts_label = tb.get("label") as Label
+	var status_spacer := Control.new()
+	status_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	status_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_row.add_child(status_spacer)
+	var status_note := _label("SAVED CONFIGURATION", 10, Color(0.42, 0.50, 0.57, 1.0))
+	status_note.name = "StatusNote"
+	status_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status_row.add_child(status_note)
+
 	# Scrollable form
 	_scroll = ScrollContainer.new()
 	_scroll.name = "FormScroll"
@@ -253,6 +291,7 @@ func _ensure_built() -> void:
 	_reset_button.name = "ResetButton"
 	_close_button.name = "CloseButton"
 	_save_button.name = "SaveButton"
+	_update_status_badges()
 
 
 func _build_whisper_section() -> void:
@@ -541,6 +580,7 @@ func _on_save_pressed() -> void:
 		_set_status("Settings saved to %s — active for the next Director / Whisper / TTS call." % SETTINGS_PATH, COL_OK)
 	else:
 		_set_status("Failed to save settings. Check that %s is writable." % SETTINGS_PATH, COL_DANGER)
+	_update_status_badges()
 
 
 func _on_reset_pressed() -> void:
@@ -554,6 +594,12 @@ func _on_reset_pressed() -> void:
 		_set_status("Settings reset to defaults and saved.", COL_OK)
 	else:
 		_set_status("Fields reset to defaults (AI Director unavailable — nothing persisted).", COL_WARN)
+	_update_status_badges()
+
+
+func _on_ai_settings_changed(_settings: Dictionary) -> void:
+	if _built:
+		_update_status_badges()
 
 
 func _set_status(text: String, color: Color) -> void:
@@ -561,6 +607,101 @@ func _set_status(text: String, color: Color) -> void:
 		return
 	_status_label.text = text
 	_status_label.add_theme_color_override("font_color", color)
+
+
+# ---------------------------------------------------------------------------
+# Saved-configuration status badges (read-only, local; no network requests)
+# ---------------------------------------------------------------------------
+
+func _add_status_badge(parent: HBoxContainer, badge_name: String, label_name: String) -> Dictionary:
+	var badge := PanelContainer.new()
+	badge.name = badge_name
+	badge.mouse_filter = Control.MOUSE_FILTER_PASS
+	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	parent.add_child(badge)
+	var l := _label("", 11, COL_MUTED)
+	l.name = label_name
+	badge.add_child(l)
+	badge.add_theme_stylebox_override("panel", _sb(Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.10), Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.55), 1, 3, 8, 2))
+	return {"badge": badge, "label": l}
+
+
+func _paint_badge(badge: PanelContainer, label: Label, text: String, color: Color, tip: String) -> void:
+	if badge == null or label == null:
+		return
+	label.text = text
+	label.add_theme_color_override("font_color", color)
+	badge.add_theme_stylebox_override("panel", _sb(Color(color.r, color.g, color.b, 0.12), Color(color.r, color.g, color.b, 0.70), 1, 3, 8, 2))
+	badge.tooltip_text = tip
+	label.tooltip_text = tip
+
+
+func _ai_flag(ai: Node, method: String, fallback: bool) -> bool:
+	if ai != null and ai.has_method(method):
+		var v: Variant = ai.call(method)
+		if typeof(v) == TYPE_BOOL:
+			return bool(v)
+	return fallback
+
+
+## Refreshes the three status badges from the SAVED AIDirector settings (what the
+## next Whisper / LLM / TTS call will actually use). Unsaved edits do not count
+## until SAVE SETTINGS is pressed. Purely local reads; never performs a request.
+func _update_status_badges() -> void:
+	if _status_whisper_label == null or _status_llm_label == null or _status_tts_label == null:
+		return
+	var ai: Node = _autoload_node("AIDirector")
+	var s: Dictionary = _current_settings()
+	var whisper_enabled: bool = _bool_val(s, "whisper_enabled")
+	var director_enabled: bool = _bool_val(s, "director_enabled")
+	var llm_enabled: bool = _bool_val(s, "llm_enabled")
+	var fallback_whisper_ok: bool = _str_val(s, "cloudflare_account_id") != "" and _str_val(s, "cloudflare_api_token") != ""
+	var fallback_llm_ok: bool = _str_val(s, "llm_endpoint_url") != "" and _str_val(s, "llm_api_key") != ""
+	var whisper_ok: bool = _ai_flag(ai, "is_whisper_configured", fallback_whisper_ok)
+	var llm_ok: bool = _ai_flag(ai, "is_llm_configured", fallback_llm_ok)
+
+	# --- Whisper ---
+	if whisper_ok and whisper_enabled:
+		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER CONFIGURED", COL_OK,
+			"Cloudflare account ID and API token are saved and Whisper is enabled. Gated speech is transcribed on this host.")
+	elif whisper_ok and not whisper_enabled:
+		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER SAVED · DISABLED", COL_WARN,
+			"Cloudflare credentials are saved, but 'Whisper enabled' is off. Live speech-to-text is skipped.")
+	else:
+		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER NOT CONFIGURED", COL_MUTED,
+			"No Cloudflare account ID / API token saved. Live transcription is skipped and Mimics fall back to spliced clips and subtitles.")
+
+	# --- LLM Director ---
+	if not director_enabled:
+		_paint_badge(_status_llm_badge, _status_llm_label, "DIRECTOR DISABLED", COL_MUTED,
+			"'Director enabled' is off in the saved configuration: Mimics receive no new AI directives.")
+	elif llm_ok and llm_enabled:
+		_paint_badge(_status_llm_badge, _status_llm_label, "LLM CONFIGURED", COL_OK,
+			"Endpoint and API key are saved and the LLM is enabled. The Director asks this endpoint for Mimic actions.")
+	elif llm_ok and not llm_enabled:
+		_paint_badge(_status_llm_badge, _status_llm_label, "LLM SAVED · HEURISTIC MODE", COL_WARN,
+			"LLM credentials are saved, but 'LLM enabled' is off. The built-in heuristic picks lures, ambushes and radio hijacks.")
+	else:
+		_paint_badge(_status_llm_badge, _status_llm_label, "LLM NOT CONFIGURED · HEURISTIC", COL_WARN,
+			"No endpoint / API key saved. The built-in heuristic line picker runs instead — Mimics still act.")
+
+	# --- TTS voice clone ---
+	var provider: String = _str_val(s, "tts_provider")
+	var tts_url: String = _str_val(s, "tts_url")
+	var tts_key: String = _str_val(s, "tts_api_key")
+	if provider == "openai":
+		if tts_url != "" and tts_key != "":
+			_paint_badge(_status_tts_badge, _status_tts_label, "TTS OPENAI CONFIGURED", COL_OK,
+				"OpenAI-compatible TTS endpoint and API key are saved. Used only when spliced clips cannot cover a line.")
+		else:
+			_paint_badge(_status_tts_badge, _status_tts_label, "TTS OPENAI · KEY NEEDED", COL_WARN,
+				"Provider is openai but the URL or API key is blank. Without them Mimics speak through spliced clips or subtitles only.")
+	elif tts_url != "":
+		_paint_badge(_status_tts_badge, _status_tts_label, "TTS LOCAL HTTP", COL_ACCENT,
+			"Local HTTP TTS endpoint saved (%s). Used only when spliced clips cannot cover a line." % tts_url)
+	else:
+		_paint_badge(_status_tts_badge, _status_tts_label, "TTS NOT CONFIGURED", COL_MUTED,
+			"No TTS endpoint saved. Mimics speak through spliced/cached clips or subtitles only.")
 
 
 # ---------------------------------------------------------------------------

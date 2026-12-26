@@ -64,6 +64,10 @@ var _prompt_panel: PanelContainer = null
 var _prompt_label: Label = null
 var _radio_panel: PanelContainer = null
 var _radio_label: Label = null
+var _radio_bars: _RadioBars = null
+var _radio_style_idle: StyleBoxFlat = null
+var _radio_style_tx: StyleBoxFlat = null
+var _radio_style_rx: StyleBoxFlat = null
 
 var _hotbar_box: HBoxContainer = null
 var _slot_panels: Array[PanelContainer] = []
@@ -105,6 +109,20 @@ var _bat_low_state: bool = false
 var _item_db_script: Script = null
 var _item_db_checked: bool = false
 
+# --- Radio indicator state (M3) ---
+var _radio_state: String = ""            # "" (hidden) | "idle" | "tx" | "rx"
+var _radio_has_walkie: bool = false
+var _radio_tx_player: bool = false       # from local player.radio_active
+var _radio_tx_voice: bool = false        # from VoiceService.radio_state_changed / is_radio_transmitting()
+var _radio_traffic_until_msec: int = 0   # activity window (msec) set by optional remote / Mimic radio-activity signals
+var _radio_mic_ok: bool = true
+var _radio_hooks_checked: bool = false
+var _radio_activity_signals: Array[String] = []
+var _radio_activity_methods: Array[String] = []
+var _radio_activity_props: Array[String] = []
+var _radio_has_stats: bool = false          # VoiceService.get_voip_stats() available (M3 pipeline)
+var _radio_last_played_radio: int = -1      # last seen "chunks_played_radio" counter value
+
 
 # ===========================================================================
 # Lifecycle
@@ -116,6 +134,7 @@ func _ready() -> void:
 	add_to_group("hud")
 	_build_ui()
 	_connect_session_signals()
+	_bind_voice_radio_hooks()
 	var player: Node = _get_local_player()
 	if player != null:
 		_bind_player(player)
@@ -199,6 +218,15 @@ func get_pause_menu() -> Node:
 ## Clears queued subtitles (does not touch the active one).
 func clear_subtitle_queue() -> void:
 	_sub_queue.clear()
+
+
+## Radio chip state for tests / automation: "hidden" | "idle" | "tx" | "rx".
+func get_radio_indicator_state() -> String:
+	return _radio_state if _radio_state != "" else "hidden"
+
+
+func get_radio_indicator_text() -> String:
+	return _radio_label.text if _radio_label != null else ""
 
 
 # ===========================================================================
@@ -305,6 +333,212 @@ func _disconnect_obj_signal(obj: Object, sig_name: String, method: String) -> vo
 	var cb: Callable = Callable(self, method)
 	if obj.is_connected(sig_name, cb):
 		obj.disconnect(sig_name, cb)
+
+
+# ===========================================================================
+# VoiceService radio hooks (contract signals + optional M3 additions, all guarded)
+# ===========================================================================
+
+## Connects to VoiceService's radio/mic state signals and probes for optional
+## remote/mimic radio audio-activity hooks that the M3 VOIP pipeline may expose.
+## Missing signals, methods or properties are skipped silently.
+func _bind_voice_radio_hooks() -> void:
+	if _radio_hooks_checked:
+		return
+	var vs: Node = get_node_or_null("/root/VoiceService")
+	if vs == null:
+		return
+	_radio_hooks_checked = true
+	_connect_obj_signal(vs, "radio_state_changed", "_on_voice_radio_state_changed")
+	_connect_obj_signal(vs, "mic_status_changed", "_on_voice_mic_status_changed")
+	var mv: Variant = vs.get("mic_available")
+	if typeof(mv) == TYPE_BOOL:
+		_radio_mic_ok = bool(mv)
+	# Optional: remote / Mimic radio traffic ("receiving") activity hooks.
+	var sig_candidates: Array[String] = [
+		"radio_audio_activity", "radio_audio_activity_changed", "radio_activity_changed",
+		"radio_traffic_changed", "radio_receive_activity", "remote_radio_activity",
+		"radio_playback_activity", "radio_receiving_changed",
+	]
+	for sig_name in sig_candidates:
+		if vs.has_signal(sig_name):
+			_radio_activity_signals.append(sig_name)
+			_connect_obj_signal(vs, sig_name, "_on_voice_radio_activity")
+	var method_candidates: Array[String] = [
+		"is_radio_audio_active", "is_radio_receiving", "is_radio_playing", "is_remote_radio_active",
+		"get_radio_audio_active", "get_radio_activity_level", "get_radio_audio_level",
+	]
+	for method_name in method_candidates:
+		if vs.has_method(method_name):
+			_radio_activity_methods.append(method_name)
+	var prop_candidates: Array[String] = [
+		"radio_audio_active", "radio_receiving", "remote_radio_active", "radio_traffic_active", "radio_audio_level",
+	]
+	for prop_name in prop_candidates:
+		if vs.get(prop_name) != null:
+			_radio_activity_props.append(prop_name)
+	# M3 VOIP pipeline: remote radio chunks and Mimic/Director radio clips are detected
+	# from the public get_voip_stats() counter and playing "RadioClip" children.
+	if vs.has_method("get_voip_stats"):
+		_radio_has_stats = true
+		var stats0: Variant = vs.call("get_voip_stats")
+		if typeof(stats0) == TYPE_DICTIONARY:
+			_radio_last_played_radio = int((stats0 as Dictionary).get("chunks_played_radio", 0))
+
+
+func _on_voice_radio_state_changed(is_transmitting: bool) -> void:
+	_radio_tx_voice = is_transmitting
+	_refresh_radio_chip()
+
+
+func _on_voice_mic_status_changed(available: bool, _message: String) -> void:
+	_radio_mic_ok = available
+	_refresh_radio_chip()
+
+
+## Activity sink. Accepts the payload shapes an M3 VoiceService might use:
+## no argument, bool, 0..1 level float, hold seconds, Dictionary {active, duration/remaining}.
+func _on_voice_radio_activity(arg1: Variant = null, arg2: Variant = null) -> void:
+	var active: bool = true
+	var hold: float = 0.45
+	match typeof(arg1):
+		TYPE_BOOL:
+			active = bool(arg1)
+			hold = 0.45
+		TYPE_INT, TYPE_FLOAT:
+			var f: float = float(arg1)
+			if f >= 0.0 and f <= 1.0:
+				active = f > 0.02
+				hold = 0.35
+			else:
+				hold = clampf(f, 0.0, 5.0)
+				active = f > 0.0
+		TYPE_DICTIONARY:
+			var d: Dictionary = arg1 as Dictionary
+			active = bool(d.get("active", d.get("playing", true)))
+			var hv: Variant = d.get("duration", d.get("remaining", d.get("hold", 0.45)))
+			if typeof(hv) == TYPE_FLOAT or typeof(hv) == TYPE_INT:
+				hold = float(hv)
+	if typeof(arg2) == TYPE_FLOAT or typeof(arg2) == TYPE_INT:
+		var h2: float = float(arg2)
+		if h2 > 0.0:
+			hold = h2
+	if active:
+		# Level-style signals (repeated while audio plays) keep extending this window;
+		# one-shot "playing" signals use their duration (clamped) or a short default pulse.
+		_radio_traffic_until_msec = Time.get_ticks_msec() + int(clampf(hold, 0.12, 5.0) * 1000.0)
+	else:
+		_radio_traffic_until_msec = 0
+	_refresh_radio_chip()
+
+
+## Detects incoming radio traffic (remote radio PTT audio, Mimic/Director radio clips).
+## Sources, in order: optional explicit hooks, VoiceService.get_voip_stats()
+## "chunks_played_radio" delta (M3 pipeline), and playing "RadioClip" children.
+## Called from the 10 Hz poll plus every chip refresh; never errors if hooks are absent.
+func _poll_voice_radio_traffic() -> bool:
+	if not _radio_hooks_checked:
+		_bind_voice_radio_hooks()
+	var vs: Node = get_node_or_null("/root/VoiceService")
+	if vs == null:
+		return false
+	var now_msec: int = Time.get_ticks_msec()
+	# 1) Optional explicit activity hooks (method / property) an M3+ VoiceService might expose.
+	for method_name in _radio_activity_methods:
+		if _radio_activity_value_active(vs.call(method_name)):
+			return true
+	for prop_name in _radio_activity_props:
+		if _radio_activity_value_active(vs.get(prop_name)):
+			return true
+	# 2) Remote radio VOIP chunks played on this peer (public stats counter delta).
+	if _radio_has_stats:
+		var stats_v: Variant = vs.call("get_voip_stats")
+		if typeof(stats_v) == TYPE_DICTIONARY:
+			var played: int = int((stats_v as Dictionary).get("chunks_played_radio", 0))
+			if _radio_last_played_radio >= 0 and played > _radio_last_played_radio:
+				# Chunks arrive every 20 ms while someone holds radio PTT; keep the hint lit
+				# briefly so the chip fades smoothly once the transmission ends.
+				_radio_traffic_until_msec = maxi(_radio_traffic_until_msec, now_msec + 600)
+			_radio_last_played_radio = played
+	if _radio_traffic_until_msec > now_msec:
+		return true
+	# 3) Mimic / Director one-shot radio clips (play_radio_clip creates a "RadioClip" player).
+	for ch in vs.get_children():
+		if ch is AudioStreamPlayer:
+			var asp: AudioStreamPlayer = ch as AudioStreamPlayer
+			if asp.playing and (asp.bus == "Radio" or asp.name.begins_with("RadioClip")):
+				return true
+	return false
+
+
+func _radio_activity_value_active(value: Variant) -> bool:
+	match typeof(value):
+		TYPE_BOOL:
+			return bool(value)
+		TYPE_INT, TYPE_FLOAT:
+			return float(value) > 0.02
+		TYPE_DICTIONARY:
+			var d: Dictionary = value as Dictionary
+			if bool(d.get("active", false)) or bool(d.get("playing", false)):
+				return true
+			for key in ["remaining", "level", "time_left", "duration"]:
+				var v: Variant = d.get(key)
+				if (typeof(v) == TYPE_FLOAT or typeof(v) == TYPE_INT) and float(v) > 0.02:
+					return true
+	return false
+
+
+## Recomputes the radio chip from cached inputs and restyles it.
+## States: "" (hidden) | "tx" (local PTT) | "rx" (radio traffic playing) | "idle" (walkie carried, listening).
+func _refresh_radio_chip() -> void:
+	if _radio_panel == null:
+		return
+	var alive: bool = _get_local_player() != null and _is_player_alive()
+	var tx: bool = alive and (_radio_tx_player or _radio_tx_voice)
+	var traffic: bool = alive and (_radio_traffic_until_msec > Time.get_ticks_msec() or _poll_voice_radio_traffic())
+	var state: String = ""
+	if alive:
+		if tx:
+			state = "tx"
+		elif traffic and _radio_has_walkie:
+			state = "rx"
+		elif _radio_has_walkie:
+			state = "idle"
+	var text: String = ""
+	var color: Color = Color(0.62, 0.70, 0.76, 0.92)
+	match state:
+		"tx":
+			if _radio_mic_ok:
+				text = "RADIO TRANSMITTING  ·  LIVE CHANNEL"
+				color = Color(1.0, 0.80, 0.42, 1.0)
+			else:
+				text = "RADIO KEYED  ·  NO MICROPHONE"
+				color = Color(1.0, 0.62, 0.36, 1.0)
+		"rx":
+			text = "RADIO TRAFFIC  ·  RECEIVING"
+			color = Color(0.62, 0.92, 1.0, 1.0)
+		"idle":
+			text = "RADIO READY  ·  HOLD V TO TALK"
+			color = Color(0.62, 0.70, 0.76, 0.92)
+		_:
+			text = ""
+	_radio_state = state
+	if state == "":
+		if _radio_panel.visible:
+			_radio_panel.visible = false
+		return
+	if not _radio_panel.visible:
+		_radio_panel.visible = true
+	if _radio_label.text != text:
+		_radio_label.text = text
+		_radio_label.add_theme_color_override("font_color", color)
+	match state:
+		"tx":
+			_radio_panel.add_theme_stylebox_override("panel", _radio_style_tx)
+		"rx":
+			_radio_panel.add_theme_stylebox_override("panel", _radio_style_rx)
+		_:
+			_radio_panel.add_theme_stylebox_override("panel", _radio_style_idle)
 
 
 # ===========================================================================
@@ -597,17 +831,30 @@ func _build_bottom_center() -> void:
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt_panel.add_child(_prompt_label)
 
-	# Radio PTT indicator
+	# Radio chip (M3): idle listening → local PTT transmitting → remote/Mimic traffic.
+	_radio_style_idle = _sb(Color(0.04, 0.05, 0.065, 0.72), Color(0.32, 0.42, 0.50, 0.55), 1, 5, 10, 3)
+	_radio_style_tx = _sb(Color(0.14, 0.08, 0.02, 0.92), Color(1.0, 0.72, 0.35, 0.85), 1, 5, 10, 3)
+	_radio_style_rx = _sb(Color(0.03, 0.085, 0.115, 0.90), Color(0.45, 0.9, 1.0, 0.78), 1, 5, 10, 3)
 	_radio_panel = PanelContainer.new()
 	_radio_panel.name = "RadioPanel"
 	_radio_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_radio_panel.visible = false
 	_radio_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_radio_panel.add_theme_stylebox_override("panel", _sb(Color(0.10, 0.06, 0.02, 0.86), Color(1.0, 0.72, 0.35, 0.7), 1, 5, 12, 4))
+	_radio_panel.add_theme_stylebox_override("panel", _radio_style_idle)
 	col.add_child(_radio_panel)
-	_radio_label = _label("● RADIO TRANSMITTING  ·  LIVE CHANNEL", 12, Color(1.0, 0.80, 0.42, 1.0))
-	_radio_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_radio_panel.add_child(_radio_label)
+	var radio_row := HBoxContainer.new()
+	radio_row.name = "RadioRow"
+	radio_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	radio_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	radio_row.add_theme_constant_override("separation", 7)
+	_radio_panel.add_child(radio_row)
+	_radio_bars = _RadioBars.new()
+	_radio_bars.name = "RadioBars"
+	_radio_bars.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	radio_row.add_child(_radio_bars)
+	_radio_label = _label("RADIO READY  ·  HOLD V TO TALK", 12, Color(0.62, 0.70, 0.76, 0.92))
+	_radio_label.name = "RadioLabel"
+	radio_row.add_child(_radio_label)
 
 	# Hotbar
 	_hotbar_box = HBoxContainer.new()
@@ -982,9 +1229,29 @@ func _update_overlays(delta: float) -> void:
 	if _crosshair != null and _crosshair.visible != show_cross:
 		_crosshair.visible = show_cross
 
-	# Radio blink
+	# Radio chip animation: local PTT pulses strongly, traffic pulses softly, idle is calm.
 	if _radio_panel != null and _radio_panel.visible:
-		_radio_label.modulate.a = 0.6 + 0.4 * (0.5 + 0.5 * sin(_anim_clock * 9.0))
+		var bars_active: bool = _radio_state == "tx" or _radio_state == "rx"
+		if _radio_state == "tx":
+			_radio_label.modulate.a = 0.70 + 0.30 * (0.5 + 0.5 * sin(_anim_clock * 9.0))
+			_radio_panel.modulate.a = 1.0
+		elif _radio_state == "rx":
+			_radio_label.modulate.a = 0.82 + 0.18 * (0.5 + 0.5 * sin(_anim_clock * 4.6))
+			_radio_panel.modulate.a = 0.88 + 0.12 * (0.5 + 0.5 * sin(_anim_clock * 3.4))
+		else:
+			_radio_label.modulate.a = 1.0
+			_radio_panel.modulate.a = 1.0
+		if _radio_bars != null:
+			_radio_bars.active = bars_active
+			_radio_bars.traffic = _radio_state == "rx"
+			if _radio_state == "tx":
+				_radio_bars.color = Color(1.0, 0.80, 0.42, 1.0)
+			elif _radio_state == "rx":
+				_radio_bars.color = Color(0.62, 0.92, 1.0, 1.0)
+			else:
+				_radio_bars.color = Color(0.62, 0.70, 0.76, 0.92)
+			_radio_bars.phase = _anim_clock
+			_radio_bars.queue_redraw()
 
 
 func _update_subtitles(delta: float) -> void:
@@ -1127,7 +1394,11 @@ func _update_player_state(player: Node) -> void:
 		_last_health = -1.0
 		_player_halluc = 0.0
 		_set_prompt(false, "")
-		_set_radio(false)
+		_radio_has_walkie = false
+		_radio_tx_player = false
+		_radio_tx_voice = false
+		_radio_traffic_until_msec = 0
+		_refresh_radio_chip()
 		_set_radar(false, [], 0.0)
 		_hp_low_state = false
 		_bat_low_state = false
@@ -1171,18 +1442,26 @@ func _update_player_state(player: Node) -> void:
 		prompt = str(pv).strip_edges()
 	_set_prompt(alive and prompt != "" and not GameSession.is_ui_blocked(), _format_prompt(prompt))
 
-	# Radio indicator.
+	# Radio chip (M3): local PTT from the player flag and/or VoiceService, optional
+	# remote-traffic hooks, and an idle "listening" chip while carrying a walkie-talkie.
+	_radio_has_walkie = _player_has_item(player, "walkie_talkie")
 	var transmitting: bool = false
 	var rv: Variant = player.get("radio_active")
 	if typeof(rv) == TYPE_BOOL:
 		transmitting = bool(rv)
-	if not transmitting:
-		var vs: Node = get_node_or_null("/root/VoiceService")
-		if vs != null and vs.has_method("is_radio_transmitting"):
-			var tv: Variant = vs.call("is_radio_transmitting")
+	_radio_tx_player = transmitting
+	var vs_radio: Node = get_node_or_null("/root/VoiceService")
+	if vs_radio != null:
+		if vs_radio.has_method("is_radio_transmitting"):
+			var tv: Variant = vs_radio.call("is_radio_transmitting")
 			if typeof(tv) == TYPE_BOOL:
-				transmitting = bool(tv)
-	_set_radio(alive and transmitting)
+				_radio_tx_voice = bool(tv)
+		var mv: Variant = vs_radio.get("mic_available")
+		if typeof(mv) == TYPE_BOOL:
+			_radio_mic_ok = bool(mv)
+	if _radio_traffic_until_msec > 0 and _radio_traffic_until_msec <= Time.get_ticks_msec():
+		_radio_traffic_until_msec = 0
+	_refresh_radio_chip()
 
 	# Motion sensor pings.
 	var sensor_time: float = maxf(0.0, _player_float(player, "motion_sensor_time", 0.0))
@@ -1209,9 +1488,24 @@ func _set_prompt(show: bool, text: String) -> void:
 		_prompt_label.text = text
 
 
-func _set_radio(show: bool) -> void:
-	if _radio_panel != null:
-		_radio_panel.visible = show
+## True when the player's inventory holds at least one of `item_id` (guarded dynamic access).
+func _player_has_item(player: Node, item_id: String) -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	var inv: Variant = player.get("inventory")
+	if inv == null or not (inv is Object):
+		return false
+	var io: Object = inv as Object
+	if io.has_method("has_item"):
+		var hv: Variant = io.call("has_item", item_id)
+		if typeof(hv) == TYPE_BOOL:
+			return bool(hv)
+	var sl: Variant = io.get("slots")
+	if typeof(sl) == TYPE_ARRAY:
+		for entry in (sl as Array):
+			if typeof(entry) == TYPE_DICTIONARY and str((entry as Dictionary).get("id", "")) == item_id:
+				return true
+	return false
 
 
 func _set_bar(bar: ProgressBar, val_label: Label, value: float, max_value: float, text: String) -> void:
@@ -1702,3 +1996,43 @@ class _SensorRadar extends Control:
 		# Title under the radar ring.
 		var title: String = "MOTION SENSOR  ·  %d CONTACT%s  ·  %.1fs" % [pings.size(), "" if pings.size() == 1 else "S", maxf(0.0, time_left)]
 		draw_string(font, c + Vector2(-170.0, RADAR_RADIUS + 30.0), title, HORIZONTAL_ALIGNMENT_CENTER, 340.0, 12, Color(0.45, 0.9, 1.0, 0.92))
+
+
+# ===========================================================================
+# Radio level bars for the radio chip (four tiny animated bars, pure _draw)
+# ===========================================================================
+
+class _RadioBars extends Control:
+	var active: bool = false   # true while transmitting or receiving (animated pseudo-level meter)
+	var traffic: bool = false  # true for remote/Mimic traffic (softer animation)
+	var color: Color = Color(0.62, 0.70, 0.76, 0.92)
+	var phase: float = 0.0
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(26, 14)
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		if w < 4.0 or h < 2.0:
+			return
+		var bars: int = 4
+		var gap: float = 2.0
+		var bw: float = (w - gap * float(bars - 1)) / float(bars)
+		for i in range(bars):
+			var frac: float = 0.2
+			if active:
+				# Pseudo audio meter: two out-of-phase waves plus a per-bar phase offset.
+				var speed: float = 6.0 if not traffic else 4.4
+				var a: float = absf(sin(phase * (speed + float(i) * 1.9) + float(i) * 1.3))
+				var b: float = absf(sin(phase * 2.9 + float(i) * 0.7))
+				frac = 0.2 + 0.8 * clampf(a * 0.65 + b * 0.35, 0.0, 1.0) * (0.85 if traffic else 1.0)
+			var bh: float = clampf(h * frac, 2.0, h)
+			var x: float = float(i) * (bw + gap)
+			var col: Color = color
+			col.a = 0.95 if active else 0.42
+			draw_rect(Rect2(x, h - bh, bw, bh), col)
+		if not active:
+			# Flat baseline underneath the idle ticks.
+			draw_line(Vector2(0.0, h - 0.5), Vector2(w, h - 0.5), Color(color.r, color.g, color.b, 0.30), 1.0)

@@ -56,7 +56,35 @@ func _ready() -> void:
 	_connect_network_signals()
 	_refresh_profile()
 	_set_busy("")
-	_set_status("Ready. Choose a callsign, then host or join a descent.", Color(0.72, 0.82, 0.88))
+	# Returning to the menu after a lost host / dropped connection: surface the reason.
+	var lost: String = _lost_session_reason()
+	if lost != "":
+		_set_status("Disconnected — %s" % lost, COL_WARN)
+	else:
+		_set_status("Ready. Choose a callsign, then host or join a descent.", Color(0.72, 0.82, 0.88))
+
+
+## NetworkManager keeps the last host/join/disconnect reason in get_last_error().
+## A fresh main menu with a non-empty error means the player was just disconnected.
+func _lost_session_reason() -> String:
+	if NetworkManager == null or not NetworkManager.has_method("get_last_error"):
+		return ""
+	if NetworkManager.is_online():
+		return ""
+	var err: String = str(NetworkManager.call("get_last_error")).strip_edges()
+	if err == "" or err == "unknown error":
+		return ""
+	return err
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and (event as InputEventKey).echo:
+		return
+	# Esc aborts a pending client connection attempt while the menu is still interactive.
+	if _busy == "join" and event.is_action_pressed("ui_cancel"):
+		_cancel_join()
+		if get_viewport() != null:
+			get_viewport().set_input_as_handled()
 
 
 # ===========================================================================
@@ -228,6 +256,10 @@ func _on_host_pressed() -> void:
 
 
 func _on_join_pressed() -> void:
+	# While connecting, the Join button doubles as CANCEL CONNECTION.
+	if _busy == "join":
+		_cancel_join()
+		return
 	if _busy != "":
 		return
 	_apply_callsign()
@@ -252,6 +284,15 @@ func _on_join_pressed() -> void:
 			_set_status("Join failed: %s" % _last_signal_error, COL_DANGER)
 		else:
 			_set_status("Could not connect to %s:%d — check the address and that the host is running." % [ip, port], COL_DANGER)
+
+
+func _cancel_join() -> void:
+	# leave_game() while NetworkManager is still "connecting" simply tears the attempt down.
+	if NetworkManager.has_method("leave_game"):
+		NetworkManager.call("leave_game")
+	_last_signal_error = ""
+	_set_busy("")
+	_set_status("Connection cancelled. You can host or join again.", COL_WARN)
 
 
 func _on_join_ip_submitted(_text: String) -> void:
@@ -279,8 +320,16 @@ func _set_busy(mode: String) -> void:
 		_host_button.disabled = not free
 		_host_button.text = "HOSTING…" if mode == "host" else "HOST GAME"
 	if _join_button != null:
-		_join_button.disabled = not free
-		_join_button.text = "CONNECTING…" if mode == "join" else "JOIN GAME"
+		# While connecting the Join button stays clickable and becomes CANCEL CONNECTION.
+		_join_button.disabled = (mode == "host")
+		if mode == "join":
+			_join_button.text = "CANCEL CONNECTION"
+			_join_button.tooltip_text = "Abort the connection attempt and stay in the main menu (Esc)."
+			_apply_button_kind(_join_button, "danger")
+		else:
+			_join_button.text = "JOIN GAME"
+			_join_button.tooltip_text = "Connect to the host. You will enter when the host starts or syncs the scene."
+			_apply_button_kind(_join_button, "secondary")
 	if _settings_button != null:
 		_settings_button.disabled = not free
 	if _host_port != null:
@@ -424,7 +473,7 @@ func _build_ui() -> void:
 	controls_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right_col.add_child(controls_panel)
 
-	_settings_button = _make_button("HOST SETTINGS  ·  AI DIRECTOR / WHISPER / TTS", false, 13)
+	_settings_button = _make_button("HOST SETTINGS  ·  AI DIRECTOR / WHISPER / TTS", "secondary", 13)
 	_settings_button.name = "HostSettingsButton"
 	_settings_button.custom_minimum_size = Vector2(0, 42)
 	_settings_button.tooltip_text = "Configure the host-only AI stack. Keys are stored locally on this machine."
@@ -552,7 +601,7 @@ func _build_host_panel() -> PanelContainer:
 	_host_port.tooltip_text = "UDP port to host on. Default %d." % GameConfig.DEFAULT_PORT
 	_style_spinbox(_host_port)
 	row.add_child(_host_port)
-	_host_button = _make_button("HOST GAME", true, 14)
+	_host_button = _make_button("HOST GAME", "primary", 14)
 	_host_button.name = "HostButton"
 	_host_button.custom_minimum_size = Vector2(0, 38)
 	_host_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -625,7 +674,7 @@ func _build_join_panel() -> PanelContainer:
 	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row2.add_child(sp2)
-	_join_button = _make_button("JOIN GAME", false, 14)
+	_join_button = _make_button("JOIN GAME", "secondary", 14)
 	_join_button.name = "JoinButton"
 	_join_button.custom_minimum_size = Vector2(168, 38)
 	_join_button.tooltip_text = "Connect to the host. You will enter when the host starts or syncs the scene."
@@ -714,26 +763,49 @@ func _make_panel(panel_name: String) -> PanelContainer:
 	return panel
 
 
-func _make_button(text: String, primary: bool, font_size: int = 13) -> Button:
+## kind: "primary" (cyan call-to-action), "secondary" (neutral) or "danger" (abort / destructive).
+func _make_button(text: String, kind: String, font_size: int = 13) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_size_override("font_size", font_size)
-	var bg: Color = Color(0.10, 0.34, 0.42, 0.98) if primary else Color(0.09, 0.12, 0.145, 0.96)
-	var hover: Color = Color(0.13, 0.44, 0.54, 1.0) if primary else Color(0.14, 0.19, 0.22, 0.98)
-	var press: Color = Color(0.07, 0.26, 0.33, 1.0) if primary else Color(0.06, 0.09, 0.11, 1.0)
-	var border: Color = COL_ACCENT if primary else Color(0.30, 0.38, 0.44, 0.95)
-	var fg: Color = Color(0.93, 0.99, 1.0, 1.0) if primary else COL_TEXT
+	_apply_button_kind(b, kind)
+	return b
+
+
+func _apply_button_kind(b: Button, kind: String) -> void:
+	if b == null:
+		return
+	var bg: Color = Color(0.09, 0.12, 0.145, 0.96)
+	var hover: Color = Color(0.14, 0.19, 0.22, 0.98)
+	var press: Color = Color(0.06, 0.09, 0.11, 1.0)
+	var border: Color = Color(0.30, 0.38, 0.44, 0.95)
+	var hover_border: Color = COL_ACCENT
+	var fg: Color = COL_TEXT
+	if kind == "primary":
+		bg = Color(0.10, 0.34, 0.42, 0.98)
+		hover = Color(0.13, 0.44, 0.54, 1.0)
+		press = Color(0.07, 0.26, 0.33, 1.0)
+		border = COL_ACCENT
+		fg = Color(0.93, 0.99, 1.0, 1.0)
+	elif kind == "danger":
+		bg = Color(0.36, 0.10, 0.09, 0.98)
+		hover = Color(0.50, 0.15, 0.12, 1.0)
+		press = Color(0.28, 0.07, 0.06, 1.0)
+		border = COL_DANGER
+		hover_border = Color(1.0, 0.55, 0.5, 1.0)
+		fg = Color(1.0, 0.92, 0.9, 1.0)
 	b.add_theme_stylebox_override("normal", _sb(bg, border, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("hover", _sb(hover, COL_ACCENT, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("pressed", _sb(press, COL_ACCENT, 1, 5, 16, 8))
+	b.add_theme_stylebox_override("hover", _sb(hover, hover_border, 1, 5, 16, 8))
+	b.add_theme_stylebox_override("pressed", _sb(press, hover_border, 1, 5, 16, 8))
+	b.add_theme_stylebox_override("focus", _sb(bg, border, 1, 5, 16, 8))
 	b.add_theme_stylebox_override("disabled", _sb(Color(0.07, 0.085, 0.10, 0.72), Color(0.20, 0.25, 0.29, 0.7), 1, 5, 16, 8))
 	b.add_theme_color_override("font_color", fg)
 	b.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
 	b.add_theme_color_override("font_pressed_color", fg)
+	b.add_theme_color_override("font_focus_color", fg)
 	b.add_theme_color_override("font_hover_pressed_color", Color(1, 1, 1, 1))
 	b.add_theme_color_override("font_disabled_color", Color(0.45, 0.52, 0.58, 0.85))
-	return b
 
 
 func _style_line_edit(edit: LineEdit) -> void:

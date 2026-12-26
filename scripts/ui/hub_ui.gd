@@ -663,7 +663,7 @@ func _build_mic_calibration() -> void:
 	btn_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn_row.add_child(btn_spacer)
-	var save_hint := _label("Saved to user://voice_pool/<your-uuid>/calibration.wav", 11, COL_DIM)
+	var save_hint := _label("Saved to user://voice_pool/<your-uuid>/ and synced to the host", 11, COL_DIM)
 	save_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_row.add_child(save_hint)
 
@@ -810,12 +810,7 @@ func _update_calib_result_widgets() -> void:
 	if _calib_result_label == null:
 		return
 	if not _last_calib_had_event:
-		var existing: String = ""
-		var uuid: String = str(NetworkManager.get_profile().get("uuid", "")) if NetworkManager != null else ""
-		if uuid != "":
-			var candidate: String = "user://voice_pool/%s/calibration.wav" % uuid
-			if FileAccess.file_exists(candidate):
-				existing = candidate
+		var existing: String = _existing_calibration_path()
 		if existing != "":
 			_calib_result_label.text = "Calibration sample on file — record again to replace it."
 			_calib_result_label.add_theme_color_override("font_color", COL_ACCENT)
@@ -828,13 +823,57 @@ func _update_calib_result_widgets() -> void:
 				_calib_path_label.text = ""
 		return
 	var col: Color = COL_OK if _last_calib_ok else COL_WARN
-	_calib_result_label.text = ("Calibration saved — " if _last_calib_ok else "Calibration not saved — ") + _last_calib_message
+	var msg_line: String = _last_calib_message
+	var low_msg: String = msg_line.to_lower()
+	if _last_calib_ok:
+		if not (low_msg.begins_with("calibration saved") or low_msg.begins_with("saved")):
+			msg_line = "Calibration saved — " + msg_line
+	else:
+		if not (low_msg.begins_with("calibration not saved") or low_msg.begins_with("calibration failed") or low_msg.begins_with("calibration cancelled") or low_msg.begins_with("calibration canceled")):
+			msg_line = "Calibration not saved — " + msg_line
+	_calib_result_label.text = msg_line
 	_calib_result_label.add_theme_color_override("font_color", col)
 	if _calib_path_label != null:
 		if _last_calib_path != "":
 			_calib_path_label.text = "SAVED FILE  %s" % _last_calib_path
 		else:
 			_calib_path_label.text = ""
+
+
+## Path of an existing calibration clip for the local profile, or "" when none exists.
+## M3 VoicePool stores calibration as a clip with source/purpose "calibration"
+## (user://voice_pool/<uuid>/<clip_id>.wav); the legacy calibration.wav is a fallback.
+func _existing_calibration_path() -> String:
+	var uuid: String = ""
+	if NetworkManager != null:
+		var p: Variant = NetworkManager.get("profile")
+		if typeof(p) == TYPE_DICTIONARY:
+			uuid = str((p as Dictionary).get("uuid", ""))
+	if uuid == "":
+		return ""
+	var vp: Node = get_node_or_null("/root/VoicePool")
+	if vp != null and vp.has_method("get_clips_for_uuid"):
+		var clips_v: Variant = vp.call("get_clips_for_uuid", uuid)
+		if typeof(clips_v) == TYPE_ARRAY:
+			var best_id: String = ""
+			var best_file: String = ""
+			for c_v in (clips_v as Array):
+				if typeof(c_v) != TYPE_DICTIONARY:
+					continue
+				var c: Dictionary = c_v as Dictionary
+				if str(c.get("source", "")) == "calibration" or str(c.get("purpose", "")) == "calibration":
+					var cid: String = str(c.get("clip_id", ""))
+					if cid > best_id:
+						best_id = cid
+						best_file = str(c.get("file", ""))
+			if best_id != "":
+				if best_file == "":
+					best_file = best_id + ".wav"
+				return "user://voice_pool/%s/%s" % [uuid, best_file]
+	var legacy: String = "user://voice_pool/%s/calibration.wav" % uuid
+	if FileAccess.file_exists(legacy):
+		return legacy
+	return ""
 
 
 func _on_record_pressed() -> void:

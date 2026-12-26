@@ -573,6 +573,26 @@ func _run_scene_smoke() -> void:
 					_check(typeof(patch_v) == TYPE_DICTIONARY, "HostSettingsUI.collect_patch() returns a dictionary")
 					if typeof(patch_v) == TYPE_DICTIONARY and typeof(defaults_v) == TYPE_DICTIONARY:
 						_check(_fields_reflect_live_settings(patch_v as Dictionary, defaults_v as Dictionary), "HostSettingsUI fields reflect AIDirector.get_settings() (independent of saved config)")
+					# M3: saved-configuration status badges (pure local reads, no network requests).
+					var wl: Label = _find(modal, "WhisperStatusLabel") as Label
+					var ll: Label = _find(modal, "LlmStatusLabel") as Label
+					var tl: Label = _find(modal, "TtsStatusLabel") as Label
+					_check(wl != null and ll != null and tl != null, "M3 settings: Whisper / LLM / TTS status badges present")
+					if wl != null and ll != null and tl != null:
+						var ai_node: Node = _autoload_node("AIDirector")
+						var whisper_live: bool = false
+						var llm_live: bool = false
+						if ai_node != null and ai_node.has_method("is_whisper_configured"):
+							whisper_live = bool(ai_node.call("is_whisper_configured"))
+						if ai_node != null and ai_node.has_method("is_llm_configured"):
+							llm_live = bool(ai_node.call("is_llm_configured"))
+						var whisper_expect: String = "WHISPER CONFIGURED" if whisper_live else "WHISPER NOT CONFIGURED"
+						_check(wl.text == whisper_expect or wl.text == "WHISPER SAVED · DISABLED", "M3 settings: Whisper badge matches AIDirector.is_whisper_configured() ('%s')" % wl.text)
+						var llm_match: bool = (ll.text == "LLM CONFIGURED") if llm_live else (ll.text == "LLM NOT CONFIGURED · HEURISTIC")
+						_check(llm_match or ll.text == "DIRECTOR DISABLED" or ll.text == "LLM SAVED · HEURISTIC MODE", "M3 settings: LLM badge matches AIDirector.is_llm_configured() ('%s')" % ll.text)
+						_check(tl.text.begins_with("TTS "), "M3 settings: TTS badge populated ('%s')" % tl.text)
+						_check(_find(modal, "WhisperStatusBadge") is PanelContainer and _find(modal, "LlmStatusBadge") is PanelContainer and _find(modal, "TtsStatusBadge") is PanelContainer, "M3 settings: status badges are styled panels")
+						_check(_label_text(modal, "StatusNote") == "SAVED CONFIGURATION", "M3 settings: badges labelled as saved configuration")
 					modal.call("close_panel")
 					await process_frame
 					_check(not modal.visible, "HostSettingsUI hidden after close_panel()")
@@ -903,6 +923,8 @@ func _run_m2_probes() -> void:
 	await _probe_manual(ui, gs)
 	# --- Descent elevator modal (slot selection / saved-run listing) ---
 	await _probe_elevator(ui, gs, sm)
+	# --- M3: HUD radio chip (idle / transmitting / receiving traffic / hidden while dead) ---
+	await _probe_hud_radio(hud, gs, vs)
 
 	# --- Host settings embedded from the hub ---
 	gs.call("request_terminal", "host_settings", gs.get("local_player"))
@@ -1016,6 +1038,200 @@ func _run_m2_probes() -> void:
 	var prof_after: Dictionary = prof_after_v as Dictionary if typeof(prof_after_v) == TYPE_DICTIONARY else {}
 	_check(int(prof_after.get("core_data", -1)) == int(prof_mem.get("core_data", -2)), "M2 cleanup: profile Core Data restored (%d)" % int(prof_after.get("core_data", -1)))
 	_check(absf(float(vs.get("vad_threshold_db")) - vad_orig) < 0.001, "M2 cleanup: VoiceService.vad_threshold_db restored")
+
+	# =====================================================================
+	# Phase C: main menu connection cancel + disconnect message (offline, no state touched)
+	# =====================================================================
+	await _probe_main_menu_m3(gs, nm)
+
+
+# ===========================================================================
+# M3 probes: HUD radio chip + main menu connection handling
+# ===========================================================================
+
+func _probe_hud_radio(hud: Node, gs: Node, vs: Node) -> void:
+	print("[test_ui_save] M3 HUD radio chip probe")
+	var lp: Node = gs.get("local_player")
+	_check(hud.has_method("get_radio_indicator_state") and hud.has_method("get_radio_indicator_text"), "M3 radio: HUD exposes get_radio_indicator_state()/text()")
+	await _frames(2)
+	# --- Idle "listening" state: local player starts with a Walkie-Talkie ---
+	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: idle listening chip shown while carrying a Walkie-Talkie (state=%s)" % str(hud.call("get_radio_indicator_state")))
+	_check(str(hud.call("get_radio_indicator_text")) == "RADIO READY  ·  HOLD V TO TALK", "M3 radio: idle chip text ('%s')" % str(hud.call("get_radio_indicator_text")))
+	var panel: PanelContainer = hud.get_node_or_null("HUDRoot/BottomCenter/RadioPanel") as PanelContainer
+	_check(panel != null and panel.visible, "M3 radio: RadioPanel visible in the idle state")
+	_check(hud.get_node_or_null("HUDRoot/BottomCenter/RadioPanel/RadioRow/RadioBars") != null, "M3 radio: animated level bars present in the chip")
+	# --- Local PTT through the real input action: PlayerController -> VoiceService -> HUD ---
+	Input.action_press("radio_transmit")
+	await _wait(0.35)
+	_check(bool(lp.get("radio_active")) == true, "M3 radio: holding V sets local player.radio_active")
+	_check(str(hud.call("get_radio_indicator_state")) == "tx", "M3 radio: chip switches to transmitting while PTT is held (state=%s)" % str(hud.call("get_radio_indicator_state")))
+	var tx_txt: String = str(hud.call("get_radio_indicator_text"))
+	var mic_ok: bool = bool(vs.get("mic_available"))
+	if mic_ok:
+		_check(tx_txt == "RADIO TRANSMITTING  ·  LIVE CHANNEL", "M3 radio: transmitting text with a microphone ('%s')" % tx_txt)
+	else:
+		_check(tx_txt == "RADIO KEYED  ·  NO MICROPHONE", "M3 radio: keyed-without-mic text in headless/no-mic mode ('%s')" % tx_txt)
+	Input.action_release("radio_transmit")
+	await _wait(0.35)
+	_check(bool(lp.get("radio_active")) == false, "M3 radio: releasing V clears local player.radio_active")
+	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: chip returns to idle/listening after release (state=%s)" % str(hud.call("get_radio_indicator_state")))
+	# --- Optional remote / Mimic radio traffic hooks ---
+	var activity_signals: Array = hud.get("_radio_activity_signals") as Array
+	var activity_methods: Array = hud.get("_radio_activity_methods") as Array
+	var activity_props: Array = hud.get("_radio_activity_props") as Array
+	var hooks_ok: bool = typeof(hud.get("_radio_activity_signals")) == TYPE_ARRAY and typeof(hud.get("_radio_activity_methods")) == TYPE_ARRAY and typeof(hud.get("_radio_activity_props")) == TYPE_ARRAY
+	_check(hooks_ok, "M3 radio: optional VoiceService hook detection ran without errors")
+	var stats_hook: bool = bool(hud.get("_radio_has_stats"))
+	if vs.has_method("get_voip_stats"):
+		_check(stats_hook, "M3 radio: VoiceService.get_voip_stats() counter hook detected for remote radio traffic")
+	else:
+		_check(not stats_hook, "M3 radio: stats hook absent when VoiceService exposes no get_voip_stats()")
+	print("  [info] VoiceService radio-activity hooks: signals=%s methods=%s props=%s stats=%s" % [str(activity_signals), str(activity_methods), str(activity_props), str(stats_hook)])
+	# Activity sink accepts the payload shapes an M3 VoiceService might emit.
+	hud.call("_on_voice_radio_activity", true, 0.6)
+	await _frames(1)
+	_check(str(hud.call("get_radio_indicator_state")) == "rx" and str(hud.call("get_radio_indicator_text")) == "RADIO TRAFFIC  ·  RECEIVING", "M3 radio: activity pulse shows 'RADIO TRAFFIC · RECEIVING' (state=%s text='%s')" % [str(hud.call("get_radio_indicator_state")), str(hud.call("get_radio_indicator_text"))])
+	hud.call("_on_voice_radio_activity", false)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: activity off returns the chip to idle")
+	hud.call("_on_voice_radio_activity", 0.8)
+	await _frames(1)
+	_check(str(hud.call("get_radio_indicator_state")) == "rx", "M3 radio: 0..1 level payload counts as active traffic")
+	hud.call("_on_voice_radio_activity", {"active": false})
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: {active: false} clears traffic")
+	hud.call("_on_voice_radio_activity")
+	await _frames(1)
+	_check(str(hud.call("get_radio_indicator_state")) == "rx", "M3 radio: payload-less activity signal starts a short pulse")
+	await _wait(0.8)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: payload-less pulse expires back to idle")
+	# Real VoiceService activity signal, if the VOIP pipeline exposes one.
+	if not activity_signals.is_empty():
+		var sig_name: String = str(activity_signals[0])
+		_emit_voice_activity(vs, sig_name, true)
+		await _frames(2)
+		_check(str(hud.call("get_radio_indicator_state")) == "rx", "M3 radio: VoiceService.%s drives the traffic hint" % sig_name)
+		_emit_voice_activity(vs, sig_name, false)
+		await _frames(2)
+		_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: VoiceService.%s clears the traffic hint" % sig_name)
+	# --- Priority: local PTT wins over incoming traffic; dead players hide the chip ---
+	Input.action_press("radio_transmit")
+	await _wait(0.3)
+	hud.call("_on_voice_radio_activity", true, 0.6)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "tx", "M3 radio: local PTT takes priority over incoming traffic")
+	Input.action_release("radio_transmit")
+	hud.call("_on_voice_radio_activity", false)
+	await _wait(0.35)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: back to idle after releasing PTT")
+	lp.set("alive", false)
+	await _wait(0.3)
+	_check(str(hud.call("get_radio_indicator_state")) == "hidden" and panel != null and not panel.visible, "M3 radio: chip hides while the local player is dead")
+	lp.set("alive", true)
+	await _wait(0.35)
+	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: chip returns to idle when alive again")
+
+
+## Emits an optional VoiceService radio-activity signal with arguments matching its declaration.
+func _emit_voice_activity(vs: Node, sig_name: String, active: bool) -> void:
+	var arg_types: Array = []
+	for s in vs.get_signal_list():
+		if typeof(s) == TYPE_DICTIONARY and str((s as Dictionary).get("name", "")) == sig_name:
+			var args_v: Variant = (s as Dictionary).get("args", [])
+			if typeof(args_v) == TYPE_ARRAY:
+				for a in (args_v as Array):
+					if typeof(a) == TYPE_DICTIONARY:
+						arg_types.append(int((a as Dictionary).get("type", TYPE_NIL)))
+			break
+	var call_args: Array = []
+	if arg_types.size() == 1:
+		var t: int = int(arg_types[0])
+		if t == TYPE_FLOAT or t == TYPE_INT:
+			call_args.append(1.0 if active else 0.0)
+		elif t == TYPE_DICTIONARY:
+			call_args.append({"active": active, "duration": 0.5})
+		else:
+			call_args.append(active)
+	elif arg_types.size() >= 2:
+		call_args.append(active)
+		var t2: int = int(arg_types[1])
+		if t2 == TYPE_FLOAT or t2 == TYPE_INT:
+			call_args.append(0.5 if active else 0.0)
+		elif t2 == TYPE_STRING or t2 == TYPE_STRING_NAME:
+			call_args.append("probe")
+		else:
+			call_args.append(active)
+	var call_payload: Array = [sig_name]
+	for ca in call_args:
+		call_payload.append(ca)
+	if arg_types.is_empty():
+		vs.call("emit_signal", sig_name)
+	else:
+		vs.callv("emit_signal", call_payload)
+
+
+func _probe_main_menu_m3(gs: Node, nm: Node) -> void:
+	print("[test_ui_save] M3 main menu connection handling probe")
+	# --- Cancel an in-flight connection (Join button doubles as CANCEL CONNECTION) ---
+	await _frames(3)
+	var menu: Node = current_scene
+	if menu == null or _find(menu, "JoinButton") == null:
+		var menu_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+		if menu_script == null:
+			_check(false, "M3 menu: main_menu.gd loadable")
+			return
+		menu = menu_script.new() as Node
+		root.add_child(menu)
+		await _frames(2)
+	_check(not bool(nm.call("is_online")), "M3 menu: NetworkManager offline before the cancel test")
+	var ip_edit: LineEdit = _find(menu, "JoinIpEdit") as LineEdit
+	var port_edit: LineEdit = _find(menu, "JoinPortEdit") as LineEdit
+	var join_btn: Button = _find(menu, "JoinButton") as Button
+	var host_btn: Button = _find(menu, "HostButton") as Button
+	var status: Label = _find(menu, "StatusLabel") as Label
+	_check(ip_edit != null and port_edit != null and join_btn != null and host_btn != null and status != null, "M3 menu: join widgets present on the main menu")
+	if ip_edit == null or port_edit == null or join_btn == null or host_btn == null or status == null:
+		return
+	ip_edit.text = "127.0.0.1"
+	port_edit.text = "18997"
+	# Press Join, inspect the in-flight state, then press again (CANCEL) before any frame runs.
+	join_btn.pressed.emit()
+	var connecting_status: String = status.text
+	var cancel_label: String = join_btn.text
+	var host_disabled: bool = host_btn.disabled
+	var join_disabled: bool = join_btn.disabled
+	var ip_locked: bool = not ip_edit.editable
+	join_btn.pressed.emit()
+	await _frames(3)
+	_check(connecting_status == "Connecting to 127.0.0.1:18997…", "M3 menu: Join shows an immediate connecting status ('%s')" % connecting_status)
+	_check(cancel_label == "CANCEL CONNECTION" and not join_disabled, "M3 menu: Join button becomes CANCEL CONNECTION while connecting ('%s')" % cancel_label)
+	_check(host_disabled and ip_locked, "M3 menu: Host button and address fields locked while connecting")
+	_check(status.text.begins_with("Connection cancelled"), "M3 menu: cancelling the connection explains the abort ('%s')" % status.text)
+	_check(join_btn.text == "JOIN GAME" and not join_btn.disabled and not host_btn.disabled and ip_edit.editable, "M3 menu: buttons and fields re-enabled after cancelling")
+	_check(not bool(nm.call("is_online")) and str(nm.call("get_session_mode")) == "offline", "M3 menu: NetworkManager cleanly offline after cancelling (mode=%s)" % str(nm.call("get_session_mode")))
+	_check(_block_count(gs) == 0, "M3 menu: cancelling adds no UI block")
+	# --- A fresh main menu surfaces the last disconnect reason ---
+	var prev_err: String = str(nm.call("get_last_error")) if nm.has_method("get_last_error") else ""
+	nm.set("_last_error", "The host closed the connection.")
+	var fresh_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+	var fresh: Control = fresh_script.new() as Control
+	root.add_child(fresh)
+	await _frames(2)
+	var fresh_status: Label = _find(fresh, "StatusLabel") as Label
+	_check(fresh_status != null and fresh_status.text == "Disconnected — The host closed the connection.", "M3 menu: fresh main menu surfaces the disconnect reason ('%s')" % (fresh_status.text if fresh_status != null else "<missing>"))
+	_check(fresh_status != null and fresh_status.text != "" and (fresh_status.get_theme_color("font_color") as Color).is_equal_approx(Color(1.0, 0.78, 0.35, 1.0)), "M3 menu: disconnect message uses the warning colour")
+	root.remove_child(fresh)
+	fresh.free()
+	nm.set("_last_error", prev_err)
+	var fresh2: Control = fresh_script.new() as Control
+	root.add_child(fresh2)
+	await _frames(2)
+	var fresh2_status: Label = _find(fresh2, "StatusLabel") as Label
+	_check(fresh2_status != null and fresh2_status.text.begins_with("Ready."), "M3 menu: fresh main menu shows the ready status when there was no disconnect ('%s')" % (fresh2_status.text if fresh2_status != null else "<missing>"))
+	root.remove_child(fresh2)
+	fresh2.free()
 
 
 func _probe_mic(ui: Node, gs: Node, vs: Node) -> void:

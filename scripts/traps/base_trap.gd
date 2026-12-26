@@ -17,6 +17,7 @@ var config: Dictionary = {}
 var last_notification: String = ""
 
 var _built: bool = false
+var _net_events_received: int = 0
 
 
 # ===========================================================================
@@ -125,6 +126,7 @@ func _host_broadcast(kind: String, data: Dictionary = {}) -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_trap_event(kind: String, data: Dictionary) -> void:
+	_net_events_received += 1
 	_handle_trap_event(kind, data)
 
 
@@ -469,6 +471,7 @@ func get_state_info() -> Dictionary:
 		"position": pos,
 		"built": _built,
 		"host": _is_host(),
+		"events_received": _net_events_received,
 		"last_notification": last_notification,
 	}
 

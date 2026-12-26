@@ -305,7 +305,7 @@ func _deny_pickup(peer_id: int, reason: String) -> void:
 	if peer_id == _local_peer_id():
 		_notify(reason)
 		return
-	if _net_is_host() and _net_online():
+	if _net_is_host() and _net_online() and is_inside_tree() and multiplayer.get_peers().has(peer_id):
 		rpc_id(peer_id, "_rpc_pickup_denied", reason)
 
 
@@ -338,21 +338,25 @@ func _rpc_remove(picked_by: int) -> void:
 # ---------------------------------------------------------------------------
 
 func _net_is_host() -> bool:
+	if not is_inside_tree():
+		return false
 	return has_node("/root/NetworkManager") and NetworkManager.has_method("is_host") and NetworkManager.is_host()
 
 
 func _net_online() -> bool:
+	if not is_inside_tree():
+		return false
 	return has_node("/root/NetworkManager") and NetworkManager.has_method("is_online") and NetworkManager.is_online()
 
 
 func _local_peer_id() -> int:
-	if has_node("/root/NetworkManager") and NetworkManager.has_method("get_local_peer_id"):
+	if is_inside_tree() and has_node("/root/NetworkManager") and NetworkManager.has_method("get_local_peer_id"):
 		return int(NetworkManager.get_local_peer_id())
 	return 1
 
 
 func _get_roster() -> Dictionary:
-	if has_node("/root/NetworkManager") and NetworkManager.has_method("get_players"):
+	if is_inside_tree() and has_node("/root/NetworkManager") and NetworkManager.has_method("get_players"):
 		var r = NetworkManager.get_players()
 		if r is Dictionary:
 			return r
@@ -360,7 +364,7 @@ func _get_roster() -> Dictionary:
 
 
 func _gs_has(method_name: String) -> bool:
-	return has_node("/root/GameSession") and GameSession.has_method(method_name)
+	return is_inside_tree() and has_node("/root/GameSession") and GameSession.has_method(method_name)
 
 
 func _notify(text: String) -> void:
@@ -390,7 +394,7 @@ func _grant_to_peer(peer_id: int, item_id: String, amount: int) -> bool:
 
 
 func _get_player_node(peer_id: int) -> Node:
-	if not has_node("/root/GameSession"):
+	if not is_inside_tree() or not has_node("/root/GameSession"):
 		return null
 	var nodes = GameSession.get("player_nodes")
 	if nodes is Dictionary:

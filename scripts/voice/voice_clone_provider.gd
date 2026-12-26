@@ -15,6 +15,11 @@ extends RefCounted
 ##
 ## synthesize(settings, text, voice_uuid, reference_wav_path = "") ->
 ##   {ok: bool, samples: PackedFloat32Array (16 kHz mono), wav_bytes: PackedByteArray, error: String}
+##
+## Fast-fail: before issuing the HTTP request the endpoint's host:port is probed with a bounded
+## non-blocking TCP handshake (<= PREFLIGHT_TIMEOUT_SEC, polled across frames). If nothing is
+## accepting connections (e.g. no local TTS server on 127.0.0.1:8000) synthesize returns
+## {ok:false, error:"TTS endpoint unreachable"} quickly instead of waiting out tts_timeout_sec.
 
 const DEFAULT_TTS_URL := "http://127.0.0.1:8000"
 const DEFAULT_TIMEOUT_SEC := 12.0
@@ -25,6 +30,10 @@ const DEFAULT_OPENAI_MODEL := "tts-1"
 const MAX_REFERENCE_BYTES := 1000000
 const MAX_RESPONSE_BYTES := 4000000
 const WAV_UTILS_PATH := "res://scripts/util/wav_utils.gd"
+## Bounded TCP preflight before the HTTP request: a missing local TTS server (connection refused
+## or an unroutable address) is reported within ~0.45 s instead of waiting for the HTTP timeout.
+const PREFLIGHT_TIMEOUT_SEC := 0.45
+const UNREACHABLE_ERROR := "TTS endpoint unreachable"
 
 
 ## Synthesize `text` with the configured provider. Never throws; failures return ok=false.
@@ -78,6 +87,16 @@ static func synthesize(settings: Dictionary, text: String, voice_uuid: String, r
 	var tree: SceneTree = _scene_tree()
 	if tree == null or tree.root == null:
 		return _failure("Scene tree unavailable")
+	# Fast-fail preflight: probe the endpoint's TCP port for at most ~0.45 s across frames so an
+	# unconfigured local TTS server (refused / unreachable) returns immediately instead of
+	# stalling the director for the full HTTP timeout.
+	var endpoint: Dictionary = parse_endpoint(url)
+	if bool(endpoint.get("ok", false)):
+		var host: String = str(endpoint.get("host", ""))
+		var port: int = int(endpoint.get("port", 0))
+		var reachable: bool = await _preflight_tcp(tree, host, port, PREFLIGHT_TIMEOUT_SEC)
+		if not reachable:
+			return _failure(UNREACHABLE_ERROR)
 	var body: PackedByteArray = JSON.stringify(payload).to_utf8_buffer()
 	var http: Dictionary = await _http_post(tree, url, headers, body, timeout_sec)
 	if not bool(http.get("ok", false)):
@@ -94,6 +113,98 @@ static func synthesize(settings: Dictionary, text: String, voice_uuid: String, r
 	if samples.is_empty():
 		return _failure("Failed to decode synthesized WAV")
 	return {"ok": true, "samples": samples, "wav_bytes": wav_bytes, "error": ""}
+
+
+## Parse a provider URL into {ok, scheme, host, port, reachable_probe}. Only http/https URLs
+## with an explicit valid host and port are probed; anything unusual skips the preflight and
+## lets HTTPRequest report the error (reachable_probe=false).
+static func parse_endpoint(url: String) -> Dictionary:
+	var out: Dictionary = {"ok": false, "scheme": "", "host": "", "port": 0, "reachable_probe": false}
+	var u: String = url.strip_edges()
+	var sep: int = u.find("://")
+	if sep <= 0:
+		return out
+	var scheme: String = u.substr(0, sep).to_lower()
+	var default_port: int = 0
+	if scheme == "http":
+		default_port = 80
+	elif scheme == "https":
+		default_port = 443
+	else:
+		return out
+	var rest: String = u.substr(sep + 3)
+	var slash: int = rest.find("/")
+	var authority: String = rest if slash == -1 else rest.substr(0, slash)
+	var q: int = authority.find("?")
+	if q != -1:
+		authority = authority.substr(0, q)
+	var hash_i: int = authority.find("#")
+	if hash_i != -1:
+		authority = authority.substr(0, hash_i)
+	var at: int = authority.rfind("@")
+	if at != -1:
+		authority = authority.substr(at + 1)
+	var host: String = ""
+	var port_s: String = ""
+	if authority.begins_with("["):
+		var close_i: int = authority.find("]")
+		if close_i == -1:
+			return out
+		host = authority.substr(1, close_i - 1)
+		if close_i + 1 < authority.length():
+			if authority.substr(close_i + 1, 1) != ":":
+				return out
+			port_s = authority.substr(close_i + 2)
+	else:
+		var colon: int = authority.rfind(":")
+		if colon != -1:
+			host = authority.substr(0, colon)
+			port_s = authority.substr(colon + 1)
+		else:
+			host = authority
+	host = host.strip_edges()
+	if host.is_empty():
+		return out
+	var port: int = default_port
+	if not port_s.is_empty():
+		if not port_s.is_valid_int():
+			return out
+		port = port_s.to_int()
+	if port < 1 or port > 65535:
+		return out
+	return {"ok": true, "scheme": scheme, "host": host, "port": port, "reachable_probe": true}
+
+
+## Non-blocking TCP handshake probe bounded to timeout_sec. StreamPeerTCP is polled across
+## engine frames; returns true only when the port is accepting connections within the budget.
+static func _preflight_tcp(tree: SceneTree, host: String, port: int, timeout_sec: float) -> bool:
+	if host.is_empty() or port < 1 or port > 65535:
+		return false
+	var peer: StreamPeerTCP = StreamPeerTCP.new()
+	var start_ms: int = Time.get_ticks_msec()
+	var err: int = peer.connect_to_host(host, port)
+	if err != OK:
+		return false
+	var deadline_ms: int = start_ms + int(ceil(maxf(0.01, timeout_sec) * 1000.0))
+	while true:
+		peer.poll()
+		var st: int = peer.get_status()
+		if st == StreamPeerTCP.STATUS_CONNECTED:
+			peer.disconnect_from_host()
+			return true
+		if st == StreamPeerTCP.STATUS_ERROR:
+			return false
+		if Time.get_ticks_msec() >= deadline_ms:
+			break
+		if tree != null and tree.root != null:
+			await tree.process_frame
+		else:
+			OS.delay_msec(5)
+	# Refused (Windows reports refusal slowly), blackholed or DNS-stalled: bounded fail.
+	var end_st: int = peer.get_status()
+	if end_st == StreamPeerTCP.STATUS_CONNECTING or end_st == StreamPeerTCP.STATUS_CONNECTED:
+		peer.disconnect_from_host()
+	return false
 
 
 ## Accept either raw RIFF WAV bytes or JSON containing audio_base64 / audio / wav_base64.

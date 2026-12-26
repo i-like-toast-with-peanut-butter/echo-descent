@@ -330,8 +330,42 @@ func _test_voice_clients_async() -> void:
 	var v2: Dictionary = await VoiceCloneProvider.synthesize({"tts_provider": "bogus_provider"}, "hello", "u1")
 	_check(not bool(v2.get("ok", true)) and str(v2.get("error", "")).find("Unknown TTS provider") != -1, "TTS unknown provider rejected without network")
 
+	# Fast-fail preflight: an unconfigured local TTS server (closed loopback port) must fail with
+	# "TTS endpoint unreachable" in well under the configured HTTP timeout (no ~12 s stall).
+	var closed_port: int = _reserve_then_close_port()
+	_check(closed_port > 0, "reserved a closed loopback port for TTS preflight test", str(closed_port))
+	if closed_port > 0:
+		var t0: int = Time.get_ticks_msec()
+		var u1: Dictionary = await VoiceCloneProvider.synthesize({"tts_provider": "local_http", "tts_url": "http://127.0.0.1:%d" % closed_port, "tts_timeout_sec": 12.0}, "hello there", "uuid-1")
+		var dt1: int = Time.get_ticks_msec() - t0
+		_check(not bool(u1.get("ok", true)) and str(u1.get("error", "")) == "TTS endpoint unreachable", "TTS refused local_http endpoint → 'TTS endpoint unreachable'", str(u1.get("error", "")))
+		_check(dt1 < 1500, "TTS refused local_http endpoint fast-fails (< 1.5 s, not the 12 s timeout)", "%d ms" % dt1)
+		_check((u1.get("samples", PackedFloat32Array()) as PackedFloat32Array).is_empty() and (u1.get("wav_bytes", PackedByteArray()) as PackedByteArray).is_empty(), "TTS fast-fail result has empty samples/wav_bytes")
+		var t1: int = Time.get_ticks_msec()
+		var u2: Dictionary = await VoiceCloneProvider.synthesize({"tts_provider": "openai", "tts_url": "http://127.0.0.1:%d/v1" % closed_port, "tts_timeout_sec": 12.0, "tts_api_key": "k"}, "hello there", "")
+		var dt2: int = Time.get_ticks_msec() - t1
+		_check(not bool(u2.get("ok", true)) and str(u2.get("error", "")) == "TTS endpoint unreachable" and dt2 < 1500, "TTS refused openai endpoint fast-fails (< 1.5 s)", "%d ms / %s" % [dt2, str(u2.get("error", ""))])
+		var t2: int = Time.get_ticks_msec()
+		var u3: Dictionary = await VoiceCloneProvider.synthesize({"tts_provider": "local_http", "tts_url": "http://127.0.0.1:%d" % closed_port}, "default timeout", "u")
+		var dt3: int = Time.get_ticks_msec() - t2
+		_check(not bool(u3.get("ok", true)) and str(u3.get("error", "")) == "TTS endpoint unreachable" and dt3 < 1500, "TTS default 12 s timeout does not stall on refused port", "%d ms" % dt3)
+		print("  [INFO] TTS fast-fail elapsed: local_http=%d ms, openai=%d ms, default=%d ms" % [dt1, dt2, dt3])
+
 	_section("Voice clients — payload builders, parsers, WAV helpers (no network)")
 	_test_voice_clients_sync()
+
+
+## Bind an ephemeral loopback port and close it again so tests have a port that refuses quickly.
+func _reserve_then_close_port() -> int:
+	var srv: TCPServer = TCPServer.new()
+	for _i in range(8):
+		if srv.listen(0, "127.0.0.1") != OK:
+			return 0
+		var p: int = srv.get_local_port()
+		srv.stop()
+		if p > 0:
+			return p
+	return 0
 
 
 func _test_voice_clients_sync() -> void:
@@ -402,6 +436,22 @@ func _test_voice_clients_sync() -> void:
 	_check(not bool(lp4.get("ok", true)) and str(lp4.get("error", "")).find("rate limited") != -1, "LLM embedded error surfaced")
 
 	# --- VoiceCloneProvider ------------------------------------------------------------
+	# Endpoint parsing for the bounded TCP preflight.
+	var ep1: Dictionary = VoiceCloneProvider.parse_endpoint("http://127.0.0.1:8000/synthesize")
+	_check(bool(ep1.get("ok", false)) and str(ep1.get("host", "")) == "127.0.0.1" and int(ep1.get("port", 0)) == 8000 and str(ep1.get("scheme", "")) == "http", "parse_endpoint http ip:port")
+	var ep2: Dictionary = VoiceCloneProvider.parse_endpoint("https://api.example.com/v1/audio/speech")
+	_check(bool(ep2.get("ok", false)) and str(ep2.get("host", "")) == "api.example.com" and int(ep2.get("port", 0)) == 443 and str(ep2.get("scheme", "")) == "https", "parse_endpoint https defaults to port 443")
+	var ep3: Dictionary = VoiceCloneProvider.parse_endpoint("http://localhost/synthesize")
+	_check(bool(ep3.get("ok", false)) and str(ep3.get("host", "")) == "localhost" and int(ep3.get("port", 0)) == 80, "parse_endpoint http defaults to port 80")
+	var ep4: Dictionary = VoiceCloneProvider.parse_endpoint("http://[::1]:8000/synthesize")
+	_check(bool(ep4.get("ok", false)) and str(ep4.get("host", "")) == "::1" and int(ep4.get("port", 0)) == 8000, "parse_endpoint brackets IPv6 host")
+	var ep5: Dictionary = VoiceCloneProvider.parse_endpoint("http://user:pw@127.0.0.1:9000/x?y=1")
+	_check(bool(ep5.get("ok", false)) and str(ep5.get("host", "")) == "127.0.0.1" and int(ep5.get("port", 0)) == 9000, "parse_endpoint strips userinfo/query")
+	var bad_eps: Array = ["", "not a url", "ftp://host:21", "http://:8000", "http://host:abc", "http://host:99999", "http://[::1:8000", "http://host:0"]
+	for bad_ep_v in bad_eps:
+		var epb: Dictionary = VoiceCloneProvider.parse_endpoint(str(bad_ep_v))
+		_check(not bool(epb.get("ok", true)), "parse_endpoint rejects '%s'" % str(bad_ep_v), str(epb))
+	_check(is_equal_approx(VoiceCloneProvider.PREFLIGHT_TIMEOUT_SEC, 0.45), "TTS preflight budget is 0.45 s (within 0.35–0.5 s)")
 	var wav_bytes: PackedByteArray = _make_wav_bytes(0.25)
 	var ex_raw: Dictionary = VoiceCloneProvider.extract_wav_bytes(wav_bytes)
 	_check(bool(ex_raw.get("ok", false)) and (ex_raw.get("wav_bytes", PackedByteArray()) as PackedByteArray) == wav_bytes, "TTS accepts raw RIFF WAV response")
@@ -874,20 +924,65 @@ func _test_voice_pool() -> void:
 	_check(str(reload_a_after.get("purpose", "")) == "harvest" and str(reload_b_after.get("purpose", "")) == "harvest" and FileAccess.file_exists(str(vp.call("get_clip_path", reload_a_id))) and FileAccess.file_exists(str(vp.call("get_clip_path", reload_b_id))), "reloaded pending clips promoted to manifest + uuid dir WAVs")
 	_check(not FileAccess.file_exists("user://voice_pool/%s/pending/%s.wav" % [test_uuid, reload_a_id]) and not FileAccess.file_exists("user://voice_pool/%s/pending/%s.wav" % [test_uuid, reload_b_id]), "reloaded pending WAVs removed from pending/ after flush")
 
+	# --- harvest staging ignores stray purpose/source; meta may omit purpose/uuid ----------
+	var hp_before_stray: int = harvest_probe.count
+	var stray_harvest: Dictionary = vp.call("add_local_clip", _make_samples(0.2, 150.0), {"purpose": "live", "source": "spliced", "radio": true, "speaker_name": "X"}, "harvest") as Dictionary
+	_check(not stray_harvest.is_empty() and str(stray_harvest.get("purpose", "")) == "harvest" and str(stray_harvest.get("source", "")) == "recorded" and str(stray_harvest.get("uuid", "")) == test_uuid, "add_local_clip(...,'harvest') forces purpose harvest/source recorded, ignores stray purpose/source", str(stray_harvest.get("purpose", "")))
+	_check(not stray_harvest.has("radio") and not stray_harvest.has("speaker_name"), "staged harvest meta has no runtime keys")
+	var stray_stage: Dictionary = vp.call("stage_harvest_clip", _make_samples(0.15, 160.0), {"speaker_name": "X", "position": Vector3(1, 2, 3), "radio": false}) as Dictionary
+	_check(not stray_stage.is_empty() and str(stray_stage.get("purpose", "")) == "harvest" and str(stray_stage.get("uuid", "")) == test_uuid and not stray_stage.has("position"), "stage_harvest_clip works without purpose/uuid meta and strips runtime keys")
+	_check(int(vp.call("get_pending_count")) == 2, "two special harvest clips pending", str(int(vp.call("get_pending_count"))))
+	vp.call("begin_airlock_harvest")
+	var stray_meta: Dictionary = vp.call("get_clip_meta", str(stray_harvest.get("clip_id", ""))) as Dictionary
+	_check(int(vp.call("get_pending_count")) == 0 and str(stray_meta.get("purpose", "")) == "harvest" and str(stray_meta.get("source", "")) == "recorded" and harvest_probe.count == hp_before_stray + 2, "stray-purpose harvest clip promotes as harvest (not live/calibration)", str(stray_meta.get("purpose", "")))
+	# Oversized input is rejected before encoding / storing (1 MB cap on the canonical WAV).
+	var big_samples: PackedFloat32Array = PackedFloat32Array()
+	big_samples.resize(500001)  # 44 + 2 * 500001 = 1,000,046 bytes > 1,000,000 cap
+	var big_clip: Dictionary = vp.call("add_local_clip", big_samples, {}, "immediate") as Dictionary
+	var big_gen: Dictionary = vp.call("host_add_generated_clip", big_samples, {}) as Dictionary
+	var big_harvest: Dictionary = vp.call("stage_harvest_clip", big_samples, {}) as Dictionary
+	_check(big_clip.is_empty() and big_gen.is_empty() and big_harvest.is_empty() and int(vp.call("get_pending_count")) == 0, "clips over 1 MB cap rejected before encoding (immediate/generated/harvest)")
+
 	# --- submit_live_snippet (offline local-only) --------------------------------------
 	var live_wav: PackedByteArray = _make_wav_bytes(0.3)
 	var clips_before_live: int = (vp.call("get_clips_for_uuid", test_uuid) as Array).size()
-	vp.call("submit_live_snippet", live_wav, {"radio": true, "position": Vector3(1.0, 1.0, 2.0), "purpose": "live", "speaker_uuid": test_uuid})
+	# Exact VoiceService meta shape (§5.2): {speaker_uuid, speaker_name, radio, position, purpose}
+	var live_meta_in: Dictionary = {"speaker_uuid": "other_speaker_uuid", "speaker_name": "Dana", "radio": true, "position": Vector3(1.5, 2.0, 3.0), "purpose": "live"}
+	vp.call("submit_live_snippet", live_wav, live_meta_in)
 	var clips_after_live: Array = vp.call("get_clips_for_uuid", test_uuid) as Array
-	_check(clips_after_live.size() == clips_before_live + 1, "submit_live_snippet adds live clip offline")
+	_check(clips_after_live.size() == clips_before_live + 1, "submit_live_snippet accepts VoiceService meta shape and adds live clip offline")
 	var live_meta: Dictionary = {}
 	for c_v in clips_after_live:
 		if c_v is Dictionary and str((c_v as Dictionary).get("purpose", "")) == "live":
 			live_meta = c_v as Dictionary
 			break
-	_check(not live_meta.is_empty() and str(live_meta.get("source", "")) == "recorded" and str(live_meta.get("uuid", "")) == test_uuid, "live clip stored with purpose live/source recorded")
+	_check(not live_meta.is_empty() and str(live_meta.get("source", "")) == "recorded" and str(live_meta.get("uuid", "")) == test_uuid, "live clip stored with purpose live/source recorded/local uuid")
 	_check(not live_meta.is_empty() and is_equal_approx(float(live_meta.get("duration", 0.0)), 0.3), "live clip duration derived from WAV")
 	_check((vp.call("get_clip_samples", str(live_meta.get("clip_id", ""))) as PackedFloat32Array).size() == 4800, "live clip decodes to 16k mono samples")
+	var live_runtime_leaked: bool = false
+	for runtime_key in ["radio", "position", "speaker_name", "speaker_uuid"]:
+		if live_meta.has(runtime_key):
+			live_runtime_leaked = true
+	_check(not live_meta.is_empty() and not live_runtime_leaked, "persisted live clip meta strips runtime gating keys", str(live_meta.keys()))
+	var rt_meta: Dictionary = vp.call("_runtime_live_meta", live_meta_in) as Dictionary
+	var rt_pos_v: Variant = rt_meta.get("position", null)
+	_check(bool(rt_meta.get("radio", false)) == true and rt_pos_v is Vector3 and (rt_pos_v as Vector3).is_equal_approx(Vector3(1.5, 2.0, 3.0)), "_runtime_live_meta carries radio + Vector3 position")
+	_check(str(rt_meta.get("speaker_name", "")) == "Dana" and str(rt_meta.get("speaker_uuid", "")) == "other_speaker_uuid" and str(rt_meta.get("purpose", "")) == "live", "_runtime_live_meta carries speaker_name/speaker_uuid/purpose")
+	# Sanitized upload meta (what the host keeps from a client's `_upload_begin` meta).
+	var dirty_upload_meta: Dictionary = {
+		"clip_id": "c_evil", "uuid": "evil_uuid", "file": "../../evil.wav", "text": "injected transcript",
+		"segments": [{"start": 0.0, "end": 1.0, "text": "fake"}], "transcribed": true, "created_at": 1,
+		"radio": 1, "position": Vector3(1.0, 2.0, 3.0), "speaker_name": "N".repeat(200),
+		"speaker_uuid": "speaker_" + "x".repeat(100), "source": "spliced", "extra": "drop me",
+	}
+	var clean_upload: Dictionary = vp.call("_sanitize_upload_meta", dirty_upload_meta) as Dictionary
+	var dropped_all: bool = true
+	for forbidden in ["clip_id", "uuid", "file", "text", "segments", "transcribed", "created_at", "extra"]:
+		if clean_upload.has(forbidden):
+			dropped_all = false
+	_check(dropped_all, "upload meta sanitizer drops client ids/paths/text/transcript fields", str(clean_upload.keys()))
+	_check(bool(clean_upload.get("radio", false)) == true and clean_upload.get("position", null) is Vector3 and str(clean_upload.get("source", "")) == "spliced", "upload meta sanitizer keeps bounded radio/position/source")
+	_check(str(clean_upload.get("speaker_name", "")).length() == 64 and str(clean_upload.get("speaker_uuid", "")).length() == 64, "upload meta sanitizer truncates long speaker fields to 64 chars")
 	vp.call("submit_live_snippet", PackedByteArray([1, 2, 3]), {"radio": true})
 	vp.call("submit_live_snippet", PackedByteArray(), {})
 	_check((vp.call("get_clips_for_uuid", test_uuid) as Array).size() == clips_after_live.size(), "malformed live snippets ignored")
@@ -918,6 +1013,48 @@ func _test_voice_pool() -> void:
 				var sg: Dictionary = cg_segs[0] as Dictionary
 				_check(float(sg.get("start", -1.0)) >= 0.0 and float(sg.get("end", 0.0)) <= 1.0, "manifest segment times clamped to duration")
 			_check(bool(cg.get("transcribed", false)) == true, "text-bearing clip normalized to transcribed=true")
+
+	# --- transfer TTL, expired outbox, connection_closed cleanup, debug stats -------------
+	var now_s: float = float(Time.get_ticks_msec()) / 1000.0
+	var uploads_ref: Dictionary = vp.get("_uploads") as Dictionary
+	var downloads_ref: Dictionary = vp.get("_downloads") as Dictionary
+	var outbox_ref: Dictionary = vp.get("_outbox") as Dictionary
+	uploads_ref["ul_old"] = {"peer_id": 2, "created": now_s - 120.0, "data": PackedByteArray(), "total_bytes": 100}
+	uploads_ref["ul_new"] = {"peer_id": 2, "created": now_s, "data": PackedByteArray(), "total_bytes": 100}
+	downloads_ref["dl_old"] = {"created": now_s - 120.0, "data": PackedByteArray(), "total_bytes": 100, "meta": {}}
+	downloads_ref["dl_new"] = {"created": now_s, "data": PackedByteArray(), "total_bytes": 100, "meta": {}}
+	vp.call("_prune_transfers")
+	_check(not uploads_ref.has("ul_old") and uploads_ref.has("ul_new") and not downloads_ref.has("dl_old") and downloads_ref.has("dl_new"), "transfer TTL prune drops stale uploads/downloads only", "%s / %s" % [str(uploads_ref.keys()), str(downloads_ref.keys())])
+	outbox_ref["c_expired"] = {"clip": {}, "expires": now_s - 5.0}
+	outbox_ref["c_fresh"] = {"clip": {}, "expires": now_s + 30.0}
+	vp.call("_prune_outbox")
+	_check(not outbox_ref.has("c_expired") and outbox_ref.has("c_fresh"), "expired optimistic outbox entries pruned")
+	uploads_ref["ul_x"] = {"peer_id": 2, "created": now_s, "data": PackedByteArray(), "total_bytes": 100}
+	downloads_ref["dl_x"] = {"created": now_s, "data": PackedByteArray(), "total_bytes": 100, "meta": {}}
+	var reqs_ref: Dictionary = vp.get("_clip_requests") as Dictionary
+	reqs_ref["c_some"] = now_s
+	vp.call("_on_connection_closed")
+	_check(uploads_ref.is_empty() and downloads_ref.is_empty() and outbox_ref.is_empty() and reqs_ref.is_empty(), "connection_closed clears uploads/downloads/outbox/clip requests")
+	var stats: Dictionary = vp.call("get_debug_stats") as Dictionary
+	_check(stats.has("upload_chunks") and stats.has("download_chunks") and stats.has("max_chunk_bytes") and stats.has("uploads_completed") and stats.has("manifest_syncs_sent"), "get_debug_stats exposes transfer/sync counters")
+	_check(int(stats.get("chunk_cap_bytes", 99999)) == mini(GameConfig.RPC_CHUNK_BYTES, 16384) and int(stats.get("chunk_cap_bytes", 99999)) <= 16384, "VoicePool chunk cap <= 16 KB", str(stats.get("chunk_cap_bytes", -1)))
+
+	# --- corrupt manifest on disk is skipped without breaking valid data -------------------
+	var corrupt_uuid: String = "bad_manifest_%d" % (int(Time.get_ticks_usec()) & 0xffff)
+	var corrupt_dir: String = "user://voice_pool/%s" % corrupt_uuid
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(corrupt_dir))
+	var cf: FileAccess = FileAccess.open("%s/manifest.json" % corrupt_dir, FileAccess.WRITE)
+	if cf != null:
+		cf.store_string("{ this is not valid json !!! ")
+		cf.close()
+	vp.call("_load_manifests_from_disk")
+	var manifests_after_reload: Dictionary = vp.call("get_manifests") as Dictionary
+	_check(manifests_after_reload.has(test_uuid) and not manifests_after_reload.has(corrupt_uuid), "corrupt manifest.json skipped on restart; valid manifests still load", str(manifests_after_reload.keys()))
+	var reloaded_clip_count: int = 0
+	if manifests_after_reload.has(test_uuid):
+		reloaded_clip_count = ((manifests_after_reload[test_uuid] as Dictionary).get("clips", []) as Array).size()
+	_check(reloaded_clip_count >= 12 and not (vp.call("get_clip_meta", reload_a_id) as Dictionary).is_empty() and FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [test_uuid, reload_a_id]), "manifest reload restores clips + WAV paths", str(reloaded_clip_count))
+	_delete_dir_abs(ProjectSettings.globalize_path(corrupt_dir))
 
 	# --- cleanup -----------------------------------------------------------------------
 	if vp.is_connected("clip_added", Callable(clip_added_probe, "on_sig")):

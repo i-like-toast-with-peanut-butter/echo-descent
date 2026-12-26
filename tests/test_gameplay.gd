@@ -92,6 +92,7 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_world_item()
 	await _test_player_controller_local()
 	await _test_player_controller_remote()
+	await _test_network_sync_helpers()
 	# Leave the mouse free for any UI that follows in the same process.
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	print("\n=== Gameplay RESULT: %d passed, %d failed ===" % [_passes, _failures.size()])
@@ -466,10 +467,23 @@ func _test_world_item() -> void:
 	pack.set_spawn_velocity(Vector3(1.0, 2.0, 0.0))
 	await get_tree().physics_frame
 	_check("set_spawn_velocity keeps name and node", is_instance_valid(pack) and pack.get_item_id() == "battery_pack" and pack.get_count() == 2)
+	# Network helpers: pickup-denied notification + idempotent replicated removal.
+	if has_node("/root/GameSession"):
+		var notes: Array = []
+		var note_cb: Callable = func(t: String) -> void: notes.append(t)
+		GameSession.notification_posted.connect(note_cb)
+		pack._rpc_pickup_denied("Inventory Full")
+		GameSession.notification_posted.disconnect(note_cb)
+		_check("_rpc_pickup_denied posts notification", notes.has("Inventory Full"), str(notes))
+	pack._rpc_remove(7)
+	_check("_rpc_remove marks picked + queues free", pack.is_picked() and pack.is_queued_for_deletion())
+	pack._rpc_remove(7)  # second call (call_local echo) must be a harmless no-op
+	_check("_rpc_remove is idempotent", pack.is_picked())
+	await get_tree().process_frame
+	_check("removed item is freed and leaves the interactables group", not is_instance_valid(pack) or pack.is_queued_for_deletion())
 
 	scrap.queue_free()
 	far_item.queue_free()
-	pack.queue_free()
 	player.queue_free()
 	await get_tree().process_frame
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -642,5 +656,101 @@ func _test_player_controller_remote() -> void:
 	# Invalid (NaN) state is rejected.
 	r._rpc_apply_remote_state(2, Vector3(NAN, 0.0, 0.0), 0.0, 0.0, PlayerController.FLAG_ALIVE, 1.0, 1.0, 0.0)
 	_check("RPC rejects non-finite state", r.alive)
+	# Out-of-range positions are rejected as well.
+	r._rpc_apply_remote_state(2, Vector3(99999.0, 0.0, 0.0), 0.0, 0.0, PlayerController.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	_check("RPC rejects out-of-range position", r.global_position.distance_to(Vector3(99999.0, 0.0, 0.0)) > 1.0)
+	# Flashlight flag is ignored when the synced battery ratio is 0 (dead battery cannot shine).
+	r.apply_remote_state(2, Vector3(4.0, 0.0, 4.0), 0.6, 0.15, flags, 0.8, 0.0, 0.0)
+	_check("flashlight off when battery ratio is 0", r.alive and r.crouched and r.radio_active and not r.flashlight_on and not r.avatar.get_flashlight_node().visible and is_equal_approx(r.flashlight_battery, 0.0))
+	# Sprint flag is reflected on the proxy.
+	r.apply_remote_state(2, Vector3(4.0, 0.0, 4.0), 0.6, 0.15, PlayerController.FLAG_ALIVE | PlayerController.FLAG_SPRINT, 1.0, 1.0, 0.0)
+	_check("sprint flag applied", r.sprinting and not r.crouched and not r.flashlight_on and r.alive and r.avatar.get_nameplate_node().visible)
+	# Host-only submit handler is inert on a non-host node, and proxies are not scene-ready.
+	r._rpc_submit_state(Vector3(7.0, 0.0, 7.0), 0.0, 0.0, PlayerController.FLAG_ALIVE, 0.5, 0.5, 0.0)
+	_check("_rpc_submit_state inert when not hosting", r.global_position.distance_to(Vector3(7.0, 0.0, 7.0)) > 1.0)
+	_check("proxy starts not scene-ready and cannot route owner RPCs", not r.is_scene_ready() and not r._owner_rpc_allowed())
+	r._rpc_client_scene_ready()
+	_check("_rpc_client_scene_ready inert on non-host", not r.is_scene_ready())
+	r._peer_scene_ready = true
+	_check("proxy scene-ready flag readable; still no owner RPC while offline", r.is_scene_ready() and not r._owner_rpc_allowed())
 	r.queue_free()
+	await get_tree().process_frame
+
+
+func _make_remote_proxy(p_peer_id: int) -> PlayerController:
+	var r := PlayerController.new()
+	r.setup(p_peer_id, {"name": "Peer %d" % p_peer_id, "uuid": "uuid-peer-%d" % p_peer_id, "suit_color": Color(0.4, 0.5, 0.6), "visor": "standard", "alive": true}, false)
+	return r
+
+
+# ===========================================================================
+# Network sync helpers: state flags, relay peer filter, readiness handshake
+# ===========================================================================
+
+func _test_network_sync_helpers() -> void:
+	_section("PlayerController network sync helpers")
+	# --- Local player: build_state_flags + readiness ack ---
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	_check("build_state_flags: default is ALIVE only", p.build_state_flags() == PlayerController.FLAG_ALIVE, str(p.build_state_flags()))
+	p._toggle_flashlight()
+	_check("build_state_flags: flashlight bit", p.build_state_flags() == (PlayerController.FLAG_ALIVE | PlayerController.FLAG_FLASHLIGHT), str(p.build_state_flags()))
+	p._set_crouched(true)
+	p.sprinting = true
+	p.radio_active = true
+	var full_flags: int = PlayerController.FLAG_ALIVE | PlayerController.FLAG_FLASHLIGHT | PlayerController.FLAG_CROUCH | PlayerController.FLAG_SPRINT | PlayerController.FLAG_RADIO
+	_check("build_state_flags: crouch+sprint+radio bits", p.build_state_flags() == full_flags, "%d vs %d" % [p.build_state_flags(), full_flags])
+	_check("local player always scene-ready + allowed to route", p.is_scene_ready() and p._owner_rpc_allowed())
+	p._client_ready_acked = false
+	p._rpc_scene_ready_ack()
+	_check("_rpc_scene_ready_ack marks local player acked", p._client_ready_acked)
+	p._rpc_apply_remote_state(1, Vector3(50.0, 0.0, 50.0), 0.0, 0.0, PlayerController.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	_check("local player ignores remote-state RPCs (own state is authoritative)", p.global_position.distance_to(Vector3(50.0, 0.0, 50.0)) > 1.0)
+	p._apply_damage_local(999.0, "Test")
+	_check("build_state_flags: dead clears every bit", p.build_state_flags() == 0, str(p.build_state_flags()))
+
+	# --- Relay peer filter (pure) ---
+	var proxy2: PlayerController = _make_remote_proxy(2)
+	var proxy3: PlayerController = _make_remote_proxy(3)
+	var proxy4: PlayerController = _make_remote_proxy(4)
+	var proxy5: PlayerController = _make_remote_proxy(5)
+	_check("fresh proxies: not ready, not allowed", not proxy2.is_scene_ready() and not proxy3.is_scene_ready() and not proxy2._owner_rpc_allowed())
+	proxy2._peer_scene_ready = true
+	proxy4._peer_scene_ready = true
+	proxy5._peer_scene_ready = true
+	# Peer 2: ready + connected -> relay. Peer 3: connected but not ready -> skip.
+	# Peer 4: ready but NOT connected (just disconnected) -> skip. Peer 5: ready + connected -> relay.
+	var nodes_a: Dictionary = {1: p, 2: proxy2, 3: proxy3, 4: proxy4, 5: proxy5}
+	var connected_a := PackedInt32Array([2, 3, 5])
+	var expected1: Array[int] = [2, 5]
+	var ready1: Array[int] = p._collect_ready_relay_peers(nodes_a, connected_a, 1)
+	_check("relay filter: ready+connected only (unready 3 and disconnected 4 skipped)", ready1 == expected1, str(ready1))
+	var expected_sender: Array[int] = [5]
+	var ready2: Array[int] = p._collect_ready_relay_peers(nodes_a, connected_a, 2)
+	_check("relay filter: sender never receives its own relay", ready2 == expected_sender, str(ready2))
+	var connected_b := PackedInt32Array([2, 3, 4, 5])
+	var expected2: Array[int] = [2, 4, 5]
+	var ready3: Array[int] = p._collect_ready_relay_peers(nodes_a, connected_b, 1)
+	_check("relay filter: multiple ready peers, sorted", ready3 == expected2, str(ready3))
+	var expected_empty: Array[int] = []
+	var ready4: Array[int] = p._collect_ready_relay_peers(nodes_a, PackedInt32Array([3]), 1)
+	_check("relay filter: only unready peers connected -> empty", ready4 == expected_empty, str(ready4))
+	var nodes_b: Dictionary = {1: p, 2: null, 3: proxy3, 4: 12345}
+	var ready5: Array[int] = p._collect_ready_relay_peers(nodes_b, PackedInt32Array([2, 3, 4]), 1)
+	_check("relay filter: null / unready / non-node entries skipped", ready5 == expected_empty, str(ready5))
+	# Host-side relay wrappers are inert for a local (non-host) player / offline.
+	var wrapper_ready: Array[int] = p._ready_relay_peers(1)
+	_check("_ready_relay_peers empty when not hosting", wrapper_ready == expected_empty, str(wrapper_ready))
+	# Host proxy RPC handlers refuse to act unless the sender matches the node's peer.
+	proxy2._rpc_client_scene_ready()
+	_check("_rpc_client_scene_ready ignored for mismatched/offline sender", proxy2.is_scene_ready())
+	proxy2._rpc_scene_ready_ack()
+	_check("_rpc_scene_ready_ack ignored on proxy nodes", not proxy2._client_ready_acked)
+	proxy2.free()
+	proxy3.free()
+	proxy4.free()
+	proxy5.free()
+	p.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	await get_tree().process_frame

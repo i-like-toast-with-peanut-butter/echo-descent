@@ -21,6 +21,8 @@ const ORBIT_SPEED := 0.9
 const FX_LUNGE_TIME := 0.28
 const DISENGAGE_DISTANCE := 13.0
 const DISENGAGE_TIME := 4.0
+const VOICE_RETRY_WAIT := 0.45
+const VOICE_RETRY_ATTEMPTS := 2
 const DEFAULT_SUIT := Color(0.25, 0.4, 0.62)
 
 @export var mimic_hearing_range: float = GameConfig.MIMIC_HEARING_RANGE
@@ -72,6 +74,11 @@ var _fx_windup: float = 0.0
 var _fx_lunge: float = 0.0
 var _director_actions: int = 0
 var _voice_plays: int = 0
+var _voice_seq: int = 0
+var _last_voice_clip_id: String = ""
+var _last_voice_mode: String = ""
+var _last_voice_bytes: int = 0
+var _last_voice_speaker_id: int = -1
 
 
 func _init() -> void:
@@ -578,6 +585,10 @@ func get_state_info() -> Dictionary:
 	info["windup_remaining"] = _windup_remaining
 	info["director_actions"] = _director_actions
 	info["voice_plays"] = _voice_plays
+	info["voice_last_clip_id"] = _last_voice_clip_id
+	info["voice_last_mode"] = _last_voice_mode
+	info["voice_last_bytes"] = _last_voice_bytes
+	info["voice_last_speaker_id"] = _last_voice_speaker_id
 	info["noise_events"] = _noise_events
 	info["has_avatar"] = _avatar != null and is_instance_valid(_avatar)
 	return info
@@ -949,13 +960,14 @@ func _fetch_clip_bytes(clip_id: String) -> PackedByteArray:
 
 func _host_dispatch_voice(clip_id: String, line: String, mode: String, disp_name: String, target_peer: int, duration: float, is_radio: bool) -> void:
 	## Host: fetch bytes once; if present mirror to clients reliably and play locally.
+	## A missing/stale clip is skipped safely (the subtitle has already been shown).
 	var bytes: PackedByteArray = _fetch_clip_bytes(clip_id)
 	if bytes.is_empty():
 		return
 	_radio_speaker_id = 900 + (absi(hash(clip_id)) % 1000)
 	if _can_rpc():
 		rpc("_rpc_mimic_voice", clip_id, line, mode, disp_name, target_peer, duration)
-	_play_voice_bytes(bytes, is_radio)
+	_play_voice_bytes(bytes, is_radio, clip_id)
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -974,19 +986,47 @@ func _rpc_mimic_voice(clip_id: String, line: String, mode: String, display_name_
 	_speaking_remaining = maxf(_speaking_remaining, duration + (2.0 if is_radio else 0.5))
 	if is_radio:
 		_radio_hijack_remaining = maxf(_radio_hijack_remaining, duration + 2.0)
+	_voice_seq += 1
+	var token: int = _voice_seq
 	var bytes: PackedByteArray = _fetch_clip_bytes(clip_id)
-	if bytes.is_empty():
+	if not bytes.is_empty():
+		_play_voice_bytes(bytes, is_radio, clip_id)
 		return
-	_play_voice_bytes(bytes, is_radio)
+	# The clip may still be arriving through VoicePool's chunked transfer (or the manifest
+	# beat the bytes): ask for it again and retry briefly. A newer voice action supersedes
+	# this one; if the bytes never arrive, audio is skipped safely (subtitle already fired).
+	_client_await_clip(clip_id, token, is_radio, VOICE_RETRY_WAIT)
 
 
-func _play_voice_bytes(bytes: PackedByteArray, is_radio: bool) -> void:
+func _client_await_clip(clip_id: String, token: int, is_radio: bool, wait_s: float) -> void:
+	var vp: Node = _autoload_node("VoicePool")
+	if vp != null and vp.has_method("request_clip"):
+		vp.call("request_clip", clip_id)
+	for _attempt in VOICE_RETRY_ATTEMPTS:
+		if not is_inside_tree():
+			return
+		await get_tree().create_timer(wait_s).timeout
+		if not is_inside_tree() or not alive:
+			return
+		if token != _voice_seq:
+			return
+		var bytes: PackedByteArray = _fetch_clip_bytes(clip_id)
+		if not bytes.is_empty():
+			_play_voice_bytes(bytes, is_radio, clip_id)
+			return
+
+
+func _play_voice_bytes(bytes: PackedByteArray, is_radio: bool, clip_id: String = "") -> void:
 	if bytes.is_empty():
 		return
 	var vs: Node = _autoload_node("VoiceService")
 	if vs == null:
 		return
 	_voice_plays += 1
+	_last_voice_clip_id = clip_id
+	_last_voice_mode = "radio" if is_radio else "proximity"
+	_last_voice_bytes = bytes.size()
+	_last_voice_speaker_id = _radio_speaker_id if is_radio else -1
 	if is_radio:
 		if vs.has_method("play_radio_clip"):
 			vs.call("play_radio_clip", bytes, _radio_speaker_id)

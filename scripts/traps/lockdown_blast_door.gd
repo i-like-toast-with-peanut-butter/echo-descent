@@ -366,6 +366,9 @@ func _handle_trap_event(kind: String, data: Dictionary) -> void:
 			_closed = _as_bool(data.get("closed", false), false)
 			_cooldown = maxf(0.0, _as_float(data.get("cooldown", 0.0), 0.0))
 			var reason: String = _as_string(data.get("reason", ""), "")
+			# Count real lockdown closures on every peer (snapshots use reason "").
+			if _closed and reason == "trigger":
+				_trigger_count += 1
 			if not _closed:
 				_hack_visual_active = false
 				_hack_visual_progress = 0.0
@@ -498,7 +501,6 @@ func _host_close_door(trigger_peer: int) -> void:
 	if _closed:
 		return
 	_closed = true
-	_trigger_count += 1
 	_closed_time = 0.0
 	_no_outside_time = 0.0
 	_cooldown = 0.0
