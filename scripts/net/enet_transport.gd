@@ -8,7 +8,7 @@ extends NetworkTransport
 ## port-forwarded connections work.
 
 const TRANSPORT_NAME := "enet"
-const MIN_PORT := 0            # 0 = ask the OS for an ephemeral free port
+const MIN_PORT := 0            # low-level transport allows 0 (OS-assigned); NetworkManager enforces 1024-65535
 const MAX_PORT := 65535
 const MIN_CLIENTS := 1
 const MAX_CLIENTS := 4095      # ENet hard limit on connected peers
@@ -29,7 +29,7 @@ func create_server(port: int, max_clients: int) -> bool:
 	peer.set_bind_ip("*")
 	var err: int = peer.create_server(port, clients)
 	if err != OK:
-		_last_error = "Could not open ENet server on port %d: %s" % [port, _error_text(err)]
+		_last_error = "Could not open ENet server on port %d (the port may already be in use or blocked): %s" % [port, _error_text(err)]
 		peer.close()
 		return false
 	_peer = peer

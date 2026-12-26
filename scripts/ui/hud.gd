@@ -86,7 +86,7 @@ var _notifs: Array[Dictionary] = []
 
 var _pause_overlay: Control = null
 var _pause_open: bool = false
-var _external_pause: Node = null
+var _pause_menu: Node = null
 
 # --- Runtime state ---
 var _bound_player: Node = null
@@ -186,7 +186,14 @@ func flash_damage() -> void:
 
 
 func is_pause_open() -> bool:
-	return _pause_open
+	return _pause_open or _pause_menu_active()
+
+
+## The active PauseMenu instance (created lazily on first Esc), or null.
+func get_pause_menu() -> Node:
+	if _pause_menu != null and is_instance_valid(_pause_menu):
+		return _pause_menu
+	return null
 
 
 ## Clears queued subtitles (does not touch the active one).
@@ -372,7 +379,8 @@ func _build_ui() -> void:
 	# 12) Crosshair.
 	_build_crosshair()
 
-	# 13) Pause overlay (M1 simple overlay; hidden until Esc).
+	# 13) Fallback pause overlay, used only if scripts/ui/pause_menu.gd is unavailable.
+	#     The real PauseMenu (CanvasLayer 30) is instantiated lazily on the first Esc.
 	_build_pause_overlay()
 
 
@@ -733,7 +741,7 @@ func _build_crosshair() -> void:
 
 func _build_pause_overlay() -> void:
 	_pause_overlay = Control.new()
-	_pause_overlay.name = "PauseOverlay"
+	_pause_overlay.name = "PauseFallbackOverlay"
 	_pause_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	_pause_overlay.visible = false
 	_root.add_child(_pause_overlay)
@@ -812,12 +820,12 @@ func _build_pause_overlay() -> void:
 	box.add_child(buttons)
 
 	var resume_btn := _make_button("RESUME", true)
-	resume_btn.name = "ResumeButton"
+	resume_btn.name = "FallbackResumeButton"
 	resume_btn.pressed.connect(_resume_from_pause)
 	buttons.add_child(resume_btn)
 
 	var leave_btn := _make_button("LEAVE TO MAIN MENU", false)
-	leave_btn.name = "LeaveButton"
+	leave_btn.name = "FallbackLeaveButton"
 	leave_btn.pressed.connect(_leave_from_pause)
 	buttons.add_child(leave_btn)
 
@@ -839,35 +847,77 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _handle_pause_pressed() -> void:
+	# 1) An open PauseMenu always owns the toggle, even though it holds a UI block itself.
+	if _pause_menu_active():
+		_pause_menu_close()
+		return
+	# 2) Fallback inline overlay (only used when pause_menu.gd is unavailable).
 	if _pause_open:
 		_resume_from_pause()
 		return
-	if _external_pause != null and is_instance_valid(_external_pause):
-		if _external_pause.has_method("resume"):
-			_external_pause.call("resume")
-		return
+	# 3) Another modal (HubUI / AirlockUI terminal, HostSettings) owns Esc. HubUI and
+	#    AirlockUI close their modal on Esc; HUD must not open pause on top of them.
 	if GameSession.is_ui_blocked():
-		# Another modal (HubUI terminal / AirlockUI / HostSettings) owns Esc.
 		return
 	if _get_local_player() == null:
 		return
-	# Hook for the dedicated PauseMenu (M2). Falls back to the built-in overlay.
-	if ResourceLoader.exists(PAUSE_MENU_PATH):
-		var res: Resource = load(PAUSE_MENU_PATH)
-		if res != null and res is Script:
-			var inst: Variant = (res as Script).new()
-			if inst is Node:
-				var pm: Node = inst as Node
-				add_child(pm)
-				if pm.has_method("open_pause"):
-					pm.call("open_pause")
-				_external_pause = pm
-				return
+	# 4) Preferred path: the dedicated PauseMenu (CanvasLayer 30, child of HUD).
+	if _ensure_pause_menu():
+		_pause_menu_open()
+		return
+	# 5) Last-resort inline fallback.
 	_pause_open = true
 	if _pause_overlay != null:
 		_pause_overlay.visible = true
 	GameSession.push_ui_block()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _ensure_pause_menu() -> bool:
+	if _pause_menu != null and is_instance_valid(_pause_menu):
+		return true
+	_pause_menu = null
+	if not ResourceLoader.exists(PAUSE_MENU_PATH):
+		return false
+	var res: Resource = load(PAUSE_MENU_PATH)
+	if res == null or not (res is Script):
+		return false
+	var inst: Variant = (res as Script).new()
+	if inst == null or not (inst is Node):
+		return false
+	_pause_menu = inst as Node
+	if _pause_menu is CanvasLayer:
+		(_pause_menu as CanvasLayer).layer = 30
+	add_child(_pause_menu)
+	return true
+
+
+func _pause_menu_active() -> bool:
+	if _pause_menu == null or not is_instance_valid(_pause_menu):
+		return false
+	if _pause_menu.has_method("is_open"):
+		var v: Variant = _pause_menu.call("is_open")
+		if typeof(v) == TYPE_BOOL:
+			return bool(v)
+	return false
+
+
+func _pause_menu_open() -> void:
+	if _pause_menu == null or not is_instance_valid(_pause_menu):
+		return
+	if _pause_menu.has_method("open_menu"):
+		_pause_menu.call("open_menu")
+	elif _pause_menu.has_method("open_pause"):
+		_pause_menu.call("open_pause")
+
+
+func _pause_menu_close() -> void:
+	if _pause_menu == null or not is_instance_valid(_pause_menu):
+		return
+	if _pause_menu.has_method("close_menu"):
+		_pause_menu.call("close_menu")
+	elif _pause_menu.has_method("resume"):
+		_pause_menu.call("resume")
 
 
 func _resume_from_pause() -> void:
@@ -927,9 +977,8 @@ func _update_overlays(delta: float) -> void:
 	# Crosshair visibility
 	var show_cross: bool = false
 	if _get_local_player() != null and _is_player_alive():
-		if not _pause_open and not GameSession.is_ui_blocked() and str(GameSession.scene_id) != "main_menu":
-			if _external_pause == null or not is_instance_valid(_external_pause):
-				show_cross = true
+		if not _pause_open and not _pause_menu_active() and not GameSession.is_ui_blocked() and str(GameSession.scene_id) != "main_menu":
+			show_cross = true
 	if _crosshair != null and _crosshair.visible != show_cross:
 		_crosshair.visible = show_cross
 

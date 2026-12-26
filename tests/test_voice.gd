@@ -17,6 +17,8 @@ var _passed: int = 0
 var _failed: int = 0
 var _failures: Array[String] = []
 var _extra_nodes: Array[Node] = []
+var _suite_markers: int = 0
+const SUITE_SECTIONS := 4
 
 
 class Probe extends RefCounted:
@@ -35,6 +37,10 @@ func _initialize() -> void:
 	_test_settings()
 	_test_voice_pool()
 	_cleanup_extra_nodes()
+	if _suite_markers < SUITE_SECTIONS:
+		# A runtime script error inside a section aborts that function silently; never let that
+		# look like a green run.
+		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, SUITE_SECTIONS])
 	print("")
 	print("test_voice: %d passed, %d failed" % [_passed, _failed])
 	for msg in _failures:
@@ -52,6 +58,8 @@ func run_all() -> bool:
 	_test_settings()
 	_test_voice_pool()
 	_cleanup_extra_nodes()
+	if _suite_markers < SUITE_SECTIONS:
+		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, SUITE_SECTIONS])
 	return _failed == 0
 
 
@@ -59,6 +67,7 @@ func _reset_counts() -> void:
 	_passed = 0
 	_failed = 0
 	_failures.clear()
+	_suite_markers = 0
 
 
 func get_failures() -> Array[String]:
@@ -285,6 +294,7 @@ func _test_audio_splicer() -> void:
 		_check(float(s0.get("end", 0.0)) > float(s0.get("start", 0.0)) and float(s2.get("start", 0.0)) >= float((synth[1] as Dictionary).get("end", 0.0)) - 0.0002, "synthetic segments are monotonic")
 	_check(AudioSplicer.build_synthetic_segments("", 2.0).is_empty(), "synthetic segments empty for empty text")
 	_check(AudioSplicer.build_synthetic_segments("hello", 0.0).is_empty(), "synthetic segments empty for zero duration")
+	_suite_markers += 1
 
 
 # ===========================================================================
@@ -447,6 +457,7 @@ func _test_voice_clients_sync() -> void:
 	var parsed_solo: Dictionary = WhisperClient.parse_response(JSON.stringify({"success": true, "result": {"text": "solo"}}).to_utf8_buffer(), wav_1s)
 	var solo_segs: Array = parsed_solo.get("segments", []) as Array
 	_check(solo_segs.size() == 1 and absf(float((solo_segs[0] as Dictionary).get("end", 0.0)) - 1.0) < 0.05, "Whisper single fallback segment spans audio duration", str(solo_segs))
+	_suite_markers += 1
 
 
 func _make_wav_bytes(seconds: float) -> PackedByteArray:
@@ -619,6 +630,7 @@ func _test_settings() -> void:
 		if FileAccess.file_exists(SETTINGS_PATH):
 			DirAccess.remove_absolute(abs_path)
 	ai.call("load_settings")
+	_suite_markers += 1
 
 
 # ===========================================================================
@@ -833,6 +845,35 @@ func _test_voice_pool() -> void:
 	var empty_stage: Dictionary = vp.call("stage_harvest_clip", PackedFloat32Array(), {}) as Dictionary
 	_check(empty_stage.is_empty() and int(vp.call("get_pending_count")) == 0, "stage_harvest_clip rejects empty samples")
 
+	# begin_airlock_harvest is idempotent when nothing is pending (GameSession may call it on re-entry).
+	var hp_before_second: int = harvest_probe.count
+	var clips_before_second: int = (vp.call("get_clips_for_uuid", test_uuid) as Array).size()
+	vp.call("begin_airlock_harvest")
+	_check(int(vp.call("get_pending_count")) == 0 and harvest_probe.count == hp_before_second and (vp.call("get_clips_for_uuid", test_uuid) as Array).size() == clips_before_second, "second begin_airlock_harvest with empty pending is a no-op")
+
+	# Pending harvest survives a reload from disk (pending/index.json + pending/<clip_id>.wav).
+	var reload_a: Dictionary = vp.call("stage_harvest_clip", _make_samples(0.25, 170.0), {"radio": false}) as Dictionary
+	var reload_b: Dictionary = vp.call("add_local_clip", _make_samples(0.35, 190.0), {}, "harvest") as Dictionary
+	var reload_a_id: String = str(reload_a.get("clip_id", ""))
+	var reload_b_id: String = str(reload_b.get("clip_id", ""))
+	_check(reload_a_id != "" and reload_b_id != "" and reload_a_id != reload_b_id and int(vp.call("get_pending_count")) == 2, "two harvest clips staged for restart test")
+	var pend_dict: Dictionary = vp.get("_pending") as Dictionary
+	pend_dict.clear()
+	vp.set("_pending_uuid", "__simulated_restart__")
+	_check(int(vp.call("get_pending_count")) == 2, "pending queue reloads from pending/index.json after simulated restart", str(int(vp.call("get_pending_count"))))
+	_check(FileAccess.file_exists("user://voice_pool/%s/pending/%s.wav" % [test_uuid, reload_a_id]) and FileAccess.file_exists("user://voice_pool/%s/pending/%s.wav" % [test_uuid, reload_b_id]), "pending WAVs remain under pending/ before reload flush")
+	_check((vp.call("get_clip_meta", reload_a_id) as Dictionary).is_empty() and (vp.call("get_clip_meta", reload_b_id) as Dictionary).is_empty(), "reloaded pending clips still absent from manifest")
+	var hp_before_reload_flush: int = harvest_probe.count
+	vp.call("begin_airlock_harvest")
+	var reload_flush_ok: bool = int(vp.call("get_pending_count")) == 0 and harvest_probe.count == hp_before_reload_flush + 2
+	_check(reload_flush_ok, "reloaded pending clips flushed by begin_airlock_harvest", "progress_calls=%d" % (harvest_probe.count - hp_before_reload_flush))
+	var last_hp: Array = harvest_probe.last_args
+	_check(int(last_hp[0]) == 2 and int(last_hp[1]) == 2, "reload flush reports harvest_progress 2 of 2", str(last_hp))
+	var reload_a_after: Dictionary = vp.call("get_clip_meta", reload_a_id) as Dictionary
+	var reload_b_after: Dictionary = vp.call("get_clip_meta", reload_b_id) as Dictionary
+	_check(str(reload_a_after.get("purpose", "")) == "harvest" and str(reload_b_after.get("purpose", "")) == "harvest" and FileAccess.file_exists(str(vp.call("get_clip_path", reload_a_id))) and FileAccess.file_exists(str(vp.call("get_clip_path", reload_b_id))), "reloaded pending clips promoted to manifest + uuid dir WAVs")
+	_check(not FileAccess.file_exists("user://voice_pool/%s/pending/%s.wav" % [test_uuid, reload_a_id]) and not FileAccess.file_exists("user://voice_pool/%s/pending/%s.wav" % [test_uuid, reload_b_id]), "reloaded pending WAVs removed from pending/ after flush")
+
 	# --- submit_live_snippet (offline local-only) --------------------------------------
 	var live_wav: PackedByteArray = _make_wav_bytes(0.3)
 	var clips_before_live: int = (vp.call("get_clips_for_uuid", test_uuid) as Array).size()
@@ -886,6 +927,7 @@ func _test_voice_pool() -> void:
 	if vp.is_connected("harvest_progress", Callable(harvest_probe, "on_sig")):
 		vp.disconnect("harvest_progress", Callable(harvest_probe, "on_sig"))
 	_cleanup_voice_pool(vp, test_uuid, prev_override)
+	_suite_markers += 1
 
 
 func _cleanup_voice_pool(vp: Node, test_uuid: String, prev_override: Variant) -> void:

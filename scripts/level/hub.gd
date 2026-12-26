@@ -348,8 +348,7 @@ func _add_wall_console(pos: Vector3, width: float) -> void:
 	# Decorative console bank against a wall; front faces -Z.
 	_add_box(_world_root, "ConsoleBank", pos, Vector3(width, 1.0, 0.8), _mats["steel_dark"])
 	_add_box(_world_root, "ConsoleTop", Vector3(pos.x, pos.y + 0.53, pos.z - 0.05), Vector3(width + 0.08, 0.07, 0.92), _mats["steel"], false)
-	var screen := _add_box(_world_root, "ConsoleScreen", Vector3(pos.x, pos.y + 0.42, pos.z - 0.42), Vector3(width - 0.5, 0.34, 0.04), _mats["strip_green"], false, Vector3(deg_to_rad(-12.0), 0, 0))
-	screen.name = "%s_s" % screen.name
+	_add_box(_world_root, "ConsoleScreen", Vector3(pos.x, pos.y + 0.42, pos.z - 0.42), Vector3(width - 0.5, 0.34, 0.04), _mats["strip_green"], false, Vector3(deg_to_rad(-12.0), 0, 0))
 	_add_box(_world_root, "ConsoleGlow", Vector3(pos.x, pos.y - 0.38, pos.z - 0.42), Vector3(width - 0.3, 0.05, 0.03), _mats["strip_dim"], false)
 
 

@@ -88,6 +88,7 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_inventory()
 	await _test_player_avatar()
 	await _test_coop_console()
+	await _test_interact_ray()
 	await _test_world_item()
 	await _test_player_controller_local()
 	await _test_player_controller_remote()
@@ -311,6 +312,83 @@ func host_add(node: Node) -> void:
 	var parent: Node = _host_parent()
 	if parent != null:
 		parent.add_child(node)
+
+
+# ===========================================================================
+# PlayerController interact ray (E) against a real layer-2 Area3D
+# ===========================================================================
+
+func _test_interact_ray() -> void:
+	_section("PlayerController interact ray (E) with a real Area3D interactable")
+	var player := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	var holder := FakeLevel.new()
+	host_add(holder)
+	var con := CoopConsole.new()
+	con.setup(0, holder)
+	con.position = Vector3(0.0, 0.0, -2.0)  # collider z spans -2.5..-1.5 -> hit at 1.5 m
+	host_add(con)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("ray detects CoopConsole and sets prompt", player.current_prompt == "Press E — Activate Console A", "prompt='%s'" % player.current_prompt)
+	_check("get_interaction_prompt / get_interact_prompt alias", player.get_interaction_prompt() == player.current_prompt and player.get_interact_prompt() == player.current_prompt)
+	Input.action_press("interact")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("interact")
+	await get_tree().process_frame
+	_check("E calls CoopConsole.interact(player) via the ray", holder.calls.size() == 1 and int(holder.calls[0].get("console_id", -1)) == 0 and holder.calls[0].get("player") == player, "calls=%d" % holder.calls.size())
+	# Layer-1 wall between player and console blocks interaction (first hit is world geometry).
+	var wall := StaticBody3D.new()
+	wall.collision_layer = 1
+	wall.collision_mask = 0
+	var wshape := CollisionShape3D.new()
+	var wbox := BoxShape3D.new()
+	wbox.size = Vector3(2.0, 3.0, 0.2)
+	wshape.shape = wbox
+	wall.add_child(wshape)
+	wall.position = Vector3(0.0, 1.5, -1.0)
+	host_add(wall)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("world wall blocks the interact ray (prompt cleared)", player.current_prompt == "", "prompt='%s'" % player.current_prompt)
+	Input.action_press("interact")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("interact")
+	await get_tree().process_frame
+	_check("E with a wall in front does not interact", holder.calls.size() == 1, "calls=%d" % holder.calls.size())
+	wall.queue_free()
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("prompt returns when the wall is gone", player.current_prompt == "Press E — Activate Console A", "prompt='%s'" % player.current_prompt)
+	# UI block hides the prompt and ignores interact.
+	if has_node("/root/GameSession"):
+		GameSession.push_ui_block()
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		await get_tree().process_frame
+		_check("UI block clears the prompt", player.current_prompt == "", "prompt='%s'" % player.current_prompt)
+		Input.action_press("interact")
+		await get_tree().process_frame
+		await get_tree().process_frame
+		Input.action_release("interact")
+		await get_tree().process_frame
+		_check("UI block ignores E", holder.calls.size() == 1, "calls=%d" % holder.calls.size())
+		GameSession.pop_ui_block()
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		await get_tree().process_frame
+		_check("UI unblock restores the prompt", player.current_prompt == "Press E — Activate Console A", "prompt='%s'" % player.current_prompt)
+	con.queue_free()
+	holder.queue_free()
+	player.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
 
 
 # ===========================================================================

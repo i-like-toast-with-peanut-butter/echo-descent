@@ -453,20 +453,21 @@ func _build_consoles() -> void:
 		_consoles_root.add_child(console)
 		_console_nodes.append(console)
 
-		# Floating hint sign above the console.
-		var letter := "A" if i == 0 else "B"
+		# Floating "co-op sync" hint sign above the console's own nameplate (CoopConsole
+		# renders "[ E ] ACTIVATE SYNC" at ~2.22 m and its name at ~2.48 m, so the level
+		# sign sits near the ceiling to avoid overlapping text).
 		var hint := Label3D.new()
 		hint.name = "%s_Hint" % console_name
-		hint.text = "CO-OP CONSOLE %s\nOFFLINE — PRESS E" % letter
-		hint.font_size = 40
-		hint.pixel_size = 0.0042
-		hint.modulate = Color(0.55, 0.9, 1.0, 0.95) if i == 0 else Color(1.0, 0.8, 0.5, 0.95)
+		hint.text = "CO-OP SYNC\nPRESS BOTH CONSOLES WITHIN 12 s"
+		hint.font_size = 34
+		hint.pixel_size = 0.0040
+		hint.modulate = Color(0.62, 0.9, 1.0, 0.95)
 		hint.outline_size = 12
 		hint.outline_modulate = Color(0.02, 0.02, 0.03, 1.0)
 		hint.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		hint.shaded = false
 		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		hint.position = console_pos + Vector3(0.0, 2.55, 0.0)
+		hint.position = console_pos + Vector3(0.0, 2.96, 0.0)
 		_decor_root.add_child(hint)
 		_console_labels.append(hint)
 
@@ -543,21 +544,22 @@ func _update_state_visuals() -> void:
 		if lbl == null or not is_instance_valid(lbl):
 			continue
 		var letter := "A" if i == 0 else "B"
+		var other_letter := "B" if i == 0 else "A"
 		if console_online:
-			lbl.text = "CO-OP CONSOLE %s\nONLINE" % letter
+			lbl.text = "CO-OP SYNC COMPLETE\nONLINE"
 			lbl.modulate = Color(0.5, 1.0, 0.65, 0.95)
 		elif _is_host() and _coop_wait_left > 0.0:
 			if _pending_console_id == i:
-				lbl.text = "CO-OP CONSOLE %s\nARMED — PRESS THE OTHER CONSOLE (%d s)" % [letter, int(ceil(_coop_wait_left))]
+				lbl.text = "CONSOLE %s ARMED\nPRESS CONSOLE %s (%d s)" % [letter, other_letter, int(ceil(_coop_wait_left))]
 			else:
-				lbl.text = "CO-OP CONSOLE %s\nPRESS E TO SYNC (%d s left)" % [letter, int(ceil(_coop_wait_left))]
+				lbl.text = "PRESS E TO SYNC\nCONSOLE %s (%d s left)" % [letter, int(ceil(_coop_wait_left))]
 			lbl.modulate = Color(1.0, 0.85, 0.4, 1.0)
 		elif arm:
-			lbl.text = "CO-OP CONSOLE %s\nSYNCING… %d s" % [letter, int(ceil(_arm_time_left))]
+			lbl.text = "CO-OP SYNC\nSYNCING… %d s" % int(ceil(_arm_time_left))
 			lbl.modulate = Color(1.0, 0.85, 0.4, 1.0)
 		else:
-			lbl.text = "CO-OP CONSOLE %s\nOFFLINE — PRESS E" % letter
-			lbl.modulate = Color(0.55, 0.9, 1.0, 0.95) if i == 0 else Color(1.0, 0.8, 0.5, 0.95)
+			lbl.text = "CO-OP SYNC\nPRESS BOTH CONSOLES WITHIN 12 s"
+			lbl.modulate = Color(0.62, 0.9, 1.0, 0.95)
 	for cid in _cache_nodes.keys():
 		if caches_opened.has(int(cid)):
 			var cache: Variant = _cache_nodes[cid]
@@ -859,6 +861,13 @@ func _host_console_press(console_id: int, peer_id: int) -> void:
 		return
 
 	# Multi-player: two different peers on the two consoles within 12 s.
+	if _coop_wait_left > 0.0 and not _living_peer_ids().has(_pending_peer):
+		# The operator who armed the first console died or disconnected: drop the stale press
+		# so it can never be paired with a new press to complete the sync.
+		_coop_wait_left = 0.0
+		_pending_console_id = -1
+		_pending_peer = -1
+		_arm_last_bucket = -1
 	if _coop_wait_left > 0.0:
 		if _pending_console_id == console_id:
 			_notify_peer(peer_id, "Console %s is already armed — activate Console %s." % [letter, ("B" if console_id == 0 else "A")])
@@ -1170,12 +1179,14 @@ func get_hiding_spots() -> Array:
 func get_objective_text() -> String:
 	if elevator_unlocked:
 		return "Elevator unlocked — gather at the Airlock Elevator and depart."
-	var head := "Power Cells %d/%d inserted · Co-op Console %s" % [power_cells_inserted, power_cells_required, ("online" if console_online else "offline")]
-	if console_online:
-		return head + " — reach the Airlock Elevator."
-	if power_cells_inserted >= power_cells_required:
-		return head + " — bring both Co-op Consoles online (A + B within 12 s) to unlock the elevator."
-	return head + " — insert Power Cells at the Airlock Elevator and sync both consoles."
+	var cells_done: bool = power_cells_inserted >= power_cells_required
+	if cells_done and not console_online:
+		return "Power Cells %d/%d inserted · Console offline — sync both Co-op Consoles (A + B within 12 s)." % [power_cells_inserted, power_cells_required]
+	if console_online and not cells_done:
+		return "Console online · Power Cells %d/%d inserted — insert Power Cells at the Airlock Elevator." % [power_cells_inserted, power_cells_required]
+	if not cells_done and not console_online:
+		return "Power Cells %d/%d · Co-op Console offline — insert cells at the Airlock Elevator and sync both consoles." % [power_cells_inserted, power_cells_required]
+	return "Elevator unlocked — gather at the Airlock Elevator and depart."
 
 
 func get_elevator_position() -> Vector3:

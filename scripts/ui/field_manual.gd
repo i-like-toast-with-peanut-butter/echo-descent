@@ -23,11 +23,37 @@ var _list_box: VBoxContainer = null
 var _count_label: Label = null
 var _tabs: Dictionary = {}
 var _refresh_button: Button = null
+var _header_row: HBoxContainer = null
+var _compact: bool = false
 
 
 func _ready() -> void:
 	_ensure_built()
 	refresh()
+
+
+## Compact mode: drop this panel's own frame + title header so a host modal
+## (e.g. HubUI's Field Manual terminal) can supply its own title and backdrop.
+## Tabs, intro and the card list stay intact.
+func set_compact(compact: bool) -> void:
+	_compact = compact
+	if _built:
+		_apply_compact_state()
+		_on_scroll_resized()
+
+
+func is_compact() -> bool:
+	return _compact
+
+
+func _apply_compact_state() -> void:
+	if _frame != null:
+		if _compact:
+			_frame.add_theme_stylebox_override("panel", _sb(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 0, 0, 0, 0))
+		else:
+			_frame.add_theme_stylebox_override("panel", _sb(COL_BG, COL_BORDER, 1, 8, 18, 14))
+	if _header_row != null:
+		_header_row.visible = not _compact
 
 
 func _ensure_built() -> void:
@@ -53,21 +79,22 @@ func _ensure_built() -> void:
 	_frame.add_child(root)
 
 	# --- Header row ---
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 12)
-	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(header)
-	header.add_child(_label("FIELD MANUAL", 24, COL_ACCENT))
+	_header_row = HBoxContainer.new()
+	_header_row.name = "ManualHeader"
+	_header_row.add_theme_constant_override("separation", 12)
+	_header_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_header_row)
+	_header_row.add_child(_label("FIELD MANUAL", 24, COL_ACCENT))
 	var sub := _label("SURVIVAL COMPENDIUM  ·  AUTO-DISCOVERED", 11, COL_MUTED)
 	sub.size_flags_vertical = Control.SIZE_SHRINK_END
-	header.add_child(sub)
+	_header_row.add_child(sub)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	header.add_child(spacer)
+	_header_row.add_child(spacer)
 	_count_label = _label("0 RECORDS", 12, COL_MUTED)
 	_count_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	header.add_child(_count_label)
+	_header_row.add_child(_count_label)
 	_refresh_button = Button.new()
 	_refresh_button.name = "RescanButton"
 	_refresh_button.text = "RESCAN"
@@ -75,7 +102,7 @@ func _ensure_built() -> void:
 	_refresh_button.focus_mode = Control.FOCUS_NONE
 	_refresh_button.add_theme_font_size_override("font_size", 12)
 	_refresh_button.pressed.connect(_on_refresh_pressed)
-	header.add_child(_refresh_button)
+	_header_row.add_child(_refresh_button)
 
 	# --- Tabs row ---
 	var tabs_row := HBoxContainer.new()
@@ -117,6 +144,7 @@ func _ensure_built() -> void:
 	_list_box.add_theme_constant_override("separation", 12)
 	_list_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_scroll.add_child(_list_box)
+	_apply_compact_state()
 
 
 func _add_tab(parent: HBoxContainer, id: String, text: String) -> void:

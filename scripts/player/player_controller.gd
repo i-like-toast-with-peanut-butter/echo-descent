@@ -376,6 +376,12 @@ func apply_restore_state(state: Dictionary) -> void:
 	hallucination_time = 0.0
 	_low_battery_warned = false
 	_restored = true
+	# If the previously selected hotbar slot is empty after restoring, focus the first carried item.
+	if inventory.get_slot(selected_slot).is_empty():
+		for i in InventoryComponent.SLOT_COUNT:
+			if not inventory.get_slot(i).is_empty():
+				selected_slot = i
+				break
 	_apply_crouch_geometry()
 	_apply_light_range()
 	_apply_local_light()

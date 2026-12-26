@@ -32,22 +32,27 @@ try {
     Write-Host "Using Godot: $godot" -ForegroundColor Cyan
     & $godot --version
 
-    Write-Host "`n[1/4] Import / project parse" -ForegroundColor Cyan
+    Write-Host "`n[1/5] Import / project parse" -ForegroundColor Cyan
     $importOut = & $godot --headless --path $root --import --quit 2>&1 | Out-String
     Write-Host $importOut.Trim()
     if ($LASTEXITCODE -ne 0) { Write-Host 'Import stage failed.' -ForegroundColor Red; $failed = $true }
 
-    Write-Host "`n[2/4] Standalone --check-only probe" -ForegroundColor Cyan
+    Write-Host "`n[2/5] Standalone --check-only probe" -ForegroundColor Cyan
     $checkOut = & $godot --headless --path $root --check-only --script res://tests/check_project.gd 2>&1 | Out-String
     Write-Host $checkOut.Trim()
     if ($LASTEXITCODE -ne 0) { Write-Host '--check-only stage failed.' -ForegroundColor Red; $failed = $true }
 
-    Write-Host "`n[3/4] Test runner (autoloads + logic suites)" -ForegroundColor Cyan
+    Write-Host "`n[3/5] Test runner (autoloads + logic suites)" -ForegroundColor Cyan
     $testOut = & $godot --headless --path $root res://tests/test_runner.tscn 2>&1 | Out-String
     Write-Host $testOut.Trim()
     if ($LASTEXITCODE -ne 0 -or $testOut -notmatch 'ALL TESTS PASSED') { Write-Host 'Test runner failed.' -ForegroundColor Red; $failed = $true }
 
-    Write-Host "`n[4/4] Headless boot smoke (main menu)" -ForegroundColor Cyan
+    Write-Host "`n[4/5] Solo integration probe (Hub -> Facility -> Airlock -> save/load)" -ForegroundColor Cyan
+    $probeOut = & $godot --headless --path $root res://tests/solo_loop_probe.tscn 2>&1 | Out-String
+    Write-Host $probeOut.Trim()
+    if ($LASTEXITCODE -ne 0 -or $probeOut -notmatch 'SOLO PROBE PASSED') { Write-Host 'Solo integration probe failed.' -ForegroundColor Red; $failed = $true }
+
+    Write-Host "`n[5/5] Headless boot smoke (main menu)" -ForegroundColor Cyan
     $bootOut = & $godot --headless --path $root --quit-after 30 2>&1 | Out-String
     Write-Host $bootOut.Trim()
     if ($LASTEXITCODE -ne 0 -or $bootOut -match $errorPattern) { Write-Host 'Boot smoke failed.' -ForegroundColor Red; $failed = $true }

@@ -221,10 +221,24 @@ func _ensure_capture_effect() -> AudioEffectCapture:
 	return capture
 
 
+## Returns the playback bus for a clip, creating the VOIP/Radio buses lazily if the
+## audio hardware became usable after _ready(). Falls back to "Master".
 func _get_playback_bus(bus_name: String) -> String:
 	if AudioServer.get_bus_index(bus_name) != -1:
 		return bus_name
+	if _can_use_audio_hardware():
+		_setup_audio_buses()
+		if AudioServer.get_bus_index(bus_name) != -1:
+			return bus_name
 	return "Master"
+
+
+## Safe autoload lookup: returns null (instead of an engine error) when this node is
+## not inside the scene tree, e.g. during shutdown or in detached unit tests.
+func _autoload_node(node_name: String) -> Node:
+	if not is_inside_tree():
+		return null
+	return get_node_or_null("/root/%s" % node_name)
 
 
 # ===========================================================================
@@ -517,7 +531,7 @@ func _finish_calibration_capture() -> void:
 
 func _save_calibration(samples: PackedFloat32Array) -> Dictionary:
 	var uuid: String = "local"
-	var nm: Node = get_node_or_null("/root/NetworkManager")
+	var nm: Node = _autoload_node("NetworkManager")
 	if nm != null:
 		var prof: Variant = nm.get("profile")
 		if prof is Dictionary:
@@ -529,7 +543,7 @@ func _save_calibration(samples: PackedFloat32Array) -> Dictionary:
 	if not WavUtils.write_wav_file(wav_path, samples, GameConfig.VOIP_SAMPLE_RATE):
 		return {"ok": false, "path": "", "message": "Could not write calibration file to %s." % wav_path}
 	var reported_path: String = wav_path
-	var vp: Node = get_node_or_null("/root/VoicePool")
+	var vp: Node = _autoload_node("VoicePool")
 	if vp != null and vp.has_method("register_calibration_clip"):
 		var registered: Variant = vp.call("register_calibration_clip", samples)
 		if registered is Dictionary:
@@ -570,7 +584,7 @@ func report_noise(loudness: float, world_pos: Vector3, kind: String = "footstep"
 	if level <= 0.0:
 		return
 	var noise_kind: String = _normalize_noise_kind(kind)
-	var nm: Node = get_node_or_null("/root/NetworkManager")
+	var nm: Node = _autoload_node("NetworkManager")
 	var dispatch_locally: bool = true
 	if nm != null and nm.has_method("is_host") and nm.has_method("is_online"):
 		dispatch_locally = bool(nm.call("is_host")) or not bool(nm.call("is_online"))
@@ -586,7 +600,7 @@ func report_noise(loudness: float, world_pos: Vector3, kind: String = "footstep"
 ## Host-local alarm helper for traps (LaserTripwireTrap etc.): dispatches loudness
 ## 1.0 with kind "alarm" to Listeners without a network round trip.
 func _host_dispatch_alarm(world_pos: Vector3) -> void:
-	var nm: Node = get_node_or_null("/root/NetworkManager")
+	var nm: Node = _autoload_node("NetworkManager")
 	if nm != null and nm.has_method("is_host") and nm.has_method("is_online"):
 		if not bool(nm.call("is_host")):
 			return
@@ -599,7 +613,7 @@ func _host_dispatch_alarm(world_pos: Vector3) -> void:
 ## Server-side noise RPC: clients report noise here and the host fans it out to AI.
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_report_noise(loudness: float, world_pos: Vector3, kind: String) -> void:
-	var nm: Node = get_node_or_null("/root/NetworkManager")
+	var nm: Node = _autoload_node("NetworkManager")
 	if nm == null or not bool(nm.call("is_host")):
 		return
 	var sender: int = multiplayer.get_remote_sender_id()
@@ -765,7 +779,7 @@ func _emit_speech_segment_captured(gating: String) -> void:
 ## other registered peer. Channel 0 = proximity, 1 = radio.
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func _rpc_voice_chunk(channel: int, data: PackedByteArray) -> void:
-	var nm: Node = get_node_or_null("/root/NetworkManager")
+	var nm: Node = _autoload_node("NetworkManager")
 	if nm == null or not bool(nm.call("is_host")):
 		return
 	var sender: int = multiplayer.get_remote_sender_id()

@@ -90,6 +90,7 @@ This roadmap is the contract between the Lead Orchestrator, six parallel subagen
     - `godot --headless --path . --import --quit` (import + project autoload/scene parse)
     - `godot --headless --path . --check-only --script res://tests/check_project.gd` (standalone parse probe; note: Godot's standalone script mode does not register autoloads, so project-wide script loading is validated by the test runner)
     - `godot --headless --path . res://tests/test_runner.tscn` (runs inside the project tree with autoloads: loads every script, logic suites, contract checks)
+    - `godot --headless --path . res://tests/solo_loop_probe.tscn` (real solo host integration: Hub terminals → Facility console/cache/elevator → Airlock autosave/vending/ready → floor 2 → host override floor 3 → return menu → load saved run; restores profile/settings/test slot)
     - `godot --headless --path . --quit-after 30` (boot smoke of the main menu)
     - `powershell -ExecutionPolicy Bypass -File tools/check.ps1` runs all of the above with the bundled Godot 4.3 binary and fails on script errors.
 11. **Commits:** at every milestone end the Lead marks the milestone checkboxes, runs verification, and commits `git add -A && git commit -m "Milestone X: <Summary>"`.
@@ -120,7 +121,7 @@ scripts/
   voice/whisper_client.gd llm_client.gd audio_splicer.gd voice_clone_provider.gd (VoiceAI)
   ui/main_menu.gd hud.gd hub_ui.gd airlock_ui.gd host_settings_ui.gd field_manual.gd bestiary.gd pause_menu.gd (UI)
 tests/
-  check_project.gd test_runner.gd test_runner.tscn                 (Lead)
+  check_project.gd test_runner.gd test_runner.tscn solo_loop_probe.gd solo_loop_probe.tscn (Lead)
   test_net.gd test_gameplay.gd test_level.gd test_enemies.gd test_voice.gd test_ui_save.gd (respective owners)
 tools/check.ps1                                                   (Lead)
 ```
@@ -200,7 +201,7 @@ Layer values are the bit weights used directly in `collision_layer`/`collision_m
 
 | Owner | Files (only these may be edited by that owner) |
 |---|---|
-| **Lead / Orchestrator** | `project.godot`, `icon.svg`, `.gitignore`, `ROADMAP.md`, `README.md`, `scenes/*.tscn`, `scripts/core/game_config.gd`, `scripts/core/game_session.gd`, `tests/check_project.gd`, `tests/test_runner.gd`, `tests/test_runner.tscn`, `tools/check.ps1` |
+| **Lead / Orchestrator** | `project.godot`, `icon.svg`, `.gitignore`, `ROADMAP.md`, `README.md`, `scenes/*.tscn`, `scripts/core/game_config.gd`, `scripts/core/game_session.gd`, `tests/check_project.gd`, `tests/test_runner.gd`, `tests/test_runner.tscn`, `tests/solo_loop_probe.gd`, `tests/solo_loop_probe.tscn`, `tools/check.ps1` |
 | **NetworkAndVOIPAgent** | `scripts/autoload/network_manager.gd`, `scripts/autoload/voice_service.gd`, `scripts/net/network_transport.gd`, `scripts/net/enet_transport.gd`, `scripts/net/steam_transport_stub.gd`, `scripts/util/wav_utils.gd`, `tests/test_net.gd` |
 | **GameplayAndInventoryAgent** | `scripts/player/player_controller.gd`, `scripts/player/player_avatar.gd`, `scripts/player/inventory_component.gd`, `scripts/items/item_database.gd`, `scripts/items/world_item.gd`, `scripts/items/coop_console.gd`, `tests/test_gameplay.gd` |
 | **LevelAndHubAgent** | `scripts/level/hub.gd`, `scripts/level/hub_terminal.gd`, `scripts/level/facility.gd`, `scripts/level/facility_generator.gd`, `scripts/level/airlock.gd`, `scripts/level/supply_cache.gd`, `tests/test_level.gd` |
@@ -664,21 +665,21 @@ func from_array(data: Array) -> void
 ### Milestone 2 â€” Playable Solo Core Loop (Hub â†’ Facility â†’ Airlock â†’ Hub)
 **Goal:** one player can host, use all Hub terminals, descend, loot, solve consoles/elevator, reach Airlock, use vending, ready up, and go deeper.
 - **Lead**
-  - [ ] Finish GameSession transitions, elevatorâ†’airlock, airlockâ†’next floor, floor reset, autosave hooks, HUD/UI instantiation, player spawn/restore, remote/console RPC routing; verify solo loop headlessly via test harness (simulate calls).
+  - [x] Finish GameSession transitions, elevatorâ†’airlock, airlockâ†’next floor, floor reset, autosave hooks, HUD/UI instantiation, player spawn/restore, remote/console RPC routing; verify solo loop headlessly via test harness (simulate calls).
 - **NetworkAndVOIPAgent**
-  - [ ] Harden NetworkManager roster/profile/meta APIs under solo host; add `tests/test_net.gd`; ensure leave/join errors are surfaced.
+  - [x] Harden NetworkManager roster/profile/meta APIs under solo host; add `tests/test_net.gd`; ensure leave/join errors are surfaced.
 - **GameplayAndInventoryAgent**
-  - [ ] Complete item use (battery, stun baton, motion sensor, keycard, power cell), drop flow, `WorldItem` networked pickup, coop console node, upgrade-aware stats/restore, death/spectator and revive state.
+  - [x] Complete item use (battery, stun baton, motion sensor, keycard, power cell), drop flow, `WorldItem` networked pickup, coop console node, upgrade-aware stats/restore, death/spectator and revive state.
 - **LevelAndHubAgent**
-  - [ ] Complete hub visuals/prompts; facility interactions (elevator insertion/departure, co-op sync + solo fallback, supply caches, objective text, lock/door blockers), airlock terminals geometry.
+  - [x] Complete hub visuals/prompts; facility interactions (elevator insertion/departure, co-op sync + solo fallback, supply caches, objective text, lock/door blockers), airlock terminals geometry.
 - **EnemiesAndTrapsAgent**
-  - [ ] Complete solo-host enemy behaviors (Mimic stalking/attacking, Listener noise chase, Lurker observe/flee/hide/ambush) and all three traps; state sync RPCs; test via `tests/test_enemies.gd`.
+  - [x] Complete solo-host enemy behaviors (Mimic stalking/attacking, Listener noise chase, Lurker observe/flee/hide/ambush) and all three traps; state sync RPCs; test via `tests/test_enemies.gd`.
 - **VoicePoolAndDirectorAgent**
-  - [ ] Local clip store + calibration clip registration + pending harvest capture; settings UI backend; no live network needed yet. Unit tests in `tests/test_voice.gd`.
+  - [x] Local clip store + calibration clip registration + pending harvest capture; settings UI backend; no live network needed yet. Unit tests in `tests/test_voice.gd`.
 - **UIAndSaveSystemAgent**
-  - [ ] Complete `hub_ui.gd` (mic, locker, meta, manual, descent), `airlock_ui.gd` (vending, ready, override), `field_manual.gd`, `pause_menu.gd`; HUD objective/team/airlock updates; test save manager.
+  - [x] Complete `hub_ui.gd` (mic, locker, meta, manual, descent), `airlock_ui.gd` (vending, ready, override), `field_manual.gd`, `pause_menu.gd`; HUD objective/team/airlock updates; test save manager.
 - **Verification**
-  - [ ] Full check suite passes; scripted solo loop test passes headless; commit.
+  - [x] Full check suite passes; scripted solo loop test passes headless; commit.
 
 ### Milestone 3 â€” Multiplayer, Proximity VOIP, Radio & Chunked Voice Sync
 **Goal:** up to 8 peers share the run; position/state/enemy/trap/facility/airlock state replicates; proximity VOIP + radio work and gate speech correctly.

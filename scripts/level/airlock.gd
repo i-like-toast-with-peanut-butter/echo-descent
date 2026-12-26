@@ -14,7 +14,7 @@ const ACCENT_GREEN := Color(0.3, 1.0, 0.55, 1.0)
 const ACCENT_RED := Color(1.0, 0.34, 0.4, 1.0)
 
 const TERMINAL_DEFS := [
-	{"type": "vending", "name": "Vending Terminal", "pos": Vector3(-6.45, 0.0, 0.6), "accent": Color(0.3, 0.9, 1.0, 1.0)},
+	{"type": "vending", "name": "Vending Terminal", "pos": Vector3(-6.45, 0.0, -0.55), "accent": Color(0.3, 0.9, 1.0, 1.0)},
 	{"type": "ready_check", "name": "Ready-Check Switch", "pos": Vector3(6.45, 0.0, 0.6), "accent": Color(0.3, 1.0, 0.55, 1.0)},
 	{"type": "host_override", "name": "Host Override", "pos": Vector3(4.6, 0.0, -4.25), "accent": Color(1.0, 0.34, 0.4, 1.0)},
 ]
@@ -420,7 +420,7 @@ func _build_lighting() -> void:
 		_add_box_mesh(_world_root, Vector3(2.2, 0.07, 0.5), Vector3(0, ROOM_HEIGHT - 0.05, lz), _mats["fixture"], "Fixture")
 	# Green wash around the ready-check console and a soft cyan wash on the vending side.
 	_add_light(_world_root, Vector3(5.6, 2.3, 0.6), Color(0.3, 1.0, 0.6), 0.85, 5.5, "ReadyWash")
-	_add_light(_world_root, Vector3(-5.5, 2.3, 0.6), Color(0.3, 0.85, 1.0), 0.8, 5.5, "VendingTerminalWash")
+	_add_light(_world_root, Vector3(-5.4, 2.3, -0.55), Color(0.3, 0.85, 1.0), 0.8, 5.5, "VendingTerminalWash")
 
 
 # ---------------------------------------------------------------------------

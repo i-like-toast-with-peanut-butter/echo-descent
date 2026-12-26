@@ -509,6 +509,10 @@ func receive_director_action(action: Dictionary) -> void:
 			_isolated_time = 0.0
 			_calm_time = 0.0
 			_prey_refresh = 0.0
+			if _set_flag(FLAG_AGGRESSIVE, false) and net_flags != _reliable_flags_sent:
+				_broadcast_flags_reliable()
+				_state_dirty = true
+				_host_send_state()
 			_host_event("director", {"type": "silent"})
 			return
 		"lure":
@@ -518,6 +522,7 @@ func receive_director_action(action: Dictionary) -> void:
 			_ambush_commit = false
 			_isolated_time = 0.0
 			_calm_time = 0.0
+			_set_flag(FLAG_AGGRESSIVE, false)
 		"ambush":
 			_directive_type = "ambush"
 			_directive_target_peer = target_peer
@@ -525,6 +530,8 @@ func receive_director_action(action: Dictionary) -> void:
 			_ambush_commit = true
 			_isolated_time = 0.0
 			_calm_time = 0.0
+			# Aggressive goes out with this action frame (not one AI tick later).
+			_set_flag(FLAG_AGGRESSIVE, true)
 		"radio_hijack", "speak", _:
 			_directive_type = "radio_hijack" if type_s == "radio_hijack" else "speak"
 			_directive_target_peer = target_peer
@@ -532,6 +539,7 @@ func receive_director_action(action: Dictionary) -> void:
 			_ambush_commit = false
 			_isolated_time = 0.0
 			_calm_time = 0.0
+			_set_flag(FLAG_AGGRESSIVE, false)
 	_prey_refresh = 0.0
 	if is_radio:
 		_radio_hijack_remaining = maxf(_radio_hijack_remaining, duration + 2.0)

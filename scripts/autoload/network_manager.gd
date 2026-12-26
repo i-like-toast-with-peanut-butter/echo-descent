@@ -33,6 +33,9 @@ const META_COSTS: Array[int] = [40, 80, 140]
 const META_MAX_LEVEL := 3
 const MAX_CORE_DATA := 1000000000
 const CONNECT_TIMEOUT_MSEC := 10000
+## Host port range accepted by NetworkManager (matches MainMenu's host port field).
+const MIN_HOST_PORT := 1024
+const MAX_PORT := 65535
 
 ## Local profile: {uuid, name, suit_color: Color, visor: String, core_data: int, meta_upgrades: Dictionary}
 var profile: Dictionary = {}
@@ -134,23 +137,27 @@ func _teardown_transport() -> void:
 # ===========================================================================
 
 ## Starts hosting an ENet server. At most 8 total players (host + 7 clients):
-## `max_clients` is clamped to [0, 7]. Returns true on success and emits
+## `max_clients` is clamped to [0, 7]. `port` must be a user port in 1024-65535
+## (matching MainMenu's host port validation). Returns true on success and emits
 ## host_started + roster_updated (host registered at peer id 1); returns false and
-## emits host_failed(reason) on any error.
+## emits host_failed(reason) on any error. Calling it while a session is active
+## tears the old session down quietly (no connection_closed) and starts a fresh lobby.
 func host_game(port: int = GameConfig.DEFAULT_PORT, max_clients: int = GameConfig.MAX_PLAYERS - 1) -> bool:
-	if _mode != "offline":
-		leave_game()
 	_last_error = ""
 	if _get_multiplayer_api() == null:
 		return _fail_host("NetworkManager is not inside the scene tree.")
-	if port < 0 or port > 65535:
-		return _fail_host("Invalid port %d. Use a port between 0 and 65535 (0 picks a free port)." % port)
+	if port < MIN_HOST_PORT or port > MAX_PORT:
+		return _fail_host("Invalid host port %d. Choose a port between %d and %d." % [port, MIN_HOST_PORT, MAX_PORT])
 	var requested: int = max_clients
 	if requested < 0:
 		requested = 0
 	var clamped: int = clampi(requested, 0, GameConfig.MAX_PLAYERS - 1)
 	if clamped != requested:
 		push_warning("NetworkManager: max_clients %d clamped to %d (lobby limit is %d total players)." % [requested, clamped, GameConfig.MAX_PLAYERS])
+	# Arguments are valid: replace any existing session quietly (no connection_closed)
+	# before opening the new socket on the requested port.
+	if _mode != "offline":
+		_reset_session_state()
 	var transport: NetworkTransport = _create_transport()
 	if transport == null:
 		return _fail_host("No network transport is available.")
@@ -196,8 +203,8 @@ func join_game(ip: String, port: int = GameConfig.DEFAULT_PORT) -> bool:
 	var address: String = ip.strip_edges()
 	if address.is_empty():
 		return _fail_join("Enter a host IP address.")
-	if port < 1 or port > 65535:
-		return _fail_join("Invalid port %d. Use a port between 1 and 65535." % port)
+	if port < 1 or port > MAX_PORT:
+		return _fail_join("Invalid port %d. Use a port between 1 and %d." % [port, MAX_PORT])
 	var transport: NetworkTransport = _create_transport()
 	if transport == null:
 		return _fail_join("No network transport is available.")
@@ -218,14 +225,9 @@ func join_game(ip: String, port: int = GameConfig.DEFAULT_PORT) -> bool:
 	return true
 
 
-## Leaves the current session (host or client) and resets the multiplayer peer to a
-## fresh OfflineMultiplayerPeer. Emits roster_updated({}) when a session was active
-## and connection_closed when leaving an established host/client session. State is
-## reset before signals fire, so listeners calling back into NetworkManager see an
-## offline manager (no re-entrancy / loops).
-func leave_game() -> void:
-	var was_mode: String = _mode
-	var was_connected: bool = was_mode == "hosting" or was_mode == "client"
+## Clears every session field and resets the multiplayer peer to a fresh
+## OfflineMultiplayerPeer. Emits nothing; callers decide which signals to surface.
+func _reset_session_state() -> void:
 	_mode = "offline"
 	_connect_deadline_msec = 0
 	_join_target = ""
@@ -234,6 +236,17 @@ func leave_game() -> void:
 	_players.clear()
 	_local_alive = true
 	_max_clients = GameConfig.MAX_PLAYERS - 1
+
+
+## Leaves the current session (host or client) and resets the multiplayer peer to a
+## fresh OfflineMultiplayerPeer. Emits roster_updated({}) when a session was active
+## and connection_closed when leaving an established host/client session. State is
+## reset before signals fire, so listeners calling back into NetworkManager see an
+## offline manager (no re-entrancy / loops) and never observe a stale roster.
+func leave_game() -> void:
+	var was_mode: String = _mode
+	var was_connected: bool = was_mode == "hosting" or was_mode == "client"
+	_reset_session_state()
 	if was_mode != "offline":
 		roster_updated.emit({})
 	if was_connected:

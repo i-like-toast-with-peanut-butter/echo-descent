@@ -786,11 +786,15 @@ func _build_run_state_json() -> Dictionary:
 		var health := float(st.get("health", 50.0))
 		if health < 50.0:
 			health = 50.0
-		var battery := clampf(float(st.get("battery", 100.0)), 0.0, 100.0)
+		var battery := clampf(float(st.get("battery", 100.0)), 0.0, 1000.0)
+		var inv := _inventory_for_peer(pid)
+		if _inventory_is_empty(inv):
+			# Survivors who died and lost everything receive an emergency kit at the Airlock.
+			inv = DEFAULT_INVENTORY.duplicate(true)
 		players[uuid] = {
 			"peer_id": pid,
 			"name": str(info.get("name", "Operator")),
-			"inventory": _json_safe(_inventory_for_peer(pid)),
+			"inventory": _json_safe(inv),
 			"health": health,
 			"battery": battery,
 		}
@@ -806,6 +810,15 @@ func _build_run_state_json() -> Dictionary:
 		"saved_at": Time.get_datetime_string_from_system(true),
 		"players": players,
 	}
+
+
+func _inventory_is_empty(inv: Array) -> bool:
+	for slot in inv:
+		if slot is Dictionary and not (slot as Dictionary).is_empty():
+			var cnt := int((slot as Dictionary).get("count", 0))
+			if cnt > 0:
+				return false
+	return true
 
 
 func _json_safe(value: Variant) -> Variant:
@@ -1112,7 +1125,7 @@ func _apply_restore_to_memory(restore: Dictionary) -> void:
 				peer_states[int(pid)] = {
 					"inventory": (inv as Array).duplicate(true),
 					"health": float(st2.get("health", 100.0)),
-					"battery": clampf(float(st2.get("battery", 100.0)), 0.0, 100.0),
+					"battery": clampf(float(st2.get("battery", 100.0)), 0.0, 1000.0),
 					"alive": true,
 				}
 	_emit_economy()

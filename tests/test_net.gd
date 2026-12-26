@@ -587,7 +587,9 @@ static func run_profile_tests() -> Array[String]:
 	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 1, "meta: failed purchase must not raise the level", errors)
 
 	nm.call("add_core_data", 20)   # -> 80
+	updated_count[0] = 0
 	_check(bool(nm.call("purchase_meta_upgrade", "vitality")), "meta: second vitality purchase (cost 80) should succeed", errors)
+	_check(updated_count[0] == 1, "meta: a successful purchase_meta_upgrade should emit profile_updated exactly once (got %d)" % updated_count[0], errors)
 	_check(int(nm.call("get_core_data")) == 0 and int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 2, "meta: vitality level 2 should leave 0 Core Data", errors)
 	_check(is_equal_approx(float((nm.call("get_meta_bonuses") as Dictionary).get("max_health_add", 0.0)), 20.0), "meta: vitality level 2 should give +20 max health", errors)
 
@@ -640,11 +642,69 @@ static func run_profile_tests() -> Array[String]:
 	_check(is_equal_approx(float(bonuses.get("battery_mult", 0.0)), 1.45), "meta: battery 3 should give x1.45 capacity (got %s)" % str(bonuses.get("battery_mult", null)), errors)
 	_check(is_equal_approx(float(bonuses.get("stamina_add", 0.0)), 30.0), "meta: stamina 3 should give +30 max stamina (got %s)" % str(bonuses.get("stamina_add", null)), errors)
 
+	# --- Getter results are copies: mutating them must never corrupt live state ---
+	bonuses["battery_mult"] = 9.0
+	bonuses["max_health_add"] = 999.0
+	var bonuses_again: Dictionary = nm.call("get_meta_bonuses")
+	_check(is_equal_approx(float(bonuses_again.get("battery_mult", 0.0)), 1.45) and is_equal_approx(float(bonuses_again.get("max_health_add", 0.0)), 30.0), "meta: mutating get_meta_bonuses() result must not affect later calls", errors)
+	var ups_copy: Dictionary = nm.call("get_meta_upgrades")
+	ups_copy["vitality"] = 0
+	ups_copy["bogus"] = 5
+	var ups_again: Dictionary = nm.call("get_meta_upgrades")
+	_check(int(ups_again.get("vitality", 0)) == 3 and not ups_again.has("bogus"), "meta: mutating get_meta_upgrades() result must not affect later calls", errors)
+	var defs_copy: Array = nm.call("get_meta_upgrade_defs")
+	_check(defs_copy.size() == 3, "meta: get_meta_upgrade_defs should return 3 defs", errors)
+	var first_def_copy: Dictionary = defs_copy[0]
+	first_def_copy["name"] = "Hacked"
+	var first_costs_copy: Array = first_def_copy.get("costs", [])
+	first_costs_copy.append(12345)
+	defs_copy.clear()
+	var defs_again: Array = nm.call("get_meta_upgrade_defs")
+	_check(defs_again.size() == 3, "meta: clearing the defs array must not affect get_meta_upgrade_defs()", errors)
+	var first_def_again: Dictionary = defs_again[0]
+	_check(str(first_def_again.get("name", "")) == "Vitality" and first_def_again.get("costs", []) == [40, 80, 140], "meta: mutating a returned def/costs must not affect later get_meta_upgrade_defs() calls", errors)
+
+	# --- Signals: only successful mutations emit profile_updated -----------------
+	updated_count[0] = 0
+	_check(not bool(nm.call("purchase_meta_upgrade", "vitality")), "meta: purchasing a maxed upgrade should fail", errors)
+	_check(not bool(nm.call("purchase_meta_upgrade", "unknown_upgrade")), "meta: purchasing an unknown upgrade should fail", errors)
+	_check(not bool(nm.call("spend_core_data", 999999)), "meta: overspending should fail", errors)
+	_check(not bool(nm.call("spend_core_data", 0)), "meta: spending 0 should fail", errors)
+	nm.call("add_core_data", -10)
+	_check(updated_count[0] == 0, "meta: failed purchases/spends and negative rewards must not emit profile_updated (got %d)" % updated_count[0], errors)
+	_check(bool(nm.call("spend_core_data", 86)), "meta: spend_core_data(86) should succeed", errors)
+	nm.call("add_core_data", 86)
+	_check(updated_count[0] == 2, "meta: successful spend/add should each emit profile_updated (got %d, expected 2)" % updated_count[0], errors)
+	_check(int(nm.call("get_core_data")) == 386, "meta: balance should be back to 386 after spend(86)+add(86) (got %d)" % int(nm.call("get_core_data")), errors)
+	# Buying one more level from a fresh mid-level profile emits exactly one profile_updated.
+	var nm_buy: Node = nm_script.new()
+	var buy_path: String = "user://test_net_profile_buy_%s.cfg" % suffix
+	nm_buy.set("profile_path", buy_path)
+	nm_buy.call("_load_or_create_profile")
+	var buy_updates: Array[int] = [0]
+	var on_buy_update: Callable = func(_p: Dictionary) -> void:
+		buy_updates[0] += 1
+	nm_buy.connect("profile_updated", on_buy_update)
+	nm_buy.call("add_core_data", 120)
+	_check(buy_updates[0] == 1, "meta: add_core_data on a fresh profile should emit profile_updated once", errors)
+	buy_updates[0] = 0
+	_check(bool(nm_buy.call("purchase_meta_upgrade", "battery")), "meta: battery level 1 on a fresh profile should succeed", errors)
+	_check(buy_updates[0] == 1 and int(nm_buy.call("get_core_data")) == 80, "meta: a successful purchase_meta_upgrade should emit profile_updated once and deduct 40 (got %d emits, core %d)" % [buy_updates[0], int(nm_buy.call("get_core_data"))], errors)
+	buy_updates[0] = 0
+	_check(bool(nm_buy.call("purchase_meta_upgrade", "battery")), "meta: battery level 2 on a fresh profile should succeed", errors)
+	_check(buy_updates[0] == 1 and int(nm_buy.call("get_core_data")) == 0, "meta: battery level 2 should cost 80 and emit once (got %d emits, core %d)" % [buy_updates[0], int(nm_buy.call("get_core_data"))], errors)
+	buy_updates[0] = 0
+	_check(not bool(nm_buy.call("purchase_meta_upgrade", "battery")), "meta: battery level 3 without funds should fail", errors)
+	_check(buy_updates[0] == 0, "meta: a failed purchase must not emit profile_updated (got %d)" % buy_updates[0], errors)
+	_remove_file(buy_path)
+	nm_buy.free()
+
 	# --- Persistence of meta progression ---------------------------------------
 	var core_final: int = int(nm.call("get_core_data"))
 	_check(core_final == 386, "meta: expected 386 Core Data after purchases (got %d)" % core_final, errors)
 	var nm_check: Node = nm_script.new()
 	nm_check.set("profile_path", temp_path)
+	_check(str(nm_check.get("profile_path")) == temp_path, "profile: profile_path override should stick", errors)
 	nm_check.call("_load_or_create_profile")
 	_check(int(nm_check.call("get_core_data")) == core_final, "meta: core_data should persist (expected %d, got %d)" % [core_final, int(nm_check.call("get_core_data"))], errors)
 	var persisted_ups: Dictionary = nm_check.call("get_meta_upgrades")
@@ -654,6 +714,17 @@ static func run_profile_tests() -> Array[String]:
 	_check(cfg.load(temp_path) == OK and int(cfg.get_value("profile", "meta_vitality", -1)) == 3 and int(cfg.get_value("profile", "meta_battery", -1)) == 3 and int(cfg.get_value("profile", "meta_stamina", -1)) == 3, "meta: cfg keys meta_vitality/meta_battery/meta_stamina should hold levels", errors)
 	_check(int(cfg.get_value("profile", "core_data", -1)) == core_final, "meta: cfg core_data should match", errors)
 	nm_check.free()
+
+	# A fresh instance auto-loads the persisted profile lazily on the first API call.
+	var nm_lazy: Node = nm_script.new()
+	nm_lazy.set("profile_path", temp_path)
+	_check(int(nm_lazy.call("get_core_data")) == core_final, "profile: first get_core_data() on a fresh instance should lazily load the persisted profile (got %d, expected %d)" % [int(nm_lazy.call("get_core_data")), core_final], errors)
+	var lazy_info: Dictionary = nm_lazy.call("get_local_info")
+	_check(str(lazy_info.get("name", "")) == "Nova" and str(lazy_info.get("visor", "")) == "veteran", "profile: lazily loaded profile should keep persisted name/visor (got '%s'/'%s')" % [str(lazy_info.get("name", "")), str(lazy_info.get("visor", ""))], errors)
+	var lazy_defs: Array = nm_lazy.call("get_meta_upgrade_defs")
+	var lazy_def0: Dictionary = lazy_defs[0]
+	_check(str(lazy_def0.get("id", "")) == "vitality", "profile: meta defs should be available after lazy load", errors)
+	nm_lazy.free()
 
 	# spend_core_data drains the balance and persists; further spending fails.
 	_check(bool(nm.call("spend_core_data", core_final)), "meta: spend_core_data of the full balance should succeed", errors)
@@ -791,7 +862,51 @@ static func run_live_tests(nm: Node) -> Array[String]:
 	if nm == null or not nm.has_method("host_game"):
 		return errors
 	if not nm.is_inside_tree():
-		errors.append("live: NetworkManager is not inside the scene tree yet (await a frame before calling run_live_tests)")
+		errors.append("live: NetworkManager is not inside the scene tree yet (await a frame before calling live tests)")
+		return errors
+	if bool(nm.call("is_online")):
+		errors.append("live: skipped because NetworkManager is already online")
+		return errors
+	errors.append_array(run_solo_host_tests(nm))
+	errors.append_array(run_join_validation_tests(nm))
+	return errors
+
+
+static func _disconnect_live(nm: Node, signal_names: Array, callables: Array) -> void:
+	for i in mini(signal_names.size(), callables.size()):
+		var sig_name: String = str(signal_names[i])
+		var cb: Callable = callables[i]
+		if nm.is_connected(sig_name, cb):
+			nm.disconnect(sig_name, cb)
+
+
+static func _random_user_port() -> int:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	return rng.randi_range(20000, 60000)
+
+
+## Hosts a solo lobby on a random free user port (1024-65535). Returns the port used,
+## or 0 when no free port could be found after a few attempts. `nm` must be offline.
+static func _host_on_free_port(nm: Node, max_clients: int) -> int:
+	for _attempt in 6:
+		var port: int = _random_user_port()
+		if bool(nm.call("host_game", port, max_clients)):
+			return port
+		nm.call("leave_game")   # a failed host attempt must not leave residue
+	return 0
+
+
+## Solo-host lobby lifecycle against the live NetworkManager autoload:
+## port validation (1024-65535, matching MainMenu) -> host_game -> roster has peer 1 ->
+## profile/meta under host -> re-host -> leave_game -> stale state cleared -> re-host.
+## Always leaves NetworkManager offline and the on-disk Core Data balance unchanged.
+static func run_solo_host_tests(nm: Node) -> Array[String]:
+	var errors: Array[String] = []
+	if nm == null or not nm.has_method("host_game"):
+		return errors
+	if not nm.is_inside_tree():
+		errors.append("live: NetworkManager is not inside the scene tree yet (await a frame before calling run_solo_host_tests)")
 		return errors
 	if bool(nm.call("is_online")):
 		errors.append("live: skipped because NetworkManager is already online")
@@ -800,130 +915,256 @@ static func run_live_tests(nm: Node) -> Array[String]:
 	var started_count: Array[int] = [0]
 	var roster_count: Array[int] = [0]
 	var closed_count: Array[int] = [0]
-	var failed_count: Array[int] = [0]
+	var failed_reasons: Array[String] = []
+	var registered_ids: Array[int] = []
 	var on_started: Callable = func() -> void:
 		started_count[0] += 1
 	var on_roster: Callable = func(_r: Dictionary) -> void:
 		roster_count[0] += 1
 	var on_closed: Callable = func() -> void:
 		closed_count[0] += 1
-	var on_failed: Callable = func(_reason: String) -> void:
-		failed_count[0] += 1
+	var on_failed: Callable = func(reason: String) -> void:
+		failed_reasons.append(reason)
+	var on_registered: Callable = func(peer_id: int) -> void:
+		registered_ids.append(peer_id)
+	var sig_names: Array = ["host_started", "roster_updated", "connection_closed", "host_failed", "player_registered"]
+	var cbs: Array = [on_started, on_roster, on_closed, on_failed, on_registered]
 	nm.connect("host_started", on_started)
 	nm.connect("roster_updated", on_roster)
 	nm.connect("connection_closed", on_closed)
 	nm.connect("host_failed", on_failed)
+	nm.connect("player_registered", on_registered)
 
-	# Invalid host arguments fail loudly.
-	_check(not bool(nm.call("host_game", -5, 7)), "live: host_game(-5) should fail", errors)
-	_check(not bool(nm.call("host_game", 70000, 7)), "live: host_game(70000) should fail", errors)
-	_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "live: failed host_game must leave NetworkManager offline", errors)
-	_check(failed_count[0] == 2, "live: failed host_game calls should each emit host_failed (got %d)" % failed_count[0], errors)
+	# --- Offline baseline + transport selection --------------------------------
+	_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "live: NetworkManager should start offline", errors)
+	_check(str(nm.call("get_session_mode")) == "offline", "live: session mode should start 'offline'", errors)
+	_check(str(nm.call("get_transport_name")) == "enet", "live: NetworkManager should default to the ENet transport", errors)
+	_check(nm.call("get_transport") == null, "live: no transport should be retained while offline", errors)
+	_check((nm.call("get_players") as Dictionary).is_empty(), "live: roster should be empty while offline", errors)
+	_check(str(nm.get("profile_path")) == "user://profile.cfg", "live: production profile path should be user://profile.cfg", errors)
 
-	# Host on an ephemeral port with an oversized max_clients (clamped to 7 -> 8 players).
-	var host_ok: bool = bool(nm.call("host_game", 0, 50))
-	_check(host_ok, "live: host_game(0, 50) should succeed", errors)
-	if host_ok:
-		_check(bool(nm.call("is_host")), "live: is_host() should be true while hosting", errors)
-		_check(bool(nm.call("is_online")), "live: is_online() should be true while hosting", errors)
-		_check(int(nm.call("get_local_peer_id")) == 1, "live: host peer id should be 1", errors)
-		_check(int(nm.call("get_max_players")) == 8, "live: max_clients 50 should clamp to 8 total players (got %d)" % int(nm.call("get_max_players")), errors)
-		_check(int(nm.call("get_max_clients")) == 7, "live: max_clients should clamp to 7 (got %d)" % int(nm.call("get_max_clients")), errors)
-		_check(str(nm.call("get_session_mode")) == "hosting", "live: session mode should be 'hosting'", errors)
-		_check(started_count[0] == 1, "live: host_started should be emitted once (got %d)" % started_count[0], errors)
-		_check(roster_count[0] >= 1, "live: roster_updated should be emitted on host start", errors)
+	# --- Host port validation matches MainMenu (1024-65535) --------------------
+	var bad_ports: Array[int] = [-1, 0, 80, 1023, 65536, 70000]
+	for bad_port in bad_ports:
+		var bad_ok: bool = bool(nm.call("host_game", bad_port, 7))
+		_check(not bad_ok, "live: host_game(%d) should be rejected (valid host ports are 1024-65535)" % bad_port, errors)
+		_check(not str(nm.call("get_last_error")).is_empty(), "live: host_game(%d) failure should set get_last_error()" % bad_port, errors)
+	_check(failed_reasons.size() == bad_ports.size(), "live: each invalid host_game should emit host_failed once (got %d, expected %d)" % [failed_reasons.size(), bad_ports.size()], errors)
+	for reason in failed_reasons:
+		_check(not reason.is_empty(), "live: host_failed reason should be non-empty", errors)
+	_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "live: rejected host_game calls must leave NetworkManager offline", errors)
+	_check(str(nm.call("get_session_mode")) == "offline", "live: session mode should stay 'offline' after rejected host calls", errors)
+	_check((nm.call("get_players") as Dictionary).is_empty(), "live: rejected host_game calls must leave the roster empty", errors)
+	_check(started_count[0] == 0 and registered_ids.is_empty(), "live: rejected host_game calls must not emit host_started/player_registered", errors)
 
-		var players: Dictionary = nm.call("get_players")
-		_check(players.size() == 1 and players.has(1), "live: host roster should contain exactly peer 1", errors)
-		var me: Dictionary = nm.call("get_player", 1)
-		_check(not me.is_empty() and int(me.get("peer_id", 0)) == 1, "live: get_player(1) should return the host entry", errors)
-		for key in ["peer_id", "uuid", "name", "suit_color", "visor", "alive"]:
-			_check(me.has(key), "live: host roster entry missing key '%s'" % key, errors)
-		_check(bool(me.get("alive", false)), "live: host should be alive on registration", errors)
-		var prof: Dictionary = nm.get("profile")
-		_check(str(me.get("uuid", "")) == str(prof.get("uuid", "")), "live: host roster uuid should match the profile uuid", errors)
-		_check(str(me.get("name", "")) == str(prof.get("name", "")), "live: host roster name should match the profile name", errors)
-		_check(me.get("suit_color", null) is Color, "live: host roster suit_color should be a Color", errors)
+	# --- Solo host: host_game -> roster has peer 1 ------------------------------
+	failed_reasons.clear()
+	started_count[0] = 0
+	closed_count[0] = 0
+	roster_count[0] = 0
+	registered_ids.clear()
+	var port: int = _host_on_free_port(nm, 50)
+	_check(port >= 1024 and port <= 65535, "live: host_game on a free user port should succeed", errors)
+	if port == 0:
+		_disconnect_live(nm, sig_names, cbs)
+		return errors
+	_check(bool(nm.call("is_host")) and bool(nm.call("is_online")), "live: is_host()/is_online() should be true after host_game", errors)
+	_check(str(nm.call("get_session_mode")) == "hosting", "live: session mode should be 'hosting'", errors)
+	_check(str(nm.call("get_last_error")) == "", "live: get_last_error should be cleared by a successful host_game", errors)
+	_check(started_count[0] == 1, "live: host_started should be emitted once on host_game (got %d)" % started_count[0], errors)
+	_check(roster_count[0] >= 1, "live: roster_updated should be emitted on host_game", errors)
+	_check(registered_ids.size() == 1 and registered_ids[0] == 1, "live: player_registered(1) should be emitted on host_game (got %s)" % str(registered_ids), errors)
+	_check(nm.call("get_transport") is EnetTransport, "live: host_game should install an EnetTransport", errors)
+	# max_clients 50 clamps to 7 (8 total players).
+	_check(int(nm.call("get_max_players")) == 8, "live: max_clients 50 should clamp to 8 total players (got %d)" % int(nm.call("get_max_players")), errors)
+	_check(int(nm.call("get_max_clients")) == 7, "live: max_clients should clamp to 7 (got %d)" % int(nm.call("get_max_clients")), errors)
+	_check(int(nm.call("get_local_peer_id")) == 1, "live: host peer id should be 1", errors)
 
-		var local_info: Dictionary = nm.call("get_local_info")
-		_check(int(local_info.get("peer_id", 0)) == 1 and bool(local_info.get("alive", false)), "live: get_local_info should report peer 1 alive", errors)
-		_check((nm.call("get_player", 99) as Dictionary).is_empty(), "live: get_player(unknown) should be {}", errors)
+	var players: Dictionary = nm.call("get_players")
+	_check(players.size() == 1 and players.has(1), "live: solo host roster should contain exactly peer 1 (got %s)" % str(players.keys()), errors)
+	var me: Dictionary = nm.call("get_player", 1)
+	_check(not me.is_empty() and int(me.get("peer_id", 0)) == 1, "live: get_player(1) should return the host entry", errors)
+	for key in ["peer_id", "uuid", "name", "suit_color", "visor", "alive"]:
+		_check(me.has(key), "live: host roster entry missing key '%s'" % key, errors)
+	_check(me.keys().size() == 6, "live: host roster entry should have exactly the 6 contract keys (got %s)" % str(me.keys()), errors)
+	_check(bool(me.get("alive", false)), "live: host should be alive on registration", errors)
+	var prof: Dictionary = nm.get("profile")
+	_check(str(me.get("uuid", "")) == str(prof.get("uuid", "")), "live: host roster uuid should match the profile uuid", errors)
+	_check(str(me.get("name", "")) == str(prof.get("name", "")), "live: host roster name should match the profile name", errors)
+	_check(str(me.get("visor", "")) == str(prof.get("visor", "")), "live: host roster visor should match the profile visor", errors)
+	_check(me.get("suit_color", null) is Color and prof.get("suit_color", null) is Color, "live: host roster/profile suit_color should be Colors", errors)
 
-		# set_player_alive updates the roster and get_local_info.
-		var roster_before: int = roster_count[0]
-		nm.call("set_player_alive", 1, false)
-		var me_dead: Dictionary = nm.call("get_player", 1)
-		_check(not bool(me_dead.get("alive", true)), "live: set_player_alive(1, false) should mark host dead", errors)
-		_check(not bool((nm.call("get_local_info") as Dictionary).get("alive", true)), "live: get_local_info should reflect alive=false", errors)
-		_check(roster_count[0] > roster_before, "live: set_player_alive should emit roster_updated", errors)
-		nm.call("set_player_alive", 1, true)
-		_check(bool((nm.call("get_player", 1) as Dictionary).get("alive", false)), "live: set_player_alive(1, true) should revive host", errors)
-		nm.call("set_player_alive", 99, false)   # unknown peer: ignored
+	var local_info: Dictionary = nm.call("get_local_info")
+	_check(int(local_info.get("peer_id", 0)) == 1 and bool(local_info.get("alive", false)), "live: get_local_info should report peer 1 alive", errors)
+	_check(str(local_info.get("uuid", "")) == str(me.get("uuid", "")), "live: get_local_info uuid should match the roster", errors)
+	_check(str(local_info.get("name", "")) == str(me.get("name", "")), "live: get_local_info name should match the roster", errors)
+	_check((nm.call("get_player", 99) as Dictionary).is_empty(), "live: get_player(unknown) should be {}", errors)
 
-		# get_players returns a deep copy.
-		var roster_copy: Dictionary = nm.call("get_players")
-		roster_copy.clear()
-		_check((nm.call("get_players") as Dictionary).size() == 1, "live: mutating get_players() result must not affect the roster", errors)
+	# --- set_player_alive on the solo host --------------------------------------
+	var roster_before: int = roster_count[0]
+	nm.call("set_player_alive", 1, false)
+	_check(not bool((nm.call("get_player", 1) as Dictionary).get("alive", true)), "live: set_player_alive(1, false) should mark the host dead", errors)
+	_check(not bool((nm.call("get_local_info") as Dictionary).get("alive", true)), "live: get_local_info should reflect alive=false", errors)
+	_check(roster_count[0] > roster_before, "live: set_player_alive should emit roster_updated", errors)
+	nm.call("set_player_alive", 1, true)
+	_check(bool((nm.call("get_player", 1) as Dictionary).get("alive", false)), "live: set_player_alive(1, true) should revive the host", errors)
+	_check(bool((nm.call("get_local_info") as Dictionary).get("alive", false)), "live: get_local_info should reflect alive=true again", errors)
+	var before_unknown: int = roster_count[0]
+	nm.call("set_player_alive", 99, false)   # unknown peer: ignored, no signal
+	_check(roster_count[0] == before_unknown, "live: set_player_alive for an unknown peer should be ignored", errors)
 
-		# Local profile edit while hosting updates the host roster entry, then restore it.
-		# (Capture the original strings first: profile is mutated in place by update_profile.)
-		var local_before: Dictionary = nm.call("get_local_info")
-		var original_name: String = str(local_before.get("name", "Survivor"))
-		var original_visor: String = str(local_before.get("visor", "standard"))
-		var temp_name: String = "TestPilot" if original_name != "TestPilot" else "TestPilot2"
-		nm.call("update_profile", {"name": temp_name})
-		_check(str((nm.call("get_player", 1) as Dictionary).get("name", "")) == temp_name, "live: update_profile while hosting should update the host roster entry", errors)
-		nm.call("update_profile", {"name": original_name, "visor": original_visor})
-		_check(str((nm.call("get_player", 1) as Dictionary).get("name", "")) == original_name, "live: restoring the profile name should restore the host roster entry", errors)
+	# get_players returns a deep copy.
+	var roster_copy: Dictionary = nm.call("get_players")
+	roster_copy.clear()
+	_check((nm.call("get_players") as Dictionary).size() == 1, "live: mutating get_players() result must not affect the roster", errors)
 
-		# join_game while hosting fails cleanly.
-		_check(not bool(nm.call("join_game", "127.0.0.1", 8910)), "live: join_game while hosting should fail", errors)
-		_check(bool(nm.call("is_host")), "live: failed join must not disturb the active host session", errors)
+	# --- update_profile while hosting -> host roster entry updated, then restored ---
+	# Capture original strings first: update_profile mutates the profile dict in place.
+	var original_name: String = str(local_info.get("name", "Survivor"))
+	var original_visor: String = str(local_info.get("visor", "standard"))
+	var original_color: Color = prof.get("suit_color", Color(0.22, 0.5, 0.66, 1.0))
+	var temp_name: String = "TestPilot" if original_name != "TestPilot" else "TestPilot2"
+	var temp_visor: String = "halo" if original_visor != "halo" else "split"
+	nm.call("update_profile", {"name": temp_name, "visor": temp_visor})
+	var edited: Dictionary = nm.call("get_player", 1)
+	_check(str(edited.get("name", "")) == temp_name and str(edited.get("visor", "")) == temp_visor, "live: update_profile while hosting should update the host roster entry", errors)
+	_check(str((nm.get("profile") as Dictionary).get("name", "")) == temp_name, "live: update_profile should update the local profile", errors)
+	_check((nm.call("get_players") as Dictionary).size() == 1, "live: update_profile must not alter the roster size", errors)
+	_check(str(edited.get("uuid", "")) == str(me.get("uuid", "")), "live: update_profile must not alter the roster uuid", errors)
+	nm.call("update_profile", {"name": original_name, "visor": original_visor, "suit_color": original_color})
+	var restored: Dictionary = nm.call("get_player", 1)
+	_check(str(restored.get("name", "")) == original_name and str(restored.get("visor", "")) == original_visor, "live: restoring the profile should restore the host roster entry", errors)
 
-		nm.call("leave_game")
-		_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "live: leave_game should return to offline", errors)
-		_check(str(nm.call("get_session_mode")) == "offline", "live: session mode should be 'offline' after leave", errors)
-		_check((nm.call("get_players") as Dictionary).is_empty(), "live: leave_game should clear the roster", errors)
-		_check(int(nm.call("get_local_peer_id")) == 1, "live: get_local_peer_id should be 1 offline", errors)
-		_check(closed_count[0] == 1, "live: leave_game on an active session should emit connection_closed once (got %d)" % closed_count[0], errors)
-		_check(roster_count[0] > 0, "live: leave_game should emit roster_updated", errors)
+	# --- Meta API under the solo host: persisted immediately, balance restored ---
+	var core_before: int = int(nm.call("get_core_data"))
+	var cfg_path: String = str(nm.get("profile_path"))
+	nm.call("add_core_data", 25)
+	_check(int(nm.call("get_core_data")) == core_before + 25, "live: add_core_data should work while solo-hosting", errors)
+	var cfg_mid := ConfigFile.new()
+	_check(cfg_mid.load(cfg_path) == OK and int(cfg_mid.get_value("profile", "core_data", -1)) == core_before + 25, "live: add_core_data should persist immediately to profile.cfg", errors)
+	_check(bool(nm.call("spend_core_data", 25)), "live: spend_core_data should work while solo-hosting", errors)
+	_check(int(nm.call("get_core_data")) == core_before, "live: spending the reward should restore the original Core Data balance", errors)
+	var cfg_after := ConfigFile.new()
+	_check(cfg_after.load(cfg_path) == OK and int(cfg_after.get_value("profile", "core_data", -1)) == core_before, "live: spend_core_data should persist to profile.cfg", errors)
+	var live_defs: Array = nm.call("get_meta_upgrade_defs")
+	_check(live_defs.size() == 3, "live: get_meta_upgrade_defs should return 3 defs while hosting", errors)
+	_check((nm.call("get_meta_bonuses") as Dictionary).has("battery_mult"), "live: get_meta_bonuses should be queryable while hosting", errors)
+	_check((nm.call("get_players") as Dictionary).size() == 1, "live: meta operations must not alter the roster", errors)
 
-		# Leave when offline is a silent no-op.
-		nm.call("leave_game")
-		_check(closed_count[0] == 1, "live: leave_game while offline should not emit connection_closed", errors)
-
-		# Hosting again immediately proves multiplayer_peer was reset cleanly.
-		var host_again: bool = bool(nm.call("host_game", 0, 7))
-		_check(host_again and bool(nm.call("is_host")), "live: host_game should work again after leave_game", errors)
-		if host_again:
-			_check(int(nm.call("get_max_players")) == 8, "live: host_game(0, 7) should allow 8 total players", errors)
-			nm.call("leave_game")
-
-	# --- join_game argument validation (offline again) -------------------------
-	failed_count[0] = 0
+	# --- join_game while hosting is rejected without disturbing the lobby --------
 	var join_fail_reasons: Array[String] = []
 	var on_join_failed: Callable = func(reason: String) -> void:
 		join_fail_reasons.append(reason)
 	nm.connect("join_failed", on_join_failed)
-	_check(not bool(nm.call("join_game", "", 8910)), "live: join_game with an empty IP should return false", errors)
-	_check(not bool(nm.call("join_game", "   ", 8910)), "live: join_game with a blank IP should return false", errors)
-	_check(not bool(nm.call("join_game", "127.0.0.1", 0)), "live: join_game with port 0 should return false", errors)
-	_check(not bool(nm.call("join_game", "127.0.0.1", 70000)), "live: join_game with port 70000 should return false", errors)
-	_check(join_fail_reasons.size() == 4, "live: each invalid join_game should emit join_failed once (got %d)" % join_fail_reasons.size(), errors)
-	for reason in join_fail_reasons:
-		_check(not reason.is_empty(), "live: join_failed reason should be non-empty", errors)
-	_check(not bool(nm.call("is_online")) and str(nm.call("get_session_mode")) == "offline", "live: rejected joins must leave NetworkManager offline", errors)
-
+	_check(not bool(nm.call("join_game", "127.0.0.1", 8910)), "live: join_game while hosting should return false", errors)
+	_check(join_fail_reasons.size() == 1 and not str(join_fail_reasons[0]).is_empty(), "live: join_game while hosting should emit join_failed with a reason", errors)
+	_check(bool(nm.call("is_host")) and bool(nm.call("is_online")), "live: failed join must not disturb the active host session", errors)
+	_check(str(nm.call("get_session_mode")) == "hosting", "live: session mode should remain 'hosting' after a rejected join", errors)
+	_check((nm.call("get_players") as Dictionary).size() == 1 and bool((nm.call("get_player", 1) as Dictionary).get("alive", false)), "live: failed join must not alter the solo roster", errors)
+	_check(closed_count[0] == 0, "live: failed join must not emit connection_closed", errors)
 	if nm.is_connected("join_failed", on_join_failed):
 		nm.disconnect("join_failed", on_join_failed)
-	if nm.is_connected("host_started", on_started):
-		nm.disconnect("host_started", on_started)
-	if nm.is_connected("roster_updated", on_roster):
-		nm.disconnect("roster_updated", on_roster)
-	if nm.is_connected("connection_closed", on_closed):
-		nm.disconnect("connection_closed", on_closed)
-	if nm.is_connected("host_failed", on_failed):
-		nm.disconnect("host_failed", on_failed)
+
+	# --- Invalid host_game while hosting keeps the current lobby intact ----------
+	var fail_before: int = failed_reasons.size()
+	_check(not bool(nm.call("host_game", 80, 7)), "live: invalid host_game while hosting should be rejected", errors)
+	_check(failed_reasons.size() == fail_before + 1, "live: rejected host_game while hosting should emit host_failed", errors)
+	_check(bool(nm.call("is_host")) and (nm.call("get_players") as Dictionary).size() == 1, "live: invalid host_game while hosting must keep the current lobby intact", errors)
+	_check(closed_count[0] == 0, "live: rejected host_game while hosting must not emit connection_closed", errors)
+
+	# --- Re-host while already hosting: quiet reset, fresh solo lobby -----------
+	started_count[0] = 0
+	registered_ids.clear()
+	var rehost_ok: bool = bool(nm.call("host_game", port, 7))
+	_check(rehost_ok and bool(nm.call("is_host")), "live: host_game while hosting should re-host cleanly on the same port", errors)
+	_check(closed_count[0] == 0, "live: re-hosting an active lobby should not emit connection_closed", errors)
+	_check(started_count[0] == 1, "live: re-hosting should emit host_started once (got %d)" % started_count[0], errors)
+	_check(registered_ids.size() == 1 and registered_ids[0] == 1, "live: re-hosting should register the fresh host at peer 1 (got %s)" % str(registered_ids), errors)
+	_check(int(nm.call("get_max_players")) == 8, "live: re-host with max_clients 7 should allow 8 total players", errors)
+	var rehosted: Dictionary = nm.call("get_players")
+	_check(rehosted.size() == 1 and rehosted.has(1), "live: re-hosted roster should contain only peer 1 (got %s)" % str(rehosted.keys()), errors)
+	_check(bool((nm.call("get_player", 1) as Dictionary).get("alive", false)), "live: re-hosted peer 1 should be alive even if a previous lobby ended dead", errors)
+	_check(str((nm.call("get_player", 1) as Dictionary).get("name", "")) == original_name, "live: re-hosted lobby should use the restored profile name", errors)
+
+	# --- leave_game clears everything; repeated leave is a silent no-op --------
+	roster_count[0] = 0
+	nm.call("leave_game")
+	_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "live: leave_game should return to offline", errors)
+	_check(str(nm.call("get_session_mode")) == "offline", "live: session mode should be 'offline' after leave", errors)
+	_check((nm.call("get_players") as Dictionary).is_empty(), "live: leave_game should clear the roster", errors)
+	_check((nm.call("get_player", 1) as Dictionary).is_empty(), "live: leave_game should drop the host entry from get_player", errors)
+	_check(int(nm.call("get_local_peer_id")) == 1, "live: get_local_peer_id should be 1 offline", errors)
+	_check(nm.call("get_transport") == null, "live: leave_game should release the transport", errors)
+	_check(int(nm.call("get_max_players")) == 8, "live: max player capacity should reset to 8 after leaving", errors)
+	_check(closed_count[0] == 1, "live: leaving the re-hosted lobby should emit connection_closed once in total (got %d)" % closed_count[0], errors)
+	_check(roster_count[0] >= 1, "live: leave_game should emit roster_updated({})", errors)
+	_check(bool((nm.call("get_local_info") as Dictionary).get("alive", false)) and int((nm.call("get_local_info") as Dictionary).get("peer_id", 0)) == 1, "live: offline get_local_info should report peer 1 alive", errors)
+	var closed_before: int = closed_count[0]
+	var roster_before_noop: int = roster_count[0]
+	nm.call("leave_game")
+	_check(closed_count[0] == closed_before, "live: leave_game while offline should not emit connection_closed", errors)
+	_check(roster_count[0] == roster_before_noop, "live: leave_game while offline should not emit roster_updated", errors)
+
+	# --- Re-host after leaving proves the multiplayer peer was reset cleanly ---
+	started_count[0] = 0
+	registered_ids.clear()
+	failed_reasons.clear()
+	var port2: int = _host_on_free_port(nm, 7)
+	_check(port2 >= 1024 and port2 <= 65535, "live: host_game should work again immediately after leave_game", errors)
+	if port2 > 0:
+		_check(closed_count[0] == 1, "live: entering a new lobby after leaving should not emit extra connection_closed (got %d)" % closed_count[0], errors)
+		_check(started_count[0] == 1 and registered_ids.size() == 1 and registered_ids[0] == 1, "live: second lobby should start cleanly with host_started + player_registered(1)", errors)
+		_check(int(nm.call("get_max_players")) == 8, "live: second lobby with max_clients 7 should allow 8 total players", errors)
+		var second_roster: Dictionary = nm.call("get_players")
+		_check(second_roster.size() == 1 and second_roster.has(1), "live: second lobby roster should contain only peer 1 (got %s)" % str(second_roster.keys()), errors)
+		_check(str((nm.call("get_player", 1) as Dictionary).get("name", "")) == original_name, "live: second lobby should use the persisted profile name", errors)
+		_check(int(nm.call("get_core_data")) == core_before, "live: Core Data balance should be unchanged across lobby lifecycles", errors)
+		nm.call("leave_game")
+		_check(not bool(nm.call("is_online")) and (nm.call("get_players") as Dictionary).is_empty(), "live: final leave_game should return to a clean offline state", errors)
+		_check(closed_count[0] == 2, "live: each established lobby leave should emit connection_closed once (got %d, expected 2)" % closed_count[0], errors)
+
+	_disconnect_live(nm, sig_names, cbs)
+	if bool(nm.call("is_online")):
+		nm.call("leave_game")
+	return errors
+
+
+## join_game argument validation against the live NetworkManager autoload (offline).
+static func run_join_validation_tests(nm: Node) -> Array[String]:
+	var errors: Array[String] = []
+	if nm == null or not nm.has_method("join_game"):
+		return errors
+	if not nm.is_inside_tree():
+		errors.append("live: NetworkManager is not inside the scene tree yet (await a frame before calling run_join_validation_tests)")
+		return errors
+	if bool(nm.call("is_online")):
+		errors.append("live: skipped because NetworkManager is already online")
+		return errors
+
+	var reasons: Array[String] = []
+	var on_join_failed: Callable = func(reason: String) -> void:
+		reasons.append(reason)
+	nm.connect("join_failed", on_join_failed)
+	var bad_ips: Array[String] = ["", "   "]
+	for ip in bad_ips:
+		_check(not bool(nm.call("join_game", ip, 8910)), "live: join_game('%s', 8910) should be rejected" % ip, errors)
+		_check(not str(nm.call("get_last_error")).is_empty(), "live: rejected join_game('%s') should set get_last_error()" % ip, errors)
+		_check(not bool(nm.call("is_online")) and str(nm.call("get_session_mode")) == "offline", "live: rejected join_game('%s') must leave NetworkManager offline" % ip, errors)
+	var bad_ports: Array[int] = [-1, 0, 65536, 70000]
+	for bad_port in bad_ports:
+		_check(not bool(nm.call("join_game", "127.0.0.1", bad_port)), "live: join_game('127.0.0.1', %d) should be rejected" % bad_port, errors)
+		_check(not str(nm.call("get_last_error")).is_empty(), "live: rejected join_game with port %d should set get_last_error()" % bad_port, errors)
+		_check(not bool(nm.call("is_online")) and str(nm.call("get_session_mode")) == "offline", "live: rejected join_game with port %d must leave NetworkManager offline" % bad_port, errors)
+	var expected_rejects: int = bad_ips.size() + bad_ports.size()
+	_check(reasons.size() == expected_rejects, "live: each rejected join_game should emit join_failed once (got %d, expected %d)" % [reasons.size(), expected_rejects], errors)
+	for reason in reasons:
+		_check(not reason.is_empty(), "live: join_failed reason should be non-empty", errors)
+	_check((nm.call("get_players") as Dictionary).is_empty(), "live: rejected join_game must leave the roster empty", errors)
+	_check(nm.call("get_transport") == null, "live: rejected join_game must not retain a transport", errors)
+	if nm.is_connected("join_failed", on_join_failed):
+		nm.disconnect("join_failed", on_join_failed)
+	if bool(nm.call("is_online")):
+		nm.call("leave_game")
 	return errors
 
 

@@ -13,8 +13,10 @@ extends Node
 ##   add_child(helper)
 ##   var result: Dictionary = await helper.run_suite(self)
 ##   # result = {passed: int, failed: int, failures: Array[String]}
-## When instantiated as a standalone node (`auto_run` left true) it runs the suite in
+## When instantiated as a standalone node (`auto_run` left true) it runs the unit/AI suite in
 ## `_ready()` and quits the tree with exit code 0/1.
+## `run_facility_suite(p_host)` is a separate, destructive integration suite that hosts a real
+## lobby/descent through GameSession (see its doc block below).
 
 var auto_run: bool = true
 
@@ -1042,3 +1044,547 @@ func _test_hallucination_vent(p_host: Node) -> void:
 	_check("Second trigger applies the configured 8 s duration", p1.hallucination_calls == [8.0, 8.0], str(p1.hallucination_calls))
 
 	await _free_arena(p_host, root)
+
+
+# ===========================================================================
+# 8. REAL facility solo-host integration (GameSession host lobby -> descent)
+# ===========================================================================
+## Drives the committed GameSession/AIDirector/VoiceService/PlayerController stack with a real
+## Facility (seed 424242, floor 1) and verifies the M2 solo loop from the enemy/trap side:
+##   - autonomous AIDirector timer action -> Mimic voice line + GameSession subtitle + flags
+##   - Mimic ambush directive claws the real local player for 22
+##   - Lurker flees from the real player's camera gaze, hides in a facility spot, ambushes
+##   - Lockdown Blast Door traps the player, rejects an inside override, outside hack opens,
+##     and the solo 18 s failsafe auto-releases a trapped player
+##   - VoiceService.report_noise("alarm") sends the real Listener to claw the player for 18
+##   - Laser Tripwire damages the standing player, re-arms, crouch passes under
+##   - Hallucination Vent applies the 8 s hallucination to the real player
+## Usage (destructive: hosts a lobby and returns to the main menu):
+##   var helper = load("res://tests/test_enemies.gd").new()
+##   helper.auto_run = false
+##   add_child(helper)
+##   var result: Dictionary = await helper.run_facility_suite(self)
+
+func _autoload(aname: String) -> Node:
+	var loop: MainLoop = Engine.get_main_loop()
+	if loop is SceneTree:
+		var root_node: Window = (loop as SceneTree).root
+		if root_node != null:
+			return root_node.get_node_or_null(aname)
+	return null
+
+
+func _suite_result() -> Dictionary:
+	return {"passed": _passes, "failed": _failures.size(), "failures": _failures.duplicate()}
+
+
+func _fac_teleport(player: Node, pos: Vector3) -> void:
+	player.set("velocity", Vector3.ZERO)
+	(player as Node3D).global_position = Vector3(pos.x, 0.0, pos.z)
+
+
+func _fac_look_at(player: Node, target: Vector3) -> void:
+	## Aims the local PlayerController's camera/body yaw (pitch 0) at a world point.
+	var pn: Node3D = player as Node3D
+	var d: Vector3 = target - pn.global_position
+	d.y = 0.0
+	if d.length() < 0.05:
+		return
+	var yaw: float = atan2(-d.x, -d.z)
+	player.set("_yaw", yaw)
+	player.set("_pitch", 0.0)
+	pn.rotation.y = yaw
+	var head_v: Variant = player.get("head")
+	if head_v is Node3D and is_instance_valid(head_v):
+		(head_v as Node3D).rotation.x = 0.0
+
+
+func _fac_heal_full(player: Node) -> void:
+	if player != null and is_instance_valid(player) and player.has_method("heal_from_host"):
+		player.call("heal_from_host", 1000.0)
+
+
+func _fac_room_center(facility: Node, pos: Vector3) -> Vector3:
+	if facility != null and facility.has_method("get_room_center_for_position"):
+		var c: Variant = facility.call("get_room_center_for_position", pos)
+		if c is Vector3:
+			return c as Vector3
+	return Vector3.ZERO
+
+
+func _fac_stun_enemy(enemy: Node, duration: float) -> bool:
+	## Parks an enemy through the real host-side baton validation path.
+	if enemy == null or not is_instance_valid(enemy):
+		return false
+	enemy.set("stun_duration", duration)
+	var ep: Vector3 = (enemy as Node3D).global_position
+	enemy.call("request_stun", 1, ep + Vector3(0.0, 0.0, -1.5), Vector3(0.0, 0.0, 1.0), 2.4)
+	return true
+
+
+func _fac_mimic_keeper(state: Dictionary) -> void:
+	## Background coroutine: keeps the facility Mimic parked via repeated 10 s stuns
+	## (host stun duration is clamped to 10 s) while the other solo checks run.
+	var p_host: Node = state.get("p_host") as Node
+	var mimic_node: Node = state.get("mimic") as Node
+	while bool(state.get("active", false)) and p_host != null and is_instance_valid(p_host) and mimic_node != null and is_instance_valid(mimic_node):
+		var si: Dictionary = mimic_node.call("get_state_info") as Dictionary
+		if bool(si.get("alive", false)) and int(si.get("state_id", -1)) != BaseEnemy.STATE_STUNNED:
+			_fac_stun_enemy(mimic_node, 10.0)
+		await _sim_seconds(p_host, 0.35)
+
+
+func _fac_has_subtitle(subtitles: Array, speaker: String, text: String) -> bool:
+	for s_v in subtitles:
+		if not (s_v is Dictionary):
+			continue
+		var s: Dictionary = s_v as Dictionary
+		if str(s.get("text", "")) == text and str(s.get("speaker", "")) == speaker and float(s.get("duration", 0.0)) >= 2.5:
+			return true
+	return false
+
+
+func _fac_has_note(notes: Array, needle: String) -> bool:
+	for n_v in notes:
+		if str(n_v).find(needle) != -1:
+			return true
+	return false
+
+
+func run_facility_suite(p_host: Node) -> Dictionary:
+	_passes = 0
+	_failures.clear()
+	print("\n=== Enemies & Traps: real facility solo-host integration ===")
+	var tree: SceneTree = p_host.get_tree()
+	var gs: Node = _autoload("GameSession")
+	var nm: Node = _autoload("NetworkManager")
+	var vs: Node = _autoload("VoiceService")
+	var director: Node = _autoload("AIDirector")
+	if tree == null or gs == null or nm == null or vs == null:
+		_check("Autoloads + SceneTree available for facility integration", false)
+		return _suite_result()
+	var prev_time_scale: float = Engine.time_scale
+	Engine.time_scale = 1.0
+
+	# ---- Host lobby -> descent into a real facility ----
+	var hosted: bool = false
+	var port: int = 18947
+	for _attempt in 5:
+		hosted = bool(gs.call("host_fresh_lobby", port))
+		if hosted:
+			break
+		port += 13
+	_check("GameSession.host_fresh_lobby succeeded", hosted, "last port=%d" % port)
+	if not hosted:
+		Engine.time_scale = prev_time_scale
+		return _suite_result()
+	for _i in 180:
+		await tree.process_frame
+		if str(gs.get("scene_id")) == "hub" and gs.get("local_player") != null:
+			break
+	_check("Hub loaded with the local player", str(gs.get("scene_id")) == "hub" and gs.get("local_player") != null, "scene=%s" % str(gs.get("scene_id")))
+	var seed_value: int = 424242
+	var started: bool = bool(gs.call("host_start_descent", seed_value))
+	_check("GameSession.host_start_descent(424242) succeeded", started)
+	if not started:
+		gs.call("host_return_to_menu")
+		Engine.time_scale = prev_time_scale
+		return _suite_result()
+	for _i in 300:
+		await tree.process_frame
+		if str(gs.get("scene_id")) == "facility" and gs.get("current_scene_root") != null and gs.get("local_player") != null:
+			break
+	await _sim_seconds(p_host, 0.15)
+	var facility_v: Variant = gs.get("current_scene_root")
+	var player_v: Variant = gs.get("local_player")
+	var facility_ok: bool = str(gs.get("scene_id")) == "facility" and facility_v is Node3D and player_v is Node3D and (player_v as Node).is_in_group("players")
+	_check("Facility loaded with the host's local PlayerController", facility_ok, "scene=%s root=%s player=%s" % [str(gs.get("scene_id")), str(facility_v), str(player_v)])
+	if not facility_ok:
+		gs.call("host_return_to_menu")
+		Engine.time_scale = prev_time_scale
+		return _suite_result()
+	var facility: Node3D = facility_v as Node3D
+	var player: Node3D = player_v as Node3D
+	Engine.time_scale = 2.0
+
+	# ---- Signal capture: subtitles, notifications, director actions ----
+	var subtitles: Array = []
+	var notes: Array = []
+	var director_actions: Array = []
+	var sub_cb: Callable = func(speaker: String, text: String, duration: float) -> void:
+		subtitles.append({"speaker": speaker, "text": text, "duration": duration})
+	var note_cb: Callable = func(text: String) -> void:
+		notes.append(text)
+	var dir_cb: Callable = func(action: Dictionary) -> void:
+		director_actions.append(action.duplicate(true))
+	var sub_connected: bool = false
+	var note_connected: bool = false
+	var dir_connected: bool = false
+	if gs.has_signal("subtitle_shown"):
+		gs.connect("subtitle_shown", sub_cb)
+		sub_connected = true
+	if gs.has_signal("notification_posted"):
+		gs.connect("notification_posted", note_cb)
+		note_connected = true
+	if director != null and director.has_signal("director_action"):
+		director.connect("director_action", dir_cb)
+		dir_connected = true
+
+	# The AIDirector timer only runs while "director_enabled" is true. If the persisted
+	# host settings disabled it, enable it for this run and restore the value afterwards.
+	var orig_director_enabled: bool = true
+	var toggled_director: bool = false
+	if director != null and director.has_method("get_settings") and director.has_method("save_settings"):
+		var ds_v: Variant = director.call("get_settings")
+		if ds_v is Dictionary:
+			orig_director_enabled = bool((ds_v as Dictionary).get("director_enabled", true))
+		if not orig_director_enabled:
+			var tog_v: Variant = director.call("save_settings", {"director_enabled": true})
+			toggled_director = tog_v is bool and bool(tog_v)
+
+	# ---- Discover enemies / traps spawned by the real facility ----
+	var mimic: MimicEnemy = null
+	var listener: ListenerEnemy = null
+	var lurker: LurkerEnemy = null
+	for e in tree.get_nodes_in_group("enemies"):
+		if e is MimicEnemy:
+			mimic = e as MimicEnemy
+		elif e is ListenerEnemy:
+			listener = e as ListenerEnemy
+		elif e is LurkerEnemy:
+			lurker = e as LurkerEnemy
+	var blast: LockdownBlastDoorTrap = null
+	var trip: LaserTripwireTrap = null
+	var vent: HallucinationVentTrap = null
+	for t in tree.get_nodes_in_group("traps"):
+		if t is LockdownBlastDoorTrap:
+			blast = t as LockdownBlastDoorTrap
+		elif t is LaserTripwireTrap:
+			trip = t as LaserTripwireTrap
+		elif t is HallucinationVentTrap:
+			vent = t as HallucinationVentTrap
+	var spawned_ok: bool = mimic != null and listener != null and lurker != null and blast != null and trip != null and vent != null
+	_check("Real facility spawned Mimic, Listener, Lurker + 3 traps", spawned_ok, "enemies=%d traps=%d" % [tree.get_nodes_in_group("enemies").size(), tree.get_nodes_in_group("traps").size()])
+	var keeper: Dictionary = {"active": false, "p_host": p_host, "mimic": mimic}
+	var result: Dictionary = {}
+	if spawned_ok:
+		var local_info: Dictionary = nm.call("get_local_info") as Dictionary
+		var local_name: String = str(local_info.get("name", "Operator"))
+		var local_uuid: String = str(local_info.get("uuid", ""))
+		var home_pos: Vector3 = Vector3(player.global_position.x, 0.0, player.global_position.z)
+		_check("Facility Mimic joined 'mimics' with a PlayerAvatar", mimic.is_in_group("mimics") and bool(mimic.get_state_info().get("has_avatar", false)))
+		var m_dis: Dictionary = mimic.get_state_info().get("disguise", {}) as Dictionary
+		_check("Facility Mimic copies the living host's roster identity (name + voice uuid)", str(m_dis.get("callsign", "")) == local_name and str(m_dis.get("voice_uuid", "")) == local_uuid, "disguise=%s local=%s/%s" % [str(m_dis.get("callsign", "")), local_name, local_uuid])
+		_check("Enemies run host AI (host_mode=true)", bool(mimic.get_state_info().get("host_mode", false)) and bool(lurker.get_state_info().get("host_mode", false)) and bool(listener.get_state_info().get("host_mode", false)))
+
+		# Park the facility Mimic through the real baton-stun path so the idle probe player
+		# survives; a keeper coroutine re-applies the stun because host stun time is clamped
+		# to 10 s. It does not send director orders, so the organic action below still lands.
+		mimic.receive_director_action({"type": "silent"})
+		_fac_stun_enemy(mimic, 10.0)
+		keeper["active"] = true
+		_fac_mimic_keeper(keeper)
+		await _sim_seconds(p_host, 0.15)
+		_check("Facility Mimic parked in STUNNED while the solo checks run", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "state=%d" % int(mimic.get_state_info().get("state_id", -1)))
+
+		# ===================================================================
+		# STEP 1: Autonomous AIDirector timer action -> Mimic voice line + subtitle
+		# ===================================================================
+		# The timer fires after 11 game s; with TTS unconfigured the director then waits out
+		# the 12 s real-time TTS timeout before delivering the action -> allow 25 s wall clock.
+		Engine.time_scale = 4.0
+		var wait_deadline: int = Time.get_ticks_msec() + 25000
+		var had_action: bool = false
+		while Time.get_ticks_msec() < wait_deadline:
+			var a_v: Variant = director.call("get_last_action")
+			if a_v is Dictionary and not (a_v as Dictionary).is_empty():
+				had_action = true
+				break
+			await tree.physics_frame
+		await _sim_seconds(p_host, 0.1)
+		Engine.time_scale = 2.0
+		var last_action: Dictionary = {}
+		var la_v: Variant = director.call("get_last_action")
+		if la_v is Dictionary:
+			last_action = la_v as Dictionary
+		var act_type: String = str(last_action.get("type", ""))
+		var act_line: String = str(last_action.get("line", ""))
+		var act_name: String = str(last_action.get("display_name", ""))
+		var act_ok: bool = had_action and ["lure", "ambush", "speak", "radio_hijack"].has(act_type) and act_line != "" and act_name != ""
+		_check("AIDirector emits an autonomous solo action (timer)", act_ok, str(last_action))
+		_check("Director action targets the solo host player (peer 1) and emits director_action", int(last_action.get("target_peer", 0)) == 1 and director_actions.size() >= 1, "target=%s signals=%d" % [str(last_action.get("target_peer", 0)), director_actions.size()])
+		var mim_info: Dictionary = mimic.get_state_info()
+		_check("Mimic applied the director action (director_type)", str(mim_info.get("director_type", "")) == act_type, "mimic=%s action=%s" % [str(mim_info.get("director_type", "")), act_type])
+		_check("Mimic line reached GameSession.subtitle_shown with the copied display name", _fac_has_subtitle(subtitles, act_name, act_line), "subs=%s action=%s" % [str(subtitles), str(last_action)])
+		_check("Speaking flag set on the Mimic during the line (replicated flag state)", (int(mim_info.get("flags", 0)) & BaseEnemy.FLAG_SPEAKING) != 0, "flags=%d" % int(mim_info.get("flags", 0)))
+		if act_type == "radio_hijack" or str(last_action.get("mode", "")) == "radio":
+			_check("Radio hijack action sets is_radio_hijacking()", mimic.is_radio_hijacking())
+		# Clear the order so a stalled/stunned Mimic cannot stay ambush-committed.
+		mimic.receive_director_action({"type": "silent"})
+		await _sim_seconds(p_host, 0.1)
+
+		# ===================================================================
+		# STEP 2: Mimic ambush directive claws the real local player (probe Mimic)
+		# ===================================================================
+		_fac_heal_full(player)
+		_fac_teleport(player, home_pos)
+		var to_center: Vector3 = Vector3(0.0, 0.0, 0.0) - home_pos
+		to_center.y = 0.0
+		if to_center.length() < 0.2:
+			to_center = Vector3(1.0, 0.0, 0.0)
+		to_center = to_center.normalized()
+		var probe_mimic := MimicEnemy.new()
+		probe_mimic.name = "ProbeMimic"
+		probe_mimic.position = home_pos + to_center * 4.2
+		probe_mimic.setup_enemy("ProbeMimic", 1)
+		facility.add_child(probe_mimic)
+		await _sim_seconds(p_host, 0.15)
+		var probe_dis: Dictionary = probe_mimic.get_state_info().get("disguise", {}) as Dictionary
+		_check("Spawned probe Mimic copies the host's callsign + uuid", str(probe_dis.get("callsign", "")) == local_name and str(probe_dis.get("voice_uuid", "")) == local_uuid, str(probe_dis))
+		var subs_before: int = subtitles.size()
+		var ambush_line: String = "Hey — over here, quickly. I found power cells."
+		probe_mimic.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": ambush_line, "clip_id": "", "voice_uuid": local_uuid, "display_name": local_name, "duration": 3.0})
+		await tree.physics_frame
+		var amb_info: Dictionary = probe_mimic.get_state_info()
+		_check("Ambush directive sets director_type + aggressive + speaking flags", str(amb_info.get("director_type", "")) == "ambush" and (int(amb_info.get("flags", 0)) & (BaseEnemy.FLAG_AGGRESSIVE | BaseEnemy.FLAG_SPEAKING)) == (BaseEnemy.FLAG_AGGRESSIVE | BaseEnemy.FLAG_SPEAKING), "type=%s flags=%d" % [str(amb_info.get("director_type", "")), int(amb_info.get("flags", 0))])
+		_check("Ambush line shown as a >= 2.5 s subtitle with the copied name", subtitles.size() > subs_before and _fac_has_subtitle(subtitles, local_name, ambush_line), str(subtitles))
+		var hp_before_m: float = float(player.get("health"))
+		await _sim_seconds(p_host, 0.1)
+		var mim_hit: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_before_m - 0.01, 6.0)
+		var hp_after_m: float = float(player.get("health"))
+		_check("Mimic ambush reaches and claws the real local player for 22", mim_hit and is_equal_approx(hp_before_m - hp_after_m, 22.0), "%.1f -> %.1f" % [hp_before_m, hp_after_m])
+		probe_mimic.receive_director_action({"type": "silent"})
+		_fac_stun_enemy(probe_mimic, 90.0)
+		_fac_heal_full(player)
+		_fac_teleport(player, home_pos)
+		probe_mimic.queue_free()
+		await tree.process_frame
+		await tree.process_frame
+
+		# ===================================================================
+		# STEP 3: Lurker flees from the real player's camera gaze, hides, ambushes
+		# ===================================================================
+		var lurker_pos: Vector3 = lurker.global_position
+		var l_center: Vector3 = _fac_room_center(facility, lurker_pos)
+		var toward_center: Vector3 = l_center - lurker_pos
+		toward_center.y = 0.0
+		if toward_center.length() < 1.0:
+			toward_center = Vector3(1.0, 0.0, 0.0)
+		toward_center = toward_center.normalized()
+		_fac_teleport(player, lurker_pos + toward_center * 3.3)
+		_fac_look_at(player, lurker_pos + Vector3(0.0, 0.6, 0.0))
+		player.set("flashlight_on", false)
+		await _sim_seconds(p_host, 0.15)
+		var l_fled: bool = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_FLEE or lurker.is_hidden(), 1.6)
+		if not l_fled:
+			# Second vantage from the far side of the room centre in case a prop blocked the ray.
+			_fac_teleport(player, l_center - toward_center * 0.6)
+			_fac_look_at(player, lurker_pos + Vector3(0.0, 0.6, 0.0))
+			await _sim_seconds(p_host, 0.1)
+			l_fled = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_FLEE or lurker.is_hidden(), 1.6)
+		_check("Real local player's gaze makes the Lurker flee (real camera look direction)", l_fled, "state=%d lurker=%s player=%s" % [int(lurker.get_state_info().get("state_id", -1)), str(lurker.global_position), str(player.global_position)])
+		var l_hid: bool = await _wait_until(p_host, func() -> bool: return lurker.is_hidden(), 12.0)
+		var lh_info: Dictionary = lurker.get_state_info()
+		_check("Lurker reaches a real facility hiding spot and hides (state 7, hidden flag off, no collision)", l_hid and int(lh_info.get("state_id", -1)) == BaseEnemy.STATE_SPECIAL and (int(lh_info.get("flags", 1)) & BaseEnemy.FLAG_VISIBLE) == 0 and lurker.collision_layer == 0, "hidden=%s state=%d pos=%s hide=%s flags=%d layer=%d" % [str(l_hid), int(lh_info.get("state_id", -1)), str(lurker.global_position), str(lh_info.get("hide_target", Vector3.ZERO)), int(lh_info.get("flags", 0)), lurker.collision_layer])
+		var hide_pos: Vector3 = lh_info.get("hide_target", Vector3.ZERO) as Vector3
+		var lpos: Vector3 = lurker.global_position
+		var hide_center: Vector3 = _fac_room_center(facility, hide_pos)
+		var look_away: Vector3 = hide_center - lpos
+		look_away.y = 0.0
+		if look_away.length() < 0.5:
+			look_away = Vector3(1.0, 0.0, 0.0)
+		look_away = look_away.normalized()
+		_fac_heal_full(player)
+		_fac_teleport(player, lpos + look_away * 1.7)
+		_fac_look_at(player, lpos + look_away * 12.0)   # back turned to the hidden Lurker
+		player.set("flashlight_on", false)
+		var hp_before_l: float = float(player.get("health"))
+		await _sim_seconds(p_host, 0.1)
+		var l_emerged: bool = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("emerge_count", 0)) >= 1, 2.2)
+		var l_hit: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_before_l - 0.01, 2.8)
+		var hp_after_l: float = float(player.get("health"))
+		_check("Hidden Lurker emerges in ambush when the real player looks away", l_emerged and not lurker.is_hidden() and (int(lurker.get_state_info().get("flags", 0)) & BaseEnemy.FLAG_VISIBLE) != 0, "emerge=%d hidden=%s state=%d" % [int(lurker.get_state_info().get("emerge_count", 0)), str(lurker.is_hidden()), int(lurker.get_state_info().get("state_id", -1))])
+		_check("Lurker ambush claw damages the real local player by 28 (host-routed)", l_hit and is_equal_approx(hp_before_l - hp_after_l, 28.0), "%.1f -> %.1f" % [hp_before_l, hp_after_l])
+		_fac_teleport(player, home_pos)
+		_fac_heal_full(player)
+		_fac_stun_enemy(lurker, 120.0)
+		await _sim_seconds(p_host, 0.25)
+
+		# ===================================================================
+		# STEP 4: Lockdown Blast Door (room 5): trap -> inside reject -> outside hack
+		# ===================================================================
+		_fac_heal_full(player)
+		var binfo: Dictionary = blast.get_state_info()
+		var room_center_b: Vector3 = binfo.get("room_center", Vector3.ZERO) as Vector3
+		var door_center_b: Vector3 = binfo.get("door_center", Vector3.ZERO) as Vector3
+		var out_dir_b: Vector3 = binfo.get("outside_dir", Vector3(1.0, 0.0, 0.0)) as Vector3
+		var out_flat := Vector3(out_dir_b.x, 0.0, out_dir_b.z)
+		if out_flat.length() < 0.01:
+			out_flat = Vector3(1.0, 0.0, 0.0)
+		out_flat = out_flat.normalized()
+		var panel_b: Variant = blast.get_override_panel_node()
+		_check("Blast door starts open with an OverridePanel interactable", not blast.is_closed() and panel_b != null and panel_b is Area3D and (panel_b as Area3D).is_in_group("interactables"))
+		var hp_before_b: float = float(player.get("health"))
+		_fac_teleport(player, room_center_b + Vector3(1.5, 0.0, 0.0))
+		await _sim_seconds(p_host, 0.45)
+		_check("Real player inside the room triggers the lockdown", blast.is_closed() and int(blast.get_state_info().get("trigger_count", 0)) == 1, "closed=%s triggers=%d" % [str(blast.is_closed()), int(blast.get_state_info().get("trigger_count", 0))])
+		_check("Trapped player receives the 'Lockdown engaged' notification", _fac_has_note(notes, "Lockdown engaged"), str(notes))
+		if panel_b != null and is_instance_valid(panel_b):
+			player.call("interact_with", panel_b)
+		await _sim_seconds(p_host, 0.15)
+		_check("Inside override attempt through OverridePanel.interact() is rejected ('Override is on the outside.')", not blast.is_hacking() and blast.is_closed() and blast.last_notification == "Override is on the outside.", blast.last_notification)
+		var console_pos: Vector3 = door_center_b + out_flat * 1.6
+		_fac_teleport(player, Vector3(console_pos.x, 0.0, console_pos.z))
+		await _sim_seconds(p_host, 0.15)
+		_fac_look_at(player, door_center_b + Vector3(0.0, 1.2, 0.0))
+		if panel_b != null and is_instance_valid(panel_b):
+			player.call("interact_with", panel_b)
+		await _sim_seconds(p_host, 0.15)
+		_check("Outside player using OverridePanel.interact() starts the hack ('Hacking…')", blast.is_hacking() and blast.last_notification == "Hacking…", "hacking=%s note=%s" % [str(blast.is_hacking()), blast.last_notification])
+		await _sim_seconds(p_host, 1.0)
+		var mid_b: float = float(blast.get_state_info().get("hack_progress", 0.0))
+		_check("Hack channel progresses (~40% after 1 s) while the door stays closed", blast.is_closed() and mid_b > 0.28 and mid_b < 0.62, "progress=%.2f" % mid_b)
+		await _sim_seconds(p_host, 1.8)
+		var opened_b: bool = not blast.is_closed() and str(blast.get_state_info().get("last_open_reason", "")) == "override"
+		_check("2.5 s hack opens the blast door and starts the 8 s cooldown", opened_b and float(blast.get_state_info().get("cooldown", 0.0)) > 6.0, "closed=%s reason=%s cooldown=%.2f" % [str(blast.is_closed()), str(blast.get_state_info().get("last_open_reason", "")), float(blast.get_state_info().get("cooldown", 0.0))])
+		_check("Override completion + release notifications posted", _fac_has_note(notes, "Override complete") or _fac_has_note(notes, "override engaged"), str(notes))
+		_check("Blast door sequence did not damage the player", is_equal_approx(float(player.get("health")), hp_before_b), "%.1f -> %.1f" % [hp_before_b, float(player.get("health"))])
+		_fac_teleport(player, home_pos)
+		await _sim_seconds(p_host, 0.2)
+
+		# ===================================================================
+		# STEP 4b: Solo lockdown falls back to the 18 s failsafe (no outside responder)
+		# ===================================================================
+		Engine.time_scale = 4.0
+		var b_cd_clear: bool = await _wait_until(p_host, func() -> bool: return float(blast.get_state_info().get("cooldown", 1.0)) <= 0.0, 9.0)
+		_check("Blast door 8 s cooldown expires after reopening", b_cd_clear and not blast.is_closed())
+		var b_trig_before: int = int(blast.get_state_info().get("trigger_count", 0))
+		var b_fail_before: int = int(blast.get_state_info().get("failsafe_count", 0))
+		_fac_teleport(player, room_center_b + Vector3(1.5, 0.0, 0.0))
+		await _sim_seconds(p_host, 0.5)
+		_check("Solo player entering after cooldown is sealed in again", blast.is_closed() and int(blast.get_state_info().get("trigger_count", 0)) == b_trig_before + 1, "closed=%s triggers=%d" % [str(blast.is_closed()), int(blast.get_state_info().get("trigger_count", 0))])
+		await _sim_seconds(p_host, 16.8)
+		_check("Door stays closed while the solo player waits inside (< 18 s)", blast.is_closed(), "no_outside=%.1f closed=%.1f" % [float(blast.get_state_info().get("no_outside_time", 0.0)), float(blast.get_state_info().get("closed_time", 0.0))])
+		var b_failsafe: bool = await _wait_until(p_host, func() -> bool: return not blast.is_closed(), 2.8)
+		_check("Failsafe auto-opens the door for the trapped solo player after ~18 s", b_failsafe and str(blast.get_state_info().get("last_open_reason", "")) == "failsafe" and int(blast.get_state_info().get("failsafe_count", 0)) == b_fail_before + 1, "reason=%s failsafes=%d" % [str(blast.get_state_info().get("last_open_reason", "")), int(blast.get_state_info().get("failsafe_count", 0))])
+		_check("Failsafe release notification posted to the trapped player", _fac_has_note(notes, "failsafe"), str(notes))
+		_check("Trapped solo player survives the lockdown unharmed", bool(player.get("alive")) and is_equal_approx(float(player.get("health")), hp_before_b), "alive=%s hp=%.1f" % [str(player.get("alive")), float(player.get("health"))])
+		_fac_teleport(player, home_pos)
+		Engine.time_scale = 2.0
+		await _sim_seconds(p_host, 0.2)
+
+		# ===================================================================
+		# STEP 5: Listener via VoiceService.report_noise("alarm") -> chase -> claw (18)
+		# ===================================================================
+		_fac_heal_full(player)
+		var listener_pos: Vector3 = listener.global_position
+		var li_center: Vector3 = _fac_room_center(facility, listener_pos)
+		var li_dir: Vector3 = li_center - listener_pos
+		li_dir.y = 0.0
+		if li_dir.length() < 0.5:
+			li_dir = Vector3(1.0, 0.0, 0.0)
+		li_dir = li_dir.normalized()
+		_fac_teleport(player, listener_pos + li_dir * 4.0)
+		await _sim_seconds(p_host, 0.2)
+		var hp_before_s: float = float(player.get("health"))
+		var noise_pos: Vector3 = Vector3(player.global_position.x, 0.0, player.global_position.z)
+		vs.call("report_noise", 0.9, noise_pos, "alarm")
+		await _sim_seconds(p_host, 0.1)
+		var li_state: int = int(listener.get_state_info().get("state_id", -1))
+		_check("VoiceService.report_noise('alarm') alerts the real facility Listener", li_state == BaseEnemy.STATE_CHASE or li_state == BaseEnemy.STATE_ATTACK, "state=%d dist=%.2f" % [li_state, listener_pos.distance_to(noise_pos)])
+		var li_hit: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_before_s - 0.01, 4.0)
+		var hp_after_s: float = float(player.get("health"))
+		_check("Listener hunts the noise, reaches the real player and claws for 18", li_hit and is_equal_approx(hp_before_s - hp_after_s, 18.0), "%.1f -> %.1f state=%d" % [hp_before_s, hp_after_s, int(listener.get_state_info().get("state_id", -1))])
+		_fac_teleport(player, home_pos)
+		_fac_heal_full(player)
+		await _sim_seconds(p_host, 0.2)
+
+		# ===================================================================
+		# STEP 6: Laser Tripwire damages the standing real player + alarm noise
+		# ===================================================================
+		_fac_heal_full(player)
+		var tinfo: Dictionary = trip.get_state_info()
+		var beam_a: Vector3 = tinfo.get("beam_a", Vector3.ZERO) as Vector3
+		var beam_b: Vector3 = tinfo.get("beam_b", Vector3.ZERO) as Vector3
+		var beam_mid: Vector3 = (beam_a + beam_b) * 0.5
+		var trip_dmg: float = float(tinfo.get("damage", 28.0))
+		var hp_before_t: float = float(player.get("health"))
+		_fac_teleport(player, Vector3(beam_mid.x, 0.0, beam_mid.z))
+		await _sim_seconds(p_host, 0.45)
+		var t_after: Dictionary = trip.get_state_info()
+		var hp_after_t: float = float(player.get("health"))
+		_check("Standing on the real Laser Tripwire damages the local player (config damage)", is_equal_approx(hp_before_t - hp_after_t, trip_dmg) and trip_dmg >= 28.0, "%.1f -> %.1f (dmg=%.1f)" % [hp_before_t, hp_after_t, trip_dmg])
+		_check("Tripwire enters its 6 s cooldown + dimmed beam state after hitting", int(t_after.get("trigger_count", 0)) == 1 and float(t_after.get("cooldown", 0.0)) > 5.0 and float(t_after.get("visual_cooldown", 0.0)) > 4.0, "triggers=%d cd=%.2f" % [int(t_after.get("trigger_count", 0)), float(t_after.get("cooldown", 0.0))])
+		_fac_teleport(player, home_pos)
+		_fac_heal_full(player)
+		await _sim_seconds(p_host, 0.15)
+		# The alarm pulls the Listener toward the tripwire: park it before the cooldown re-test.
+		_fac_stun_enemy(listener, 60.0)
+		await _sim_seconds(p_host, 0.1)
+		_check("Listener parked in STUNNED before the tripwire cooldown re-test", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "state=%d" % int(listener.get_state_info().get("state_id", -1)))
+
+		# ===================================================================
+		# STEP 7: Hallucination Vent applies the 8 s hallucination to the real player
+		# ===================================================================
+		_fac_heal_full(player)
+		var vinfo: Dictionary = vent.get_state_info()
+		var vent_pos: Vector3 = vinfo.get("vent_pos", Vector3.ZERO) as Vector3
+		var vent_dur: float = float(vinfo.get("duration", 8.0))
+		var hp_before_v: float = float(player.get("health"))
+		var v_count_before: int = int(vent.get_state_info().get("trigger_count", 0))
+		_fac_teleport(player, Vector3(vent_pos.x, 0.0, vent_pos.z))
+		var gas_triggered: bool = await _wait_until(p_host, func() -> bool: return int(vent.get_state_info().get("trigger_count", 0)) >= v_count_before + 1, 1.2)
+		await _sim_seconds(p_host, 0.1)
+		var halluc: float = float(player.get("hallucination_time"))
+		_check("Hallucination Vent triggers on the real local player within its radius", gas_triggered and int(vent.get_state_info().get("trigger_count", 0)) == v_count_before + 1, "triggers=%d" % int(vent.get_state_info().get("trigger_count", 0)))
+		_check("Vent applies the configured 8 s hallucination to the real player (host -> local)", halluc > vent_dur - 1.6 and halluc <= vent_dur + 0.01, "hallucination_time=%.2f" % halluc)
+		_check("Vent gas does not damage health and starts its 12 s cooldown", is_equal_approx(float(player.get("health")), hp_before_v) and float(vent.get_state_info().get("cooldown", 0.0)) > 10.0, "hp=%.1f cd=%.2f" % [float(player.get("health")), float(vent.get_state_info().get("cooldown", 0.0))])
+		_check("Vent gas notification posted to the affected player", _fac_has_note(notes, "gas"), str(notes))
+		_fac_teleport(player, home_pos)
+		await _sim_seconds(p_host, 0.15)
+
+		# ===================================================================
+		# STEP 8: Tripwire cooldown re-arm + crouch bypass with the real player
+		# ===================================================================
+		_fac_heal_full(player)
+		var rearmed: bool = await _wait_until(p_host, func() -> bool: return bool(trip.get_state_info().get("armed", false)), 7.0)
+		_check("Tripwire re-arms after its 6 s cooldown", rearmed, "cooldown=%.2f" % float(trip.get_state_info().get("cooldown", 1.0)))
+		var trig_before: int = int(trip.get_state_info().get("trigger_count", 0))
+		Input.action_press("crouch")
+		var crouched_ok: bool = await _wait_until(p_host, func() -> bool: return bool(player.get("crouched")), 0.8)
+		_check("Real player enters crouch state (crouch input held)", crouched_ok)
+		_fac_teleport(player, Vector3(beam_mid.x, 0.0, beam_mid.z))
+		var hp_crouch: float = float(player.get("health"))
+		await _sim_seconds(p_host, 0.7)
+		_check("Crouched real player passes under the re-armed beam unharmed", is_equal_approx(float(player.get("health")), hp_crouch) and int(trip.get_state_info().get("trigger_count", 0)) == trig_before, "hp %.1f -> %.1f triggers=%d" % [hp_crouch, float(player.get("health")), int(trip.get_state_info().get("trigger_count", 0))])
+		var hp_stand: float = float(player.get("health"))
+		Input.action_release("crouch")
+		var stand_hit: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_stand - 0.01, 1.2)
+		_check("Standing up in the beam triggers the tripwire again for config damage", stand_hit and is_equal_approx(hp_stand - float(player.get("health")), trip_dmg) and int(trip.get_state_info().get("trigger_count", 0)) == trig_before + 1, "hp %.1f -> %.1f triggers=%d" % [hp_stand, float(player.get("health")), int(trip.get_state_info().get("trigger_count", 0))])
+		_fac_teleport(player, home_pos)
+		_fac_heal_full(player)
+		await _sim_seconds(p_host, 0.15)
+
+	# ---- Cleanup: restore settings, signals, time scale, and return to the main menu ----
+	keeper["active"] = false
+	Input.action_release("crouch")
+	if sub_connected:
+		gs.disconnect("subtitle_shown", sub_cb)
+	if note_connected:
+		gs.disconnect("notification_posted", note_cb)
+	if dir_connected:
+		director.disconnect("director_action", dir_cb)
+	if toggled_director and director != null and director.has_method("save_settings"):
+		director.call("save_settings", {"director_enabled": orig_director_enabled})
+	Engine.time_scale = 1.0
+	gs.call("host_return_to_menu")
+	for _i in 40:
+		await tree.process_frame
+	_check("Returned to the main menu after the facility run", str(gs.get("scene_id")) == "main_menu", "scene=%s" % str(gs.get("scene_id")))
+	Engine.time_scale = prev_time_scale
+	print("\n=== Enemies & Traps facility RESULT: %d passed, %d failed ===" % [_passes, _failures.size()])
+	if not _failures.is_empty():
+		for f in _failures:
+			print("  FAILED: %s" % f)
+	result = _suite_result()
+	return result
