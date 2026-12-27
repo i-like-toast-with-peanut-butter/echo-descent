@@ -48,7 +48,10 @@ This roadmap is the contract between the Lead Orchestrator, six parallel subagen
 - Stackables: `battery_pack` (max 3), `power_cell` (max 2), `research_data`/`scrap` are auto-banked currency pickups and never occupy a slot.
 - Item uses:
   - `flashlight` (use toggles light, same as F), `walkie_talkie` (holding V transmits while carried).
-  - `battery_pack` restores 60% flashlight battery, consumes one.
+  - `battery_pack` restores 60% flashlight battery **and +25% walkie-talkie charge**, consumes one (refused only if both flashlight and walkie are full; walkie ON/OFF state is unchanged).
+  - `walkie_talkie` starts **OFF**; Use/LMB while selected toggles power. Power persists across slots/pickups. While ON it drains 0.3%/s (auto-off at 0%), and the player **hears** radio traffic/hijacks from any slot. Transmitting still requires the Walkie-Talkie to be the active/selected slot, powered ON, and holding `V` (PTT). Battery Pack adds +25% charge. Walkie on/off + charge persist in run saves.
+  - Flashlight is a **chest-mounted lamp** toggled by `F` from any slot (LMB while the Flashlight item is selected also toggles it) and drains 0.5% battery/s.
+  - Local first-person view shows the suited body (torso/pelvis/legs/left arm, chest lamp; helmet/visors hidden) and a camera-space right-hand + held-item viewmodel that appears only for non-empty selected hotbar slots, with per-item hold poses and use animations; Mimic/remote players show the complete third-person operator model with chest lamp.
   - `stun_baton` stuns nearest enemy in a 2.4 m forward cone for 5 s (1.0 s cooldown).
   - `motion_sensor` consumes one, HUD shows enemy pings within 16 m for 25 s.
   - `keycard` is consumed to open a `SupplyCache` (guaranteed loot).
@@ -281,6 +284,9 @@ func refresh_input_devices() -> Array[String]
 func set_input_device(device_name: String) -> void
 func is_radio_transmitting() -> bool
 func set_local_player_context(peer_id: int, world_pos: Vector3, alive: bool, has_walkie: bool) -> void
+func set_walkie_state(powered_on: bool, equipped: bool) -> void   # equipped = selected/active slot holds Walkie-Talkie; defaults ON+equipped until a context is set (compat)
+func get_walkie_state() -> Dictionary
+# Gating: radio receive/playback requires local alive + has_walkie + powered_on (or no context set); effective PTT requires requested + alive + has_walkie + powered_on + equipped. simulate_capture_16k(as_radio=true) bypasses for tests.
 # PlayerController calls the above each frame (position/state).
 func start_calibration(seconds: float = 10.0) -> bool
 func cancel_calibration() -> void
@@ -457,6 +463,7 @@ func get_upgrade_bonuses() -> Dictionary          # {max_health_add, max_stamina
 func register_scene(scene_root: Node, spawn_points: Array) -> void
 func grant_item_to_peer(peer_id: int, item_id: String, count: int = 1) -> void  # host only
 func report_player_state(inv: Array, health: float, battery: float) -> void     # local -> host cache
+func report_walkie_state(walkie_on: bool, walkie_charge: float) -> void        # local -> host cache (persisted with saved players)
 func report_local_alive(alive: bool) -> void                                   # local -> host cache + roster alive flag
 func request_drop_item(item_id: String, count: int, drop_position: Vector3) -> void  # routes to host; calls host_spawn_world_item
 func host_spawn_world_item(item_id: String, count: int, position: Vector3, initial_velocity: Vector3 = Vector3.ZERO, drop_id: String = "") -> void
@@ -524,7 +531,7 @@ func from_array(data: Array) -> void
 ### 5.10 `PlayerController` (`player_controller.gd`) + `PlayerAvatar` (Gameplay)
 - Scene root `CharacterBody3D`, built runtime: collision capsule (height 1.8 crouch 1.1, radius 0.35), `Head` Node3D, local-only `Camera3D`, `AudioListener3D`, interact `RayCast3D`, flashlight `SpotLight3D` (local camera-mounted) or `PlayerAvatar` (remote/Mimic).
 - `setup(peer_id: int, info: Dictionary, is_local: bool) -> void` called by GameSession before `add_child`. `_ready()` builds runtime parts. Local: adds to group `local_player`, captures mouse only if no UI block, owns camera/listener/inventory component (`inventory: InventoryComponent`). Remote: builds `PlayerAvatar` only, no input/camera/collision, interpolates network state, joins group `players` too.
-- Public properties: `peer_id`, `player_uuid`, `callsign`, `alive`, `health`, `max_health`, `flashlight_on`, `flashlight_battery`, `max_battery`, `stamina`, `max_stamina`, `is_local_player`, `inventory`, `selected_slot`, `radio_active`, `victim`.
+- Public properties: `peer_id`, `player_uuid`, `callsign`, `alive`, `health`, `max_health`, `flashlight_on`, `flashlight_battery`, `max_battery`, `stamina`, `max_stamina`, `walkie_on`, `walkie_charge` (0..100), `walkie_equipped`, `is_local_player`, `inventory`, `selected_slot`, `radio_active`, `victim`.
 - Public API:
   - `apply_restore_state(state: Dictionary) -> void` (local: inventory/health/battery; called once by GameSession after spawn; before or after add_child supported).
   - `interact_with(world_item_or_interactable: Node) -> void` or simply calls target's `interact(self)` from interact handling.
@@ -537,6 +544,8 @@ func from_array(data: Array) -> void
   - `request_stun_attack() -> void` (local use of stun baton; finds enemies group and calls `enemy.request_stun(peer_id, global_position, look_dir, 2.4)`).
   - `request_drop_selected() -> void` (local G / drop flow via `GameSession`).
   - `get_look_direction() -> Vector3`; `get_look_origin() -> Vector3`; `is_flashlight_active() -> bool` (true only when on and battery > 0); `get_light_range() -> float`; `get_max_health()`, `get_max_stamina()`, `get_max_battery()` (meta + run upgrades).
+  - Walkie: `has_walkie() -> bool`, `is_walkie_on() -> bool` (on + carried + charge>0 + alive), `is_walkie_equipped() -> bool` (selected slot holds walkie), `get_walkie_charge_ratio() -> float`, `toggle_walkie_power()`, `set_walkie_power(on: bool)`. `radio_active` requires PTT + alive + carried + ON + equipped + not UI-blocked. Calls `VoiceService.set_local_player_context(...)`, `VoiceService.set_walkie_state(walkie_on, equipped)`, `VoiceService.request_radio_transmit(radio_active)` each frame and `GameSession.report_walkie_state(...)` on changes/throttled while draining. `apply_restore_state` restores `walkie_on`/`walkie_charge`.
+  - Visuals: local chest-mounted `SpotLight3D` at the avatar chest lamp aimed with camera; first-person body via `PlayerAvatar.set_first_person_view(true)` (helmet/visors/nameplate hidden, right body arm hidden while viewmodel hand active); camera-space `ViewmodelRoot` with `fp_hand_r` + item GLB, use animations and ghost exit for consumed items. `F` toggles chest light from any slot.
 - State sync RPCs on player node (`set_multiplayer_authority(1)` always; trust via sender checks):
   - Ownerâ†’server: `@rpc("any_peer","call_remote","unreliable_ordered") func _rpc_submit_state(pos: Vector3, yaw: float, pitch: float, flags: int, health_ratio: float, battery_ratio: float, halluc: float)`; host validates sender and relays.
   - Serverâ†’clients: `@rpc("authority","call_remote","unreliable_ordered") func _rpc_apply_remote_state(peer_id: int, pos: Vector3, yaw: float, pitch: float, flags: int, health_ratio: float, battery_ratio: float, halluc: float)`. Host's own state is sent to clients with `peer_id=1`; host applies client states to its proxy nodes.
@@ -701,6 +710,32 @@ func from_array(data: Array) -> void
   - [x] Complete `host_settings_ui.gd`, HUD radio/motion/team/subtitle/notification indicators, host override/ready UI, connection error handling.
 - **Verification**
   - [x] Check suite passes; two-instance manual/headless protocol test script in `tests/test_net.gd` (where feasible) or simulated RPC unit tests; commit.
+
+### Milestone 3.5 — Art & Atmosphere Overhaul (derelict bunker, darkness, corridors + hero rooms)
+**Goal:** replace programmer-art primitives with the Blender-generated art pack and re-art-direct the game as a dark, abandoned underground bunker. User direction: run-down, grey concrete/moss/rusted steel, far less light, small claustrophobic corridors, with a few bigger interesting hero rooms connected to them.
+- **ArtAndAssetsAgent**
+  - [ ] Finalize Blender low-poly `.glb` pack (operator/Mimic, Listener, Lurker, hero props `hero_reactor_turbine` / `hero_culture_tank_broken`, terminals, vending, co-op console, supply cache, elevator arch, blast door/frame, override panel, crates, barrels, lab tank, server rack, lockers, bunk, desk, lights, pipes, vent, tripwire emitter, item models), all integrated with derelict-bunker palette (grey, moss, rusted steel, sparse dying practical lights).
+  - [ ] `scripts/art/asset_library.gd`, `material_library.gd`, shaders, `ui_theme.gd`, OFL fonts, SVG icons; `tests/test_art.gd`; low-key dark previews judged by image review.
+  - [ ] `ART_DIRECTION.md` with asset inventory, interface snippets and integration/lighting/corridor guidance.
+- **GameplayAndInventoryAgent**
+  - [ ] `PlayerAvatar` rebuilt from `operator_body.glb` parts (fallback primitives kept): suit tint, four visor styles, crouch/pose, chest-mounted flashlight/lamp, nameplate, backpack/radio indicator; Mimic copies it exactly.
+  - [ ] `WorldItem` pickups render the `item_<id>.glb` models with glow/bob/label and fallback.
+  - [ ] First-person body view for the local player (torso/pelvis/legs visible, helmet/visors hidden), **F** toggles the chest-mounted flashlight, and a camera-space right-hand viewmodel (`fp_hand_r.glb`) appears only when the selected slot holds an item, with per-item hold poses and visible use animations (flashlight flick, battery inject, stun baton swing, motion-sensor press, walkie raise/PTT, present for cell/keycard) plus graceful fallbacks.
+- **ArtAndAssetsAgent (FP/chest additions)**
+  - [ ] Move operator lamp to chest (`operator_chest_lamp` + lens) and generate `fp_hand_r.glb` (+ optional `fp_hand_l`), update `ArtLibrary`, manifest, previews, tests and integration notes.
+- **EnemiesAndTrapsAgent**
+  - [ ] Listener/Lurker visuals use `enemy_listener.glb` / `enemy_lurker.glb` with animation/flags preserved; trap visuals use `blast_door`, `override_panel`, `tripwire_emitter`, `vent_grate`; fallback primitives kept.
+- **LevelAndHubAgent**
+  - [ ] Facility: narrow corridors **~2.2–2.4 m wide** with low ~2.8 m ceilings; rooms compact by default, with **2–4 seeded bigger hero rooms per floor** (~14–18 m, some 5–6.5 m tall) featuring hero props/landmarks (reactor hall, broken culture tank chamber, collapsed storage bay, dead control room, freight elevator bay); still deterministic from seed/floor.
+  - [ ] Lighting: near-black ambient (~0.03–0.07), fog, sparse weak failing fixtures/emergency lights, flashlight-primary; hero rooms get isolated dim pools on landmarks with deep unlit space.
+  - [ ] Surface Hub / Airlock: dim derelict staging bunker / tight steel hold using bunker materials and kit props; no bright clean sci-fi look. Collision layers/paths/prompts/tests preserved.
+- **UIAndSaveSystemAgent**
+  - [ ] Apply `ArtTheme` (bunker analog theme, fonts, icons, StyleBoxes) to MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, FieldManualPanel, PauseMenu; improved logo/title art. Keep readability/tests.
+- **Lead**
+  - [ ] Environment/post-process pass (fog, tonemapping, vignette/film grain, low-key lighting), integrate and validate all domain swaps; rerun test_runner, solo probe, MP probe and headless checks.
+  - [ ] Windowed screenshot review of Main Menu, Hub, Facility corridor + hero room, Airlock, combat/mimic moment; iterate on darkness/readability.
+- **Verification**
+  - [ ] Art assets load (`tests/test_art.gd`), existing 278 runner checks + solo 102 + MP 57 stay green; preview/screenshot review; commit `Milestone 3.5: ...`.
 
 ### Milestone 4 â€” Host-Only AI Director, Transcription & Hybrid Voice Engine
 **Goal:** contextual gating, Cloudflare Whisper, LLM director, splicing, TTS cloning, Mimic directives work end-to-end when configured and degrade gracefully offline.

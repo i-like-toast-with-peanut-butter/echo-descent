@@ -25,6 +25,16 @@ const COLLISION_RADIUS := 0.45
 const COLLISION_HEIGHT := 1.7
 const ARC_GRAVITY := 18.0
 
+# Art pack (Blender GLB pickups, ART_DIRECTION §11.1). Loaded dynamically and fails soft:
+# when unavailable the procedural primitive icon + halo ring are built instead.
+const ART_LIBRARY_PATH := "res://scripts/art/asset_library.gd"
+const ART_TARGET_MAX_DIM := 0.46   # longest model axis after legibility scaling (metres)
+const ART_MIN_SCALE := 0.9
+const ART_MAX_SCALE := 2.2
+
+static var _art_lib_cache: Script = null
+static var _art_lib_checked: bool = false
+
 var item_id: String = ""
 var count: int = 1
 
@@ -35,6 +45,7 @@ var _visual_root: Node3D = null
 var _spinner: Node3D = null
 var _label: Label3D = null
 var _shape: CollisionShape3D = null
+var _art_model: Node3D = null
 
 var _spawn_velocity: Vector3 = Vector3.ZERO
 var _has_arc: bool = false
@@ -423,6 +434,7 @@ func _clear_children() -> void:
 	_spinner = null
 	_label = null
 	_shape = null
+	_art_model = null
 
 
 func _rebuild_visuals() -> void:
@@ -467,25 +479,32 @@ func _build_visuals() -> void:
 	_spinner.name = "Spinner"
 	_visual_root.add_child(_spinner)
 
-	var glow_col := col.lightened(0.25)
-	var body_mat := _make_mat(col, 0.35, 0.15, glow_col, 0.55)
-	var dark_mat := _make_mat(col.darkened(0.55), 0.55, 0.4)
-	var hot_mat := _make_mat(glow_col, 0.2, 0.1, glow_col, 1.8)
-	_build_icon(item_id, body_mat, dark_mat, hot_mat)
+	# Preferred visual: Blender art-pack pickup model (origin at the visual centre, carries its
+	# own emissive accent). The primitive icon + halo ring are the fallback only.
+	_art_model = _create_item_art(item_id)
+	if _art_model != null:
+		_spinner.add_child(_art_model)
+		_fit_art_model(_art_model)
+	else:
+		var glow_col := col.lightened(0.25)
+		var body_mat := _make_mat(col, 0.35, 0.15, glow_col, 0.55)
+		var dark_mat := _make_mat(col.darkened(0.55), 0.55, 0.4)
+		var hot_mat := _make_mat(glow_col, 0.2, 0.1, glow_col, 1.8)
+		_build_icon(item_id, body_mat, dark_mat, hot_mat)
 
-	# Soft halo ring beneath the icon so loot reads in the dark.
-	var ring := TorusMesh.new()
-	ring.inner_radius = 0.2
-	ring.outer_radius = 0.25
-	ring.rings = 20
-	ring.ring_segments = 6
-	var ring_mi := MeshInstance3D.new()
-	ring_mi.name = "GlowRing"
-	ring_mi.mesh = ring
-	ring_mi.material_override = _make_mat(glow_col.darkened(0.5), 0.4, 0.0, glow_col, 1.1)
-	ring_mi.position = Vector3(0.0, -0.3, 0.0)
-	ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_spinner.add_child(ring_mi)
+		# Soft halo ring beneath the icon so loot reads in the dark (fallback path only).
+		var ring := TorusMesh.new()
+		ring.inner_radius = 0.2
+		ring.outer_radius = 0.25
+		ring.rings = 20
+		ring.ring_segments = 6
+		var ring_mi := MeshInstance3D.new()
+		ring_mi.name = "GlowRing"
+		ring_mi.mesh = ring
+		ring_mi.material_override = _make_mat(glow_col.darkened(0.5), 0.4, 0.0, glow_col, 1.1)
+		ring_mi.position = Vector3(0.0, -0.3, 0.0)
+		ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_spinner.add_child(ring_mi)
 
 	# Floating name label.
 	_label = Label3D.new()
@@ -508,6 +527,77 @@ func _build_visuals() -> void:
 
 	_anim_time = 0.0
 	_update_visual_transform()
+
+
+# ---------------------------------------------------------------------------
+# Art pack pickup models (dynamic, cached, fail soft)
+# ---------------------------------------------------------------------------
+
+static func _art_lib() -> Script:
+	if not _art_lib_checked:
+		_art_lib_checked = true
+		if ResourceLoader.exists(ART_LIBRARY_PATH):
+			var res: Resource = load(ART_LIBRARY_PATH)
+			if res is Script:
+				_art_lib_cache = res as Script
+	return _art_lib_cache
+
+
+func _create_item_art(p_item_id: String) -> Node3D:
+	if p_item_id == "":
+		return null
+	var lib: Script = _art_lib()
+	if lib == null:
+		return null
+	var raw: Variant = lib.item_model(p_item_id)
+	if not (raw is Node3D):
+		return null
+	var model: Node3D = raw as Node3D
+	model.position = Vector3.ZERO
+	model.rotation = Vector3.ZERO
+	model.scale = Vector3.ONE
+	return model
+
+
+## Scales the pickup model so its longest axis reads at ~0.46 m and centres it on the spinner
+## axis (models are authored at item scale with their origin at the visual centre).
+func _fit_art_model(model: Node3D) -> void:
+	var state: Dictionary = {"has": false, "box": AABB()}
+	_collect_art_aabb(model, Transform3D.IDENTITY, state)
+	if not bool(state.get("has", false)):
+		return
+	var box: AABB = state["box"] as AABB
+	var max_dim: float = maxf(box.size.x, maxf(box.size.y, box.size.z))
+	if max_dim <= 0.001:
+		return
+	var s: float = clampf(ART_TARGET_MAX_DIM / max_dim, ART_MIN_SCALE, ART_MAX_SCALE)
+	var center: Vector3 = box.get_center()
+	model.scale = Vector3(s, s, s)
+	model.position = -center * s
+
+
+func _collect_art_aabb(node: Node, xform: Transform3D, state: Dictionary) -> void:
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh != null:
+			var a: AABB = xform * mi.get_aabb()
+			if bool(state.get("has", false)):
+				state["box"] = (state["box"] as AABB).merge(a)
+			else:
+				state["box"] = a
+				state["has"] = true
+	for c in node.get_children():
+		if c is Node3D:
+			_collect_art_aabb(c, xform * (c as Node3D).transform, state)
+
+
+## True when the Blender pickup model is driving the visuals (false = primitive fallback).
+func is_using_art_model() -> bool:
+	return _art_model != null and is_instance_valid(_art_model)
+
+
+func get_art_model() -> Node3D:
+	return _art_model
 
 
 func _build_icon(id: String, body_mat: Material, dark_mat: Material, hot_mat: Material) -> void:

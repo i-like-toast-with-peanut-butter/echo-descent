@@ -236,6 +236,14 @@ class MPWorker extends Node:
 		_check("host proxy tracks client position", proxy != null and proxy_pos.distance_to(client_pos) < 2.0, "proxy=%s client=%s" % [str(proxy_pos), str(client_pos)])
 
 		# VoiceService relay sanity (synthetic 16 kHz audio, headless-safe).
+		# Walkies now start OFF: power them on so radio audio is audible (receive requires ON).
+		var host_lp: Node = GameSession.local_player
+		if host_lp != null and host_lp.has_method("set_walkie_power"):
+			host_lp.call("set_walkie_power", true)
+			await get_tree().create_timer(0.15).timeout
+			_check("host walkie powered on", bool(host_lp.get("walkie_on")))
+		var client_walkie: Dictionary = await _await_cmd(client_peer, "walkie_on", {}, 4.0)
+		_check("client walkie powered on", bool(client_walkie.get("walkie_on", false)), str(client_walkie))
 		VoiceService.reset_voip_stats()
 		var radio_tx: Dictionary = await _await_cmd(client_peer, "voip_radio_tx", {}, 5.0)
 		await get_tree().create_timer(0.25).timeout
@@ -575,6 +583,14 @@ class MPWorker extends Node:
 			"voip_reset":
 				VoiceService.reset_voip_stats()
 				result = {"ok": true}
+			"walkie_on":
+				var lp_w: Node = GameSession.local_player
+				if lp_w != null and lp_w.has_method("set_walkie_power"):
+					lp_w.call("set_walkie_power", true)
+					await get_tree().create_timer(0.15).timeout
+					result = {"ok": true, "walkie_on": bool(lp_w.get("walkie_on")), "charge": float(lp_w.get("walkie_charge"))}
+				else:
+					result = {"ok": false, "walkie_on": false, "charge": 0.0}
 			"voip_stats":
 				result = VoiceService.get_voip_stats()
 			"voip_radio_tx":

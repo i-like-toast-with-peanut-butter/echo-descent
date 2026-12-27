@@ -12,6 +12,22 @@ const PATROL_RADIUS := 6.0
 const PATROL_MIN_RADIUS := 2.0
 const ATTACK_ANIM_TIME := 0.45
 const NOISE_VERTICAL_LIMIT := 4.0
+const ART_SONAR_BASE_ENERGY := 1.02
+const ART_LUNGE_TIME := 0.28
+## World nameplate: clearly above the head / ear fan (model top ~2.08 m, ears peak ~2.11 m when
+## flared) so it never overlaps the chest in the torch beam. Same billboard convention as the
+## Mimic / player nameplates (unshaded, outlined, world-scaled).
+const ART_NAME_LABEL_Y := 2.42
+const ART_NAME_LABEL_FONT := 36
+const ART_NAME_LABEL_PIXEL := 0.0036
+## Instance-local restyle of the imported organics (imported GLB: Flesh_Pale 0.64,0.65,0.62;
+## Bone 0.71,0.68,0.60; Membrane 0.49,0.55,0.49 emitting). They read near-white under the
+## flashlight, so tone them to a sickly pale grey-green / darker bone and pull the ear-membrane
+## glow down so the sonar pulse stays the brightest thing on the creature.
+const ART_SKIN_TINT := Color(0.45, 0.49, 0.41)
+const ART_BONE_TINT := Color(0.50, 0.47, 0.38)
+const ART_MEMBRANE_TINT := Color(0.30, 0.37, 0.30)
+const ART_MEMBRANE_GLOW := 0.55
 
 ## A noise qualifies when `loudness / max(1, distance) >= hearing_threshold`.
 var hearing_threshold: float = NOISE_SCORE_THRESHOLD
@@ -32,6 +48,14 @@ var _patrol_wait: float = 0.0
 var _attack_anim: float = 0.0
 var _fx_swing: float = 0.0
 var _noise_events: int = 0
+
+# Art pack (Blender GLB) state. Null when the model is missing -> primitive fallback is used.
+var _art_root: Node3D = null
+var _art_ears: Node3D = null
+var _art_sonar_glow: Node3D = null
+var _art_glow_mat: StandardMaterial3D = null
+var _art_name_label: Label3D = null
+var _art_time: float = 0.0
 
 
 func _init() -> void:
@@ -76,6 +100,47 @@ func _collision_center_y() -> float:
 
 
 func _build_visuals(root: Node3D) -> void:
+	# Prefer the Blender art-pack model (pale hunched ear-creature with sonar cores).
+	# The primitive build below stays as the fallback when the GLB is unavailable.
+	var art: Node3D = ArtLibrary.model("enemy_listener")
+	if art != null:
+		root.add_child(art)
+		_art_root = art
+		_art_ears = ArtLibrary.find_part(art, "Listener_Ears")
+		_art_sonar_glow = ArtLibrary.find_part(art, "Listener_SonarGlow")
+		# Localize the glow material for this instance (GLB materials are shared across instances).
+		_art_glow_mat = _localize_art_material(_art_sonar_glow, "E_Bio_Green")
+		if _art_glow_mat != null:
+			_art_glow_mat.emission_enabled = true
+			_art_glow_mat.emission = Color(0.73, 1.0, 0.69)
+			_art_glow_mat.emission_energy_multiplier = ART_SONAR_BASE_ENERGY
+		_style_art_organic(art)
+	else:
+		_build_primitive_visuals(root)
+	_build_name_label(root)
+
+
+func _style_art_organic(art: Node3D) -> void:
+	## Instance-local restyle (shared = false -> per-MeshInstance surface overrides on this
+	## Listener only; the shared imported GLB materials stay untouched).
+	if art == null or not is_instance_valid(art):
+		return
+	ArtMaterials.restyle(art, "Flesh_Pale", ART_SKIN_TINT, -1.0, "albedo", false)
+	ArtMaterials.restyle(art, "Bone", ART_BONE_TINT, -1.0, "albedo", false)
+	ArtMaterials.restyle(art, "Membrane", ART_MEMBRANE_TINT, ART_MEMBRANE_GLOW, "both", false)
+
+
+func _build_name_label(root: Node3D) -> void:
+	## Billboarded world nameplate above the head. Lives under the visual root, so death
+	## (BaseEnemy clears FLAG_VISIBLE -> _visual_root hidden) hides it; _update_art_life also
+	## toggles it explicitly with `alive`.
+	if root == null:
+		return
+	_art_name_label = _add_label(root, display_name, Vector3(0.0, ART_NAME_LABEL_Y, 0.0), Color(0.86, 0.93, 0.84, 0.95), ART_NAME_LABEL_FONT, ART_NAME_LABEL_PIXEL, true)
+	_art_name_label.name = "NameLabel"
+
+
+func _build_primitive_visuals(root: Node3D) -> void:
 	# Tall, gaunt, eyeless humanoid with oversized ears and glowing ear slits.
 	var pale: StandardMaterial3D = _make_material(Color(0.44, 0.42, 0.47), Color(0.0, 0.0, 0.0), 0.0, 0.85, 0.0)
 	var dark: StandardMaterial3D = _make_material(Color(0.15, 0.14, 0.17), Color(0.0, 0.0, 0.0), 0.0, 0.9, 0.0)
@@ -124,8 +189,61 @@ func _process(delta: float) -> void:
 	if _fx_swing > 0.0:
 		_fx_swing = maxf(0.0, _fx_swing - delta)
 	if _visual_root != null and is_instance_valid(_visual_root):
-		var target_rot: float = -0.38 * clampf(_fx_swing / 0.28, 0.0, 1.0)
+		var target_rot: float = -0.38 * clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
 		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+	_update_art_life(delta)
+
+
+func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMaterial3D:
+	## Duplicates the imported GLB material for this instance only (GLB materials are shared
+	## across every instance of a model) and binds the copy to that surface.
+	if mesh_root == null or not is_instance_valid(mesh_root) or not (mesh_root is Node):
+		return null
+	for mi in ArtMaterials.mesh_instances(mesh_root):
+		if mi == null or mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_active_material(i)
+			if mat is StandardMaterial3D and ArtMaterials.base_material_name(mat) == mat_name:
+				var dup: StandardMaterial3D = (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				mi.set_surface_override_material(i, dup)
+				return dup
+	return null
+
+
+func _update_art_life(delta: float) -> void:
+	## Deterministic sonar-ear flare + bio-glow pulse driven by replicated state
+	## (art model only; primitive fallback simply has no nodes to animate).
+	if _art_name_label != null and is_instance_valid(_art_name_label):
+		_art_name_label.visible = alive
+	if _art_root == null or not is_instance_valid(_art_root):
+		return
+	_art_time += delta
+	var ear_scale: float = 1.0
+	var glow_energy: float = 0.85
+	if not alive:
+		ear_scale = 0.9
+		glow_energy = 0.0
+	elif _stun_time > 0.0 or state_id == STATE_STUNNED:
+		# Stunned: ears fold back and the sonar glow nearly dies.
+		ear_scale = 0.9
+		glow_energy = 0.22 + 0.06 * sin(_art_time * 1.4)
+	elif state_id == STATE_CHASE:
+		ear_scale = 1.0 + 0.08 * sin(_art_time * 2.1 * 1.6)
+		glow_energy = 1.65 + 0.38 * sin(_art_time * 6.4)
+	elif state_id == STATE_INVESTIGATE or state_id == STATE_ATTACK or _searching:
+		ear_scale = 1.0 + 0.04 * sin(_art_time * 2.1)
+		glow_energy = 1.3 + 0.32 * sin(_art_time * 4.4)
+	else:
+		# Patrol / idle: slow breathing flare around the ear-hub pivot.
+		ear_scale = 1.0 + 0.015 * sin(_art_time * 2.1)
+		glow_energy = 0.85 + 0.16 * sin(_art_time * 2.1)
+	if _art_ears != null and is_instance_valid(_art_ears):
+		_art_ears.scale = Vector3.ONE * ear_scale
+	if _art_sonar_glow != null and is_instance_valid(_art_sonar_glow):
+		_art_sonar_glow.scale = Vector3.ONE * ear_scale
+	if _art_glow_mat != null:
+		_art_glow_mat.emission_energy_multiplier = maxf(0.0, glow_energy)
 
 
 # ===========================================================================

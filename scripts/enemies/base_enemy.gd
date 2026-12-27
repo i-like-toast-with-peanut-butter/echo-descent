@@ -39,6 +39,13 @@ const SIDESTEP_TRIGGER_STUCK := 0.35
 const SIDESTEP_TIME := 0.55
 const SIDESTEP_SETTLE := 0.25
 const SIDESTEP_MIN_PROGRESS := 0.25
+## After a sidestep ends, keep steering for this long, then check whether the body actually
+## got closer to the waypoint it was stuck on. If not, the next sidestep tries the other side.
+const SIDESTEP_VERIFY_DELAY := 0.4
+const SIDESTEP_PROGRESS_EPS := 0.1
+## While strafing, check this far ahead along the wanted direction: as soon as it is clear,
+## end the sidestep early (so the body slips through the opening it just reached).
+const SIDESTEP_CLEAR_PROBE := 0.4
 
 @export var display_name: String = "Entity"
 @export var max_health: float = 100.0
@@ -94,6 +101,9 @@ var _sidestep_cooldown: float = 0.0
 var _sidestep_sign: float = 1.0
 var _sidestep_from: Vector3 = Vector3.ZERO
 var _last_sidestep_failed: bool = false
+var _sidestep_goal: Vector3 = Vector3.ZERO
+var _sidestep_start_dist: float = 0.0
+var _sidestep_verify_timer: float = 0.0
 
 var _last_noise_pos: Vector3 = Vector3.ZERO
 var _last_noise_loudness: float = 0.0
@@ -145,6 +155,9 @@ func setup_enemy(new_enemy_id: String, spawn_floor_num: int) -> void:
 	_sidestep_sign = 1.0
 	_sidestep_from = Vector3.ZERO
 	_last_sidestep_failed = false
+	_sidestep_goal = Vector3.ZERO
+	_sidestep_start_dist = 0.0
+	_sidestep_verify_timer = 0.0
 	_setup_done = false
 	if is_inside_tree():
 		home_position = global_position
@@ -379,6 +392,14 @@ func _host_tick(delta: float) -> void:
 		_stun_immune_time = maxf(0.0, _stun_immune_time - delta)
 	if _sidestep_cooldown > 0.0:
 		_sidestep_cooldown = maxf(0.0, _sidestep_cooldown - delta)
+	if _sidestep_verify_timer > 0.0:
+		_sidestep_verify_timer = maxf(0.0, _sidestep_verify_timer - delta)
+		if _sidestep_verify_timer <= 0.0:
+			# Deferred sidestep check: once normal steering resumed, did it get closer to the
+			# waypoint we were stuck on? If not, the sidestep went the wrong way -> try the
+			# other side next time (e.g. wall-hugging into a doorway jamb).
+			if _flat_distance(global_position, _sidestep_goal) > _sidestep_start_dist - SIDESTEP_PROGRESS_EPS:
+				_sidestep_sign = -_sidestep_sign
 	_state_time += delta
 	if not alive:
 		_net_send_accum += delta
@@ -644,6 +665,7 @@ func _hold_position(delta: float) -> void:
 	_stuck_check_timer = 0.0
 	_stuck_time = 0.0
 	_sidestep_timer = 0.0
+	_sidestep_verify_timer = 0.0
 	_apply_gravity_and_slide(delta)
 
 
@@ -680,6 +702,7 @@ func _move_towards(target_pos: Vector3, speed: float, delta: float, stop_distanc
 	# Corner un-wedging: after being stuck briefly, strafe sideways for a moment so the
 	# body slides around door jambs / prop corners instead of pushing straight into them.
 	var move_dir: Vector3 = dir
+	var sidestep_started: bool = false
 	if _sidestep_timer > 0.0:
 		move_dir = Vector3(-dir.z, 0.0, dir.x) * _sidestep_sign
 	elif _stuck_time >= SIDESTEP_TRIGGER_STUCK and _sidestep_cooldown <= 0.0:
@@ -689,15 +712,28 @@ func _move_towards(target_pos: Vector3, speed: float, delta: float, stop_distanc
 		_sidestep_timer = SIDESTEP_TIME
 		_sidestep_cooldown = SIDESTEP_TIME + SIDESTEP_SETTLE + 0.6
 		_sidestep_from = pos
+		_sidestep_goal = Vector3(step_target.x, pos.y, step_target.z)
+		_sidestep_start_dist = _flat_distance(pos, _sidestep_goal)
+		_sidestep_verify_timer = 0.0
 		_stuck_time = 0.0
 		_stuck_check_timer = 0.0
 		_path_timer = 0.0
 		move_dir = Vector3(-dir.z, 0.0, dir.x) * _sidestep_sign
+		sidestep_started = true
 	if _sidestep_timer > 0.0:
 		_sidestep_timer -= delta
+		if not sidestep_started and _sidestep_timer > 0.0 and _sidestep_timer < SIDESTEP_TIME - 0.1:
+			# Wall-following stop: once the wanted direction ahead is free again, resume normal
+			# steering instead of strafing past the opening / around the corner.
+			if not test_move(global_transform, dir * SIDESTEP_CLEAR_PROBE):
+				_sidestep_timer = 0.0
+				move_dir = dir
 		if _sidestep_timer <= 0.0:
 			_sidestep_timer = 0.0
 			_last_sidestep_failed = _flat_distance(global_position, _sidestep_from) < SIDESTEP_MIN_PROGRESS
+			if not _last_sidestep_failed:
+				# Moved, but maybe the wrong way: judge progress after steering resumes.
+				_sidestep_verify_timer = SIDESTEP_VERIFY_DELAY
 			_stuck_time = 0.0
 			_stuck_check_timer = 0.0
 			_stuck_anchor = global_position

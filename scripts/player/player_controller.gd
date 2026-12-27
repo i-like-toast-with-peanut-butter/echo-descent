@@ -22,7 +22,7 @@ const CROUCH_SPEED := 2.2
 const STAND_HEIGHT := 1.8
 const CROUCH_HEIGHT := 1.1
 const CAPSULE_RADIUS := 0.35
-const STAND_EYE_HEIGHT := 1.62
+const STAND_EYE_HEIGHT := 1.68   # just above the operator collar (first-person body must not clip the eye camera)
 const CROUCH_EYE_HEIGHT := 0.95
 const GRAVITY := 24.0
 const GROUND_ACCEL := 38.0
@@ -39,8 +39,14 @@ const STAMINA_SPRINT_MIN := 1.0
 const BATTERY_DRAIN_PER_SEC := 0.5
 const BATTERY_RESTORE_PCT := 0.6
 const FLASHLIGHT_BASE_RANGE := 14.0
-const SPOT_ANGLE := 30.0
+const SPOT_ANGLE := 28.0
 const LOW_BATTERY_FRACTION := 0.2
+
+# ---- Walkie-Talkie power state --------------------------------------------
+const WALKIE_MAX_CHARGE := 100.0
+const WALKIE_DRAIN_PER_SEC := 0.3          # ≈5.5 min of monitoring from full
+const BATTERY_PACK_WALKIE_RESTORE := 25.0
+const WALKIE_STATE_REPORT_STEP := 1.0      # report while draining at most once per second
 
 # ---- Interaction / items --------------------------------------------------
 const INTERACT_RANGE := 2.8
@@ -72,7 +78,59 @@ const FLAG_SPEAKING := 32
 const READY_PING_INTERVAL := 0.4
 const READY_PING_MAX_ATTEMPTS := 40
 
-const DEFAULT_SUIT_COLOR := Color(0.24, 0.46, 0.64, 1.0)
+# ---- First-person viewmodel (hand + equipped item) & local body view -------------
+const VM_RENDER_LAYER := 2                    # render layer bit 2: local FP body + viewmodel only
+const VM_FILL_ENERGY := 0.30                  # subtle fill for the viewmodel / FP body (layer-2 only)
+const VM_FILL_RANGE := 1.5
+const VM_FILL_COLOR := Color(0.82, 0.84, 0.76, 1.0)   # tempered neutral-olive (no white blow-out)
+const VM_BASE_POS := Vector3(0.29, -0.29, -0.42)          # camera-local right-hand hold, further right/down/back
+const VM_BASE_ROT := Vector3(0.04, 0.16, -0.10)           # radians: pitch / inward yaw / roll
+const VM_CROUCH_POS := Vector3(0.0, -0.035, 0.01)
+const VM_SPRINT_POS := Vector3(0.0, -0.05, 0.02)
+const VM_HAND_SCALE := 0.75                               # rest-pose hand/forearm scale-down (kept small in the corner)
+const VM_RADIO_SCALE_REDUCE := 0.06                       # extra shrink while raised for PTT (0.75 * 0.94 = 0.705)
+const VM_RADIO_RAISE_POS := Vector3(-0.17, 0.13, 0.03)    # walkie raised toward the face (PTT): left, lower, near the lens
+const VM_RADIO_RAISE_ROT := Vector3(-0.28, 0.12, 0.17)
+const VM_HAND_ART_ID := "fp_hand_r"
+## Worn bunker palette for the first-person right hand (`fp_hand_r`), applied as per-instance albedo
+## overrides only (ArtMaterials.restyle, shared = false): dark olive-grey sleeve, dark rubber/steel
+## glove + cuff, dim amber band. Stops the sleeve/forearm reading near-white under the camera fill.
+const VM_HAND_PALETTE := {
+	"Suit_Base": Color(0.20, 0.22, 0.17, 1.0),
+	"Suit_Dark": Color(0.11, 0.12, 0.10, 1.0),
+	"M_Steel_Light": Color(0.30, 0.30, 0.26, 1.0),
+	"M_Steel": Color(0.20, 0.21, 0.19, 1.0),
+	"M_Steel_Dark": Color(0.10, 0.11, 0.10, 1.0),
+	"M_Rubber": Color(0.07, 0.075, 0.07, 1.0),
+	"M_Amber": Color(0.42, 0.31, 0.13, 1.0),
+	"M_Khaki": Color(0.26, 0.25, 0.19, 1.0),
+	"M_Bare": Color(0.38, 0.35, 0.30, 1.0),
+	"M_Rust": Color(0.28, 0.18, 0.11, 1.0),
+	"M_Rust_Dark": Color(0.16, 0.11, 0.08, 1.0),
+}
+const VM_GHOST_DURATION := 0.38
+const VM_ANIM_FLASHLIGHT := 0.28
+const VM_ANIM_BATTERY := 0.44
+const VM_ANIM_STUN := 0.46
+const VM_ANIM_SENSOR := 0.44
+const VM_ANIM_WALKIE := 0.34
+const VM_ANIM_PRESENT := 0.36
+## Per-item hold pose on the hand's grip axis: offset from the grip origin (metres), euler
+## rotation in degrees, uniform model scale. Grip axis is Godot Z; forward is -Z.
+const VM_ITEM_POSES := {
+	"flashlight": {"pos": Vector3(-0.01, 0.035, -0.05), "rot": Vector3(0.0, 0.0, 0.0), "scale": 1.15},
+	"walkie_talkie": {"pos": Vector3(-0.035, 0.09, -0.05), "rot": Vector3(-14.0, 180.0, 8.0), "scale": 0.95},
+	"battery_pack": {"pos": Vector3(0.0, 0.055, -0.03), "rot": Vector3(-24.0, 180.0, 0.0), "scale": 1.15},
+	"power_cell": {"pos": Vector3(0.0, 0.06, -0.04), "rot": Vector3(-30.0, 180.0, 0.0), "scale": 0.95},
+	"keycard": {"pos": Vector3(0.0, 0.07, -0.02), "rot": Vector3(74.0, 0.0, -6.0), "scale": 1.15},
+	"stun_baton": {"pos": Vector3(0.0, 0.0, -0.06), "rot": Vector3(16.0, 30.0, 15.0), "scale": 1.0},
+	"motion_sensor": {"pos": Vector3(-0.01, 0.065, -0.02), "rot": Vector3(-20.0, 180.0, 0.0), "scale": 1.0},
+	"research_data": {"pos": Vector3(0.0, 0.06, -0.02), "rot": Vector3(-16.0, 180.0, 0.0), "scale": 0.95},
+	"scrap": {"pos": Vector3(0.0, 0.05, -0.02), "rot": Vector3(8.0, 28.0, 14.0), "scale": 1.0},
+	"_default": {"pos": Vector3(0.0, 0.05, -0.03), "rot": Vector3(0.0, 0.0, 0.0), "scale": 1.0},
+}
+
+const DEFAULT_SUIT_COLOR := Color(0.34, 0.43, 0.49, 1.0)   # worn field grey-blue (matches PlayerAvatar)
 const DEFAULT_KIT := [
 	{"id": "flashlight", "count": 1},
 	{"id": "walkie_talkie", "count": 1},
@@ -97,6 +155,12 @@ var inventory: InventoryComponent = null
 var selected_slot: int = 0
 var radio_active: bool = false
 var victim: Node = null
+
+# Walkie-Talkie: player-owned radio state (persists across slots/pickups while carried).
+var walkie_on: bool = false
+var walkie_charge: float = 100.0
+var walkie_equipped: bool = false      # true only while the selected hotbar slot holds the walkie
+var walkie_report_count: int = 0       # debug/test counter: report_walkie_state calls made
 
 var current_prompt: String = ""
 var motion_sensor_time: float = 0.0
@@ -138,6 +202,10 @@ var _interact_target: Node = null
 var _low_battery_warned: bool = false
 var _camera_fx_active: bool = false
 var _halluc_sway_t: float = 0.0
+var _walkie_reported_charge: float = -1.0
+var _walkie_report_timer: float = 0.0
+var _vm_walkie_led_on: int = -1
+var _vm_flashlight_lens_on: int = -1
 
 # Remote proxy state
 var _net_pos: Vector3 = Vector3.ZERO
@@ -155,6 +223,34 @@ var _peer_scene_ready: bool = false      # host proxy: this peer's local player 
 var _client_ready_acked: bool = false    # client local: host proxy acknowledged our ping
 var _ready_ping_timer: float = 0.0
 var _ready_ping_attempts: int = 0
+
+# First-person viewmodel nodes (children of the local camera) + animation state
+var viewmodel_root: Node3D = null
+var _vm_hand_anchor: Node3D = null
+var _vm_item_holder: Node3D = null
+var _vm_ghost_root: Node3D = null
+var _vm_fill_light: OmniLight3D = null
+var _vm_item_id: String = ""
+var _vm_hand_is_art: bool = false
+var _vm_item_is_art: bool = false
+var _vm_anim_kind: String = ""
+var _vm_anim_t: float = 0.0
+var _vm_anim_dur: float = 0.0
+var _vm_sway_t: float = 0.0
+var _vm_bob_phase: float = 0.0
+var _vm_look_lag: Vector2 = Vector2.ZERO
+var _vm_radio_blend: float = 0.0
+var _ghost_node: Node3D = null
+var _ghost_kind: String = ""
+var _ghost_t: float = 0.0
+var _ghost_dur: float = 0.0
+var _ghost_base_basis: Basis = Basis.IDENTITY
+var _ghost_base_origin: Vector3 = Vector3.ZERO
+var _ghost_base_scale: Vector3 = Vector3.ONE
+static var _vm_art_lib_cache: Script = null
+static var _vm_art_lib_checked: bool = false
+static var _vm_art_mats_cache: Script = null
+static var _vm_art_mats_checked: bool = false
 
 
 # ===========================================================================
@@ -206,8 +302,10 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	if is_local_player and has_node("/root/VoiceService") and VoiceService.has_method("request_radio_transmit"):
-		VoiceService.request_radio_transmit(false)
+	if is_local_player:
+		_clear_viewmodel_ghost()
+		if has_node("/root/VoiceService") and VoiceService.has_method("request_radio_transmit"):
+			VoiceService.request_radio_transmit(false)
 
 
 func _build_runtime() -> void:
@@ -269,24 +367,56 @@ func _build_local_nodes() -> void:
 	camera.add_child(interact_ray)
 	interact_ray.add_exception(self)
 
+	# Local avatar: first-person body view. Torso / pelvis / legs / left arm stay visible (looking
+	# down reveals the bunker suit and the chest lamp); helmet + visors + nameplate are hidden and
+	# first-person body parts do not cast shadows. It also hosts the chest-mounted flashlight
+	# origin: the beam itself is owned by this controller and aimed with the camera pitch.
+	avatar = PlayerAvatar.new()
+	avatar.name = "Avatar"
+	avatar.configure({"name": callsign, "suit_color": suit_color, "visor": visor_style, "alive": true})
+	add_child(avatar)
+	avatar.set_external_flashlight(true)
+	avatar.set_first_person_view(true)
+	avatar.set_alive(true)
+	_prepare_local_body_rendering(avatar)
+
+	# Chest-mounted flashlight: child of the avatar at the chest lamp lens, aimed with the camera.
 	flashlight = SpotLight3D.new()
 	flashlight.name = "Flashlight"
-	flashlight.position = Vector3(0.18, -0.12, -0.06)
 	flashlight.spot_range = FLASHLIGHT_BASE_RANGE
 	flashlight.spot_angle = SPOT_ANGLE
 	flashlight.spot_angle_attenuation = 0.65
 	flashlight.spot_attenuation = 0.9
 	flashlight.light_energy = 3.2
-	flashlight.light_color = Color(1.0, 0.95, 0.82, 1.0)
+	flashlight.light_color = Color(1.0, 0.88, 0.70, 1.0)
 	flashlight.shadow_enabled = false
 	flashlight.visible = false
-	camera.add_child(flashlight)
+	avatar.add_child(flashlight)
+	flashlight.position = avatar.get_lamp_lens_position()
+	flashlight.rotation = Vector3.ZERO
 
 	inventory = InventoryComponent.new()
 	inventory.name = "Inventory"
 	add_child(inventory)
 	inventory.changed.connect(_on_inventory_changed)
 	inventory.slot_changed.connect(_on_inventory_slot_changed)
+
+	_build_viewmodel()
+
+
+## Local first-person body: render on layer 2 (with the viewmodel) so the camera's subtle fill
+## light illuminates it without brightening the world, and its meshes never block the camera.
+func _prepare_local_body_rendering(body: PlayerAvatar) -> void:
+	if body == null:
+		return
+	_set_render_layer_recursive(body, VM_RENDER_LAYER)
+
+
+func _set_render_layer_recursive(node: Node, layer_bit: int) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).layers = layer_bit
+	for c in node.get_children():
+		_set_render_layer_recursive(c, layer_bit)
 
 
 func _build_remote_avatar() -> void:
@@ -310,6 +440,9 @@ func _initialize_local() -> void:
 	alive = true
 	flashlight_on = false
 	radio_active = false
+	walkie_on = false
+	walkie_charge = WALKIE_MAX_CHARGE
+	walkie_equipped = false
 	_apply_light_range()
 	_apply_local_light()
 
@@ -334,7 +467,11 @@ func _initialize_local() -> void:
 	if not _is_ui_blocked():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+	_sync_local_chest_light()
+	_update_viewmodel(0.0)
+	_update_radio()
 	_report_now()
+	_report_walkie_state()
 	stats_changed.emit()
 	# Online client: tell the host's proxy for this peer that our scene node is live.
 	if _net_online() and not _is_host():
@@ -389,6 +526,10 @@ func apply_restore_state(state: Dictionary) -> void:
 	motion_sensor_time = 0.0
 	hallucination_time = 0.0
 	_low_battery_warned = false
+	# Walkie-Talkie state survives airlock / floor transitions (saved state carries both fields).
+	walkie_charge = clampf(float(state.get("walkie_charge", WALKIE_MAX_CHARGE)), 0.0, WALKIE_MAX_CHARGE)
+	walkie_on = bool(state.get("walkie_on", false)) and walkie_charge > 0.0
+	_walkie_reported_charge = -1.0
 	_restored = true
 	# If the previously selected hotbar slot is empty after restoring, focus the first carried item.
 	if inventory.get_slot(selected_slot).is_empty():
@@ -397,12 +538,16 @@ func apply_restore_state(state: Dictionary) -> void:
 				selected_slot = i
 				break
 	_apply_crouch_geometry()
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_alive(true)
 	_apply_light_range()
 	_apply_local_light()
+	_sync_local_chest_light()
 	if _net_online():
 		if has_node("/root/GameSession") and GameSession.has_method("report_local_alive"):
 			GameSession.report_local_alive(true)
 	_report_now()
+	_report_walkie_state()
 	stats_changed.emit()
 
 
@@ -520,6 +665,8 @@ func _process(delta: float) -> void:
 	_update_scene_ready_ping(delta)
 	if alive and not _is_ui_blocked():
 		_handle_action_input()
+	_sync_local_chest_light()
+	_update_viewmodel(delta)
 
 
 func _physics_process(delta: float) -> void:
@@ -528,6 +675,7 @@ func _physics_process(delta: float) -> void:
 	if is_local_player:
 		_stun_cooldown = maxf(0.0, _stun_cooldown - delta)
 		motion_sensor_time = maxf(0.0, motion_sensor_time - delta)
+		_update_walkie(delta)
 		if alive:
 			_update_stamina(delta)
 			_update_movement(delta)
@@ -604,6 +752,10 @@ func apply_look_delta(relative: Vector2) -> void:
 	rotation.y = _yaw
 	if head != null and is_instance_valid(head):
 		head.rotation.x = _pitch
+	# Viewmodel look lag (decays back to zero in _update_viewmodel).
+	_vm_look_lag += relative
+	_vm_look_lag.x = clampf(_vm_look_lag.x, -260.0, 260.0)
+	_vm_look_lag.y = clampf(_vm_look_lag.y, -260.0, 260.0)
 
 
 func _update_head_and_camera(delta: float) -> void:
@@ -719,6 +871,9 @@ func _apply_crouch_geometry() -> void:
 		_shape_node.position.y = _capsule.height * 0.5 if _capsule != null else (CROUCH_HEIGHT if crouched else STAND_HEIGHT) * 0.5
 	if head != null and is_instance_valid(head):
 		head.position.y = CROUCH_EYE_HEIGHT if crouched else STAND_EYE_HEIGHT
+	# Local first-person body follows the crouch (drop + lean).
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_crouched(crouched)
 
 
 ## True when there is room to stand up (no world/door geometry above the crouched capsule).
@@ -749,6 +904,8 @@ func _can_stand() -> bool:
 # Flashlight / battery
 # ===========================================================================
 
+## Toggles the chest-mounted flashlight (F key, or Left Click while the Flashlight item is
+## selected). Works regardless of the selected hotbar slot while alive and not UI-blocked.
 func _toggle_flashlight() -> void:
 	if not is_local_player or not alive:
 		return
@@ -760,19 +917,43 @@ func _toggle_flashlight() -> void:
 	else:
 		flashlight_on = false
 	_apply_local_light()
+	# Flashlight item in hand: quick wrist flick / switch click toward the centre.
+	if _selected_item_id() == "flashlight":
+		_play_viewmodel_use("flashlight_click", VM_ANIM_FLASHLIGHT, false)
 	stats_changed.emit()
 
 
+## Applies the local flashlight state: `flashlight` (chest-origin SpotLight3D aiming with the
+## camera), the avatar's chest-lamp lens emissive and the flashlight item in the viewmodel.
 func _apply_local_light() -> void:
-	if flashlight == null or not is_instance_valid(flashlight):
-		return
-	flashlight.spot_range = get_light_range()
-	flashlight.visible = flashlight_on and alive and flashlight_battery > 0.0
+	if flashlight != null and is_instance_valid(flashlight):
+		var on: bool = flashlight_on and alive and flashlight_battery > 0.0
+		flashlight.spot_range = get_light_range()
+		flashlight.visible = on
+		if avatar != null and is_instance_valid(avatar):
+			avatar.set_flashlight(on, get_light_range())
+	_update_viewmodel_flashlight_lens()
 
 
 func _apply_light_range() -> void:
 	if flashlight != null and is_instance_valid(flashlight):
 		flashlight.spot_range = get_light_range()
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_flashlight(flashlight_on and alive and flashlight_battery > 0.0, get_light_range())
+	_update_viewmodel_flashlight_lens()
+
+
+## Local chest flashlight: origin on the avatar's chest lamp lens (follows crouch + first-person
+## body pose), direction = camera yaw + pitch so the beam always aims where the camera looks.
+func _sync_local_chest_light() -> void:
+	if flashlight == null or not is_instance_valid(flashlight):
+		return
+	if avatar == null or not is_instance_valid(avatar):
+		return
+	if flashlight.get_parent() != avatar:
+		return
+	flashlight.position = avatar.get_current_lamp_position()
+	flashlight.rotation = Vector3(_pitch, 0.0, 0.0)
 
 
 ## True only when switched on, alive and battery remains. Also reflects the synced
@@ -848,29 +1029,54 @@ func use_selected_item() -> void:
 		"motion_sensor":
 			_use_motion_sensor()
 		"none_walkie":
-			_notify("Hold V to transmit on the radio.")
+			# Left Click on the selected Walkie-Talkie switches its power ON/OFF (switch-press flick).
+			if has_walkie():
+				_play_viewmodel_use("walkie_use", VM_ANIM_WALKIE, false)
+			toggle_walkie_power()
 		"none_power_cell":
 			_notify("Power Cells are inserted at the Airlock Elevator.")
+			_play_viewmodel_use("present", VM_ANIM_PRESENT, false)
 		"none_keycard":
 			_notify("Keycards open Supply Caches.")
+			_play_viewmodel_use("present", VM_ANIM_PRESENT, false)
 		_:
 			return
 
 
 func _use_battery_pack() -> void:
-	if flashlight_battery >= max_battery - 0.5:
-		_notify("Flashlight battery is already full.")
+	var fl_full: bool = flashlight_battery >= max_battery - 0.5
+	var has_w: bool = has_walkie()
+	var w_needs: bool = has_w and walkie_charge < WALKIE_MAX_CHARGE - 0.5
+	if fl_full and not w_needs:
+		if has_w:
+			_notify("Flashlight and Walkie-Talkie batteries are already full.")
+		else:
+			_notify("Flashlight battery is already full.")
 		return
 	if inventory == null:
 		return
+	if inventory.get_slot(selected_slot).is_empty():
+		return
+	# Raise / twist the pack at the chest; the consumed item exits as a short ghost viewmodel.
+	_play_viewmodel_use("battery_use", VM_ANIM_BATTERY, true)
 	var removed: Dictionary = inventory.remove_from_slot(selected_slot, 1)
 	if removed.is_empty():
 		return
 	flashlight_battery = minf(max_battery, flashlight_battery + max_battery * BATTERY_RESTORE_PCT)
 	if flashlight_battery / maxf(1.0, max_battery) > LOW_BATTERY_FRACTION + 0.1:
 		_low_battery_warned = false
-	_apply_local_light()
-	_notify("Battery pack used: flashlight battery +60%.")
+	if has_w:
+		# A carried Walkie-Talkie also gets +25 charge. It stays off if it was off/dead until
+		# switched ON again; a running walkie keeps running.
+		walkie_charge = minf(WALKIE_MAX_CHARGE, walkie_charge + BATTERY_PACK_WALKIE_RESTORE)
+		if walkie_charge <= 0.0:
+			walkie_on = false
+		_apply_local_light()
+		_notify("Battery pack used: flashlight battery +60%%, Walkie-Talkie +%d%% charge." % int(BATTERY_PACK_WALKIE_RESTORE))
+		_report_walkie_state()
+	else:
+		_apply_local_light()
+		_notify("Battery pack used: flashlight battery +60%.")
 	stats_changed.emit()
 	_report_now()
 
@@ -878,6 +1084,10 @@ func _use_battery_pack() -> void:
 func _use_motion_sensor() -> void:
 	if inventory == null:
 		return
+	if inventory.get_slot(selected_slot).is_empty():
+		return
+	# Raise + thumb-press arm motion; the consumed sensor exits as a short ghost viewmodel.
+	_play_viewmodel_use("motion_sensor_use", VM_ANIM_SENSOR, true)
 	var removed: Dictionary = inventory.remove_from_slot(selected_slot, 1)
 	if removed.is_empty():
 		return
@@ -894,6 +1104,9 @@ func request_stun_attack() -> void:
 	if _stun_cooldown > 0.0:
 		return
 	_stun_cooldown = STUN_COOLDOWN
+	# Wind-up + fast diagonal swing of the baton in hand (cosmetic; the hit is resolved below).
+	if _selected_item_id() == "stun_baton":
+		_play_viewmodel_use("stun_swing", VM_ANIM_STUN, false)
 	var look_dir: Vector3 = get_look_direction()
 	var fwd := Vector3(look_dir.x, 0.0, look_dir.z)
 	if fwd.length_squared() < 0.0001:
@@ -930,6 +1143,626 @@ func request_stun_attack() -> void:
 	else:
 		_notify("Stun baton missed: no enemy in range.")
 	stats_changed.emit()
+
+
+# ===========================================================================
+# First-person viewmodel: right hand + equipped hotbar item (camera-space, visual only).
+# Built under the local Camera3D; never touches gameplay collision, RPCs or item logic.
+# ===========================================================================
+
+static func _vm_art_lib() -> Script:
+	if not _vm_art_lib_checked:
+		_vm_art_lib_checked = true
+		if ResourceLoader.exists("res://scripts/art/asset_library.gd"):
+			var res: Resource = load("res://scripts/art/asset_library.gd")
+			if res is Script:
+				_vm_art_lib_cache = res as Script
+	return _vm_art_lib_cache
+
+
+static func _vm_art_mats() -> Script:
+	if not _vm_art_mats_checked:
+		_vm_art_mats_checked = true
+		if ResourceLoader.exists("res://scripts/art/material_library.gd"):
+			var res: Resource = load("res://scripts/art/material_library.gd")
+			if res is Script:
+				_vm_art_mats_cache = res as Script
+	return _vm_art_mats_cache
+
+
+static func _vm_ease(x: float) -> float:
+	var t: float = clampf(x, 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
+
+
+func _build_viewmodel() -> void:
+	if camera == null or not is_instance_valid(camera):
+		return
+	viewmodel_root = Node3D.new()
+	viewmodel_root.name = "ViewmodelRoot"
+	viewmodel_root.position = VM_BASE_POS
+	viewmodel_root.rotation = VM_BASE_ROT
+	viewmodel_root.visible = false
+	camera.add_child(viewmodel_root)
+
+	_vm_hand_anchor = Node3D.new()
+	_vm_hand_anchor.name = "Hand"
+	_vm_hand_anchor.scale = Vector3(VM_HAND_SCALE, VM_HAND_SCALE, VM_HAND_SCALE)
+	viewmodel_root.add_child(_vm_hand_anchor)
+
+	_vm_item_holder = Node3D.new()
+	_vm_item_holder.name = "Item"
+	viewmodel_root.add_child(_vm_item_holder)
+
+	# Camera-child container for consumed-item exit ("ghost") animations. It lives in camera
+	# space (not under viewmodel_root) so the ghost keeps animating even after the hand hides.
+	_vm_ghost_root = Node3D.new()
+	_vm_ghost_root.name = "ViewmodelGhosts"
+	camera.add_child(_vm_ghost_root)
+
+	# Subtle camera fill light, restricted to render layer 2 (local FP body + viewmodel) so the
+	# hand/body stay readable in the dark without brightening the world.
+	_vm_fill_light = OmniLight3D.new()
+	_vm_fill_light.name = "ViewmodelFill"
+	_vm_fill_light.position = Vector3(0.06, 0.10, 0.02)
+	_vm_fill_light.omni_range = VM_FILL_RANGE
+	_vm_fill_light.omni_attenuation = 1.4
+	_vm_fill_light.light_energy = VM_FILL_ENERGY
+	_vm_fill_light.light_color = VM_FILL_COLOR
+	_vm_fill_light.light_specular = 0.25
+	_vm_fill_light.shadow_enabled = false
+	_vm_fill_light.light_cull_mask = VM_RENDER_LAYER
+	camera.add_child(_vm_fill_light)
+
+	_build_viewmodel_hand()
+
+
+## Right-hand model: `fp_hand_r` GLB (origin = palm/grip centre, forearm trailing toward +Z)
+## restyled to the worn dark bunker palette (per-instance albedo overrides); procedural
+## glove/forearm fallback when the art pack is unavailable.
+func _build_viewmodel_hand() -> void:
+	_vm_hand_is_art = false
+	var lib: Script = _vm_art_lib()
+	if lib != null:
+		var raw: Variant = lib.model(VM_HAND_ART_ID)
+		if raw is Node3D:
+			var art: Node3D = raw as Node3D
+			art.name = "ArtHand"
+			art.position = Vector3.ZERO
+			art.rotation = Vector3.ZERO
+			art.scale = Vector3.ONE
+			_style_viewmodel_hand(art)
+			_prepare_viewmodel_node(art)
+			_vm_hand_anchor.add_child(art)
+			_vm_hand_is_art = true
+			return
+	_build_procedural_viewmodel_hand(_vm_hand_anchor)
+
+
+## Worn dark olive-grey hand palette (sleeve, glove/cuff steel, dim amber band). Per-instance
+## albedo overrides only: `ArtMaterials.restyle` duplicates each imported GLB material and installs
+## it on THIS hand's mesh, so the pristine template and other users keep their original materials.
+func _style_viewmodel_hand(art: Node3D) -> void:
+	var mats: Script = _vm_art_mats()
+	if mats == null or art == null:
+		return
+	for mat_key in VM_HAND_PALETTE.keys():
+		mats.restyle(art, str(mat_key), VM_HAND_PALETTE[mat_key] as Color)
+
+
+## Primitive fallback glove + armoured forearm (only when `fp_hand_r.glb` is unavailable).
+func _build_procedural_viewmodel_hand(parent: Node3D) -> void:
+	var sleeve_mat := _make_vm_mat(VM_HAND_PALETTE["Suit_Base"] as Color, 0.86, 0.05)
+	var glove_mat := _make_vm_mat(Color(0.075, 0.075, 0.085), 0.88, 0.08)
+	var trim_mat := _make_vm_mat(VM_HAND_PALETTE["M_Amber"] as Color, 0.82, 0.1)
+	var steel_mat := _make_vm_mat(VM_HAND_PALETTE["M_Steel_Light"] as Color, 0.5, 0.55)
+	var wrist := Vector3(0.058, -0.035, 0.082)
+	var elbow := Vector3(0.20, -0.30, 0.50)
+	var d: Vector3 = elbow - wrist
+	var dir: Vector3 = d.normalized()
+	var along: Basis = Basis(Quaternion(Vector3.UP, dir))
+	# Forearm sleeve trailing back-right-down toward the camera.
+	var sleeve := CapsuleMesh.new()
+	sleeve.radius = 0.050
+	sleeve.height = d.length() + 0.06
+	sleeve.radial_segments = 12
+	sleeve.rings = 4
+	var sleeve_mi := MeshInstance3D.new()
+	sleeve_mi.name = "Sleeve"
+	sleeve_mi.mesh = sleeve
+	sleeve_mi.material_override = sleeve_mat
+	sleeve_mi.transform = Transform3D(along, wrist + d * 0.5)
+	parent.add_child(sleeve_mi)
+	# Cuff ring at the wrist.
+	var cuff := CylinderMesh.new()
+	cuff.top_radius = 0.056
+	cuff.bottom_radius = 0.064
+	cuff.height = 0.055
+	cuff.radial_segments = 12
+	var cuff_mi := MeshInstance3D.new()
+	cuff_mi.name = "Cuff"
+	cuff_mi.mesh = cuff
+	cuff_mi.material_override = trim_mat
+	cuff_mi.transform = Transform3D(along, wrist + dir * 0.02)
+	parent.add_child(cuff_mi)
+	# Glove palm + steel knuckle guard at the grip origin.
+	var palm := SphereMesh.new()
+	palm.radius = 0.052
+	palm.height = 0.104
+	palm.radial_segments = 12
+	palm.rings = 6
+	var palm_mi := MeshInstance3D.new()
+	palm_mi.name = "Palm"
+	palm_mi.mesh = palm
+	palm_mi.material_override = glove_mat
+	palm_mi.position = Vector3(0.0, -0.005, 0.0)
+	palm_mi.scale = Vector3(1.0, 0.95, 1.15)
+	parent.add_child(palm_mi)
+	var knuckle := BoxMesh.new()
+	knuckle.size = Vector3(0.095, 0.03, 0.07)
+	var knuckle_mi := MeshInstance3D.new()
+	knuckle_mi.name = "KnuckleGuard"
+	knuckle_mi.mesh = knuckle
+	knuckle_mi.material_override = steel_mat
+	knuckle_mi.position = Vector3(0.0, 0.045, -0.035)
+	parent.add_child(knuckle_mi)
+	# Four fingers wrapping the front of the grip bore + thumb on top.
+	for i in 4:
+		var finger := CapsuleMesh.new()
+		finger.radius = 0.0135
+		finger.height = 0.088
+		finger.radial_segments = 8
+		finger.rings = 3
+		var f_mi := MeshInstance3D.new()
+		f_mi.name = "Finger%d" % i
+		f_mi.mesh = finger
+		f_mi.material_override = glove_mat
+		f_mi.transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(90.0)) * Basis(Vector3.UP, deg_to_rad(12.0)), Vector3(-0.008, 0.024 - float(i) * 0.019, -0.040))
+		parent.add_child(f_mi)
+	var thumb := CapsuleMesh.new()
+	thumb.radius = 0.015
+	thumb.height = 0.078
+	thumb.radial_segments = 8
+	thumb.rings = 3
+	var t_mi := MeshInstance3D.new()
+	t_mi.name = "Thumb"
+	t_mi.mesh = thumb
+	t_mi.material_override = glove_mat
+	t_mi.transform = Transform3D(Basis(Vector3.BACK, deg_to_rad(78.0)) * Basis(Vector3.UP, deg_to_rad(-24.0)), Vector3(-0.018, 0.040, -0.012))
+	parent.add_child(t_mi)
+
+
+func _prepare_viewmodel_node(node: Node) -> void:
+	if node is GeometryInstance3D:
+		var gi: GeometryInstance3D = node as GeometryInstance3D
+		gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gi.layers = VM_RENDER_LAYER
+	for c in node.get_children():
+		_prepare_viewmodel_node(c)
+
+
+func _make_vm_mat(color: Color, roughness: float, metallic: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = roughness
+	m.metallic = metallic
+	return m
+
+
+func _make_vm_emissive(color: Color, energy: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = 0.35
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = energy
+	return m
+
+
+func _add_vm_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, nm: String) -> MeshInstance3D:
+	var bm := BoxMesh.new()
+	bm.size = size
+	var mi := MeshInstance3D.new()
+	mi.name = nm
+	mi.mesh = bm
+	mi.material_override = mat
+	mi.position = pos
+	parent.add_child(mi)
+	return mi
+
+
+func _add_vm_cyl(parent: Node3D, radius: float, height: float, pos: Vector3, mat: Material, rot: Vector3, nm: String) -> MeshInstance3D:
+	var cm := CylinderMesh.new()
+	cm.top_radius = radius
+	cm.bottom_radius = radius
+	cm.height = height
+	cm.radial_segments = 12
+	var mi := MeshInstance3D.new()
+	mi.name = nm
+	mi.mesh = cm
+	mi.material_override = mat
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+
+func _add_vm_sphere(parent: Node3D, radius: float, pos: Vector3, mat: Material, nm: String) -> MeshInstance3D:
+	var sm := SphereMesh.new()
+	sm.radius = radius
+	sm.height = radius * 2.0
+	sm.radial_segments = 12
+	sm.rings = 6
+	var mi := MeshInstance3D.new()
+	mi.name = nm
+	mi.mesh = sm
+	mi.material_override = mat
+	mi.position = pos
+	parent.add_child(mi)
+	return mi
+
+
+func _selected_item_id() -> String:
+	if inventory == null:
+		return ""
+	var entry: Dictionary = inventory.get_slot(selected_slot)
+	if entry.is_empty():
+		return ""
+	return str(entry.get("id", ""))
+
+
+func _viewmodel_pose(item_id: String) -> Dictionary:
+	if VM_ITEM_POSES.has(item_id):
+		return VM_ITEM_POSES[item_id] as Dictionary
+	return VM_ITEM_POSES["_default"] as Dictionary
+
+
+func _collect_local_aabb(node: Node, xform: Transform3D, state: Dictionary) -> void:
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh != null:
+			var a: AABB = xform * mi.get_aabb()
+			if bool(state.get("has", false)):
+				state["box"] = (state["box"] as AABB).merge(a)
+			else:
+				state["box"] = a
+				state["has"] = true
+	for c in node.get_children():
+		if c is Node3D:
+			_collect_local_aabb(c, xform * (c as Node3D).transform, state)
+
+
+## Held-item model: `item_<id>` GLB centred on the grip origin (fallback: primitive stand-in).
+func _build_viewmodel_item_model(item_id: String) -> Node3D:
+	var lib: Script = _vm_art_lib()
+	_vm_item_is_art = false
+	if lib != null and item_id != "":
+		var raw: Variant = lib.item_model(item_id)
+		if raw is Node3D:
+			var art: Node3D = raw as Node3D
+			art.name = "ArtItem"
+			var st: Dictionary = {"has": false, "box": AABB()}
+			_collect_local_aabb(art, Transform3D.IDENTITY, st)
+			if bool(st.get("has", false)):
+				art.position = -(st["box"] as AABB).get_center()
+			else:
+				art.position = Vector3.ZERO
+			art.rotation = Vector3.ZERO
+			art.scale = Vector3.ONE
+			_prepare_viewmodel_node(art)
+			_vm_item_is_art = true
+			return art
+	return _build_primitive_viewmodel_item(item_id)
+
+
+## Primitive stand-in used when the art pack is unavailable (Z-long along the grip axis).
+func _build_primitive_viewmodel_item(item_id: String) -> Node3D:
+	var root := Node3D.new()
+	root.name = "PrimitiveItem"
+	var col := Color(0.7, 0.7, 0.72, 1.0)
+	var meta: Dictionary = ItemDatabase.get_item(item_id)
+	if not meta.is_empty():
+		var c: Variant = meta.get("color", col)
+		if c is Color:
+			col = c as Color
+	var body_mat := _make_vm_mat(col, 0.42, 0.2)
+	var dark_mat := _make_vm_mat(col.darkened(0.55), 0.6, 0.4)
+	var glow_mat := _make_vm_emissive(col.lightened(0.2), 1.4)
+	var lay90 := Vector3(deg_to_rad(90.0), 0.0, 0.0)
+	match item_id:
+		"flashlight":
+			_add_vm_cyl(root, 0.03, 0.24, Vector3.ZERO, body_mat, lay90, "Body")
+			_add_vm_cyl(root, 0.045, 0.07, Vector3(0.0, 0.0, -0.15), dark_mat, lay90, "Head")
+			_add_vm_cyl(root, 0.038, 0.02, Vector3(0.0, 0.0, -0.19), glow_mat, lay90, "Lens")
+		"stun_baton":
+			_add_vm_cyl(root, 0.018, 0.46, Vector3.ZERO, dark_mat, lay90, "Rod")
+			_add_vm_sphere(root, 0.032, Vector3(0.0, 0.0, -0.24), glow_mat, "Tip")
+		"keycard":
+			_add_vm_box(root, Vector3(0.13, 0.085, 0.012), Vector3.ZERO, body_mat, "Card")
+			_add_vm_box(root, Vector3(0.11, 0.02, 0.016), Vector3(0.0, 0.02, 0.0), glow_mat, "Stripe")
+		"power_cell":
+			_add_vm_cyl(root, 0.055, 0.22, Vector3.ZERO, body_mat, Vector3.ZERO, "Cell")
+			_add_vm_cyl(root, 0.058, 0.04, Vector3(0.0, 0.03, 0.0), glow_mat, Vector3.ZERO, "Band")
+		_:
+			_add_vm_box(root, Vector3(0.11, 0.17, 0.07), Vector3.ZERO, body_mat, "Body")
+			_add_vm_box(root, Vector3(0.06, 0.04, 0.02), Vector3(0.0, 0.05, 0.04), glow_mat, "Accent")
+	_prepare_viewmodel_node(root)
+	return root
+
+
+## Swaps the displayed held item (called whenever the selected slot's item id changes).
+func _set_viewmodel_item(item_id: String) -> void:
+	_vm_item_id = item_id
+	_vm_flashlight_lens_on = -1
+	_vm_walkie_led_on = -1
+	if _vm_item_holder == null or not is_instance_valid(_vm_item_holder):
+		return
+	for c in _vm_item_holder.get_children():
+		if c is Node3D:
+			(c as Node3D).visible = false
+		c.queue_free()
+	if item_id == "":
+		return
+	var model: Node3D = _build_viewmodel_item_model(item_id)
+	if model == null:
+		return
+	_vm_item_holder.add_child(model)
+	var pose: Dictionary = _viewmodel_pose(item_id)
+	var off: Vector3 = pose.get("pos", Vector3.ZERO) as Vector3
+	var rot_deg: Vector3 = pose.get("rot", Vector3.ZERO) as Vector3
+	var scl: float = float(pose.get("scale", 1.0))
+	_vm_item_holder.position = off
+	_vm_item_holder.rotation = Vector3(deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z))
+	_vm_item_holder.scale = Vector3(scl, scl, scl)
+	_update_viewmodel_flashlight_lens()
+	_update_viewmodel_walkie_led()
+
+
+func _update_viewmodel_flashlight_lens() -> void:
+	if _vm_item_holder == null or not is_instance_valid(_vm_item_holder) or _vm_item_id != "flashlight":
+		return
+	var want: int = 1 if is_flashlight_active() else 0
+	if want == _vm_flashlight_lens_on:
+		return
+	_vm_flashlight_lens_on = want
+	var mats: Script = _vm_art_mats()
+	if mats != null:
+		mats.restyle(_vm_item_holder, "LampLens", Color(1.0, 0.74, 0.44, 1.0), 1.6 if want == 1 else 0.05, "emission")
+
+
+## Walkie item LED in hand: dim when the radio is OFF, green/amber when ON.
+func _update_viewmodel_walkie_led() -> void:
+	if _vm_item_holder == null or not is_instance_valid(_vm_item_holder) or _vm_item_id != "walkie_talkie":
+		return
+	var want: int = 1 if (walkie_on and walkie_charge > 0.0) else 0
+	if want == _vm_walkie_led_on:
+		return
+	_vm_walkie_led_on = want
+	var mats: Script = _vm_art_mats()
+	if mats != null:
+		mats.restyle(_vm_item_holder, "E_Green", Color(0.36, 0.82, 0.34, 1.0), 1.6 if want == 1 else 0.08, "emission")
+		mats.restyle(_vm_item_holder, "E_Amber", Color(0.95, 0.48, 0.11, 1.0), 1.15 if want == 1 else 0.08, "emission")
+
+
+## Triggers a cosmetic use animation on the viewmodel (and optionally the consumed-item ghost).
+func _play_viewmodel_use(kind: String, dur: float, ghost: bool = false) -> void:
+	if not is_local_player:
+		return
+	if ghost:
+		_spawn_viewmodel_ghost(kind)
+	if _vm_item_id != "" or ghost:
+		_vm_anim_kind = kind
+		_vm_anim_t = 0.0
+		_vm_anim_dur = maxf(0.05, dur)
+
+
+## Detaches the held item model and lets it exit on its own (consume animations). The ghost lives
+## under camera-space `_vm_ghost_root`, so it finishes even if the hand hides (slot now empty).
+func _spawn_viewmodel_ghost(kind: String) -> void:
+	if _vm_item_holder == null or not is_instance_valid(_vm_item_holder):
+		return
+	if viewmodel_root == null or not is_instance_valid(viewmodel_root):
+		return
+	if _vm_ghost_root == null or not is_instance_valid(_vm_ghost_root):
+		return
+	var holder_child: Node3D = null
+	for c in _vm_item_holder.get_children():
+		if c is Node3D and not c.is_queued_for_deletion():
+			holder_child = c as Node3D
+			break
+	if holder_child == null:
+		return
+	_clear_viewmodel_ghost()
+	var cam_xform: Transform3D = viewmodel_root.transform * _vm_item_holder.transform
+	_vm_item_holder.remove_child(holder_child)
+	_vm_ghost_root.add_child(holder_child)
+	_ghost_base_basis = cam_xform.basis.orthonormalized()
+	_ghost_base_origin = cam_xform.origin
+	_ghost_base_scale = cam_xform.basis.get_scale()
+	holder_child.transform = Transform3D(_ghost_base_basis, _ghost_base_origin)
+	holder_child.scale = _ghost_base_scale
+	_ghost_node = holder_child
+	_ghost_kind = kind
+	_ghost_t = 0.0
+	_ghost_dur = VM_GHOST_DURATION
+	# Holder no longer owns an item: force a rebuild on the next refresh.
+	_vm_item_id = ""
+	_vm_flashlight_lens_on = -1
+	_vm_walkie_led_on = -1
+
+
+func _update_viewmodel_ghost(delta: float) -> void:
+	if _ghost_node == null:
+		return
+	if not is_instance_valid(_ghost_node):
+		_ghost_node = null
+		return
+	_ghost_t += delta
+	var p: float = clampf(_ghost_t / maxf(0.05, _ghost_dur), 0.0, 1.0)
+	var off_pos := Vector3.ZERO
+	var off_rot := Vector3.ZERO
+	var scl: float = 1.0
+	match _ghost_kind:
+		"battery_use":
+			var w: float = sin(minf(p / 0.62, 1.0) * PI * 0.5)
+			var fall: float = clampf((p - 0.45) / 0.55, 0.0, 1.0)
+			off_pos = Vector3(-0.07 * w - 0.04 * fall, 0.085 * w - 0.22 * fall * fall, 0.015 * w + 0.05 * fall)
+			off_rot = Vector3(-0.22 * w - 0.35 * fall, -0.14 * w, 1.15 * w + 0.9 * fall)
+			scl = 1.0 - 0.25 * fall
+		"motion_sensor_use":
+			var w2: float = sin(minf(p / 0.62, 1.0) * PI * 0.5)
+			var fall2: float = clampf((p - 0.45) / 0.55, 0.0, 1.0)
+			off_pos = Vector3(-0.06 * w2 - 0.04 * fall2, 0.075 * w2 - 0.22 * fall2 * fall2, 0.015 * w2 + 0.05 * fall2)
+			off_rot = Vector3(-0.32 * w2 - 0.35 * fall2, 0.2 * w2, -0.1 * w2 + 0.35 * fall2)
+			scl = 1.0 - 0.30 * fall2
+		_:
+			off_pos = Vector3(0.0, -0.26 * p * p, 0.05 * p)
+			scl = 1.0 - 0.30 * p
+	_ghost_node.transform = Transform3D(Basis.from_euler(off_rot) * _ghost_base_basis, _ghost_base_origin + off_pos)
+	_ghost_node.scale = _ghost_base_scale * scl
+	if p >= 1.0:
+		_clear_viewmodel_ghost()
+
+
+func _clear_viewmodel_ghost() -> void:
+	if _ghost_node != null and is_instance_valid(_ghost_node):
+		_ghost_node.queue_free()
+	_ghost_node = null
+	_ghost_kind = ""
+	_ghost_t = 0.0
+	_ghost_dur = 0.0
+
+
+## Use-animation offsets (camera space, added to the hand's base pose). Deterministic curves.
+func _viewmodel_anim_offsets() -> Dictionary:
+	var zero: Dictionary = {"pos": Vector3.ZERO, "rot": Vector3.ZERO}
+	if _vm_anim_kind == "" or _vm_anim_dur <= 0.0:
+		return zero
+	var p: float = clampf(_vm_anim_t / _vm_anim_dur, 0.0, 1.0)
+	match _vm_anim_kind:
+		"flashlight_click":
+			var w: float = sin(p * PI)
+			return {"pos": Vector3(-0.05 * w, 0.02 * w, -0.015 * w), "rot": Vector3(-0.20 * w, 0.14 * w, -0.52 * w)}
+		"battery_use":
+			var w2: float = sin(p * PI)
+			return {"pos": Vector3(-0.07 * w2, 0.085 * w2, 0.015 * w2), "rot": Vector3(-0.22 * w2, -0.14 * w2, 1.15 * w2)}
+		"stun_swing":
+			var windup: float = _vm_ease(clampf(p / 0.26, 0.0, 1.0)) * (1.0 - _vm_ease(clampf((p - 0.24) / 0.16, 0.0, 1.0)))
+			var swing: float = _vm_ease(clampf((p - 0.26) / 0.17, 0.0, 1.0)) * (1.0 - _vm_ease(clampf((p - 0.62) / 0.38, 0.0, 1.0)))
+			return {
+				"pos": Vector3(0.06 * windup - 0.22 * swing, 0.10 * windup + 0.02 * swing, 0.03 * windup - 0.10 * swing),
+				"rot": Vector3(0.24 * windup - 0.42 * swing, 0.18 * windup + 0.55 * swing, 0.64 * windup - 1.45 * swing),
+			}
+		"motion_sensor_use":
+			var w3: float = sin(p * PI)
+			return {"pos": Vector3(-0.06 * w3, 0.075 * w3, 0.015 * w3), "rot": Vector3(-0.32 * w3, 0.2 * w3, -0.1 * w3)}
+		"walkie_use":
+			var w4: float = sin(p * PI)
+			return {"pos": Vector3(-0.08 * w4, 0.07 * w4, 0.0), "rot": Vector3(0.24 * w4, 0.10 * w4, -0.10 * w4)}
+		"present":
+			var w5: float = sin(p * PI)
+			return {"pos": Vector3(0.0, 0.06 * w5, -0.035 * w5), "rot": Vector3(-0.10 * w5, 0.14 * w5, 0.18 * w5)}
+		"equip":
+			var r: float = 1.0 - _vm_ease(p)
+			return {"pos": Vector3(0.02 * r, -0.10 * r, 0.02 * r), "rot": Vector3(0.30 * r, -0.10 * r, 0.18 * r)}
+	return zero
+
+
+## Per-frame viewmodel update: slot sync, visibility, PTT raise, sway/bob/look-lag, use animation,
+## consumed-item ghost, and LED feedback. Visual only; safe when headless.
+func _update_viewmodel(delta: float) -> void:
+	if not is_local_player or viewmodel_root == null or not is_instance_valid(viewmodel_root):
+		return
+	# 1) Keep the hand + item in sync with the selected hotbar slot and alive state.
+	var want_id: String = ""
+	if alive and inventory != null:
+		var entry: Dictionary = inventory.get_slot(selected_slot)
+		if not entry.is_empty():
+			want_id = str(entry.get("id", ""))
+	if want_id != _vm_item_id:
+		var had_item: bool = _vm_item_id != ""
+		_set_viewmodel_item(want_id)
+		if not had_item and want_id != "":
+			_vm_anim_kind = "equip"
+			_vm_anim_t = 0.0
+			_vm_anim_dur = 0.2
+	# 2) Visibility: alive + an item equipped. The body right arm is replaced while the hand shows.
+	var show_vm: bool = alive and _vm_item_id != ""
+	if viewmodel_root.visible != show_vm:
+		viewmodel_root.visible = show_vm
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_viewmodel_active(show_vm)
+	# 3) Radio PTT: walkie raised toward the face while transmitting, lowered on release.
+	var ptt_target: float = 1.0 if (radio_active and _vm_item_id == "walkie_talkie") else 0.0
+	_vm_radio_blend = move_toward(_vm_radio_blend, ptt_target, delta * 6.5)
+	# 4) Idle breathing, movement bob, crouch/sprint lower, mouse-look lag.
+	_vm_sway_t += delta
+	var speed: float = Vector2(velocity.x, velocity.z).length()
+	var move_amt: float = clampf(speed / SPRINT_SPEED, 0.0, 1.0)
+	_vm_bob_phase += delta * (6.0 + 6.0 * move_amt)
+	var bob_amp: float = 0.0018 + 0.011 * move_amt
+	var bob_x: float = cos(_vm_bob_phase * 0.5) * bob_amp
+	var bob_y: float = -absf(sin(_vm_bob_phase * 0.5)) * bob_amp * 1.7 + sin(_vm_sway_t * 1.45) * 0.003
+	_vm_look_lag = _vm_look_lag.lerp(Vector2.ZERO, clampf(delta * 9.0, 0.0, 1.0))
+	var lag_yaw: float = clampf(-_vm_look_lag.x * 0.0009, -0.07, 0.07)
+	var lag_pitch: float = clampf(-_vm_look_lag.y * 0.0009, -0.05, 0.05)
+	var pos: Vector3 = VM_BASE_POS + Vector3(bob_x + lag_yaw * 0.22, bob_y, 0.0)
+	var rot: Vector3 = VM_BASE_ROT + Vector3(lag_pitch, lag_yaw, 0.0)
+	if crouched:
+		pos += VM_CROUCH_POS
+	if sprinting:
+		pos += VM_SPRINT_POS
+		rot.z -= 0.06
+	# 5) PTT raise: walkie lifted toward the face; the hand/forearm shrinks a bit extra so the
+	# raised arm does not crowd the right/lower screen while the device stays clearly readable.
+	if _vm_radio_blend > 0.0:
+		pos += VM_RADIO_RAISE_POS * _vm_radio_blend
+		rot += VM_RADIO_RAISE_ROT * _vm_radio_blend
+	if _vm_hand_anchor != null and is_instance_valid(_vm_hand_anchor):
+		var hand_scl: float = VM_HAND_SCALE * (1.0 - VM_RADIO_SCALE_REDUCE * _vm_radio_blend)
+		_vm_hand_anchor.scale = Vector3(hand_scl, hand_scl, hand_scl)
+	# 6) Use animation (wrist/arm motion of hand + held item).
+	var anim: Dictionary = _viewmodel_anim_offsets()
+	pos += anim.get("pos", Vector3.ZERO) as Vector3
+	rot += anim.get("rot", Vector3.ZERO) as Vector3
+	viewmodel_root.position = pos
+	viewmodel_root.rotation = rot
+	# 7) Advance the use-animation clock.
+	if _vm_anim_kind != "":
+		_vm_anim_t += delta
+		if _vm_anim_t >= _vm_anim_dur:
+			_vm_anim_kind = ""
+			_vm_anim_t = 0.0
+			_vm_anim_dur = 0.0
+	# 8) Ghost exit + LED feedback.
+	_update_viewmodel_ghost(delta)
+	_update_viewmodel_walkie_led()
+	_update_viewmodel_flashlight_lens()
+
+
+## The camera-space viewmodel root (child of the local Camera3D), or null on proxies.
+func get_viewmodel_root() -> Node3D:
+	return viewmodel_root
+
+
+## Snapshot of the viewmodel state for tests / HUD debugging.
+func get_viewmodel_state() -> Dictionary:
+	var vis := viewmodel_root != null and is_instance_valid(viewmodel_root) and viewmodel_root.visible
+	return {
+		"visible": vis,
+		"item_id": _vm_item_id,
+		"anim": _vm_anim_kind,
+		"anim_t": _vm_anim_t,
+		"anim_dur": _vm_anim_dur,
+		"ptt_blend": _vm_radio_blend,
+		"hand_art": _vm_hand_is_art,
+		"item_art": _vm_item_is_art,
+		"ghost": _ghost_node != null and is_instance_valid(_ghost_node),
+		"ghost_kind": _ghost_kind,
+		"pos": viewmodel_root.position if viewmodel_root != null and is_instance_valid(viewmodel_root) else Vector3.ZERO,
+		"rot": viewmodel_root.rotation if viewmodel_root != null and is_instance_valid(viewmodel_root) else Vector3.ZERO,
+		"hand_scale": _vm_hand_anchor.scale.x if _vm_hand_anchor != null and is_instance_valid(_vm_hand_anchor) else 1.0,
+	}
 
 
 # ===========================================================================
@@ -1086,19 +1919,122 @@ func get_look_direction() -> Vector3:
 # Radio / voice context
 # ===========================================================================
 
+# ===========================================================================
+# Walkie-Talkie power state (player-owned radio: ON monitors the channel, equipped + PTT replies)
+# ===========================================================================
+
+func has_walkie() -> bool:
+	return inventory != null and inventory.has_item("walkie_talkie")
+
+
+## True only while the radio is switched on, carried, charged and the player is alive.
+func is_walkie_on() -> bool:
+	return walkie_on and has_walkie() and walkie_charge > 0.0 and alive
+
+
+## True only while the currently selected hotbar slot holds the Walkie-Talkie.
+func is_walkie_equipped() -> bool:
+	if inventory == null:
+		return false
+	var entry: Dictionary = inventory.get_slot(selected_slot)
+	return str(entry.get("id", "")) == "walkie_talkie"
+
+
+func get_walkie_charge_ratio() -> float:
+	return clampf(walkie_charge / WALKIE_MAX_CHARGE, 0.0, 1.0)
+
+
+## Left Click / use on the selected Walkie-Talkie: switches the radio ON or OFF.
+func toggle_walkie_power() -> void:
+	set_walkie_power(not walkie_on)
+
+
+## Switches the player's radio ON/OFF. Turning it ON needs a carried Walkie-Talkie with charge.
+## Notifications: ON -> monitoring hint; OFF -> "Walkie-Talkie OFF."; dead battery -> battery hint.
+func set_walkie_power(on: bool) -> void:
+	if not is_local_player:
+		return
+	if on:
+		if not alive or not has_walkie():
+			return
+		if walkie_on:
+			return
+		if walkie_charge <= 0.0:
+			walkie_charge = 0.0
+			_notify("Walkie-Talkie battery dead — use a Battery Pack.")
+			_report_walkie_state()
+			stats_changed.emit()
+			return
+		walkie_on = true
+		_notify("Walkie-Talkie ON — monitoring channel. Hold V with it equipped to reply.")
+	else:
+		if not walkie_on:
+			return
+		walkie_on = false
+		_notify("Walkie-Talkie OFF.")
+	_report_walkie_state()
+	stats_changed.emit()
+
+
+## Drains charge while the player is alive, carries the walkie and the radio is switched on.
+## Reaching 0 switches the radio OFF with a notification. Reports state about once per second.
+func _update_walkie(delta: float) -> void:
+	if not is_local_player:
+		return
+	if not alive or not walkie_on or not has_walkie():
+		return
+	if walkie_charge <= 0.0:
+		walkie_charge = 0.0
+		walkie_on = false
+		_notify("Walkie-Talkie battery dead.")
+		_report_walkie_state()
+		stats_changed.emit()
+		return
+	walkie_charge = maxf(0.0, walkie_charge - WALKIE_DRAIN_PER_SEC * delta)
+	if walkie_charge <= 0.0:
+		walkie_charge = 0.0
+		walkie_on = false
+		_notify("Walkie-Talkie battery dead.")
+		_report_walkie_state()
+		stats_changed.emit()
+		return
+	_walkie_report_timer += delta
+	if _walkie_report_timer >= WALKIE_STATE_REPORT_STEP or absf(walkie_charge - _walkie_reported_charge) >= WALKIE_STATE_REPORT_STEP:
+		_report_walkie_state()
+
+
+## Sends the radio state to the host cache/save state (throttled callers; immediate on events).
+func _report_walkie_state() -> void:
+	if not is_local_player:
+		return
+	_walkie_reported_charge = walkie_charge
+	_walkie_report_timer = 0.0
+	walkie_report_count += 1
+	if not is_inside_tree():
+		return
+	if has_node("/root/GameSession") and GameSession.has_method("report_walkie_state"):
+		GameSession.report_walkie_state(walkie_on and walkie_charge > 0.0, clampf(walkie_charge, 0.0, WALKIE_MAX_CHARGE))
+
+
+## Per-frame radio/voice context. PTT (V) transmits ONLY while alive, carrying the walkie, the
+## radio is ON and the walkie is the equipped (selected) hotbar item. Receiving needs it ON.
 func _update_radio() -> void:
 	if not is_local_player:
 		return
-	var has_walkie: bool = inventory != null and inventory.has_item("walkie_talkie")
+	var has_w: bool = has_walkie()
+	walkie_equipped = is_walkie_equipped()
 	var want_radio: bool = false
-	if alive and has_walkie and InputMap.has_action("radio_transmit"):
-		want_radio = Input.is_action_pressed("radio_transmit")
+	if alive and has_w and walkie_on and walkie_charge > 0.0 and walkie_equipped and not _is_ui_blocked():
+		if InputMap.has_action("radio_transmit"):
+			want_radio = Input.is_action_pressed("radio_transmit")
 	if want_radio != radio_active:
 		radio_active = want_radio
 		stats_changed.emit()
 	if has_node("/root/VoiceService"):
 		if VoiceService.has_method("set_local_player_context"):
-			VoiceService.set_local_player_context(peer_id, global_position, alive, has_walkie)
+			VoiceService.set_local_player_context(peer_id, global_position, alive, has_w)
+		if VoiceService.has_method("set_walkie_state"):
+			VoiceService.set_walkie_state(is_walkie_on(), walkie_equipped)
 		if VoiceService.has_method("request_radio_transmit"):
 			VoiceService.request_radio_transmit(radio_active)
 
@@ -1289,6 +2225,8 @@ func _die_local(source_name: String) -> void:
 	health = 0.0
 	flashlight_on = false
 	radio_active = false
+	walkie_on = false
+	walkie_equipped = false
 	sprinting = false
 	crouched = false
 	velocity = Vector3.ZERO
@@ -1300,6 +2238,16 @@ func _die_local(source_name: String) -> void:
 	_set_prompt("")
 	hallucination_time = 0.0
 	_reset_camera_effects()
+	# Hide the first-person body + viewmodel hand and drop any exiting ghost item.
+	_clear_viewmodel_ghost()
+	_vm_anim_kind = ""
+	_vm_anim_t = 0.0
+	_vm_radio_blend = 0.0
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_viewmodel_active(false)
+		avatar.set_alive(false)
+	if viewmodel_root != null and is_instance_valid(viewmodel_root):
+		viewmodel_root.visible = false
 	_apply_local_light()
 	# Drop every carried stack as a world item (host spawns + replicates).
 	if inventory != null:
@@ -1324,6 +2272,7 @@ func _die_local(source_name: String) -> void:
 	if _net_online() and has_node("/root/GameSession") and GameSession.has_method("report_local_alive"):
 		GameSession.report_local_alive(false)
 	_report_now()
+	_report_walkie_state()
 	stats_changed.emit()
 	if source_name != "":
 		_notify("You were killed by %s." % source_name)

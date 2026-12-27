@@ -38,20 +38,25 @@ You and up to seven operators descend from the Surface Command Staging Hub into 
 | Move / look | `W A S D` / Mouse |
 | Sprint (drains stamina, makes footstep noise) | `Shift` |
 | Crouch (quieter, avoids laser beams) | `Ctrl` or `C` |
-| Flashlight toggle (drains battery) | `F` or use Flashlight in hotbar |
+| Chest flashlight toggle (drains battery) | `F` (works from any hotbar slot; the beam originates at your suit's chest lamp) |
 | Interact / pick up | `E` |
 | Use / attack with selected hotbar item | Left Mouse |
 | Drop selected stack | `G` |
 | Hotbar slots | `1` `2` `3` `4` |
-| Walkie-Talkie push-to-talk (hold, requires Walkie-Talkie) | `V` |
+| Walkie-Talkie push-to-talk (hold) | `V` — only transmits while the Walkie-Talkie is **equipped and powered ON** |
 | Pause / release mouse | `Esc` (click the game window to recapture) |
+
+### First-person view
+- Looking down reveals your suited **first-person torso, left arm, legs and chest-mounted lamp**; helmet/visors are hidden from your own camera but visible on teammates and the Mimic.
+- Selecting a hotbar slot with an item brings up a **camera-space right-hand viewmodel** holding that item; empty slots show no hand. Using an item plays its animation (Flashlight wrist flick, Battery Pack raise/inject, Stun Baton wind-up swing, Motion Sensor press, Walkie-Talkie raise/switch, Power Cell/Keycard present). Holding `V` with the walkie equipped raises it toward your face.
+- Remote operators and the Mimic wear the full third-person operator model including chest light, visor style, suit tint, backpack and nameplate.
 
 ### Items
 | Item | Use |
 |---|---|
-| Flashlight | Toggle light; drains 0.5% battery/s. |
-| Walkie-Talkie | While carried, hold `V` to transmit on the global radio channel. |
-| Battery Pack | Restores 60% flashlight battery. Stacks up to 3. |
+| Flashlight | Toggle with `F` (primary) or Left Mouse while selected; drains 0.5% flashlight battery/s. |
+| Walkie-Talkie | **Left Mouse toggles power ON/OFF** while it is selected. Power state persists when you switch slots. While ON it drains 0.3% charge/s and you **hear** global radio traffic (and Mimic radio hijacks) from any slot; HUD shows `MONITORING` or `TRAFFIC · RECEIVING`. To **reply**, select the Walkie-Talkie (equip it) and hold `V`; HUD shows `READY` → `TRANSMITTING`. At 0% it dies and switches off. Battery Packs add +25% charge. |
+| Battery Pack | Restores 60% flashlight battery **and +25% Walkie-Talkie charge**. Stacks up to 3. |
 | Power Cell | Insert at the Airlock Elevator. Stacks up to 2. |
 | Keycard | Consumed to open Supply Caches. |
 | Stun Baton | Stuns the nearest enemy in a 2.4 m forward cone for 5 s (1 s cooldown). |
@@ -59,7 +64,19 @@ You and up to seven operators descend from the Surface Command Staging Hub into 
 | Research Data | Auto-banked pickup (+15–35 Research Data). |
 | Scrap | Auto-banked pickup (+5–12 Scrap); 5 Scrap converts to 12 Research Data at vending. |
 
-Starting kit: Flashlight + Walkie-Talkie, two empty slots.
+Starting kit: Flashlight + Walkie-Talkie (initially OFF, 100% charge), two empty slots. The walkie state and charge persist through Airlock saves and restore with the run.
+
+---
+
+## Art & Atmosphere — Derelict Bunker
+
+The visual direction is a **run-down, abandoned Cold-War-era underground research bunker**, not a clean sci-fi station:
+
+- **Palette & materials:** dirty grey/blue-green concrete, wet floors, oxidized/rusted riveted steel, peeling olive-drab paint, faded hazard stripes, and moss/lichen creeping through damp corners and vents. Emissive lights are sparse, weak, failing practicals (dim amber/teal emergency lamps, dying CRT screens, a rare red beacon).
+- **Darkness first:** near-black ambient light and fog with long pitch-dark stretches; the chest-mounted flashlight is the primary light source. Hero rooms are mostly silhouette with one weak pool/shaft on their landmark.
+- **Layout:** a spine of tight **~2.3 m wide, ~2.8 m high corridors** built from ribbed concrete/steel with low pipes and cables, connecting compact rooms and **2–4 larger hero set-piece rooms per floor** (14–18 m wide, 5–6.5 m tall): reactor/turbine hall, flooded specimen chamber with a broken culture tank, collapsed storage bay, dead control archive, and the freight lift bay. All seeded deterministically per floor.
+- **Art pack:** 42 low-poly `.glb` models generated reproducibly with Blender Python (`tools/art/`): operator body with chest lamp and 4 visors, Listener, Lurker, Mimic tell, first-person glove/forearm viewmodels, 9 item models, bunker prop/terminal/trap/elevator/hub kit and hero-room landmarks. Runtime helpers live in `scripts/art/` (`ArtLibrary`, `ArtMaterials`, `ArtTheme`, `ArtAtmosphere`) with automatic primitive fallbacks. See `ART_DIRECTION.md` for palette, lighting bible, asset inventory, previews (`assets/previews/`) and integration map.
+- **UI:** analog bunker-terminal theme using bundled OFL fonts (Chakra Petch + Share Tech Mono), 22 custom SVG icons, muted graphite/rust/moss/amber palette, subtle CRT scanline/vignette overlay and a shader-driven hallucination overlay. Harmless if the art pack is missing.
 
 ---
 
@@ -135,7 +152,10 @@ Respond with raw `audio/wav` bytes (`Content-Type: audio/wav`) **or** JSON `{ "a
 
 ```
 project.godot                      Autoloads, InputMap, GL Compatibility renderer
-scenes/*.tscn                      Minimal root+script scenes (no uid://, no binary assets)
+scenes/*.tscn                      Minimal root+script scenes (no uid://; all content built in code)
+assets/models/                     42 Blender-generated .glb models (characters, kit, hero props, items, FP hands)
+assets/textures|icons|fonts|previews  Generated tileable PBR-ish textures, SVG icons, OFL fonts, dark previews
+scripts/art/                       ArtLibrary, ArtMaterials, ArtTheme, ArtAtmosphere, bunker/CRT/hallucination shaders
 scripts/core/
   game_config.gd                   Shared constants (layers, VOIP limits, chunk size)
   game_session.gd                  Lead-owned orchestrator: scene flow, run state, economy,
@@ -146,18 +166,21 @@ scripts/autoload/
   voice_pool_manager.gd            Clip store, pending harvest, chunk upload/download, manifests
   ai_director.gd                   Host-only Whisper/LLM/TTS director + settings
   save_manager.gd                  JSON run slots
-scripts/player/                    PlayerController, PlayerAvatar, InventoryComponent
+scripts/player/                    PlayerController (FP body, viewmodel, chest lamp, walkie power),
+                                   PlayerAvatar, InventoryComponent
 scripts/items/                     ItemDatabase, WorldItem, CoopConsole
-scripts/level/                     Hub, FacilityGenerator, Facility, Airlock, SupplyCache
+scripts/level/                     Hub, FacilityGenerator (tight corridors + hero rooms), Facility, Airlock, SupplyCache
 scripts/enemies/  scripts/traps/   BaseEnemy + Mimic/Listener/Lurker; BaseTrap + 3 traps
 scripts/voice/                     WhisperClient, LLMClient, AudioSplicer, VoiceCloneProvider
-scripts/ui/                        MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, Bestiary, FieldManual, PauseMenu
-tests/                             Headless test runner + domain helpers
-tools/check.ps1                    Full verification pipeline
+scripts/ui/                        MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, Bestiary, FieldManual, PauseMenu, UIArt
+tests/                             Headless test runner, solo/MP integration probes + domain/art helpers
+tools/check.ps1  tools/mp_check.ps1  Verification pipelines (single-process + multi-process ENet)
+tools/art/                         Reproducible Blender Python generators + preview renderer (no Blender binary committed)
+ART_DIRECTION.md                   Art direction, lighting bible, asset inventory, integration map
 ROADMAP.md                         Design spec, contracts, ownership matrix, milestone checklist
 ```
 
-Every visual is assembled at runtime from primitive meshes, materials, lights, and UI controls. The `.tscn` files intentionally contain only a root node and script attachment, which eliminates broken `.tscn` UIDs / `load_steps` corruption.
+`assets/models/*.glb` are the only binary art assets (plus small fonts/textures/previews); `.tscn` files intentionally contain only a root node and script attachment, eliminating broken `.tscn` UIDs / `load_steps` corruption. Gameplay, level geometry, collision, UI and VFX are built in GDScript, with Blender models layered in through `ArtLibrary`/`ArtTheme` and automatic primitive fallbacks.
 
 ---
 
@@ -170,12 +193,12 @@ powershell -ExecutionPolicy Bypass -File tools/check.ps1
 Stages:
 1. `godot --headless --path . --import --quit` — imports and parses the project.
 2. `godot --headless --path . --check-only --script res://tests/check_project.gd` — standalone parse probe (`--check-only` mode does not register autoloads, so project-wide checks run in stage 3).
-3. `godot --headless --path . res://tests/test_runner.tscn` — runs inside the real project tree with autoloads: loads every script, validates WAV utilities, inventory/items, AudioSplicer, deterministic facility generation and scaling, bestiary auto-discovery, save round-trips/corruption safety, autoload contracts, and domain tests.
+3. `godot --headless --path . res://tests/test_runner.tscn` — runs inside the real project tree with autoloads: loads every script, validates WAV utilities, inventory/items, AudioSplicer, deterministic facility generation/hero rooms/lighting plans, bestiary auto-discovery, the full Blender art pack (`tests/test_art.gd`, 977+ checks), save round-trips/corruption safety, autoload contracts, and domain tests.
 4. `godot --headless --path . res://tests/solo_loop_probe.tscn` — real solo-host integration: opens every Hub terminal modal, descends to Floor 1, opens a Supply Cache with a Keycard, completes the solo console fallback, inserts Power Cells, departs to the Airlock, checks Core Data/autosave/vending, readies up through the 3 s countdown to Floor 2, exercises the Host override to Floor 3, returns to the menu, and reloads the saved Airlock run. The probe restores the local profile, host settings, and test save slot afterward.
-5. `powershell -ExecutionPolicy Bypass -File tools/mp_check.ps1` — launches a real separate host process plus two client processes over ENet (each with isolated `APPDATA`): client join, roster/spawn/state sync, shared descent, client-opened Supply Cache, two-peer console sync, Power Cell insertion, departure validation, Airlock Core Data/autosave, client vending purchase, Ready-Check countdown to Floor 2, client leave, late-join resync of unlocked Floor 2 progress, and cleanup.
+5. `powershell -ExecutionPolicy Bypass -File tools/mp_check.ps1` — launches a real separate host process plus two client processes over ENet (each with isolated `APPDATA`): client join, roster/spawn/state sync, VOIP relay sanity (walkies powered on), shared descent, client-opened Supply Cache, two-peer console sync, Power Cell insertion, departure validation, Airlock Core Data/autosave, client vending purchase, Ready-Check countdown to Floor 2, client leave, late-join resync of unlocked Floor 2 progress, and cleanup.
 6. `godot --headless --path . --quit-after 30` — boots the main menu and fails on script errors.
 
-`tools/check.ps1` runs stages 1–3 plus the solo and multiplayer probes and the boot smoke; pass `-SkipMP` if you only want the single-process stages.
+`tools/check.ps1` runs stages 1–3 plus the solo and multiplayer probes and the boot smoke; pass `-SkipMP` if you only want the single-process stages. Domain suites can be run standalone from their `tests/test_*.gd` helpers (gameplay 325+, UI/save 606+, net/walkie gating, voice 298+, enemies 252+51, art 977+).
 
 Headless environments have no audio device. Microphone/capture initialization detects headless/empty device lists and disables capture cleanly; all gameplay and tests remain functional.
 
@@ -187,7 +210,10 @@ Headless environments have no audio device. Microphone/capture initialization de
 - **Whisper / LLM / TTS** require the host's own credentials and network access; without them, transcription is skipped, heuristic Mimic lines play with subtitles, and no audio clip may be attached to a line if there is no pooled audio or TTS. The game never blocks waiting for an external service.
 - **Cloudflare Workers AI** endpoint availability/response schema is subject to Cloudflare's service; parsing supports `text` + `segments` and falls back to a single segment.
 - **Steam transport** is intentionally a stub; ENet direct IP is the shipping transport for this version.
-- **Local UI** is built in code with the default Godot theme and custom colors; there are no imported fonts/textures/audio assets.
+- **Walkie-Talkie power model:** the device starts OFF; Use/LMB toggles it while selected, it stays ON across slot changes, drains 0.3%/s and auto-shuts off at 0%. ON = hear radio traffic from any slot; equipped + ON + hold `V` = transmit. VoiceService enforces the same receive/transmit gating on clients, and AIDirector/Mimic radio hijack audio is skipped locally when your walkie is OFF. State/charge persist in run saves. Battery Packs restore +25% walkie charge.
+- **Local UI** is built in code and styled by `scripts/art/ui_theme.gd` using bundled OFL fonts and custom SVG icons, with a built-in bunker fallback if the art pack is absent. There are no imported audio assets; voice uses microphone capture, the generated .wav voice pool and procedural tones/whispers.
+- **First-person view** hides your own helmet/visors and replaces the body's right arm with the camera-space hand/item viewmodel; remote operators and the Mimic show the complete Blender character. Enemy models are rigid named parts (no skeletal rig); life comes from state-driven part rotations and emissive pulses.
+- **Art pack regeneration** requires Blender 4.2 (not bundled); only the generated `.glb`/textures/icons/fonts/previews and Python generators are committed. See `ART_DIRECTION.md` §12 for commands.
 - **Port forwarding / NAT traversal** is manual. For internet play use port forwarding or a virtual LAN.
 
 ---

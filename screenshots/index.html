@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Echo Descent — Screenshots</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0e0d; --panel:#121715; --line:#2b3832; --text:#d8d4c2; --dim:#8a948b; --amber:#d99a3f; --moss:#7fa36b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(circle at 50% 0%, #17201c 0%, var(--bg) 55%); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; }
+  header { padding: 42px 6vw 18px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0 0 6px; font-size: clamp(28px, 4vw, 46px); letter-spacing: 3px; text-transform: uppercase; color: #efe9d2; text-shadow: 0 0 18px rgba(217,154,63,.25); }
+  .sub { color: var(--amber); letter-spacing: 2px; font-size: 13px; text-transform: uppercase; }
+  .note { margin-top: 14px; color: var(--dim); max-width: 900px; line-height: 1.5; font-size: 14px; }
+  main { padding: 28px 6vw 60px; display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 22px; }
+  figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; box-shadow: 0 10px 26px rgba(0,0,0,.45); }
+  figure.wide { grid-column: 1 / -1; }
+  figure img { display: block; width: 100%; height: auto; background: #050706; }
+  figcaption { padding: 11px 14px 13px; display: flex; gap: 10px; align-items: baseline; border-top: 1px solid var(--line); }
+  .num { color: var(--amber); font-family: Consolas, monospace; font-size: 12px; min-width: 26px; }
+  .cap { font-size: 14px; line-height: 1.35; }
+  .cap small { display: block; color: var(--dim); margin-top: 3px; font-size: 12px; }
+  footer { padding: 0 6vw 40px; color: var(--dim); font-size: 12px; font-family: Consolas, monospace; }
+  a { color: var(--moss); }
+</style>
+</head>
+<body>
+<header>
+  <div class="sub">Surface Command Archive // Build 1.0</div>
+  <h1>Echo Descent</h1>
+  <div class="note">An 8-player co-op roguelite horror descent into a derelict underground bunker. These captures are from the real game running in Godot 4.3 (1280×720). A final art pass is refining the consoles toward older riveted metal and the UI toward a subtle old-TV scanline look; these images show the current bunker mood, hero rooms, enemies, first-person body/hand, and interface.</div>
+</header>
+<main>
+  <figure class="wide"><img src="03-corridor-listener.png" alt="Narrow dark corridor with a Listener"><figcaption><span class="num">01</span><span class="cap">Narrow corridor — a Listener stands in the flashlight beam.<small>2.3 m rusted bulkheads, wet floor, failing ceiling lamp, first-person hand &amp; chest flashlight.</small></span></figcaption></figure>
+  <figure><img src="04-hero-reactor-hall.png" alt="Hero reactor hall"><figcaption><span class="num">02</span><span class="cap">Hero room — reactor hall.<small>Double-height landmark, dim emergency beacon, Co-op Console prompt.</small></span></figcaption></figure>
+  <figure><img src="06-airlock.png" alt="Airlock"><figcaption><span class="num">03</span><span class="cap">Airlock — ready-check before the next descent.<small>Sealed freight hatch, Host Override, Ready-Check terminal, Core Data reward toast.</small></span></figcaption></figure>
+  <figure><img src="01-main-menu.png" alt="Main menu"><figcaption><span class="num">04</span><span class="cap">Main menu — host or join an 8-player lobby.<small>Analog bunker-terminal theme, operator callsign, host settings for the AI Director.</small></span></figcaption></figure>
+  <figure><img src="02-surface-hub.png" alt="Surface Command Hub"><figcaption><span class="num">05</span><span class="cap">Surface Command Hub — staging bunker.<small>Terminals for mic calibration, suit locker, meta-progression, Field Manual and the descent lift.</small></span></figcaption></figure>
+  <figure><img src="05-hero-lift-bay.png" alt="Hero lift bay"><figcaption><span class="num">06</span><span class="cap">Hero room — freight lift bay.<small>Locked Airlock Elevator arch with status ring and hazard markings.</small></span></figcaption></figure>
+  <figure><img src="08-first-person-body-lookdown.png" alt="First-person body and chest lamp"><figcaption><span class="num">07</span><span class="cap">First-person body &amp; chest lamp when looking down.<small>Gloved hand with held item, suited torso, shoulder/backpack, warm chest-lamp pool.</small></span></figcaption></figure>
+  <figure><img src="07-vending-terminal-ui.png" alt="Vending terminal UI"><figcaption><span class="num">08</span><span class="cap">Airlock Vending Terminal.<small>Spend Research Data on run upgrades; recycle scrap.</small></span></figcaption></figure>
+  <figure><img src="16-in-game-flashlight-in-hand.png" alt="Flashlight viewmodel"><figcaption><span class="num">09</span><span class="cap">Equipped flashlight in first-person view.<small>Hand and item appear only for occupied hotbar slots; lights, radio and hotbar stay readable.</small></span></figcaption></figure>
+  <figure><img src="17-in-game-walkie-ptt.png" alt="Walkie-Talkie PTT pose"><figcaption><span class="num">10</span><span class="cap">Walkie-Talkie raised while holding V to transmit.<small>Walkie must be equipped, powered on and transmitting; HUD shows radio state and charge.</small></span></figcaption></figure>
+  <figure><img src="09-operator-suits-and-visors.png" alt="Operator suit variants"><figcaption><span class="num">11</span><span class="cap">Operator models — four visor styles &amp; suit colors.<small>Worn hazmat/utility suits; the Mimic copies these exactly, including the chest light.</small></span></figcaption></figure>
+  <figure><img src="10-listener-lurker-mimic-tell.png" alt="Enemies"><figcaption><span class="num">12</span><span class="cap">Listener, Lurker and the Mimic's tell.<small>Blind noise hunter, skittish ambush crawler, and the watching eye.</small></span></figcaption></figure>
+  <figure><img src="11-items.png" alt="Item pickups"><figcaption><span class="num">13</span><span class="cap">Item pickups.<small>Flashlight, Walkie-Talkie, Battery Pack, Power Cell, Keycard, Stun Baton, Motion Sensor, Research Data, Scrap.</small></span></figcaption></figure>
+  <figure><img src="12-first-person-hand-flashlight.png" alt="FP hand render"><figcaption><span class="num">14</span><span class="cap">First-person glove/forearm viewmodel holding the flashlight.<small>Blender render used for the in-game camera-space hand.</small></span></figcaption></figure>
+  <figure><img src="13-terminal-kit.png" alt="Terminal kit render"><figcaption><span class="num">15</span><span class="cap">Bunker terminal kit (pre-retro-metal pass).<small>Terminal, co-op console, supply cache, vending dispenser, tripwire emitter, override panel.</small></span></figcaption></figure>
+  <figure><img src="14-bunker-props.png" alt="Bunker props"><figcaption><span class="num">16</span><span class="cap">Bunker set dressing.<small>Lockers, CRT desk, server rack, specimen tank, bunk, crates, barrel, pipes and moss.</small></span></figcaption></figure>
+  <figure><img src="15-hero-room-mockup.png" alt="Hero room mockup"><figcaption><span class="num">17</span><span class="cap">Hero room mockup — reactor turbine and broken culture tank.<small>Concept render of the double-height landmark spaces.</small></span></figcaption></figure>
+  <figure><img src="18-in-game-stun-baton.png" alt="Stun baton swing"><figcaption><span class="num">18</span><span class="cap">Stun Baton swing in first person.<small>Item use animations play for each hotbar item; baton stuns enemies in a forward cone.</small></span></figcaption></figure>
+</main>
+<footer>Echo Descent — Godot 4.3 • Blender-generated art pack • 8-player ENet co-op • host-only AI Director &amp; voice pool. See the project README and ART_DIRECTION.md for details.</footer>
+</body>
+</html>

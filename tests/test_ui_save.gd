@@ -31,6 +31,9 @@ func _initialize() -> void:
 	_run_sync_suite()
 	await _run_scene_smoke()
 	await _run_m2_probes()
+	await _probe_art_theme_m35()
+	await _probe_crt_blend()
+	await _probe_walkie_chip_states()
 	_suite_done = true
 	print("")
 	print("test_ui_save: %d passed, %d failed" % [_passed, _failed])
@@ -560,6 +563,15 @@ func _run_scene_smoke() -> void:
 					var modal: Control = modal_v as Control
 					_check(modal.visible, "HostSettingsUI is visible after open")
 					_check(str(modal.call("is_open")) == "true" or bool(modal.call("is_open")) == true, "HostSettingsUI.is_open() is true")
+					var hs_frame: Control = _find(modal, "SettingsFrame") as Control
+					var hs_save: Button = _find(modal, "SaveButton") as Button
+					var hs_head_icon: TextureRect = _find(modal, "HostSettingsIcon") as TextureRect
+					_check(hs_frame != null and _sb_bg(hs_frame, "panel").is_equal_approx(UIArt.BG_RAISED), "M3.5 settings: SettingsFrame uses the raised bunker dialog plate")
+					_check(hs_save != null and hs_save.icon != null and _sb_bg(hs_save, "normal").is_equal_approx(UIArt.AMBER_BG) and hs_head_icon != null and hs_head_icon.texture != null, "M3.5 settings: host icon in the header and amber primary Save button")
+					var hs_osd: Label = _find(modal, "HostSettingsOsd") as Label
+					var hs_glass: ColorRect = _glass_of(hs_frame)
+					var hs_crt: ColorRect = _find(modal, "CrtOverlay") as ColorRect
+					_check(hs_osd != null and hs_osd.text == "● CH 09  ·  CONFIG" and hs_glass != null and hs_glass.visible and hs_glass.get_index() == 0 and hs_crt != null and hs_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE, "CRT blend: HostSettings has an OSD tag, inner CRT glass behind the form and a mouse-transparent overlay")
 					if gs != null:
 						var blocked_v: Variant = gs.call("is_ui_blocked")
 						_check(typeof(blocked_v) == TYPE_BOOL and bool(blocked_v), "opening HostSettingsUI pushes a UI block")
@@ -798,6 +810,70 @@ func _frame_height_limit() -> float:
 	# text measures taller than in the real 1280x720 window. A windowed run measures every modal
 	# at 361-650 px tall; allow for the headless inflation only when running headless.
 	return 2200.0 if DisplayServer.get_name() == "headless" else 720.0
+
+
+## Background colour of the StyleBoxFlat a control resolves for `state` (e.g. "normal", "panel",
+## "fill"); returns an impossible colour when the box is missing or not flat.
+func _sb_bg(ctrl: Control, state: String) -> Color:
+	if ctrl == null:
+		return Color(-1.0, -1.0, -1.0, -1.0)
+	var sb: StyleBox = ctrl.get_theme_stylebox(state)
+	if sb is StyleBoxFlat:
+		return (sb as StyleBoxFlat).bg_color
+	return Color(-1.0, -1.0, -1.0, -1.0)
+
+
+## The direct "CrtGlass" backing layer attached to a CRT panel (or null).
+func _glass_of(panel: Control) -> ColorRect:
+	if panel == null or not is_instance_valid(panel):
+		return null
+	return panel.find_child("CrtGlass", false, false) as ColorRect
+
+
+## True when the CRT overlay material carries every uniform of the named UIArt preset.
+func _crt_param_ok(mat: ShaderMaterial, preset: String) -> bool:
+	if mat == null:
+		return false
+	var want: Dictionary = UIArt.crt_preset(preset)
+	if want.is_empty():
+		return false
+	var pairs: Array = [
+		["overlay", "overlay_strength"], ["scanline", "scanline_strength"], ["grain", "grain_strength"],
+		["vignette", "vignette_strength"], ["flicker", "flicker_strength"],
+	]
+	for pv in pairs:
+		var pr: Array = pv as Array
+		var got: Variant = mat.get_shader_parameter(str(pr[1]))
+		if typeof(got) != TYPE_FLOAT and typeof(got) != TYPE_INT:
+			return false
+		if not is_equal_approx(float(got), float(want.get(str(pr[0]), -99.0))):
+			return false
+	return true
+
+
+# Minimal player/inventory doubles for the HUD hotbar icon probe (M3.5).
+class _FakeInventory:
+	extends RefCounted
+	var slots: Array = []
+
+
+class _FakePlayer:
+	extends Node
+	var selected_slot: int = 0
+	var inventory: _FakeInventory = null
+	var alive: bool = true
+	var walkie_on: bool = false
+	var walkie_charge: float = 100.0
+	var walkie_equipped: bool = false
+	var radio_active: bool = false
+
+
+## Player double WITHOUT any walkie_* properties (guarded-read fallback check).
+class _LegacyPlayer:
+	extends Node
+	var selected_slot: int = 0
+	var inventory: _FakeInventory = null
+	var alive: bool = true
 
 
 func _wait_for_scene(gs: Node, scene_id: String, ui_group: String = "", timeout: float = 8.0) -> bool:
@@ -1049,21 +1125,117 @@ func _run_m2_probes() -> void:
 # M3 probes: HUD radio chip + main menu connection handling
 # ===========================================================================
 
+func _walkie_find_slot(lp: Node, item_id: String) -> int:
+	if lp == null:
+		return -1
+	var inv: Variant = lp.get("inventory")
+	if inv == null or not (inv is Object):
+		return -1
+	var sl: Variant = (inv as Object).get("slots")
+	if typeof(sl) == TYPE_ARRAY:
+		var arr: Array = sl as Array
+		for i in range(arr.size()):
+			if typeof(arr[i]) == TYPE_DICTIONARY and str((arr[i] as Dictionary).get("id", "")) == item_id:
+				return i
+	return -1
+
+
+func _walkie_select_slot(lp: Node, index: int) -> void:
+	if lp == null:
+		return
+	lp.set("selected_slot", clampi(index, 0, 3))
+
+
 func _probe_hud_radio(hud: Node, gs: Node, vs: Node) -> void:
-	print("[test_ui_save] M3 HUD radio chip probe")
+	print("[test_ui_save] M3+ HUD walkie / radio chip probe")
 	var lp: Node = gs.get("local_player")
 	_check(hud.has_method("get_radio_indicator_state") and hud.has_method("get_radio_indicator_text"), "M3 radio: HUD exposes get_radio_indicator_state()/text()")
 	await _frames(2)
-	# --- Idle "listening" state: local player starts with a Walkie-Talkie ---
-	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: idle listening chip shown while carrying a Walkie-Talkie (state=%s)" % str(hud.call("get_radio_indicator_state")))
-	_check(str(hud.call("get_radio_indicator_text")) == "RADIO READY  ·  HOLD V TO TALK", "M3 radio: idle chip text ('%s')" % str(hud.call("get_radio_indicator_text")))
 	var panel: PanelContainer = hud.get_node_or_null("HUDRoot/BottomCenter/RadioPanel") as PanelContainer
-	_check(panel != null and panel.visible, "M3 radio: RadioPanel visible in the idle state")
+	_check(panel != null, "M3 radio: RadioPanel present in the HUD")
+	if panel == null or lp == null:
+		_check(false, "M3 radio: probe requires the live HUD and local player")
+		return
+	# Normalise: inputs released, traffic cleared.
+	if Input.is_action_pressed("radio_transmit"):
+		Input.action_release("radio_transmit")
+	hud.call("_on_voice_radio_activity", false)
+	var walkie_idx: int = _walkie_find_slot(lp, "walkie_talkie")
+	var other_idx: int = _walkie_find_slot(lp, "flashlight")
+	if other_idx < 0 or other_idx == walkie_idx:
+		other_idx = 1 if walkie_idx == 0 else 0
+	_check(walkie_idx >= 0 and lp.has_method("set_walkie_power") and lp.get("walkie_on") != null, "M3 radio: live player carries a Walkie-Talkie with the walkie power API (walkie_on / set_walkie_power)")
+	if walkie_idx < 0 or not lp.has_method("set_walkie_power"):
+		return
+	# Reset to the fresh-spawn state: walkie OFF, full charge, non-walkie slot selected.
+	_walkie_select_slot(lp, other_idx)
+	if bool(lp.get("walkie_on")):
+		lp.call("set_walkie_power", false)
+	lp.set("walkie_charge", 100.0)
+	await _wait(0.35)
+	await _frames(2)
+
+	# --- (1) Walkie OFF (default): dim/rust OFF chip with charge, no RX/TX ---
+	var st0: String = str(hud.call("get_radio_indicator_state"))
+	var txt0: String = str(hud.call("get_radio_indicator_text"))
+	_check(st0 == "off" and txt0 == "WALKIE OFF  ·  100%  ·  USE TO POWER ON", "M3 radio: powered-off walkie shows the OFF chip with charge ('%s' / '%s')" % [st0, txt0])
+	_check(panel != null and panel.visible, "M3 radio: RadioPanel visible in the OFF state")
 	_check(hud.get_node_or_null("HUDRoot/BottomCenter/RadioPanel/RadioRow/RadioBars") != null, "M3 radio: animated level bars present in the chip")
-	# --- Local PTT through the real input action: PlayerController -> VoiceService -> HUD ---
+	# OFF while V is held: no TX, no hint state override; traffic is not shown while OFF.
+	Input.action_press("radio_transmit")
+	await _wait(0.25)
+	hud.call("_on_voice_radio_activity", true, 0.5)
+	await _frames(1)
+	_check(str(hud.call("get_radio_indicator_state")) == "off" and not bool(lp.get("radio_active")), "M3 radio: holding V while OFF does not transmit or show RX (state=%s)" % str(hud.call("get_radio_indicator_state")))
+	Input.action_release("radio_transmit")
+	hud.call("_on_voice_radio_activity", false)
+	await _wait(0.2)
+
+	# --- (2) Walkie ON, NOT equipped: monitoring chip ---
+	lp.call("set_walkie_power", true)
+	await _wait(0.35)
+	await _frames(2)
+	var st1: String = str(hud.call("get_radio_indicator_state"))
+	var txt1: String = str(hud.call("get_radio_indicator_text"))
+	_check(bool(lp.get("walkie_on")) and not bool(lp.get("walkie_equipped")), "M3 radio: walkie stays ON across the other slot while unequipped (on=%s equipped=%s)" % [str(lp.get("walkie_on")), str(lp.get("walkie_equipped"))])
+	_check(st1 == "monitoring" and txt1.begins_with("RADIO MONITORING  ·  ") and txt1.ends_with("%  ·  EQUIP + HOLD V TO REPLY"), "M3 radio: ON + unequipped shows the monitoring chip with charge ('%s' / '%s')" % [st1, txt1])
+
+	# --- (3) RX traffic while unequipped: receiving chip with charge ---
+	hud.call("_on_voice_radio_activity", true, 0.6)
+	await _frames(1)
+	var st_rx: String = str(hud.call("get_radio_indicator_state"))
+	var txt_rx: String = str(hud.call("get_radio_indicator_text"))
+	_check(st_rx == "rx" and txt_rx.begins_with("RADIO TRAFFIC  ·  RECEIVING  ·  ") and txt_rx.ends_with("%"), "M3 radio: remote traffic while monitoring shows RX chip with charge ('%s' / '%s')" % [st_rx, txt_rx])
+	hud.call("_on_voice_radio_activity", false)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "monitoring", "M3 radio: activity off returns the chip to monitoring")
+
+	# --- (4) PTT while unequipped: hint instead of TX, prioritised over RX ---
+	Input.action_press("radio_transmit")
+	await _wait(0.25)
+	hud.call("_on_voice_radio_activity", true, 0.6)
+	await _frames(1)
+	var st_hint: String = str(hud.call("get_radio_indicator_state"))
+	var txt_hint: String = str(hud.call("get_radio_indicator_text"))
+	_check(st_hint == "hint_equip" and txt_hint == "EQUIP WALKIE + HOLD V TO REPLY", "M3 radio: holding V while unequipped shows the equip hint instead of transmitting ('%s' / '%s')" % [st_hint, txt_hint])
+	_check(not bool(lp.get("radio_active")), "M3 radio: player.radio_active stays false while the walkie is not equipped")
+	Input.action_release("radio_transmit")
+	hud.call("_on_voice_radio_activity", false)
+	await _wait(0.25)
+
+	# --- (5) Walkie ON + equipped: ready chip ---
+	_walkie_select_slot(lp, walkie_idx)
+	await _wait(0.35)
+	await _frames(2)
+	_check(bool(lp.get("walkie_equipped")), "M3 radio: selecting the walkie slot marks it equipped")
+	var st2: String = str(hud.call("get_radio_indicator_state"))
+	var txt2: String = str(hud.call("get_radio_indicator_text"))
+	_check(st2 == "ready" and txt2.begins_with("RADIO READY  ·  ") and txt2.ends_with("%  ·  HOLD V TO TALK"), "M3 radio: ON + equipped shows RADIO READY with charge ('%s' / '%s')" % [st2, txt2])
+
+	# --- (6) Local PTT while equipped + ON: TX with PTT priority over RX ---
 	Input.action_press("radio_transmit")
 	await _wait(0.35)
-	_check(bool(lp.get("radio_active")) == true, "M3 radio: holding V sets local player.radio_active")
+	_check(bool(lp.get("radio_active")) == true, "M3 radio: holding V with the walkie equipped + ON sets local player.radio_active")
 	_check(str(hud.call("get_radio_indicator_state")) == "tx", "M3 radio: chip switches to transmitting while PTT is held (state=%s)" % str(hud.call("get_radio_indicator_state")))
 	var tx_txt: String = str(hud.call("get_radio_indicator_text"))
 	var mic_ok: bool = bool(vs.get("mic_available"))
@@ -1071,11 +1243,17 @@ func _probe_hud_radio(hud: Node, gs: Node, vs: Node) -> void:
 		_check(tx_txt == "RADIO TRANSMITTING  ·  LIVE CHANNEL", "M3 radio: transmitting text with a microphone ('%s')" % tx_txt)
 	else:
 		_check(tx_txt == "RADIO KEYED  ·  NO MICROPHONE", "M3 radio: keyed-without-mic text in headless/no-mic mode ('%s')" % tx_txt)
+	hud.call("_on_voice_radio_activity", true, 0.6)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "tx", "M3 radio: local PTT takes priority over incoming traffic")
 	Input.action_release("radio_transmit")
+	hud.call("_on_voice_radio_activity", false)
 	await _wait(0.35)
+	await _frames(2)
 	_check(bool(lp.get("radio_active")) == false, "M3 radio: releasing V clears local player.radio_active")
-	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: chip returns to idle/listening after release (state=%s)" % str(hud.call("get_radio_indicator_state")))
-	# --- Optional remote / Mimic radio traffic hooks ---
+	_check(str(hud.call("get_radio_indicator_state")) == "ready", "M3 radio: chip returns to ready after releasing PTT (state=%s)" % str(hud.call("get_radio_indicator_state")))
+
+	# --- (7) Optional remote / Mimic radio traffic hooks (ON + equipped: rx -> ready) ---
 	var activity_signals: Array = hud.get("_radio_activity_signals") as Array
 	var activity_methods: Array = hud.get("_radio_activity_methods") as Array
 	var activity_props: Array = hud.get("_radio_activity_props") as Array
@@ -1087,26 +1265,24 @@ func _probe_hud_radio(hud: Node, gs: Node, vs: Node) -> void:
 	else:
 		_check(not stats_hook, "M3 radio: stats hook absent when VoiceService exposes no get_voip_stats()")
 	print("  [info] VoiceService radio-activity hooks: signals=%s methods=%s props=%s stats=%s" % [str(activity_signals), str(activity_methods), str(activity_props), str(stats_hook)])
-	# Activity sink accepts the payload shapes an M3 VoiceService might emit.
 	hud.call("_on_voice_radio_activity", true, 0.6)
 	await _frames(1)
-	_check(str(hud.call("get_radio_indicator_state")) == "rx" and str(hud.call("get_radio_indicator_text")) == "RADIO TRAFFIC  ·  RECEIVING", "M3 radio: activity pulse shows 'RADIO TRAFFIC · RECEIVING' (state=%s text='%s')" % [str(hud.call("get_radio_indicator_state")), str(hud.call("get_radio_indicator_text"))])
+	_check(str(hud.call("get_radio_indicator_state")) == "rx" and str(hud.call("get_radio_indicator_text")).begins_with("RADIO TRAFFIC  ·  RECEIVING  ·  "), "M3 radio: activity pulse shows the RX chip with charge (state=%s text='%s')" % [str(hud.call("get_radio_indicator_state")), str(hud.call("get_radio_indicator_text"))])
 	hud.call("_on_voice_radio_activity", false)
 	await _frames(2)
-	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: activity off returns the chip to idle")
+	_check(str(hud.call("get_radio_indicator_state")) == "ready", "M3 radio: activity off returns the chip to ready")
 	hud.call("_on_voice_radio_activity", 0.8)
 	await _frames(1)
 	_check(str(hud.call("get_radio_indicator_state")) == "rx", "M3 radio: 0..1 level payload counts as active traffic")
 	hud.call("_on_voice_radio_activity", {"active": false})
 	await _frames(2)
-	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: {active: false} clears traffic")
+	_check(str(hud.call("get_radio_indicator_state")) == "ready", "M3 radio: {active: false} clears traffic")
 	hud.call("_on_voice_radio_activity")
 	await _frames(1)
 	_check(str(hud.call("get_radio_indicator_state")) == "rx", "M3 radio: payload-less activity signal starts a short pulse")
 	await _wait(0.8)
 	await _frames(2)
-	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: payload-less pulse expires back to idle")
-	# Real VoiceService activity signal, if the VOIP pipeline exposes one.
+	_check(str(hud.call("get_radio_indicator_state")) == "ready", "M3 radio: payload-less pulse expires back to ready")
 	if not activity_signals.is_empty():
 		var sig_name: String = str(activity_signals[0])
 		_emit_voice_activity(vs, sig_name, true)
@@ -1114,24 +1290,69 @@ func _probe_hud_radio(hud: Node, gs: Node, vs: Node) -> void:
 		_check(str(hud.call("get_radio_indicator_state")) == "rx", "M3 radio: VoiceService.%s drives the traffic hint" % sig_name)
 		_emit_voice_activity(vs, sig_name, false)
 		await _frames(2)
-		_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: VoiceService.%s clears the traffic hint" % sig_name)
-	# --- Priority: local PTT wins over incoming traffic; dead players hide the chip ---
+		_check(str(hud.call("get_radio_indicator_state")) == "ready", "M3 radio: VoiceService.%s clears the traffic hint" % sig_name)
+
+	# --- (8) Low charge warning (<= 20%): text includes the percentage ---
+	lp.set("walkie_charge", 14.0)
+	await _wait(0.25)
+	await _frames(2)
+	var st_low: String = str(hud.call("get_radio_indicator_state"))
+	var txt_low: String = str(hud.call("get_radio_indicator_text"))
+	_check(st_low == "low" and txt_low.begins_with("WALKIE LOW  ·  ") and txt_low.contains("%  ·  CHARGE WITH BATTERY PACK"), "M3 radio: low walkie charge shows the LOW warning with percentage ('%s' / '%s')" % [st_low, txt_low])
+	# TX keeps priority while low and appends the charge percentage.
 	Input.action_press("radio_transmit")
 	await _wait(0.3)
-	hud.call("_on_voice_radio_activity", true, 0.6)
-	await _frames(2)
-	_check(str(hud.call("get_radio_indicator_state")) == "tx", "M3 radio: local PTT takes priority over incoming traffic")
+	var txt_txlow: String = str(hud.call("get_radio_indicator_text"))
+	var tx_low_ok: bool = str(hud.call("get_radio_indicator_state")) == "tx" and txt_txlow.ends_with("%") and (txt_txlow.begins_with("RADIO TRANSMITTING  ·  LIVE CHANNEL") or txt_txlow.begins_with("RADIO KEYED  ·  NO MICROPHONE"))
+	_check(tx_low_ok, "M3 radio: transmitting on a low walkie keeps TX and appends the charge percentage ('%s')" % txt_txlow)
 	Input.action_release("radio_transmit")
-	hud.call("_on_voice_radio_activity", false)
-	await _wait(0.35)
+	await _wait(0.25)
+	# Low warning also shows while the walkie is not equipped (monitoring suppressed).
+	_walkie_select_slot(lp, other_idx)
+	await _wait(0.25)
+	lp.set("walkie_charge", 8.0)
+	await _wait(0.25)
 	await _frames(2)
-	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: back to idle after releasing PTT")
+	var st_low2: String = str(hud.call("get_radio_indicator_state"))
+	var txt_low2: String = str(hud.call("get_radio_indicator_text"))
+	_check(st_low2 == "low" and txt_low2.begins_with("WALKIE LOW  ·  ") and txt_low2.ends_with("%  ·  CHARGE WITH BATTERY PACK"), "M3 radio: low charge while unequipped still shows the LOW warning ('%s')" % txt_low2)
+
+	# --- (9) Dead battery (0%): gameplay auto-off + DEAD chip, cannot power ON ---
+	lp.set("walkie_charge", 0.0)
+	await _wait(0.3)
+	await _frames(2)
+	var st_dead: String = str(hud.call("get_radio_indicator_state"))
+	var txt_dead: String = str(hud.call("get_radio_indicator_text"))
+	_check(not bool(lp.get("walkie_on")), "M3 radio: draining to 0% switches the gameplay walkie OFF")
+	_check(st_dead == "dead" and txt_dead == "WALKIE DEAD  ·  USE BATTERY PACK + USE TO POWER ON", "M3 radio: 0% charge shows the DEAD chip ('%s' / '%s')" % [st_dead, txt_dead])
+	_check(panel != null and panel.visible, "M3 radio: DEAD chip stays visible while the player is alive")
+	Input.action_press("radio_transmit")
+	await _wait(0.2)
+	_check(str(hud.call("get_radio_indicator_state")) == "dead" and not bool(lp.get("radio_active")), "M3 radio: holding V on a dead walkie stays DEAD and does not transmit")
+	Input.action_release("radio_transmit")
+	lp.call("set_walkie_power", true)
+	await _wait(0.2)
+	_check(not bool(lp.get("walkie_on")) and str(hud.call("get_radio_indicator_state")) == "dead", "M3 radio: dead walkie cannot be powered ON before recharging")
+
+	# --- (10) Dead player hides the chip; revive with the walkie left OFF -> OFF chip ---
+	lp.set("walkie_charge", 100.0)
+	await _wait(0.25)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "off", "M3 radio: restoring charge leaves the walkie OFF until powered on (state=%s)" % str(hud.call("get_radio_indicator_state")))
 	lp.set("alive", false)
 	await _wait(0.3)
 	_check(str(hud.call("get_radio_indicator_state")) == "hidden" and panel != null and not panel.visible, "M3 radio: chip hides while the local player is dead")
+	hud.call("_on_voice_radio_activity", true, 0.5)
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "hidden", "M3 radio: incoming traffic does not unhide the chip while dead")
+	hud.call("_on_voice_radio_activity", false)
 	lp.set("alive", true)
 	await _wait(0.35)
-	_check(str(hud.call("get_radio_indicator_state")) == "idle", "M3 radio: chip returns to idle when alive again")
+	await _frames(2)
+	_check(str(hud.call("get_radio_indicator_state")) == "off" and panel != null and panel.visible, "M3 radio: chip returns to OFF when alive again (walkie left powered off)")
+	# Leave the local player on the walkie slot with the walkie OFF for subsequent probes.
+	_walkie_select_slot(lp, walkie_idx)
+	await _wait(0.2)
 
 
 ## Emits an optional VoiceService radio-activity signal with arguments matching its declaration.
@@ -1221,7 +1442,7 @@ func _probe_main_menu_m3(gs: Node, nm: Node) -> void:
 	await _frames(2)
 	var fresh_status: Label = _find(fresh, "StatusLabel") as Label
 	_check(fresh_status != null and fresh_status.text == "Disconnected — The host closed the connection.", "M3 menu: fresh main menu surfaces the disconnect reason ('%s')" % (fresh_status.text if fresh_status != null else "<missing>"))
-	_check(fresh_status != null and fresh_status.text != "" and (fresh_status.get_theme_color("font_color") as Color).is_equal_approx(Color(1.0, 0.78, 0.35, 1.0)), "M3 menu: disconnect message uses the warning colour")
+	_check(fresh_status != null and fresh_status.text != "" and (fresh_status.get_theme_color("font_color") as Color).is_equal_approx(UIArt.WARNING), "M3 menu: disconnect message uses the warning colour")
 	root.remove_child(fresh)
 	fresh.free()
 	nm.set("_last_error", prev_err)
@@ -1405,6 +1626,12 @@ func _probe_elevator(ui: Node, gs: Node, sm: Node) -> void:
 	await _frames(2)
 	_check(_find(ui, "SlotButton1") != null and _find(ui, "SlotButton2") != null and _find(ui, "SlotButton3") != null, "M2 elevator: three save-slot buttons built")
 	_check(_find(ui, "StartDescentButton") != null and _find(ui, "LoadSavedButton") != null, "M2 elevator: Start and Load buttons present")
+	var el_start_b: Button = _find(ui, "StartDescentButton") as Button
+	var el_load_b: Button = _find(ui, "LoadSavedButton") as Button
+	var el_head_icon: TextureRect = _find(ui, "ModalIcon") as TextureRect
+	_check(el_start_b != null and el_start_b.icon == UIArt.icon("elevator") and el_load_b != null and el_load_b.icon == UIArt.icon("terminal"), "M3.5 hub: elevator Start / Load buttons carry elevator / terminal icons")
+	_check(_sb_bg(el_start_b, "normal").is_equal_approx(UIArt.AMBER_BG) and _sb_bg(el_load_b, "normal").is_equal_approx(Color(0.145, 0.163, 0.137, 1.0)), "M3.5 hub: Start uses the amber primary plate, Load the steel default plate")
+	_check(el_head_icon != null and el_head_icon.texture == UIArt.icon("elevator"), "M3.5 hub: elevator modal header shows the elevator icon")
 	_check(_label_text(ui, "ModalHeaderNote").contains("AUTOSAVE AT EVERY AIRLOCK"), "M2 elevator: header notes autosave at Airlocks")
 	_check(_btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 1", "M2 elevator: start button reflects GameSession.active_slot ('%s')" % _btn_text(ui, "StartDescentButton"))
 	await _press(ui, "SlotButton3")
@@ -1455,6 +1682,17 @@ func _probe_vending(aui: Node, gs: Node) -> void:
 	_check(_btn_text(aui, "Buy_convert_scrap") == "RECYCLE 5 SCRAP", "M2 vending: Convert-Scrap button labelled RECYCLE 5 SCRAP ('%s')" % _btn_text(aui, "Buy_convert_scrap"))
 	_check(_btn_text(aui, "Buy_suit_plating") == "BUY  ·  50", "M2 vending: upgrade button shows its Research cost ('%s')" % _btn_text(aui, "Buy_suit_plating"))
 	_check(_btn_text(aui, "Buy_flashlight_overcharge") == "BUY  ·  55", "M2 vending: Halide Overcharge costs 55 ('%s')" % _btn_text(aui, "Buy_flashlight_overcharge"))
+	# M3.5: bunker art-pack styling (icons, plates, header icon).
+	var vend_icons_ok: bool = true
+	for oid2 in ["flashlight_overcharge", "suit_plating", "runner_serum", "med_gel", "convert_scrap"]:
+		var buy_b: Button = _find(aui, "Buy_" + oid2) as Button
+		if buy_b == null or buy_b.icon == null:
+			vend_icons_ok = false
+	_check(vend_icons_ok, "M3.5 airlock: every vending Buy button carries its item / currency icon")
+	var buy_sp: Button = _find(aui, "Buy_suit_plating") as Button
+	_check(_sb_bg(buy_sp, "normal").is_equal_approx(Color(0.145, 0.163, 0.137, 1.0)), "M3.5 airlock: unaffordable Buy button uses the neutral steel plate")
+	var vend_head_icon: TextureRect = _find(aui, "ModalIcon") as TextureRect
+	_check(vend_head_icon != null and vend_head_icon.texture == UIArt.icon("vending") and (_find(aui, "VendingResearchLabel") as Label).get_theme_font("font") == UIArt.font("mono"), "M3.5 airlock: vending header icon and mono balance read-out")
 	var card_txt: String = _collect_labels(_find(aui, "OfferCard_suit_plating"))
 	_check(card_txt.contains("LEVEL 0 / 2"), "M2 vending: upgrade card shows level pips text ('%s')" % card_txt.replace("\n", " "))
 	# Grant run currency (host-local; broadcasts economy_changed / run_upgrades_changed).
@@ -1464,6 +1702,8 @@ func _probe_vending(aui: Node, gs: Node) -> void:
 	_check(_label_text(aui, "VendingResearchLabel") == "200" and _label_text(aui, "VendingScrapLabel") == "20", "M2 vending: economy_changed refreshes the header (%s / %s)" % [_label_text(aui, "VendingResearchLabel"), _label_text(aui, "VendingScrapLabel")])
 	_check(not _btn_disabled(aui, "Buy_suit_plating") and _btn_text(aui, "Buy_suit_plating") == "BUY  ·  50", "M2 vending: Suit Plating enabled once affordable")
 	_check(not _btn_disabled(aui, "Buy_convert_scrap") and _btn_text(aui, "Buy_convert_scrap") == "RECYCLE 5 SCRAP", "M2 vending: Recycle Scrap enabled with >= 5 Scrap")
+	var buy_sp_aff: Button = _find(aui, "Buy_suit_plating") as Button
+	_check(buy_sp_aff != null and buy_sp_aff.icon != null and _sb_bg(buy_sp_aff, "normal").is_equal_approx(UIArt.AMBER_BG), "M3.5 airlock: affordable Buy button switches to the amber primary plate")
 	# Buy Suit Plating (50)
 	await _press(aui, "Buy_suit_plating")
 	await _frames(3)
@@ -1500,6 +1740,10 @@ func _probe_ready_check(aui: Node, gs: Node) -> void:
 	await _frames(2)
 	_check(_find(aui, "ReadyToggleButton") != null, "M2 ready: big toggle button built")
 	_check(_btn_text(aui, "ReadyToggleButton").begins_with("I'M READY"), "M2 ready: toggle starts as I'M READY ('%s')" % _btn_text(aui, "ReadyToggleButton"))
+	var rdy_btn: Button = _find(aui, "ReadyToggleButton") as Button
+	var rdy_head_icon: TextureRect = _find(aui, "ModalIcon") as TextureRect
+	_check(rdy_btn != null and rdy_btn.icon == UIArt.icon("ready") and _sb_bg(rdy_btn, "normal").is_equal_approx(UIArt.MOSS_BG), "M3.5 airlock: Ready toggle is a moss success plate with the ready icon while not ready")
+	_check(rdy_head_icon != null and rdy_head_icon.texture == UIArt.icon("ready"), "M3.5 airlock: ready-check modal header shows the ready icon")
 	var banner: String = _label_text(aui, "ReadyBannerLabel")
 	_check(banner.begins_with("READY CHECK") and banner.contains("0 / 1") and banner.contains("WAITING ON 1"), "M2 ready: banner shows the waiting state ('%s')" % banner)
 	_check(_label_text(aui, "ReadyBannerSub").contains("Doors stay sealed until every survivor is ready. Host override is available."), "M2 ready: required note shown in the banner")
@@ -1511,6 +1755,8 @@ func _probe_ready_check(aui: Node, gs: Node) -> void:
 	await _frames(4)
 	_check(bool(gs.call("is_local_ready")), "M2 ready: toggle calls GameSession.request_ready_toggle (now ready)")
 	_check(_btn_text(aui, "ReadyToggleButton").begins_with("CANCEL READY"), "M2 ready: toggle flips to CANCEL READY ('%s')" % _btn_text(aui, "ReadyToggleButton"))
+	var rdy_btn2: Button = _find(aui, "ReadyToggleButton") as Button
+	_check(rdy_btn2 != null and rdy_btn2.icon == UIArt.icon("ready") and _sb_bg(rdy_btn2, "normal").is_equal_approx(UIArt.AMBER_BG), "M3.5 airlock: Ready toggle flips to the amber cancel plate once ready")
 	banner = _label_text(aui, "ReadyBannerLabel")
 	_check(banner.begins_with("ALL SURVIVORS READY") and banner.contains("DESCENDING IN"), "M2 ready: banner shows the all-ready countdown ('%s')" % banner)
 	var row_txt2: String = _collect_labels(_find(aui, "ReadyList"))
@@ -1535,6 +1781,11 @@ func _probe_host_override(aui: Node, gs: Node) -> void:
 	await _frames(2)
 	_check(_label_text(aui, "OverrideQuestion") == "Force the Airlock doors open and descend now?", "M2 override: confirmation question shown ('%s')" % _label_text(aui, "OverrideQuestion"))
 	_check(_find(aui, "OverrideConfirmButton") != null and _find(aui, "OverrideCancelButton") != null, "M2 override: Confirm and Cancel buttons present")
+	var ov_confirm: Button = _find(aui, "OverrideConfirmButton") as Button
+	var ov_cancel: Button = _find(aui, "OverrideCancelButton") as Button
+	var ov_head_icon: TextureRect = _find(aui, "ModalIcon") as TextureRect
+	_check(ov_confirm != null and ov_confirm.icon == UIArt.icon("warning") and _sb_bg(ov_confirm, "normal").is_equal_approx(UIArt.RUST_BG), "M3.5 airlock: Confirm Override is a rust danger plate with a warning icon")
+	_check(ov_cancel != null and _sb_bg(ov_cancel, "normal").a < 0.2 and ov_head_icon != null and ov_head_icon.texture == UIArt.icon("override"), "M3.5 airlock: override Cancel is a ghost button and the header shows the override icon")
 	_check(_label_text(aui, "OverrideInfoLabel").contains("Ready-Check: 0 / 1 ready"), "M2 override: info line shows the ready count ('%s')" % _label_text(aui, "OverrideInfoLabel"))
 	await _press(aui, "OverrideCancelButton")
 	await _frames(2)
@@ -1560,6 +1811,13 @@ func _probe_pause_menu(hud: Node, gs: Node, nm: Node) -> void:
 		return
 	_check(_find(pm, "PauseFrame") != null and (_find(pm, "PauseFrame") as Control).is_visible_in_tree(), "M2 pause: pause frame visible")
 	_check(_block_count(gs) == 1 and bool(gs.call("is_ui_blocked")), "M2 pause: pause menu holds exactly one UI block (count=%d)" % _block_count(gs))
+	var pframe: Control = _find(pm, "PauseFrame") as Control
+	var ptitle: Label = _find(pm, "PauseTitle") as Label
+	var pres: Button = _find(pm, "ResumeButton") as Button
+	var pstatus: Label = _find(pm, "PauseStatusLabel") as Label
+	_check(pframe != null and _sb_bg(pframe, "panel").is_equal_approx(UIArt.BG_RAISED), "M3.5 pause: PauseFrame uses the raised bunker dialog plate")
+	_check(ptitle != null and ptitle.get_theme_font("font") == UIArt.font("display_bold") and (ptitle.get_theme_color("font_color") as Color).is_equal_approx(UIArt.AMBER), "M3.5 pause: PAUSED title uses the amber display_bold heading")
+	_check(pres != null and _sb_bg(pres, "normal").is_equal_approx(UIArt.AMBER_BG) and pstatus != null and pstatus.get_theme_font("font") == UIArt.font("mono"), "M3.5 pause: Resume is the amber primary plate and the role line uses the mono read-out font")
 	_check(_label_text(pm, "PauseTitle") == "PAUSED", "M2 pause: title reads PAUSED")
 	_check(_label_text(pm, "PauseStatusLabel").begins_with("HOST"), "M2 pause: role line shows HOST ('%s')" % _label_text(pm, "PauseStatusLabel"))
 	_check(_label_text(pm, "PauseStatusLabel").contains("DESCENT — FLOOR 2"), "M2 pause: status line shows the current floor ('%s')" % _label_text(pm, "PauseStatusLabel"))
@@ -1679,3 +1937,651 @@ func _probe_load_saved(gs: Node, nm: Node, sm: Node) -> void:
 	await _frames(3)
 	_check(back and not bool(nm.call("is_online")) and _block_count(gs) == 0, "M2 load: leaving returns to the main menu offline with no UI block")
 	_check(int(gs.get("floor_depth")) == 0 and int(gs.get("run_seed")) == 0 and not bool(gs.get("run_active")), "M2 load: run state reset on return to the menu")
+
+
+# ===========================================================================
+# M3.5 probe: bunker art-pack theming (UIArt / ArtTheme, icons, CRT, hallucination)
+# ===========================================================================
+
+func _probe_art_theme_m35() -> void:
+	print("[test_ui_save] M3.5 art & atmosphere probe (UIArt / theme / icons / CRT / hallucination)")
+	var gs: Node = _autoload_node("GameSession")
+	await _frames(2)
+	_check(_autoload_node("GameSession") == gs and _block_count(gs) == 0, "M3.5 probe starts with 0 UI blocks")
+
+	# --- Palette mirror of ART_DIRECTION §2.4 / ArtTheme ---
+	_check(UIArt.AMBER.is_equal_approx(Color(0.820, 0.604, 0.263, 1.0)) and UIArt.RUST.is_equal_approx(Color(0.710, 0.384, 0.235, 1.0)) and UIArt.MOSS.is_equal_approx(Color(0.576, 0.631, 0.373, 1.0)) and UIArt.TEAL.is_equal_approx(Color(0.498, 0.639, 0.572, 1.0)), "M3.5 palette: UIArt mirrors the bunker accents (amber / rust / moss / CRT teal)")
+	_check(UIArt.BG_PANEL.is_equal_approx(Color(0.094, 0.106, 0.090, 0.95)) and UIArt.BORDER.is_equal_approx(Color(0.290, 0.306, 0.267, 1.0)) and UIArt.TEXT.is_equal_approx(Color(0.847, 0.824, 0.753, 1.0)) and UIArt.WARNING.is_equal_approx(Color(0.851, 0.643, 0.255, 1.0)), "M3.5 palette: panels, borders, bone text and warning mirror ArtTheme")
+	var art_theme_script: Script = null
+	if ResourceLoader.exists("res://scripts/art/ui_theme.gd"):
+		art_theme_script = load("res://scripts/art/ui_theme.gd") as Script
+	if art_theme_script != null:
+		var consts: Dictionary = art_theme_script.get_script_constant_map()
+		var pairs: Array = [
+			["BG_DEEP", UIArt.BG_DEEP], ["BG_PANEL", UIArt.BG_PANEL], ["BG_RAISED", UIArt.BG_RAISED],
+			["BG_INSET", UIArt.BG_INSET], ["BORDER", UIArt.BORDER], ["BORDER_LIGHT", UIArt.BORDER_LIGHT],
+			["TEXT", UIArt.TEXT], ["TEXT_DIM", UIArt.TEXT_DIM], ["TEXT_FAINT", UIArt.TEXT_FAINT],
+			["DISABLED", UIArt.DISABLED], ["AMBER", UIArt.AMBER], ["AMBER_DIM", UIArt.AMBER_DIM],
+			["AMBER_BG", UIArt.AMBER_BG], ["RUST", UIArt.RUST], ["RUST_BG", UIArt.RUST_BG],
+			["MOSS", UIArt.MOSS], ["MOSS_BG", UIArt.MOSS_BG], ["TEAL", UIArt.TEAL], ["WARNING", UIArt.WARNING],
+		]
+		var mirror_ok: bool = true
+		for pv in pairs:
+			var pr: Array = pv as Array
+			var cv: Variant = consts.get(str(pr[0]), null)
+			if typeof(cv) != TYPE_COLOR or not (cv as Color).is_equal_approx(pr[1] as Color):
+				mirror_ok = false
+				print("  [info] UIArt palette drift on %s" % str(pr[0]))
+		_check(mirror_ok, "M3.5 palette: all 19 UIArt constants match ArtTheme's palette")
+		_check(UIArt.has_art_theme() and UIArt.theme() != null, "M3.5 art pack: ArtTheme builds and loads through UIArt")
+	else:
+		print("  [info] scripts/art/ui_theme.gd absent — built-in fallback palette in use")
+	_check(UIArt.has_art_materials() and UIArt.crt_material(0.5) != null and UIArt.hallucination_material() != null, "M3.5 art pack: CRT + hallucination shader materials build through ArtMaterials")
+
+	# --- Icons (ART_DIRECTION §11.4) ---
+	var icon_names: Array[String] = ["footer_logo", "terminal", "host", "mic", "locker", "meta", "manual", "elevator", "vending", "ready", "override", "warning", "skull", "eye", "radio", "research", "scrap", "core", "health", "stamina", "battery", "power"]
+	var icons_ok: bool = true
+	for n in icon_names:
+		if UIArt.icon(n) == null:
+			icons_ok = false
+			print("  [info] missing icon: %s" % n)
+	_check(icons_ok, "M3.5 icons: all 22 SVG icons resolve through UIArt.icon()")
+	_check(UIArt.item_icon("flashlight") == UIArt.icon("power") and UIArt.item_icon("walkie_talkie") == UIArt.icon("radio") and UIArt.item_icon("battery_pack") == UIArt.icon("battery") and UIArt.item_icon("research_data") == UIArt.icon("research") and UIArt.item_icon("scrap") == UIArt.icon("scrap"), "M3.5 icons: inventory item ids map to the §11.4 icon set")
+	_check(UIArt.item_icon("not_a_real_item") == null and UIArt.icon("no_such_icon") == null and UIArt.button_variant("warn") == "primary", "M3.5 fallback: unknown items/icons return null and kinds map safely")
+
+	# --- Main menu ---
+	var menu_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+	var menu_v: Variant = menu_script.new() if menu_script != null else null
+	if menu_v is Control:
+		var menu: Control = menu_v as Control
+		menu.name = "M35MainMenu"
+		root.add_child(menu)
+		await _frames(2)
+		_check(menu.theme != null and (not UIArt.has_art_theme() or menu.theme == UIArt.theme()), "M3.5 menu: bunker theme applied to the MainMenu root")
+		var title: Label = _find(menu, "Title") as Label
+		var tcol: Color = title.get_theme_color("font_color") if title != null else Color(0.0, 1.0, 1.0, 1.0)
+		_check(title != null and title.get_theme_font("font") == UIArt.font("display_bold") and tcol.r >= tcol.b and not tcol.is_equal_approx(Color(0.9, 0.98, 1.0, 1.0)), "M3.5 menu: title uses the display_bold heading font and bone text (no cyan)")
+		var logo: TextureRect = _find(menu, "TitleLogo") as TextureRect
+		_check(logo != null and logo.texture == UIArt.icon("footer_logo"), "M3.5 menu: footer_logo crest icon in the title block")
+		var host_btn: Button = _find(menu, "HostButton") as Button
+		var join_btn: Button = _find(menu, "JoinButton") as Button
+		var set_btn: Button = _find(menu, "HostSettingsButton") as Button
+		_check(host_btn != null and host_btn.icon == UIArt.icon("host") and _sb_bg(host_btn, "normal").is_equal_approx(UIArt.AMBER_BG) and host_btn.text == "HOST GAME", "M3.5 menu: HOST GAME is the amber primary plate with a host icon")
+		_check(join_btn != null and join_btn.icon == UIArt.icon("radio") and _sb_bg(join_btn, "normal").is_equal_approx(UIArt.MOSS_BG) and join_btn.text == "JOIN GAME", "M3.5 menu: JOIN GAME is the moss success plate with a radio icon")
+		_check(set_btn != null and set_btn.icon == UIArt.icon("terminal") and _sb_bg(set_btn, "normal").a < 0.2, "M3.5 menu: HOST SETTINGS is a ghost button with a terminal icon")
+		var m_crt: ColorRect = _find(menu, "CrtOverlay") as ColorRect
+		_check(m_crt != null and m_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE and m_crt.material is ShaderMaterial, "M3.5 menu: CRT overlay present, shader-backed and mouse-transparent")
+		var m_crt_mat: ShaderMaterial = null
+		if m_crt != null and m_crt.material is ShaderMaterial:
+			m_crt_mat = m_crt.material as ShaderMaterial
+		var menu_want: Dictionary = UIArt.crt_preset("menu")
+		_check(m_crt != null and str(m_crt.get_meta("uiart_crt_preset", "")) == "menu" and _crt_param_ok(m_crt_mat, "menu") and float(menu_want.get("overlay", 0.0)) >= 0.40 and float(menu_want.get("overlay", 0.0)) <= 0.50, "CRT blend: menu overlay uses the tuned 'menu' preset (overlay 0.46, scanlines 0.19, light grain, gentle vignette)")
+		var op_panel: Control = _find(menu, "OperatorPanel") as Control
+		var op_glass: ColorRect = _glass_of(op_panel)
+		var foot_panel: Control = _find(menu, "StatusFooter") as Control
+		var foot_glass: ColorRect = _glass_of(foot_panel)
+		var op_sb: StyleBox = op_panel.get_theme_stylebox("panel") if op_panel != null else null
+		var op_round_ok: bool = op_sb is StyleBoxFlat and (op_sb as StyleBoxFlat).corner_radius_top_left == 4
+		_check(op_glass != null and op_glass.material is ShaderMaterial and op_glass.mouse_filter == Control.MOUSE_FILTER_IGNORE and op_glass.get_index() == 0 and foot_glass != null and op_round_ok, "CRT blend: menu panels have slight CRT-rounded bezels with a glass layer behind their content")
+		root.remove_child(menu)
+		menu.free()
+	else:
+		_check(false, "M3.5 menu: main_menu.gd instantiable")
+		await _frames(1)
+
+	# --- HUD (icons, bars, hallucination shader, CRT overlay, hotbar) ---
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var hud_v: Variant = hud_script.new() if hud_script != null else null
+	if hud_v is CanvasLayer:
+		var thud: CanvasLayer = hud_v as CanvasLayer
+		thud.name = "M35HUD"
+		root.add_child(thud)
+		await _frames(2)
+		var hroot: Control = thud.get_node_or_null("HUDRoot") as Control
+		_check(hroot != null and (not UIArt.has_art_theme() or hroot.theme == UIArt.theme()), "M3.5 HUD: bunker theme applied to HUDRoot")
+		var vpanel: Control = thud.get_node_or_null("HUDRoot/VitalsPanel") as Control
+		_check(vpanel != null and _sb_bg(vpanel, "panel").is_equal_approx(Color(0.066, 0.078, 0.066, 0.82)), "M3.5 HUD: vitals panel uses the ArtTheme 'hud' plate")
+		var v_glass: ColorRect = _glass_of(vpanel)
+		var z_panel: Control = thud.get_node_or_null("HUDRoot/ZonePanel") as Control
+		var r_panel: Control = thud.get_node_or_null("HUDRoot/ResourcesPanel") as Control
+		var t_panel: Control = thud.get_node_or_null("HUDRoot/TeamPanel") as Control
+		_check(v_glass != null and v_glass.material is ShaderMaterial and v_glass.mouse_filter == Control.MOUSE_FILTER_IGNORE and v_glass.get_index() == 0 and _glass_of(z_panel) != null and _glass_of(r_panel) != null and _glass_of(t_panel) != null, "CRT blend: HUD plates (zone / resources / vitals / squad) carry CRT glass backing behind their readings")
+		_check(thud.get_node_or_null("HUDRoot/Trim_ZonePanel") != null and thud.get_node_or_null("HUDRoot/Trim_VitalsPanel") != null and thud.get_node_or_null("HUDRoot/Trim_TeamPanel") != null and thud.get_node_or_null("HUDRoot/Trim_ResourcesPanel") != null, "CRT blend: HUD plates carry old-equipment rivet trims")
+		var z_osd: Label = _find(thud, "ZoneOsdLabel") as Label
+		var t_osd: Label = _find(thud, "TeamOsdLabel") as Label
+		_check(z_osd != null and z_osd.text == "CAM 01  ·  SIG" and t_osd != null and t_osd.text == "SIG" and z_osd.get_theme_font("font") == UIArt.font("mono") and (z_osd.get_theme_color("font_color") as Color).a < 0.8, "CRT blend: tiny low-opacity mono OSD tags (CAM 01 · SIG / SIG) on the HUD plates")
+		var hall: ColorRect = thud.get_node_or_null("HUDRoot/HallucinationOverlay") as ColorRect
+		var hall_mat: ShaderMaterial = null
+		if hall != null and hall.material is ShaderMaterial:
+			hall_mat = hall.material as ShaderMaterial
+		_check(hall != null and hall.mouse_filter == Control.MOUSE_FILTER_IGNORE and (not UIArt.has_art_materials() or (hall_mat != null and hall_mat.shader != null)), "M3.5 HUD: hallucination overlay ignores the mouse and uses the ArtMaterials shader")
+		thud.call("apply_hallucination", 2.0)
+		await _frames(3)
+		if hall_mat != null:
+			var inten: float = float(hall_mat.get_shader_parameter("intensity"))
+			_check(hall != null and hall.visible and inten > 0.01 and inten <= 0.8501, "M3.5 HUD: hallucination shader intensity ramps in under the 0.85 peak (%.3f)" % inten)
+		else:
+			_check(hall != null and hall.visible and hall.color.a > 0.0, "M3.5 HUD: hallucination fallback tint pulses when the shader is unavailable")
+		var h_crt: ColorRect = thud.get_node_or_null("HUDRoot/CrtOverlay") as ColorRect
+		_check(h_crt != null and h_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE and h_crt.material is ShaderMaterial, "M3.5 HUD: subtle CRT overlay present, shader-backed and mouse-transparent")
+		var h_crt_mat: ShaderMaterial = null
+		if h_crt != null and h_crt.material is ShaderMaterial:
+			h_crt_mat = h_crt.material as ShaderMaterial
+		var hud_want: Dictionary = UIArt.crt_preset("hud")
+		var hud_overlay_v: float = float(hud_want.get("overlay", 0.0))
+		var hud_scan_v: float = float(hud_want.get("scanline", 0.0))
+		_check(h_crt != null and str(h_crt.get_meta("uiart_crt_preset", "")) == "hud" and _crt_param_ok(h_crt_mat, "hud") and hud_overlay_v >= 0.28 and hud_overlay_v <= 0.36 and hud_scan_v >= 0.15 and hud_scan_v <= 0.24, "CRT blend: HUD overlay uses the restrained 'hud' preset (overlay 0.33, scanlines 0.18, light grain, never murky)")
+		var hp_bar: ProgressBar = thud.get("_bar_health") as ProgressBar
+		var st_bar: ProgressBar = thud.get("_bar_stamina") as ProgressBar
+		var bt_bar: ProgressBar = thud.get("_bar_battery") as ProgressBar
+		_check(hp_bar != null and st_bar != null and bt_bar != null and _sb_bg(hp_bar, "fill").is_equal_approx(UIArt.RUST) and _sb_bg(st_bar, "fill").is_equal_approx(UIArt.MOSS) and _sb_bg(bt_bar, "fill").is_equal_approx(UIArt.AMBER), "M3.5 HUD: vitals bars use rust health / moss stamina / amber battery fills")
+		var res_icons_ok: bool = true
+		for rn in ["ResearchIcon", "ScrapIcon", "CoreIcon"]:
+			var ric: TextureRect = _find(thud, rn) as TextureRect
+			if ric == null or ric.texture == null:
+				res_icons_ok = false
+		_check(res_icons_ok, "M3.5 HUD: resource read-out rows carry research / scrap / core icons")
+		var vit_icons_ok: bool = true
+		for vn in ["VitalIcon_health", "VitalIcon_stamina", "VitalIcon_battery"]:
+			var vic: TextureRect = _find(thud, vn) as TextureRect
+			if vic == null or vic.texture == null:
+				vit_icons_ok = false
+		_check(vit_icons_ok, "M3.5 HUD: vitals rows carry health / stamina / battery icons")
+		# Hotbar item icons + mono names via a minimal fake inventory.
+		var inv := _FakeInventory.new()
+		inv.slots = [
+			{"id": "flashlight", "count": 1},
+			{"id": "walkie_talkie", "count": 1},
+			{"id": "battery_pack", "count": 2},
+			null,
+		]
+		var fp := _FakePlayer.new()
+		fp.inventory = inv
+		thud.call("_update_hotbar", fp)
+		await _frames(1)
+		var ic1: TextureRect = _find(thud, "SlotIcon1") as TextureRect
+		var ic2: TextureRect = _find(thud, "SlotIcon2") as TextureRect
+		var ic3: TextureRect = _find(thud, "SlotIcon3") as TextureRect
+		var ic4: TextureRect = _find(thud, "SlotIcon4") as TextureRect
+		_check(ic1 != null and ic1.visible and ic1.texture == UIArt.icon("power"), "M3.5 HUD: hotbar slot 1 shows the flashlight icon")
+		_check(ic2 != null and ic2.visible and ic2.texture == UIArt.icon("radio"), "M3.5 HUD: hotbar slot 2 shows the walkie-talkie radio icon")
+		_check(ic3 != null and ic3.visible and ic3.texture == UIArt.icon("battery") and ic4 != null and not ic4.visible, "M3.5 HUD: hotbar slot 3 shows the battery icon and the empty slot hides its icon")
+		var names: Array = thud.get("_slot_name_labels") as Array
+		var name2: Label = null
+		if names.size() > 1:
+			name2 = names[1] as Label
+		_check(name2 != null and name2.text == "WALKIE-TALKIE" and name2.get_theme_font("font") == UIArt.font("mono"), "M3.5 HUD: hotbar item names stay intact in the mono read-out font")
+		var sub2: Label = _find(thud, "SlotSub2") as Label
+		_check(sub2 != null and sub2.text == "PWR 100%  ·  OFF", "M3.5 HUD: hotbar walkie slot carries the charge/power read-out ('%s')" % (sub2.text if sub2 != null else "<missing>"))
+		var slot_panels: Array = thud.get("_slot_panels") as Array
+		var slot0_glass: ColorRect = null
+		if slot_panels.size() > 0:
+			slot0_glass = _glass_of(slot_panels[0] as Control)
+		_check(slot0_glass != null and slot0_glass.material is ShaderMaterial and slot0_glass.get_index() == 0, "CRT blend: hotbar slot plates carry a faint glass backing behind the slot read-out")
+		fp.free()
+		thud.queue_free()
+		await _frames(1)
+	else:
+		_check(false, "M3.5 HUD: hud.gd instantiable")
+		await _frames(1)
+
+	# --- FieldManualPanel (standalone) ---
+	var fm_script: Script = load("res://scripts/ui/field_manual.gd") as Script
+	var fm_v: Variant = fm_script.new() if fm_script != null else null
+	if fm_v is Control:
+		var fm: Control = fm_v as Control
+		fm.name = "M35FieldManual"
+		root.add_child(fm)
+		await _frames(2)
+		var fm_frame: Control = _find(fm, "ManualFrame") as Control
+		var fm_icon: TextureRect = _find(fm, "ManualIcon") as TextureRect
+		var fm_rescan: Button = _find(fm, "RescanButton") as Button
+		var fm_tab: Button = _find(fm, "Tab_all") as Button
+		_check(fm_frame != null and _sb_bg(fm_frame, "panel").is_equal_approx(UIArt.BG_PANEL), "M3.5 manual: FieldManualPanel frame uses the bunker 'panel' plate")
+		_check(fm_icon != null and fm_icon.texture == UIArt.icon("manual") and fm_rescan != null and fm_rescan.icon == UIArt.icon("eye") and fm_tab != null and fm_tab.icon != null, "M3.5 manual: header, tabs and RESCAN carry their §11.4 icons")
+		_check(fm_tab != null and _sb_bg(fm_tab, "normal").is_equal_approx(UIArt.AMBER_BG), "M3.5 manual: the active tab uses the amber primary plate")
+		var fm_glass: ColorRect = _glass_of(fm_frame)
+		var fm_osd: Label = _find(fm, "ManualOsdLabel") as Label
+		_check(fm_glass != null and fm_glass.visible and fm_glass.material is ShaderMaterial and fm_osd != null and fm_osd.text == "● CH 04  ·  ARCHIVE", "CRT blend: standalone FieldManual frame has inner CRT glass and an OSD channel tag")
+		fm.call("set_compact", true)
+		_check(fm_glass != null and not fm_glass.visible and fm_osd != null and not fm_osd.is_visible_in_tree(), "CRT blend: compact FieldManual (inside a host modal) drops its own glass layer and OSD tag")
+		root.remove_child(fm)
+		fm.free()
+	else:
+		_check(false, "M3.5 manual: field_manual.gd instantiable")
+		await _frames(1)
+
+	# --- HubUI terminal chrome (locker / meta / mic / elevator header) ---
+	var hub_script: Script = load("res://scripts/ui/hub_ui.gd") as Script
+	var hub_v: Variant = hub_script.new() if hub_script != null else null
+	if hub_v is CanvasLayer:
+		var thub: CanvasLayer = hub_v as CanvasLayer
+		thub.name = "M35HubUI"
+		root.add_child(thub)
+		await _frames(2)
+		var hub_root: Control = thub.get_node_or_null("HubUIRoot") as Control
+		_check(hub_root != null and (not UIArt.has_art_theme() or hub_root.theme == UIArt.theme()), "M3.5 hub: bunker theme applied to the HubUI root")
+		thub.call("open_terminal", "locker")
+		await _frames(2)
+		var h_frame: Control = _find(thub, "ModalFrame") as Control
+		var h_icon: TextureRect = _find(thub, "ModalIcon") as TextureRect
+		var h_title: Label = _find(thub, "ModalTitle") as Label
+		_check(h_frame != null and _sb_bg(h_frame, "panel").is_equal_approx(UIArt.BG_RAISED), "M3.5 hub: modal frame uses the raised bunker dialog plate")
+		var hub_glass: ColorRect = _glass_of(h_frame)
+		var hub_sb: StyleBox = h_frame.get_theme_stylebox("panel") if h_frame != null else null
+		var hub_radius_ok: bool = hub_sb is StyleBoxFlat and (hub_sb as StyleBoxFlat).corner_radius_top_left >= 5
+		var hub_osd: Label = _find(thub, "ModalOsd") as Label
+		var hub_crt: ColorRect = thub.get_node_or_null("HubUIRoot/CrtOverlay") as ColorRect
+		var hub_crt_mat: ShaderMaterial = null
+		if hub_crt != null and hub_crt.material is ShaderMaterial:
+			hub_crt_mat = hub_crt.material as ShaderMaterial
+		_check(hub_glass != null and hub_glass.visible and hub_glass.get_index() == 0 and hub_glass.material is ShaderMaterial and hub_glass.mouse_filter == Control.MOUSE_FILTER_IGNORE and hub_radius_ok, "CRT blend: hub modal frame has a rounded CRT bezel with a glass layer behind the content")
+		_check(hub_osd != null and hub_osd.text == "● CH 02  ·  PLAY" and hub_crt != null and hub_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE and str(hub_crt.get_meta("uiart_crt_preset", "")) == "modal" and _crt_param_ok(hub_crt_mat, "modal"), "CRT blend: hub modal shows a channel OSD tag and a restrained mouse-transparent CRT overlay above it")
+		_check(h_icon != null and h_icon.texture == UIArt.icon("locker"), "M3.5 hub: locker modal header shows the locker icon")
+		_check(h_title != null and h_title.get_theme_font("font") == UIArt.font("display_bold") and (h_title.get_theme_color("font_color") as Color).is_equal_approx(UIArt.AMBER), "M3.5 hub: modal title uses the amber display_bold heading")
+		var apply_btn: Button = _find(thub, "LockerApplyButton") as Button
+		_check(apply_btn != null and apply_btn.icon == UIArt.icon("locker") and _sb_bg(apply_btn, "normal").is_equal_approx(UIArt.MOSS_BG), "M3.5 hub: APPLY TO PROFILE is a moss success plate with a locker icon")
+		thub.call("close_modal")
+		await _frames(2)
+		thub.call("open_terminal", "meta_progression")
+		await _frames(2)
+		var m_icon: TextureRect = _find(thub, "ModalIcon") as TextureRect
+		var meta_osd: Label = _find(thub, "ModalOsd") as Label
+		var buy_btn: Button = _find(thub, "MetaBuy_vitality") as Button
+		_check(m_icon != null and m_icon.texture == UIArt.icon("meta") and meta_osd != null and meta_osd.text == "● CH 03  ·  PLAY", "M3.5 hub: meta-progression modal header shows the meta icon and its CH 03 OSD tag")
+		_check(buy_btn != null and (buy_btn.text == "MAXED" or buy_btn.icon == UIArt.icon("core")), "M3.5 hub: meta Buy button carries the core icon while purchasable")
+		thub.call("close_modal")
+		await _frames(2)
+		thub.call("open_terminal", "mic_calibration")
+		await _frames(2)
+		var rec_btn: Button = _find(thub, "RecordButton") as Button
+		var mic_icon: TextureRect = _find(thub, "ModalIcon") as TextureRect
+		_check(rec_btn != null and rec_btn.icon == UIArt.icon("mic") and _sb_bg(rec_btn, "normal").is_equal_approx(UIArt.AMBER_BG) and mic_icon != null and mic_icon.texture == UIArt.icon("mic"), "M3.5 hub: mic-calibration header + RECORD button carry the mic icon on an amber plate")
+		thub.call("close_modal")
+		await _frames(2)
+		_check(not bool(thub.call("is_modal_open")) and _block_count(gs) == 0, "M3.5 hub: standalone HubUI modal probes leave 0 UI blocks")
+		root.remove_child(thub)
+		thub.free()
+	else:
+		_check(false, "M3.5 hub: hub_ui.gd instantiable")
+		await _frames(1)
+
+	# --- AirlockUI terminal chrome (vending header / offer icons) ---
+	var aui_script: Script = load("res://scripts/ui/airlock_ui.gd") as Script
+	var aui_v: Variant = aui_script.new() if aui_script != null else null
+	if aui_v is CanvasLayer:
+		var taui: CanvasLayer = aui_v as CanvasLayer
+		taui.name = "M35AirlockUI"
+		root.add_child(taui)
+		await _frames(2)
+		var aui_root: Control = taui.get_node_or_null("AirlockUIRoot") as Control
+		_check(aui_root != null and (not UIArt.has_art_theme() or aui_root.theme == UIArt.theme()), "M3.5 airlock: bunker theme applied to the AirlockUI root")
+		taui.call("open_terminal", "vending")
+		await _frames(2)
+		var a_icon: TextureRect = _find(taui, "ModalIcon") as TextureRect
+		var r_label: Label = _find(taui, "VendingResearchLabel") as Label
+		var b_med: Button = _find(taui, "Buy_med_gel") as Button
+		_check(a_icon != null and a_icon.texture == UIArt.icon("vending"), "M3.5 airlock: vending modal header shows the vending icon")
+		var a_frame: Control = _find(taui, "ModalFrame") as Control
+		var a_glass: ColorRect = _glass_of(a_frame)
+		var a_osd: Label = _find(taui, "ModalOsd") as Label
+		var a_crt: ColorRect = taui.get_node_or_null("AirlockUIRoot/CrtOverlay") as ColorRect
+		_check(a_glass != null and a_glass.visible and a_glass.get_index() == 0 and a_glass.material is ShaderMaterial and a_osd != null and a_osd.text == "● CH 06  ·  PLAY" and a_crt != null and a_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE and str(a_crt.get_meta("uiart_crt_preset", "")) == "modal", "CRT blend: airlock vending modal has CRT glass backing, a CH 06 OSD tag and a mouse-transparent overlay")
+		_check(r_label != null and r_label.get_theme_font("font") == UIArt.font("mono"), "M3.5 airlock: vending balances use the mono read-out font")
+		_check(b_med != null and b_med.icon == UIArt.icon("health") and b_med.text == "HEAL TEAM", "M3.5 airlock: Med-Gel Buy button keeps HEAL TEAM and carries the health icon")
+		taui.call("close_modal")
+		await _frames(2)
+		_check(not bool(taui.call("is_modal_open")) and _block_count(gs) == 0, "M3.5 airlock: standalone AirlockUI modal probes leave 0 UI blocks")
+		root.remove_child(taui)
+		taui.free()
+	else:
+		_check(false, "M3.5 airlock: airlock_ui.gd instantiable")
+		await _frames(1)
+
+	# --- PauseMenu (standalone): raised dialog, amber title, primary resume, armed danger plate ---
+	var pause_script: Script = load("res://scripts/ui/pause_menu.gd") as Script
+	var pause_v: Variant = pause_script.new() if pause_script != null else null
+	if pause_v is CanvasLayer:
+		var pm: CanvasLayer = pause_v as CanvasLayer
+		pm.name = "M35PauseMenu"
+		root.add_child(pm)
+		await _frames(2)
+		var p_root: Control = pm.get_node_or_null("PauseRoot") as Control
+		_check(p_root != null and (not UIArt.has_art_theme() or p_root.theme == UIArt.theme()), "M3.5 pause: bunker theme applied to the PauseMenu root")
+		var p_frame: Control = _find(pm, "PauseFrame") as Control
+		var p_title: Label = _find(pm, "PauseTitle") as Label
+		var p_resume: Button = _find(pm, "ResumeButton") as Button
+		var p_controls: Button = _find(pm, "ControlsButton") as Button
+		var p_leave: Button = _find(pm, "LeaveButton") as Button
+		var p_status: Label = _find(pm, "PauseStatusLabel") as Label
+		var p_ctl_panel: Control = _find(pm, "ControlsPanel") as Control
+		_check(p_frame != null and _sb_bg(p_frame, "panel").is_equal_approx(UIArt.BG_RAISED), "M3.5 pause: PauseFrame uses the raised bunker dialog plate")
+		var p_glass: ColorRect = _glass_of(p_frame)
+		var p_osd: Label = _find(pm, "PauseOsdLabel") as Label
+		var p_crt: ColorRect = pm.get_node_or_null("PauseRoot/CrtOverlay") as ColorRect
+		var p_crt_mat: ShaderMaterial = null
+		if p_crt != null and p_crt.material is ShaderMaterial:
+			p_crt_mat = p_crt.material as ShaderMaterial
+		_check(p_glass != null and p_glass.visible and p_glass.get_index() == 0 and p_glass.material is ShaderMaterial and p_osd != null and p_osd.text == "● CH 00  ·  PAUSE", "CRT blend: pause frame has CRT glass backing and a PAUSE OSD tag")
+		_check(p_crt != null and p_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE and str(p_crt.get_meta("uiart_crt_preset", "")) == "pause" and _crt_param_ok(p_crt_mat, "pause"), "CRT blend: pause menu carries its own restrained CRT overlay (preset 'pause')")
+		_check(p_title != null and p_title.get_theme_font("font") == UIArt.font("display_bold") and (p_title.get_theme_color("font_color") as Color).is_equal_approx(UIArt.AMBER), "M3.5 pause: PAUSED title uses the amber display_bold heading")
+		_check(p_resume != null and _sb_bg(p_resume, "normal").is_equal_approx(UIArt.AMBER_BG) and p_status != null and p_status.get_theme_font("font") == UIArt.font("mono"), "M3.5 pause: Resume is the amber primary plate and the status line uses mono")
+		_check(p_ctl_panel != null and _sb_bg(p_ctl_panel, "panel").is_equal_approx(UIArt.BG_INSET), "M3.5 pause: the control reference sits on a recessed inset plate")
+		pm.call("open_menu")
+		await _frames(1)
+		await _press(pm, "LeaveButton")
+		await _frames(1)
+		_check(p_leave != null and p_leave.text == "CONFIRM LEAVE" and _sb_bg(p_leave, "normal").is_equal_approx(UIArt.RUST_BG), "M3.5 pause: arming Leave flips it to the rust danger plate")
+		pm.call("close_menu")
+		await _frames(1)
+		_check(_block_count(gs) == 0, "M3.5 pause: standalone PauseMenu open/close leaves 0 UI blocks")
+		root.remove_child(pm)
+		pm.free()
+	else:
+		_check(false, "M3.5 pause: pause_menu.gd instantiable")
+		await _frames(1)
+
+	# --- Graceful fallback when the art pack is unavailable (temporarily unload UIArt's handles) ---
+	var saved_checked: bool = UIArt._checked
+	var saved_theme: Script = UIArt._theme_script
+	var saved_lib: Script = UIArt._library_script
+	var saved_mat: Script = UIArt._materials_script
+	UIArt._checked = true
+	UIArt._theme_script = null
+	UIArt._library_script = null
+	UIArt._materials_script = null
+	var fb_btn := Button.new()
+	UIArt.style_button(fb_btn, "warn")
+	var fb_bg: Color = _sb_bg(fb_btn, "normal")
+	var fb_font_ok: bool = fb_btn.get_theme_font("font") != null
+	fb_btn.free()
+	var fb_ctrl := Control.new()
+	var fb_no_theme: bool = not UIArt.apply_theme(fb_ctrl)
+	fb_ctrl.free()
+	var fb_ok: bool = fb_bg.is_equal_approx(UIArt.AMBER_BG) and fb_font_ok and fb_no_theme and UIArt.crt_material(0.5) == null and UIArt.hallucination_material() == null
+	UIArt._checked = saved_checked
+	UIArt._theme_script = saved_theme
+	UIArt._library_script = saved_lib
+	UIArt._materials_script = saved_mat
+	UIArt.reset_cache()
+	_check(fb_ok and UIArt.has_art_theme() and UIArt.theme() != null, "M3.5 fallback: without the art pack, UIArt applies built-in bunker styleboxes, skips shaders and recovers cleanly")
+	await _frames(1)
+
+
+# ===========================================================================
+# Walkie-Talkie HUD state-matrix probe (fake player doubles; deterministic)
+# ===========================================================================
+
+## Drives a standalone HUD with a fake local player and checks every walkie / radio
+## chip state + the hotbar charge read-out. Synchronous while GameSession.local_player
+## is swapped to the fake so the live tree is never affected.
+func _probe_walkie_chip_states() -> void:
+	print("[test_ui_save] Walkie HUD state matrix probe (fake player doubles)")
+	var gs: Node = _autoload_node("GameSession")
+	var vs: Node = _autoload_node("VoiceService")
+	if gs == null:
+		_check(false, "Walkie HUD: GameSession autoload required")
+		return
+	var saved_lp: Node = gs.get("local_player") as Node
+	_check(saved_lp == null, "Walkie HUD: probe starts with no live local player in the main menu")
+	if Input.is_action_pressed("radio_transmit"):
+		Input.action_release("radio_transmit")
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "WalkieMatrixHUD"
+	root.add_child(thud)
+	await _frames(2)
+	var fp := _FakePlayer.new()
+	fp.name = "WalkieMatrixPlayer"
+	var inv := _FakeInventory.new()
+	inv.slots = [{"id": "flashlight", "count": 1}, null, null, null]
+	fp.inventory = inv
+	root.add_child(fp)
+	gs.set("local_player", fp)
+	var panel: PanelContainer = thud.get_node_or_null("HUDRoot/BottomCenter/RadioPanel") as PanelContainer
+	var names: Array = thud.get("_slot_name_labels") as Array
+	var slot2_name: Label = null
+	if names.size() > 1:
+		slot2_name = names[1] as Label
+	var sub2: Label = thud.find_child("SlotSub2", true, false) as Label
+	var sub1: Label = thud.find_child("SlotSub1", true, false) as Label
+
+	# (a) No Walkie-Talkie in the inventory -> chip hidden.
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "hidden" and panel != null and not panel.visible, "Walkie HUD: chip hidden when the player has no Walkie-Talkie")
+
+	# (b) Walkie carried, powered OFF, 100% -> OFF chip.
+	inv.slots = [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
+	fp.selected_slot = 0
+	fp.walkie_on = false
+	fp.walkie_charge = 100.0
+	fp.walkie_equipped = false
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "off" and str(thud.call("get_radio_indicator_text")) == "WALKIE OFF  ·  100%  ·  USE TO POWER ON" and panel != null and panel.visible, "Walkie HUD: walkie carried but OFF -> OFF chip with 100%% ('%s')" % str(thud.call("get_radio_indicator_text")))
+	# OFF with a custom charge value.
+	fp.walkie_charge = 84.0
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "off" and str(thud.call("get_radio_indicator_text")) == "WALKIE OFF  ·  84%  ·  USE TO POWER ON", "Walkie HUD: OFF chip shows the current charge percentage ('%s')" % str(thud.call("get_radio_indicator_text")))
+	# Incoming traffic is NOT shown while the walkie is OFF.
+	thud.call("_on_voice_radio_activity", true, 0.6)
+	_check(str(thud.call("get_radio_indicator_state")) == "off" and str(thud.call("get_radio_indicator_text")).begins_with("WALKIE OFF"), "Walkie HUD: incoming traffic does not show RX while the walkie is OFF")
+	thud.call("_on_voice_radio_activity", false)
+	# Holding V while OFF: no hint state, no TX.
+	Input.action_press("radio_transmit")
+	fp.radio_active = true
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "off", "Walkie HUD: V held while OFF stays on the OFF chip (state=%s)" % str(thud.call("get_radio_indicator_state")))
+	fp.radio_active = false
+	Input.action_release("radio_transmit")
+	thud.call("_poll_state")
+
+	# (c) ON + NOT equipped -> monitoring chip.
+	fp.walkie_on = true
+	fp.walkie_charge = 82.0
+	fp.walkie_equipped = false
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "monitoring" and str(thud.call("get_radio_indicator_text")) == "RADIO MONITORING  ·  82%  ·  EQUIP + HOLD V TO REPLY", "Walkie HUD: ON + unequipped -> monitoring chip with charge ('%s')" % str(thud.call("get_radio_indicator_text")))
+	# RX while unequipped.
+	thud.call("_on_voice_radio_activity", true, 0.6)
+	_check(str(thud.call("get_radio_indicator_state")) == "rx" and str(thud.call("get_radio_indicator_text")) == "RADIO TRAFFIC  ·  RECEIVING  ·  82%", "Walkie HUD: traffic while ON + unequipped -> RX chip with charge ('%s')" % str(thud.call("get_radio_indicator_text")))
+	thud.call("_on_voice_radio_activity", false)
+	_check(str(thud.call("get_radio_indicator_state")) == "monitoring", "Walkie HUD: traffic cleared -> back to monitoring")
+	# PTT held while unequipped -> equip hint, prioritised over RX.
+	Input.action_press("radio_transmit")
+	thud.call("_poll_state")
+	thud.call("_on_voice_radio_activity", true, 0.6)
+	_check(str(thud.call("get_radio_indicator_state")) == "hint_equip" and str(thud.call("get_radio_indicator_text")) == "EQUIP WALKIE + HOLD V TO REPLY", "Walkie HUD: V held while unequipped -> equip hint, prioritised over RX ('%s')" % str(thud.call("get_radio_indicator_text")))
+	thud.call("_on_voice_radio_activity", false)
+	Input.action_release("radio_transmit")
+	# Stale radio_active while unequipped is gated out.
+	fp.radio_active = true
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "monitoring", "Walkie HUD: stale radio_active while unequipped is gated out (state=%s)" % str(thud.call("get_radio_indicator_state")))
+	fp.radio_active = false
+	thud.call("_poll_state")
+
+	# (d) ON + equipped -> ready chip.
+	fp.walkie_equipped = true
+	fp.selected_slot = 1
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "ready" and str(thud.call("get_radio_indicator_text")) == "RADIO READY  ·  82%  ·  HOLD V TO TALK", "Walkie HUD: ON + equipped -> RADIO READY with charge ('%s')" % str(thud.call("get_radio_indicator_text")))
+	# RX while equipped.
+	thud.call("_on_voice_radio_activity", true, 0.6)
+	_check(str(thud.call("get_radio_indicator_state")) == "rx" and str(thud.call("get_radio_indicator_text")) == "RADIO TRAFFIC  ·  RECEIVING  ·  82%", "Walkie HUD: traffic while ON + equipped -> RX chip with charge")
+	thud.call("_on_voice_radio_activity", false)
+	_check(str(thud.call("get_radio_indicator_state")) == "ready", "Walkie HUD: traffic cleared while equipped -> back to ready")
+
+	# (e) ON + equipped + keyed -> TX chip, priority over RX.
+	Input.action_press("radio_transmit")
+	fp.radio_active = true
+	thud.call("_poll_state")
+	thud.call("_on_voice_radio_activity", true, 0.6)
+	var mic_ok: bool = false
+	if vs != null:
+		var mv: Variant = vs.get("mic_available")
+		mic_ok = typeof(mv) == TYPE_BOOL and bool(mv)
+	var want_tx: String = "RADIO TRANSMITTING  ·  LIVE CHANNEL" if mic_ok else "RADIO KEYED  ·  NO MICROPHONE"
+	_check(str(thud.call("get_radio_indicator_state")) == "tx" and str(thud.call("get_radio_indicator_text")) == want_tx, "Walkie HUD: ON + equipped + keyed -> TX chip with priority over RX ('%s')" % str(thud.call("get_radio_indicator_text")))
+	thud.call("_on_voice_radio_activity", false)
+	fp.radio_active = false
+	Input.action_release("radio_transmit")
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "ready", "Walkie HUD: releasing PTT returns to ready")
+
+	# (f) Low charge (<= 20%) while ON -> LOW warning with %.
+	fp.walkie_equipped = false
+	fp.selected_slot = 0
+	fp.walkie_charge = 14.0
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "low" and str(thud.call("get_radio_indicator_text")) == "WALKIE LOW  ·  14%  ·  CHARGE WITH BATTERY PACK", "Walkie HUD: ON at 14%% (unequipped) -> LOW warning chip ('%s')" % str(thud.call("get_radio_indicator_text")))
+	# Low + equipped + keyed: TX text is kept and the charge % is appended.
+	fp.walkie_equipped = true
+	fp.radio_active = true
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "tx" and str(thud.call("get_radio_indicator_text")) == (want_tx + "  ·  14%"), "Walkie HUD: low-charge TX keeps the TX text and appends the charge %% ('%s')" % str(thud.call("get_radio_indicator_text")))
+	fp.radio_active = false
+	fp.walkie_equipped = false
+	fp.selected_slot = 0
+	thud.call("_poll_state")
+
+	# (g) 0% charge -> DEAD chip (even if walkie_on lingers true).
+	fp.walkie_charge = 0.0
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "dead" and str(thud.call("get_radio_indicator_text")) == "WALKIE DEAD  ·  USE BATTERY PACK + USE TO POWER ON", "Walkie HUD: 0%% charge -> DEAD chip ('%s')" % str(thud.call("get_radio_indicator_text")))
+
+	# (h) Dead player -> hidden; revive with the walkie OFF -> OFF chip.
+	fp.alive = false
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "hidden" and panel != null and not panel.visible, "Walkie HUD: dead player hides the chip")
+	fp.alive = true
+	fp.walkie_charge = 100.0
+	fp.walkie_on = false
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "off", "Walkie HUD: alive again with the walkie OFF -> OFF chip")
+
+	# (i) Hotbar walkie slot read-out: % + OFF/ON; non-walkie slots stay clean.
+	fp.selected_slot = 0
+	fp.walkie_on = false
+	fp.walkie_charge = 84.0
+	fp.walkie_equipped = false
+	thud.call("_poll_state")
+	_check(sub2 != null and sub2.text == "PWR 84%  ·  OFF", "Walkie HUD: hotbar walkie slot shows 'PWR 84%%  ·  OFF' when OFF ('%s')" % (sub2.text if sub2 != null else "<missing>"))
+	fp.walkie_on = true
+	fp.walkie_charge = 82.0
+	fp.selected_slot = 1
+	fp.walkie_equipped = true
+	thud.call("_poll_state")
+	_check(sub2 != null and sub2.text == "PWR 82%  ·  ON" and slot2_name != null and slot2_name.text == "WALKIE-TALKIE", "Walkie HUD: hotbar walkie slot shows 'PWR 82%%  ·  ON' with the unchanged item name ('%s' / '%s')" % [(sub2.text if sub2 != null else "<missing>"), (slot2_name.text if slot2_name != null else "<missing>")])
+	fp.walkie_charge = 14.0
+	thud.call("_poll_state")
+	_check(sub2 != null and sub2.text == "PWR 14%  ·  ON", "Walkie HUD: hotbar charge read-out follows the draining battery ('%s')" % (sub2.text if sub2 != null else "<missing>"))
+	fp.walkie_charge = 0.0
+	fp.walkie_on = false
+	thud.call("_poll_state")
+	_check(sub2 != null and sub2.text == "PWR 0%  ·  OFF", "Walkie HUD: hotbar walkie slot shows 'PWR 0%%  ·  OFF' on a dead battery ('%s')" % (sub2.text if sub2 != null else "<missing>"))
+	_check(sub1 != null and sub1.text == "", "Walkie HUD: non-walkie hotbar slots keep an empty charge sub-line")
+
+	# (j) Guarded reads: a player double without walkie_* properties defaults to OFF / 100%.
+	var legacy := _LegacyPlayer.new()
+	legacy.inventory = _FakeInventory.new()
+	legacy.inventory.slots = [{"id": "walkie_talkie", "count": 1}, null, null, null]
+	root.add_child(legacy)
+	gs.set("local_player", legacy)
+	thud.call("_poll_state")
+	_check(str(thud.call("get_radio_indicator_state")) == "off" and str(thud.call("get_radio_indicator_text")) == "WALKIE OFF  ·  100%  ·  USE TO POWER ON", "Walkie HUD: missing walkie_* player properties fall back safely to OFF / 100%% ('%s')" % str(thud.call("get_radio_indicator_text")))
+
+	# Restore the tree state.
+	gs.set("local_player", saved_lp)
+	if Input.is_action_pressed("radio_transmit"):
+		Input.action_release("radio_transmit")
+	root.remove_child(legacy)
+	legacy.free()
+	root.remove_child(fp)
+	fp.free()
+	thud.queue_free()
+	await _frames(2)
+	_check(gs.get("local_player") == saved_lp, "Walkie HUD: probe restored GameSession.local_player")
+
+
+# ===========================================================================
+# CRT / old-camera blend probe (presets, inline glass layer, fallback safety)
+# ===========================================================================
+
+func _probe_crt_blend() -> void:
+	print("[test_ui_save] CRT / old-camera blend probe (presets, glass layer, fallback)")
+	# --- Tuned presets live within the "old camera + modern readability" window ---
+	var menu_p: Dictionary = UIArt.crt_preset("menu")
+	var hud_p: Dictionary = UIArt.crt_preset("hud")
+	var modal_p: Dictionary = UIArt.crt_preset("modal")
+	var pause_p: Dictionary = UIArt.crt_preset("pause")
+	var ranges_ok: bool = true
+	var checks: Array = [
+		[menu_p, 0.40, 0.50, 0.16, 0.22], [hud_p, 0.28, 0.36, 0.15, 0.22],
+		[modal_p, 0.30, 0.38, 0.15, 0.20], [pause_p, 0.36, 0.44, 0.15, 0.20],
+	]
+	for cv in checks:
+		var arr: Array = cv as Array
+		var d: Dictionary = arr[0] as Dictionary
+		var ov: float = float(d.get("overlay", -1.0))
+		var sl: float = float(d.get("scanline", -1.0))
+		var gr: float = float(d.get("grain", 1.0))
+		var vg: float = float(d.get("vignette", 1.0))
+		var fl: float = float(d.get("flicker", 0.0))
+		if ov < float(arr[1]) or ov > float(arr[2]) or sl < float(arr[3]) or sl > float(arr[4]) or gr <= 0.0 or gr > 0.06 or vg > 0.60 or fl <= 0.0 or fl > 0.05:
+			ranges_ok = false
+	_check(ranges_ok, "CRT blend: menu / hud / modal / pause presets stay in the restrained range (overlay 0.28-0.50, scanline 0.15-0.22, light grain, gentle vignette, faint flicker)")
+	_check(UIArt.crt_preset("bogus").is_empty() and int(menu_p.get("scanline_count", 0)) == 360 and int(hud_p.get("scanline_count", 0)) == 360, "CRT blend: unknown preset returns empty; presets pin the scanline count")
+
+	# --- tune_crt_material applies preset + per-call overrides ---
+	var mat: ShaderMaterial = UIArt.crt_material(0.5)
+	_check(mat != null, "CRT blend: ArtMaterials CRT material loads")
+	if mat != null:
+		UIArt.tune_crt_material(mat, "hud", {"scanline": 0.21})
+		var ov_v: Variant = mat.get_shader_parameter("overlay_strength")
+		var sl_v: Variant = mat.get_shader_parameter("scanline_strength")
+		var gr_v: Variant = mat.get_shader_parameter("grain_strength")
+		var vg_v: Variant = mat.get_shader_parameter("vignette_strength")
+		var fl_v: Variant = mat.get_shader_parameter("flicker_strength")
+		_check(is_equal_approx(float(ov_v), 0.33) and is_equal_approx(float(sl_v), 0.21) and is_equal_approx(float(gr_v), 0.035) and is_equal_approx(float(vg_v), 0.45) and is_equal_approx(float(fl_v), 0.02), "CRT blend: tune_crt_material applies preset values plus explicit overrides (hud + scanline 0.21)")
+		UIArt.tune_crt_material(mat, "menu")
+		_check(is_equal_approx(float(mat.get_shader_parameter("overlay_strength")), 0.46) and is_equal_approx(float(mat.get_shader_parameter("scanline_strength")), 0.19), "CRT blend: tune_crt_material switches presets cleanly (menu)")
+
+	# --- apply_crt_glass: reusable inner glass layer behind panel content ---
+	var panel := PanelContainer.new()
+	var glass: ColorRect = UIArt.apply_crt_glass(panel, 0.08)
+	_check(glass != null and glass.name == "CrtGlass" and glass.mouse_filter == Control.MOUSE_FILTER_IGNORE and glass.material is ShaderMaterial and glass.get_index() == 0, "CRT blend: apply_crt_glass adds a mouse-transparent shader-backed 'CrtGlass' at index 0")
+	var content := Label.new()
+	content.name = "Content"
+	panel.add_child(content)
+	var again: ColorRect = UIArt.apply_crt_glass(panel, 0.05)
+	var gm: ShaderMaterial = null
+	if glass != null and glass.material is ShaderMaterial:
+		gm = glass.material as ShaderMaterial
+	_check(again == glass and glass != null and glass.get_index() == 0 and content.get_index() == 1 and panel.get_child_count() == 2 and gm != null and is_equal_approx(float(gm.get_shader_parameter("glass_strength")), 0.05), "CRT blend: apply_crt_glass is idempotent, updates strength and keeps the glass behind content")
+	_check(UIArt.crt_glass_for(panel) == glass and UIArt.crt_glass_for(content) == null, "CRT blend: crt_glass_for returns the attached layer only for its panel")
+	panel.free()
+	_check(UIArt.apply_crt_glass(null, 0.08) == null, "CRT blend: apply_crt_glass(null) is a safe no-op")
+
+	# --- style_crt_screen: rounded bezel + glass, background preserved ---
+	var dlg := PanelContainer.new()
+	var dlg_glass: ColorRect = UIArt.style_crt_screen(dlg, "dialog", 0.08, 5)
+	var dlg_sb: StyleBox = dlg.get_theme_stylebox("panel")
+	var dlg_round: bool = dlg_sb is StyleBoxFlat and (dlg_sb as StyleBoxFlat).corner_radius_top_left == 5 and (dlg_sb as StyleBoxFlat).corner_radius_bottom_right == 5
+	_check(dlg_glass != null and dlg_round and _sb_bg(dlg, "panel").is_equal_approx(UIArt.BG_RAISED), "CRT blend: style_crt_screen keeps the bunker plate colour, rounds the CRT corners (radius 5) and attaches the glass layer")
+	dlg.free()
+
+	# --- Fallback: without the art pack, the screen overlay is skipped but the UI-owned glass shader still works ---
+	var saved_checked: bool = UIArt._checked
+	var saved_mat: Script = UIArt._materials_script
+	UIArt._checked = true
+	UIArt._materials_script = null
+	var no_crt: ColorRect = UIArt.crt_overlay_rect(0.4, "CrtOverlay", "menu")
+	var fb_panel := PanelContainer.new()
+	var fb_glass: ColorRect = UIArt.apply_crt_glass(fb_panel, 0.06)
+	var fb_ok: bool = no_crt == null and fb_glass != null and fb_glass.material is ShaderMaterial
+	UIArt._checked = saved_checked
+	UIArt._materials_script = saved_mat
+	UIArt.reset_cache()
+	_check(fb_ok and UIArt.crt_material(0.5) != null, "CRT blend: without the art pack the screen overlay is skipped safely while the UI-owned glass layer still works (and recovers)")
+	fb_panel.free()
+	await _frames(1)

@@ -111,6 +111,12 @@ var _local_peer_id: int = 1
 var _local_world_pos: Vector3 = Vector3.ZERO
 var _local_alive: bool = true
 var _local_has_walkie: bool = true
+var _local_context_set: bool = false
+# Walkie-Talkie state (separate from the inventory context above, pushed by
+# PlayerController via set_walkie_state). Defaults are ON + equipped so tests, menus and
+# standalone injections that never toggle the walkie keep the pre-toggle behavior.
+var _ctx_walkie_on: bool = true
+var _ctx_walkie_equipped: bool = true
 var _radio_transmitting: bool = false
 var _radio_requested: bool = false
 
@@ -186,6 +192,8 @@ var _stat_chunks_dropped: int = 0
 var _stat_chunks_echo_dropped: int = 0
 var _stat_chunks_played_prox: int = 0
 var _stat_chunks_played_radio: int = 0
+var _stat_radio_unheard: int = 0
+var _stat_radio_clips_gated: int = 0
 var _stat_chunks_audio_pushed: int = 0
 var _stat_audio_frames_pushed: int = 0
 var _stat_audio_frames_dropped: int = 0
@@ -587,7 +595,9 @@ func _stop_mic_player() -> void:
 
 ## Called every frame by PlayerController with the local player's state. Cheap: no
 ## allocations, no RPCs, signals only when the effective radio state changes.
+## Walkie power/equip state is tracked separately via set_walkie_state().
 func set_local_player_context(peer_id: int, world_pos: Vector3, alive: bool, has_walkie: bool) -> void:
+	_local_context_set = true
 	_local_peer_id = peer_id
 	_local_world_pos = world_pos
 	_local_alive = alive
@@ -602,12 +612,56 @@ func get_local_player_context() -> Dictionary:
 		"position": _local_world_pos,
 		"alive": _local_alive,
 		"has_walkie": _local_has_walkie,
+		"walkie_on": _ctx_walkie_on,
+		"walkie_equipped": _ctx_walkie_equipped,
+		"radio_receive_allowed": _radio_receive_allowed(),
 	}
 
 
-## PlayerController-facing radio PTT entry point. `enabled` is the PTT state; effective
-## transmission additionally requires the local player to be alive and carrying a
-## Walkie-Talkie. Emits radio_state_changed only when the effective state changes.
+## Local Walkie-Talkie state, pushed every frame by PlayerController. Kept separate from
+## set_local_player_context() so it survives position/context updates and can be called
+## in any order:
+##   powered_on - walkie toggle ON: the local player HEARS radio (any hotbar slot)
+##   equipped   - the Walkie-Talkie is the active hotbar slot: required to TRANSMIT
+## Rules: hear radio = alive AND has_walkie AND powered_on; transmit = PTT requested AND
+## alive AND has_walkie AND powered_on AND equipped. Both default to true until changed
+## so existing tests/probes that never toggle remain valid. Cheap: early-outs when the
+## pair is unchanged, recomputes/emits radio_state_changed only on an actual change, and
+## stops live radio playback when the walkie becomes unable to receive.
+func set_walkie_state(powered_on: bool, equipped: bool) -> void:
+	if _ctx_walkie_on == powered_on and _ctx_walkie_equipped == equipped:
+		return
+	_ctx_walkie_on = powered_on
+	_ctx_walkie_equipped = equipped
+	_apply_radio_state()
+	if not _radio_receive_allowed():
+		_cleanup_radio_receivers()
+
+
+## True when the local player can hear radio audio: radio delivery, radio receiver
+## playback and play_radio_clip() all gate on this. Compatibility: until
+## set_local_player_context() has been called (menus, unit tests, standalone injections)
+## returning true preserves the pre-walkie-toggle behavior.
+func _radio_receive_allowed() -> bool:
+	if not _local_context_set:
+		return true
+	return _local_alive and _local_has_walkie and _ctx_walkie_on
+
+
+## Current walkie flags (diagnostics / tests): {walkie_on, walkie_equipped, receive_allowed}.
+func get_walkie_state() -> Dictionary:
+	return {
+		"walkie_on": _ctx_walkie_on,
+		"walkie_equipped": _ctx_walkie_equipped,
+		"receive_allowed": _radio_receive_allowed(),
+		"context_set": _local_context_set,
+	}
+
+
+## PlayerController-facing radio PTT entry point. `enabled` is the PTT request; effective
+## transmission additionally requires the local player to be alive, carrying a
+## Walkie-Talkie, having the walkie powered ON, and having it equipped (active hotbar
+## slot). Emits radio_state_changed only when the effective state changes.
 func request_radio_transmit(enabled: bool) -> void:
 	_radio_requested = enabled
 	_apply_radio_state()
@@ -622,8 +676,11 @@ func is_radio_transmitting() -> bool:
 	return _radio_transmitting
 
 
+## Recomputes effective PTT from request + alive + has_walkie + walkie ON + equipped.
+## Signals only when the effective transmit state changes (so re-enabling the walkie
+## while PTT is still held resumes transmission and emits radio_state_changed(true)).
 func _apply_radio_state() -> void:
-	var want: bool = _radio_requested and _local_alive and _local_has_walkie
+	var want: bool = _radio_requested and _local_alive and _local_has_walkie and _ctx_walkie_on and _ctx_walkie_equipped
 	if _radio_transmitting == want:
 		return
 	_radio_transmitting = want
@@ -1149,8 +1206,10 @@ func _dispatch_segment(gating: String, samples: PackedFloat32Array, radio_was_ac
 ##
 ## `as_radio`: when true, the samples are transmitted on the radio channel for the
 ## duration of this call and the segment(s) they belong to are treated as "radio PTT
-## was active" for gating, regardless of the local context's walkie/PTT state (test
-## override). When false, radio is used only if the real effective PTT is active.
+## was active" for gating, completely bypassing the local walkie rules (walkie OFF,
+## unequipped, no walkie, dead or no PTT request) — a test override so synthetic radio
+## audio can be injected without touching the walkie state. When false, radio is used
+## only if the real effective PTT is active (requested + alive + walkie + ON + equipped).
 ## Samples should be a multiple of 320 for deterministic framing; a trailing partial
 ## frame stays buffered for the next call. Frames are processed synchronously.
 func simulate_capture_16k(samples: PackedFloat32Array, as_radio: bool = false) -> void:
@@ -1183,7 +1242,11 @@ func simulate_capture_16k(samples: PackedFloat32Array, as_radio: bool = false) -
 ##  chunks_dropped         valid frames not played (no speaker node, no walkie, no scene)
 ##  chunks_echo_dropped    deliveries dropped because the sender is the local peer
 ##  chunks_played_prox     proximity frames accepted for local playback (headless: logical)
-##  chunks_played_radio    radio frames accepted for local playback (needs walkie; headless: logical)
+##  chunks_played_radio    radio frames accepted for local playback (needs walkie ON, carried
+##                         and alive; headless: logical)
+##  radio_unheard          radio frames dropped unheard because the walkie cannot receive
+##                         (OFF / not carried / dead); also counted in chunks_dropped
+##  radio_clips_gated      play_radio_clip() calls skipped because the walkie cannot receive
 ##  chunks_audio_pushed    non-headless: chunks that pushed at least one frame into a generator
 ##  audio_frames_pushed    non-headless: PCM frames pushed into generators
 ##  audio_frames_dropped   non-headless: PCM frames dropped because the generator buffer was full
@@ -1194,6 +1257,13 @@ func simulate_capture_16k(samples: PackedFloat32Array, as_radio: bool = false) -
 ##  noise_reports          all report_noise() calls that passed validation
 ##  last_gate              most recent gating result ("" before the first segment)
 ##  gating_history         up to the last 64 gating results, oldest first
+##  radio_transmitting     effective PTT: requested AND alive AND has_walkie AND walkie ON
+##                         AND walkie equipped (simulate_capture_16k(as_radio=true) bypasses)
+##  radio_requested        raw PTT request flag (last value passed to request_radio_transmit)
+##  walkie_on              local walkie power flag (default true until set_walkie_state)
+##  walkie_equipped        local walkie is the active hotbar slot (default true)
+##  radio_receive_allowed  _radio_receive_allowed(): alive + has_walkie + walkie ON (true
+##                         before any local context was set, for compatibility)
 func get_voip_stats() -> Dictionary:
 	return {
 		"chunks_sent": _stat_chunks_sent,
@@ -1216,6 +1286,8 @@ func get_voip_stats() -> Dictionary:
 		"chunks_echo_dropped": _stat_chunks_echo_dropped,
 		"chunks_played_prox": _stat_chunks_played_prox,
 		"chunks_played_radio": _stat_chunks_played_radio,
+		"radio_unheard": _stat_radio_unheard,
+		"radio_clips_gated": _stat_radio_clips_gated,
 		"chunks_audio_pushed": _stat_chunks_audio_pushed,
 		"audio_frames_pushed": _stat_audio_frames_pushed,
 		"audio_frames_dropped": _stat_audio_frames_dropped,
@@ -1228,6 +1300,10 @@ func get_voip_stats() -> Dictionary:
 		"gating_history": _gating_history.duplicate(),
 		"online": _is_online(),
 		"radio_transmitting": _radio_transmitting,
+		"radio_requested": _radio_requested,
+		"walkie_on": _ctx_walkie_on,
+		"walkie_equipped": _ctx_walkie_equipped,
+		"radio_receive_allowed": _radio_receive_allowed(),
 		"sim_radio_override": _sim_radio_override,
 		"mic_available": mic_available,
 	}
@@ -1255,6 +1331,8 @@ func reset_voip_stats() -> void:
 	_stat_chunks_echo_dropped = 0
 	_stat_chunks_played_prox = 0
 	_stat_chunks_played_radio = 0
+	_stat_radio_unheard = 0
+	_stat_radio_clips_gated = 0
 	_stat_chunks_audio_pushed = 0
 	_stat_audio_frames_pushed = 0
 	_stat_audio_frames_dropped = 0
@@ -1516,10 +1594,14 @@ func _deliver_proximity(sender_peer: int, data: PackedByteArray) -> void:
 	_push_chunk(rx, data, false)
 
 
+## Radio frames are dropped without playback when the local player cannot hear radio
+## (walkie OFF / not carried / dead). Network receipt is already counted in
+## chunks_received; these gated frames increment radio_unheard (and chunks_dropped) and
+## never touch chunks_played_radio or push audio frames.
 func _deliver_radio(sender_peer: int, data: PackedByteArray) -> void:
-	if not _local_has_walkie:
-		# Radio audio is only audible while the local player carries a Walkie-Talkie.
+	if not _radio_receive_allowed():
 		_stat_chunks_dropped += 1
+		_stat_radio_unheard += 1
 		return
 	if _is_headless():
 		_stat_chunks_played_radio += 1
@@ -1722,11 +1804,17 @@ func _update_receivers() -> void:
 		if r_player == null or not is_instance_valid(r_player) or r_root != root or not (r_player is Node) or not (r_player as Node).is_inside_tree():
 			_free_receiver(rx_r)
 			_rx_radio.erase(pid)
-	# Radio audio is only audible while the local player carries a walkie.
-	if not _local_has_walkie and not _rx_radio.is_empty():
-		for pid in _rx_radio.keys():
-			_free_receiver(_rx_radio[pid])
-		_rx_radio.clear()
+	# Radio audio is only audible while the local player can hear radio (walkie ON,
+	# carried, alive); free radio receivers as soon as that stops being true.
+	if not _radio_receive_allowed() and not _rx_radio.is_empty():
+		_cleanup_radio_receivers()
+
+
+## Frees every non-spatial radio receiver player (walkie turned off / lost / scene end).
+func _cleanup_radio_receivers() -> void:
+	for pid in _rx_radio.keys():
+		_free_receiver(_rx_radio[pid])
+	_rx_radio.clear()
 
 
 # ===========================================================================
@@ -1734,11 +1822,17 @@ func _update_receivers() -> void:
 # ===========================================================================
 
 ## Local one-shot non-spatial playback on the Radio bus (Mimic radio hijack /
-## AIDirector). Only audible while the local player carries a Walkie-Talkie; WAV data
-## is decoded via WavUtils and resampled to 16 kHz if it is not already. Safe with
+## AIDirector). Only audible while the local player can hear radio (_radio_receive_allowed:
+## alive + walkie carried + walkie ON; equip slot is irrelevant for hearing). When gated
+## this returns before decoding/creating any AudioStreamPlayer and increments
+## radio_clips_gated (subtitles are handled separately by Mimic/GameSession). WAV data is
+## decoded via WavUtils and resampled to 16 kHz if it is not already. Safe with
 ## empty/invalid bytes, missing Radio bus or in headless mode (silently ignored).
 func play_radio_clip(wav_bytes: PackedByteArray, speaker_id: int = -1) -> void:
-	if wav_bytes.is_empty() or not _local_has_walkie:
+	if wav_bytes.is_empty():
+		return
+	if not _radio_receive_allowed():
+		_stat_radio_clips_gated += 1
 		return
 	if _is_headless() or not is_inside_tree():
 		return

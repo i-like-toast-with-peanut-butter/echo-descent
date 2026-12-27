@@ -49,6 +49,10 @@ PALETTE = {
     "M_Rust_Dark": ((0.155, 0.065, 0.032), 0.10, 0.95, None, 0.0, 1.0),
     "M_Teal_Paint": ((0.125, 0.20, 0.175), 0.15, 0.80, None, 0.0, 1.0),
     "M_Olive": ((0.215, 0.225, 0.125), 0.08, 0.80, None, 0.0, 1.0),
+    # heavy 1970s-80s military/industrial painted steel (old consoles, terminal cabinets, racks)
+    "M_Gunmetal": ((0.072, 0.085, 0.088), 0.58, 0.56, None, 0.0, 1.0),
+    "M_Gunmetal_Light": ((0.165, 0.182, 0.180), 0.62, 0.46, None, 0.0, 1.0),
+    "M_Olive_Drab": ((0.128, 0.138, 0.078), 0.14, 0.84, None, 0.0, 1.0),
     "M_Khaki": ((0.34, 0.31, 0.21), 0.05, 0.85, None, 0.0, 1.0),
     "M_Amber": ((0.62, 0.40, 0.085), 0.05, 0.72, None, 0.0, 1.0),
     "M_RedPaint": ((0.34, 0.085, 0.055), 0.05, 0.78, None, 0.0, 1.0),

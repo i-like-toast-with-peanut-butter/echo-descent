@@ -11,19 +11,22 @@ extends CanvasLayer
 const TERMINAL_TYPES: Array[String] = ["mic_calibration", "locker", "meta_progression", "field_manual", "descent_elevator"]
 const CONST_CALIB_SECONDS := 10.0
 
-const COL_PANEL_BG := Color(0.045, 0.058, 0.072, 0.985)
-const COL_BORDER := Color(0.24, 0.34, 0.40, 0.95)
-const COL_ACCENT := Color(0.45, 0.9, 1.0, 1.0)
-const COL_TEXT := Color(0.88, 0.93, 0.96, 1.0)
-const COL_MUTED := Color(0.56, 0.65, 0.72, 1.0)
-const COL_DIM := Color(0.42, 0.50, 0.57, 1.0)
-const COL_OK := Color(0.45, 0.95, 0.6, 1.0)
-const COL_WARN := Color(1.0, 0.78, 0.35, 1.0)
-const COL_DANGER := Color(1.0, 0.35, 0.3, 1.0)
-const COL_GOLD := Color(1.0, 0.82, 0.45, 1.0)
-const COL_CARD := Color(0.062, 0.078, 0.096, 0.94)
-const COL_CARD_BORDER := Color(0.21, 0.29, 0.35, 0.9)
-const COL_SUBPANEL := Color(0.04, 0.052, 0.066, 0.94)
+# Bunker palette (ART_DIRECTION §2.4 via UIArt / ArtTheme): graphite-green plates,
+# worn steel borders, bone text, muted amber primary, rust danger, moss success, CRT teal info.
+const COL_PANEL_BG := UIArt.BG_PANEL
+const COL_BORDER := UIArt.BORDER
+const COL_ACCENT := UIArt.AMBER
+const COL_TEAL := UIArt.TEAL
+const COL_TEXT := UIArt.TEXT
+const COL_MUTED := UIArt.TEXT_DIM
+const COL_DIM := UIArt.TEXT_FAINT
+const COL_OK := UIArt.MOSS
+const COL_WARN := UIArt.WARNING
+const COL_DANGER := UIArt.RUST
+const COL_GOLD := UIArt.AMBER
+const COL_CARD := Color(0.070, 0.084, 0.071, 0.96)
+const COL_CARD_BORDER := Color(0.290, 0.306, 0.267, 0.80)
+const COL_SUBPANEL := Color(0.055, 0.063, 0.055, 0.94)
 
 const LOCKER_PRESETS: Array = [
 	{"name": "Signal Cyan", "color": Color(0.30, 0.62, 0.85, 1.0)},
@@ -37,9 +40,27 @@ const LOCKER_PRESETS: Array = [
 ]
 const VISOR_FALLBACK: Array[String] = ["standard", "split", "halo", "veteran"]
 const META_ACCENTS := {
-	"vitality": Color(1.0, 0.46, 0.40, 1.0),
-	"battery": Color(0.42, 0.86, 1.0, 1.0),
-	"stamina": Color(1.0, 0.82, 0.42, 1.0),
+	"vitality": UIArt.RUST,
+	"battery": UIArt.TEAL,
+	"stamina": UIArt.MOSS,
+}
+## Header icon for each terminal type (ART_DIRECTION §11.4).
+const TERMINAL_ICONS := {
+	"mic_calibration": "mic",
+	"locker": "locker",
+	"meta_progression": "meta",
+	"field_manual": "manual",
+	"descent_elevator": "elevator",
+	"host_settings": "host",
+}
+## Tiny OSD channel tag shown in the modal header ("● CH 02  ·  PLAY").
+const TERMINAL_OSD := {
+	"mic_calibration": "CH 01",
+	"locker": "CH 02",
+	"meta_progression": "CH 03",
+	"field_manual": "CH 04",
+	"descent_elevator": "CH 05",
+	"host_settings": "CH 09",
 }
 const TERMINAL_META := {
 	"mic_calibration": {"kicker": "HUB TERMINAL  ·  VOICE CALIBRATION", "title": "MIC CALIBRATION", "width": 900.0, "note": "10 s  ·  16 kHz  ·  MONO"},
@@ -61,12 +82,15 @@ var _host_settings_panel: HostSettingsUI = null
 var _root: Control = null
 var _modal_layer: Control = null
 var _frame: PanelContainer = null
+var _header_icon: TextureRect = null
 var _kicker_label: Label = null
 var _title_label: Label = null
 var _header_note_label: Label = null
+var _osd_label: Label = null
 var _header_action_button: Button = null
 var _close_button: Button = null
 var _content: VBoxContainer = null
+var _crt_rect: ColorRect = null
 
 # --- Mic calibration widgets ---
 var _mic_status_label: Label = null
@@ -124,16 +148,16 @@ var _locker_visor: String = "standard"
 var _locker_profile_color: Color = Color(0.30, 0.62, 0.85, 1.0)
 var _locker_profile_visor: String = "standard"
 var _locker_feedback_text: String = ""
-var _locker_feedback_color: Color = Color(0.56, 0.65, 0.72, 1.0)
+var _locker_feedback_color: Color = COL_MUTED
 var _locker_syncing: bool = false
 
 var _meta_feedback_text: String = ""
-var _meta_feedback_color: Color = Color(0.56, 0.65, 0.72, 1.0)
+var _meta_feedback_color: Color = COL_MUTED
 
 var _slot_infos: Array = []
 var _selected_slot: int = 1
 var _elevator_feedback_text: String = ""
-var _elevator_feedback_color: Color = Color(0.56, 0.65, 0.72, 1.0)
+var _elevator_feedback_color: Color = COL_MUTED
 
 
 # ===========================================================================
@@ -294,6 +318,8 @@ func _ensure_built() -> void:
 	_root.visible = false
 	add_child(_root)
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Bunker terminal theme: applied to the modal root, inherited by every Control below.
+	UIArt.apply_theme(self)
 
 	_modal_layer = Control.new()
 	_modal_layer.name = "ModalLayer"
@@ -304,7 +330,7 @@ func _ensure_built() -> void:
 
 	var scrim := ColorRect.new()
 	scrim.name = "Scrim"
-	scrim.color = Color(0.008, 0.012, 0.018, 0.80)
+	scrim.color = Color(0.016, 0.020, 0.017, 0.86)
 	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal_layer.add_child(scrim)
 	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -320,7 +346,8 @@ func _ensure_built() -> void:
 	_frame.name = "ModalFrame"
 	_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 	_frame.custom_minimum_size = Vector2(880, 0)
-	_frame.add_theme_stylebox_override("panel", _sb(COL_PANEL_BG, COL_BORDER, 1, 10, 24, 16))
+	# CRT tube bezel: slightly rounder corners + faint scanline glass behind the content.
+	UIArt.style_crt_screen(_frame, "dialog", 0.08, 5)
 	center.add_child(_frame)
 
 	var v := VBoxContainer.new()
@@ -329,35 +356,44 @@ func _ensure_built() -> void:
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_frame.add_child(v)
 
-	# Header: kicker + title on the left, note + optional action + Close on the right.
+	# Header: terminal icon + kicker/title on the left, note + optional action + Close on the right.
 	var header := HBoxContainer.new()
 	header.name = "ModalHeader"
-	header.add_theme_constant_override("separation", 10)
+	header.add_theme_constant_override("separation", 12)
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(header)
+	_header_icon = UIArt.icon_rect("terminal", 34.0, COL_ACCENT)
+	_header_icon.name = "ModalIcon"
+	_header_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(_header_icon)
 	var titles := VBoxContainer.new()
-	titles.add_theme_constant_override("separation", 0)
+	titles.add_theme_constant_override("separation", -2)
 	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	titles.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.add_child(titles)
-	_kicker_label = _label("HUB TERMINAL", 11, COL_ACCENT)
+	_kicker_label = _label("HUB TERMINAL", 11, COL_TEAL, false, "mono")
 	_kicker_label.name = "ModalKicker"
 	titles.add_child(_kicker_label)
-	_title_label = _label("", 27, Color(0.94, 0.98, 1.0, 1.0))
+	_title_label = _label("", 26, COL_ACCENT, false, "display_bold")
 	_title_label.name = "ModalTitle"
 	titles.add_child(_title_label)
-	_header_note_label = _label("", 11, COL_MUTED)
+	# Tiny old-TV OSD tag next to the header notes (e.g. "● CH 02  ·  PLAY").
+	_osd_label = _label("● CH 00  ·  PLAY", 9, Color(0.50, 0.62, 0.55, 0.55), false, "mono")
+	_osd_label.name = "ModalOsd"
+	_osd_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(_osd_label)
+	_header_note_label = _label("", 11, COL_DIM, false, "mono")
 	_header_note_label.name = "ModalHeaderNote"
 	_header_note_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(_header_note_label)
 	_header_action_button = _make_button("RESCAN", "secondary", 12)
 	_header_action_button.name = "ModalHeaderAction"
-	_header_action_button.custom_minimum_size = Vector2(104, 34)
+	_header_action_button.custom_minimum_size = Vector2(112, 34)
 	_header_action_button.visible = false
 	_header_action_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_header_action_button.pressed.connect(_on_header_action_pressed)
 	header.add_child(_header_action_button)
-	_close_button = _make_button("CLOSE  ·  ESC", "secondary", 12)
+	_close_button = _make_button("CLOSE  ·  ESC", "ghost", 12)
 	_close_button.name = "ModalCloseButton"
 	_close_button.custom_minimum_size = Vector2(126, 34)
 	_close_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -366,7 +402,7 @@ func _ensure_built() -> void:
 	header.add_child(_close_button)
 
 	var rule := ColorRect.new()
-	rule.color = Color(0.30, 0.42, 0.50, 0.5)
+	rule.color = Color(0.290, 0.306, 0.267, 0.65)
 	rule.custom_minimum_size = Vector2(0, 1)
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(rule)
@@ -377,6 +413,13 @@ func _ensure_built() -> void:
 	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(_content)
+
+	# Full-screen restrained CRT overlay above the modal (scanlines / grain / vignette).
+	_crt_rect = UIArt.crt_overlay_rect(0.36, "CrtOverlay", "modal")
+	if _crt_rect != null:
+		_root.add_child(_crt_rect)
+		_crt_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_crt_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
 func _on_scrim_gui_input(event: InputEvent) -> void:
@@ -423,6 +466,18 @@ func _build_modal(t: String) -> void:
 	_title_label.text = str(meta.get("title", t.capitalize()))
 	_header_note_label.text = str(meta.get("note", ""))
 	_frame.custom_minimum_size = Vector2(float(meta.get("width", 880.0)), 0.0)
+	if _header_icon != null:
+		var head_tex: Texture2D = UIArt.icon(str(TERMINAL_ICONS.get(t, "terminal")))
+		_header_icon.texture = head_tex
+		_header_icon.visible = head_tex != null
+	if _osd_label != null:
+		_osd_label.text = "● %s  ·  PLAY" % str(TERMINAL_OSD.get(t, "CH 00"))
+	if _header_action_button != null:
+		# Only the field manual uses the header action; start every modal from a clean button.
+		_header_action_button.icon = null
+		_header_action_button.text = "RESCAN"
+		UIArt.style_button(_header_action_button, "default")
+		UIArt.set_button_font_size(_header_action_button, 12)
 	match t:
 		"mic_calibration":
 			_build_mic_calibration()
@@ -534,8 +589,8 @@ func _build_mic_calibration() -> void:
 	_recording = false
 	_content.add_child(_label("Records a clean 10-second 16 kHz mono voice sample for your operator UUID. The Director uses it to recognise you — and so does anything that learns to copy you.", 13, COL_MUTED, true))
 
-	# --- Microphone status panel ---
-	var status_panel := _panel(Color(0.055, 0.075, 0.09, 0.94), Color(0.22, 0.30, 0.36, 0.9), 14, 10)
+	# --- Microphone status panel (dim CRT-teal plate) ---
+	var status_panel := _panel(Color(0.055, 0.067, 0.055, 0.94), Color(COL_TEAL.r, COL_TEAL.g, COL_TEAL.b, 0.75), 14, 10)
 	_content.add_child(status_panel)
 	var sbox := VBoxContainer.new()
 	sbox.add_theme_constant_override("separation", 4)
@@ -545,7 +600,8 @@ func _build_mic_calibration() -> void:
 	srow.add_theme_constant_override("separation", 10)
 	srow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sbox.add_child(srow)
-	_mic_status_label = _label("MICROPHONE", 14, COL_TEXT)
+	srow.add_child(UIArt.icon_rect("mic", 18.0, COL_ACCENT))
+	_mic_status_label = _label("MICROPHONE", 15, COL_TEXT, false, "display_semibold")
 	_mic_status_label.name = "MicStatusLabel"
 	srow.add_child(_mic_status_label)
 	_mic_help_label = _label("", 12, COL_MUTED, true)
@@ -567,7 +623,9 @@ func _build_mic_calibration() -> void:
 	dev_row.add_child(_device_option)
 	_refresh_devices_button = _make_button("REFRESH", "secondary", 12)
 	_refresh_devices_button.name = "MicRefreshButton"
-	_refresh_devices_button.custom_minimum_size = Vector2(112, 34)
+	_refresh_devices_button.custom_minimum_size = Vector2(126, 34)
+	UIArt.style_icon_button(_refresh_devices_button, "eye", "REFRESH", "default")
+	UIArt.set_button_font_size(_refresh_devices_button, 12)
 	_refresh_devices_button.tooltip_text = "Re-scan audio devices and microphone availability."
 	_refresh_devices_button.pressed.connect(_on_mic_refresh_pressed)
 	dev_row.add_child(_refresh_devices_button)
@@ -590,7 +648,7 @@ func _build_mic_calibration() -> void:
 	_vad_slider.set_value_no_signal(clampf(vad_now, -60.0, -20.0))
 	_vad_slider.value_changed.connect(_on_vad_changed)
 	vad_row.add_child(_vad_slider)
-	_vad_value_label = _label("", 13, COL_ACCENT)
+	_vad_value_label = _label("", 13, COL_ACCENT, false, "mono")
 	_vad_value_label.name = "VadValueLabel"
 	_vad_value_label.custom_minimum_size = Vector2(82, 0)
 	_vad_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -599,7 +657,7 @@ func _build_mic_calibration() -> void:
 	_content.add_child(_label("Lower = more sensitive: quiet speech is captured more often, but breathing and room noise start counting as speech. Default is -38 dB.", 11, COL_DIM, true))
 
 	# --- Level / progress panel ---
-	var prog_panel := _panel(COL_SUBPANEL, Color(0.20, 0.28, 0.34, 0.9), 14, 10)
+	var prog_panel := _panel(COL_SUBPANEL, COL_CARD_BORDER, 14, 10)
 	_content.add_child(prog_panel)
 	var pbox := VBoxContainer.new()
 	pbox.add_theme_constant_override("separation", 6)
@@ -609,16 +667,16 @@ func _build_mic_calibration() -> void:
 	prow.add_theme_constant_override("separation", 10)
 	prow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pbox.add_child(prow)
-	_calib_state_label = _label("STANDBY", 13, COL_MUTED)
+	_calib_state_label = _label("STANDBY", 13, COL_MUTED, false, "display_semibold")
 	_calib_state_label.name = "CalibStateLabel"
 	_calib_state_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prow.add_child(_calib_state_label)
-	_calib_db_label = _label("LEVEL  — dB", 13, COL_MUTED)
+	_calib_db_label = _label("LEVEL  — dB", 13, COL_MUTED, false, "mono")
 	_calib_db_label.name = "CalibDbLabel"
 	_calib_db_label.custom_minimum_size = Vector2(132, 0)
 	_calib_db_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	prow.add_child(_calib_db_label)
-	_calib_progress_label = _label("0.0 / 10.0 s", 13, COL_TEXT)
+	_calib_progress_label = _label("0.0 / 10.0 s", 13, COL_TEXT, false, "mono")
 	_calib_progress_label.name = "CalibProgressLabel"
 	_calib_progress_label.custom_minimum_size = Vector2(112, 0)
 	_calib_progress_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -632,8 +690,7 @@ func _build_mic_calibration() -> void:
 	_calib_bar.value = 0.0
 	_calib_bar.custom_minimum_size = Vector2(0, 16)
 	_calib_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_calib_bar.add_theme_stylebox_override("background", _sb(Color(0.05, 0.06, 0.075, 0.9), Color(0.26, 0.34, 0.40, 0.8), 1, 3, 0, 0))
-	_calib_bar.add_theme_stylebox_override("fill", _sb(COL_ACCENT, COL_ACCENT, 0, 2, 0, 0))
+	UIArt.style_progress(_calib_bar, COL_ACCENT)
 	pbox.add_child(_calib_bar)
 	pbox.add_child(_label("Read aloud in your normal speaking voice: \"The quick brown fox jumps over the lazy dog. Echo checks the signal — one, two, three, five, nine.\"", 11, COL_DIM, true))
 
@@ -641,7 +698,7 @@ func _build_mic_calibration() -> void:
 	_calib_result_label = _label("", 13, COL_TEXT, true)
 	_calib_result_label.name = "CalibResultLabel"
 	_content.add_child(_calib_result_label)
-	_calib_path_label = _label("", 11, COL_DIM, true)
+	_calib_path_label = _label("", 11, COL_DIM, true, "mono")
 	_calib_path_label.name = "CalibPathLabel"
 	_content.add_child(_calib_path_label)
 
@@ -651,9 +708,11 @@ func _build_mic_calibration() -> void:
 	_record_button = _make_button("RECORD 10 s", "primary", 14)
 	_record_button.name = "RecordButton"
 	_record_button.custom_minimum_size = Vector2(196, 40)
+	UIArt.style_icon_button(_record_button, "mic", "RECORD 10 s", "primary")
+	UIArt.set_button_font_size(_record_button, 14)
 	_record_button.pressed.connect(_on_record_pressed)
 	btn_row.add_child(_record_button)
-	_cancel_button = _make_button("CANCEL RECORDING", "secondary", 13)
+	_cancel_button = _make_button("CANCEL RECORDING", "ghost", 13)
 	_cancel_button.name = "CancelRecordButton"
 	_cancel_button.custom_minimum_size = Vector2(196, 40)
 	_cancel_button.tooltip_text = "Stop recording without saving a calibration sample."
@@ -663,7 +722,7 @@ func _build_mic_calibration() -> void:
 	btn_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn_row.add_child(btn_spacer)
-	var save_hint := _label("Saved to user://voice_pool/<your-uuid>/ and synced to the host", 11, COL_DIM)
+	var save_hint := _label("Saved to user://voice_pool/<your-uuid>/ and synced to the host", 11, COL_DIM, false, "mono")
 	save_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_row.add_child(save_hint)
 
@@ -778,7 +837,7 @@ func _update_mic_widgets() -> void:
 			_mic_status_label.add_theme_color_override("font_color", COL_WARN)
 	if _mic_help_label != null:
 		_mic_help_label.text = _mic_message + _mic_no_mic_help()
-		_mic_help_label.add_theme_color_override("font_color", COL_MUTED if _mic_available else Color(0.80, 0.72, 0.58, 1.0))
+		_mic_help_label.add_theme_color_override("font_color", COL_MUTED if _mic_available else Color(0.84, 0.76, 0.58, 1.0))
 	if _record_button != null:
 		_record_button.disabled = (not _mic_available) or _recording
 		_record_button.text = "RECORDING…" if _recording else "RECORD 10 s"
@@ -903,7 +962,7 @@ func _on_record_pressed() -> void:
 		_recording = true
 		if _calib_state_label != null:
 			_calib_state_label.text = "● RECORDING — SPEAK NOW"
-			_calib_state_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.46, 1.0))
+			_calib_state_label.add_theme_color_override("font_color", Color(0.92, 0.54, 0.38, 1.0))
 		if _calib_result_label != null:
 			_calib_result_label.text = "Recording… keep the microphone steady and read the phrase below."
 			_calib_result_label.add_theme_color_override("font_color", COL_ACCENT)
@@ -1000,12 +1059,12 @@ func _build_locker() -> void:
 
 	_content.add_child(_label("Paint and visor are cosmetic — and copied exactly. A Mimic wearing a squadmate's suit and visor is still a Mimic: check the voice, count the squad, trust the flashlight.", 13, COL_MUTED, true))
 
-	_locker_current_label = _label("", 12, COL_TEXT)
+	_locker_current_label = _label("", 12, COL_TEAL, false, "mono")
 	_locker_current_label.name = "LockerCurrentLabel"
 	_content.add_child(_locker_current_label)
 
 	# --- Live preview ---
-	var prev_panel := _panel(Color(0.035, 0.045, 0.058, 0.94), Color(0.22, 0.30, 0.36, 0.9), 12, 8)
+	var prev_panel := _panel(Color(0.043, 0.050, 0.043, 0.94), COL_CARD_BORDER, 12, 8)
 	_content.add_child(prev_panel)
 	var prev_box := VBoxContainer.new()
 	prev_box.add_theme_constant_override("separation", 4)
@@ -1016,7 +1075,7 @@ func _build_locker() -> void:
 	_locker_preview.custom_minimum_size = Vector2(0, 122)
 	_locker_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prev_box.add_child(_locker_preview)
-	_locker_preview_caption = _label("", 11, COL_MUTED)
+	_locker_preview_caption = _label("", 11, COL_MUTED, false, "mono")
 	_locker_preview_caption.name = "SuitPreviewCaption"
 	_locker_preview_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	prev_box.add_child(_locker_preview_caption)
@@ -1039,7 +1098,7 @@ func _build_locker() -> void:
 	cspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cspacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	color_row.add_child(cspacer)
-	var custom_cap := _label("CUSTOM", 11, COL_MUTED)
+	var custom_cap := _label("CUSTOM", 11, COL_MUTED, false, "mono")
 	custom_cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	color_row.add_child(custom_cap)
 	_locker_picker = ColorPickerButton.new()
@@ -1085,9 +1144,11 @@ func _build_locker() -> void:
 	_content.add_child(_locker_feedback_label)
 	var act_row := _row(12)
 	_content.add_child(act_row)
-	_locker_apply_button = _make_button("APPLY TO PROFILE", "primary", 14)
+	_locker_apply_button = _make_button("APPLY TO PROFILE", "success", 14)
 	_locker_apply_button.name = "LockerApplyButton"
 	_locker_apply_button.custom_minimum_size = Vector2(214, 40)
+	UIArt.style_icon_button(_locker_apply_button, "locker", "APPLY TO PROFILE", "success")
+	UIArt.set_button_font_size(_locker_apply_button, 14)
 	_locker_apply_button.tooltip_text = "Save this suit color and visor style to your profile and broadcast it to the lobby."
 	_locker_apply_button.pressed.connect(_on_locker_apply_pressed)
 	act_row.add_child(_locker_apply_button)
@@ -1135,7 +1196,7 @@ func _update_locker_current_label() -> void:
 	if name_s == "":
 		name_s = "Operator"
 	_locker_current_label.text = "CURRENT LOOK   ·   %s   ·   SUIT #%s   ·   VISOR %s" % [name_s.to_upper(), _locker_profile_color.to_html(false).to_upper(), _locker_profile_visor.to_upper()]
-	_locker_current_label.add_theme_color_override("font_color", Color(0.74, 0.86, 0.93, 1.0))
+	_locker_current_label.add_theme_color_override("font_color", COL_TEAL)
 
 
 func _update_locker_preview() -> void:
@@ -1172,12 +1233,12 @@ func _update_locker_preview() -> void:
 func _style_swatch(btn: Button, color: Color, selected: bool) -> void:
 	if btn == null:
 		return
-	var border: Color = Color(1.0, 1.0, 1.0, 0.96) if selected else Color(0.12, 0.15, 0.18, 0.9)
+	var border: Color = Color(0.98, 0.90, 0.72, 0.96) if selected else Color(0.10, 0.11, 0.09, 0.92)
 	var bw: int = 3 if selected else 1
-	btn.add_theme_stylebox_override("normal", _sb(color, border, bw, 4, 0, 0))
-	btn.add_theme_stylebox_override("hover", _sb(color.lightened(0.12), Color(1.0, 1.0, 1.0, 0.9), 2, 4, 0, 0))
-	btn.add_theme_stylebox_override("pressed", _sb(color.darkened(0.1), COL_ACCENT, 2, 4, 0, 0))
-	btn.add_theme_stylebox_override("focus", _sb(color, border, bw, 4, 0, 0))
+	btn.add_theme_stylebox_override("normal", _sb(color.darkened(0.12), border, bw, 2, 0, 0))
+	btn.add_theme_stylebox_override("hover", _sb(color, Color(0.98, 0.90, 0.72, 0.9), 2, 2, 0, 0))
+	btn.add_theme_stylebox_override("pressed", _sb(color.darkened(0.22), COL_ACCENT, 2, 2, 0, 0))
+	btn.add_theme_stylebox_override("focus", _sb(color.darkened(0.12), border, bw, 2, 0, 0))
 
 
 func _on_locker_preset_pressed(index: int) -> void:
@@ -1244,23 +1305,24 @@ func _build_meta_progression() -> void:
 	_meta_feedback_color = COL_MUTED
 	_content.add_child(_label("Core Data is earned at every Airlock (+20 + 10 × floor). Spend it here on permanent perks that apply to every future descent. Purchases are bound to your local profile.", 13, COL_MUTED, true))
 
-	var bal_panel := _panel(Color(0.055, 0.07, 0.085, 0.94), Color(0.36, 0.31, 0.18, 0.9), 16, 10)
+	var bal_panel := _panel(Color(0.055, 0.067, 0.055, 0.94), Color(COL_ACCENT.r, COL_ACCENT.g, COL_ACCENT.b, 0.72), 16, 10)
 	_content.add_child(bal_panel)
 	var bal_row := HBoxContainer.new()
-	bal_row.add_theme_constant_override("separation", 12)
+	bal_row.add_theme_constant_override("separation", 10)
 	bal_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bal_panel.add_child(bal_row)
-	var bal_cap := _label("CORE DATA", 12, COL_MUTED)
+	bal_row.add_child(UIArt.icon_rect("core", 22.0, COL_GOLD))
+	var bal_cap := _label("CORE DATA", 12, COL_MUTED, false, "mono")
 	bal_cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bal_row.add_child(bal_cap)
-	_meta_balance_label = _label("0", 30, COL_GOLD)
+	_meta_balance_label = _label("0", 30, COL_GOLD, false, "mono")
 	_meta_balance_label.name = "MetaBalanceLabel"
 	bal_row.add_child(_meta_balance_label)
 	var bspacer := Control.new()
 	bspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bspacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bal_row.add_child(bspacer)
-	var bal_note := _label("PERMANENT  ·  ALL FUTURE RUNS  ·  STORED IN PROFILE", 10, COL_DIM)
+	var bal_note := _label("PERMANENT  ·  ALL FUTURE RUNS  ·  STORED IN PROFILE", 10, COL_DIM, false, "mono")
 	bal_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bal_row.add_child(bal_note)
 
@@ -1321,7 +1383,7 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
 	var per_level: float = float(def.get("per_level", 0.0))
 	var accent: Color = META_ACCENTS.get(id, COL_ACCENT)
 
-	var card := _panel(COL_CARD, COL_CARD_BORDER, 14, 10)
+	var card := _panel(COL_CARD, Color(accent.r, accent.g, accent.b, 0.45), 14, 10)
 	card.name = "MetaRow_" + id
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 12)
@@ -1343,7 +1405,7 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
 	top.add_theme_constant_override("separation", 10)
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left.add_child(top)
-	top.add_child(_label(name_s.to_upper(), 16, Color(0.95, 0.97, 0.99, 1.0)))
+	top.add_child(_label(name_s.to_upper(), 16, Color(0.93, 0.91, 0.83, 1.0), false, "display_bold"))
 	var pips := HBoxContainer.new()
 	pips.add_theme_constant_override("separation", 3)
 	pips.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1351,16 +1413,16 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
 	for i in range(max_level):
 		var pip := ColorRect.new()
 		pip.custom_minimum_size = Vector2(18, 6)
-		pip.color = accent if i < level else Color(0.18, 0.23, 0.27, 0.95)
+		pip.color = accent if i < level else Color(0.18, 0.19, 0.16, 0.95)
 		pip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		pips.add_child(pip)
 	top.add_child(pips)
-	var lvl_label := _label("LEVEL %d / %d" % [level, max_level], 11, COL_MUTED)
+	var lvl_label := _label("LEVEL %d / %d" % [level, max_level], 11, COL_MUTED, false, "mono")
 	lvl_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	top.add_child(lvl_label)
 	left.add_child(_label(desc, 13, COL_MUTED, true))
 	if per_level > 0.0:
-		left.add_child(_label(_meta_effect_text(id, per_level, level, level + 1 if not maxed else level), 12, Color(0.80, 0.86, 0.90, 1.0), true))
+		left.add_child(_label(_meta_effect_text(id, per_level, level, level + 1 if not maxed else level), 12, Color(0.78, 0.76, 0.68, 1.0), true, "mono"))
 
 	var right := VBoxContainer.new()
 	right.custom_minimum_size = Vector2(176, 0)
@@ -1368,7 +1430,7 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
 	right.alignment = BoxContainer.ALIGNMENT_CENTER
 	right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	h.add_child(right)
-	var cost_label := _label("", 12, COL_MUTED)
+	var cost_label := _label("", 12, COL_MUTED, false, "mono")
 	cost_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	right.add_child(cost_label)
 	var affordable: bool = (not maxed) and core >= cost
@@ -1384,8 +1446,10 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
 		btn.tooltip_text = "%s is already at maximum level." % name_s
 	else:
 		cost_label.text = "%d Core Data" % cost
-		cost_label.add_theme_color_override("font_color", COL_GOLD if affordable else Color(0.88, 0.60, 0.52, 1.0))
+		cost_label.add_theme_color_override("font_color", COL_GOLD if affordable else Color(0.86, 0.58, 0.46, 1.0))
 		btn.text = "BUY  ·  %d" % cost
+		UIArt.style_icon_button(btn, "core", btn.text, "primary" if affordable else "default")
+		UIArt.set_button_font_size(btn, 13)
 		btn.tooltip_text = "Spend %d Core Data to raise %s to level %d." % [cost, name_s, level + 1]
 		btn.pressed.connect(_on_meta_buy_pressed.bind(id))
 	right.add_child(btn)
@@ -1478,7 +1542,8 @@ func _build_field_manual() -> void:
 	if panel.has_method("refresh"):
 		panel.call("refresh")
 	_header_action_button.visible = true
-	_header_action_button.text = "RESCAN"
+	UIArt.style_icon_button(_header_action_button, "eye", "RESCAN", "default")
+	UIArt.set_button_font_size(_header_action_button, 12)
 	_update_manual_header_note()
 
 
@@ -1505,13 +1570,13 @@ func _build_descent_elevator() -> void:
 		b.focus_mode = Control.FOCUS_NONE
 		b.custom_minimum_size = Vector2(0, 44)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.add_theme_font_size_override("font_size", 13)
+		UIArt.apply_font(b, "display_semibold", 13)
 		b.tooltip_text = "Select save slot %d." % slot
 		b.pressed.connect(_on_elevator_slot_pressed.bind(slot))
 		slot_row.add_child(b)
 		_slot_buttons.append(b)
 
-	var detail_panel := _panel(COL_SUBPANEL, Color(0.22, 0.30, 0.36, 0.9), 16, 12)
+	var detail_panel := _panel(COL_SUBPANEL, COL_CARD_BORDER, 16, 12)
 	detail_panel.custom_minimum_size = Vector2(0, 176)
 	_content.add_child(detail_panel)
 	_elevator_detail_box = VBoxContainer.new()
@@ -1525,11 +1590,15 @@ func _build_descent_elevator() -> void:
 	_start_button = _make_button("START NEW DESCENT", "primary", 14)
 	_start_button.name = "StartDescentButton"
 	_start_button.custom_minimum_size = Vector2(284, 42)
+	UIArt.style_icon_button(_start_button, "elevator", "START NEW DESCENT", "primary")
+	UIArt.set_button_font_size(_start_button, 14)
 	_start_button.pressed.connect(_on_elevator_start_pressed)
 	act_row.add_child(_start_button)
 	_load_button = _make_button("LOAD SAVED RUN", "secondary", 14)
 	_load_button.name = "LoadSavedButton"
 	_load_button.custom_minimum_size = Vector2(284, 42)
+	UIArt.style_icon_button(_load_button, "terminal", "LOAD SAVED RUN", "default")
+	UIArt.set_button_font_size(_load_button, 14)
 	_load_button.pressed.connect(_on_elevator_load_pressed)
 	act_row.add_child(_load_button)
 	var spacer := Control.new()
@@ -1548,13 +1617,18 @@ func _build_descent_elevator() -> void:
 
 
 func _build_elevator_host_only() -> void:
-	var lock_panel := _panel(Color(0.07, 0.065, 0.05, 0.92), Color(0.48, 0.38, 0.2, 0.85), 18, 16)
+	var lock_panel := _panel(Color(0.129, 0.102, 0.051, 0.94), Color(COL_ACCENT.r, COL_ACCENT.g, COL_ACCENT.b, 0.70), 18, 16)
 	_content.add_child(lock_panel)
 	var lb := VBoxContainer.new()
 	lb.add_theme_constant_override("separation", 8)
 	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lock_panel.add_child(lb)
-	lb.add_child(_label("HOST ONLY", 22, COL_WARN))
+	var lrow := HBoxContainer.new()
+	lrow.add_theme_constant_override("separation", 10)
+	lrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lb.add_child(lrow)
+	lrow.add_child(UIArt.icon_rect("warning", 24.0, COL_WARN))
+	lrow.add_child(_label("HOST ONLY", 22, COL_WARN, false, "display_bold"))
 	lb.add_child(_label("Only the Host can start or load a descent.", 15, COL_TEXT, true))
 	lb.add_child(_label("The elevator answers to the host's key. Stay close — when the doors open, every survivor rides down together. While you wait, use the other terminals to calibrate your microphone, repaint your suit, spend Core Data and study the Field Manual.", 13, COL_MUTED, true))
 
@@ -1608,18 +1682,19 @@ func _format_saved_at(raw: String) -> String:
 func _style_slot_button(b: Button, selected: bool, has_save: bool) -> void:
 	if b == null:
 		return
-	var bg: Color = Color(0.10, 0.27, 0.33, 0.96) if selected else Color(0.075, 0.09, 0.11, 0.94)
-	var border: Color = COL_ACCENT if selected else (Color(0.42, 0.52, 0.30, 0.85) if has_save else Color(0.22, 0.30, 0.36, 0.9))
-	b.add_theme_stylebox_override("normal", _sb(bg, border, 2 if selected else 1, 5, 10, 6))
-	b.add_theme_stylebox_override("hover", _sb(bg.lightened(0.08), COL_ACCENT, 1, 5, 10, 6))
-	b.add_theme_stylebox_override("pressed", _sb(bg, COL_ACCENT, 1, 5, 10, 6))
-	b.add_theme_stylebox_override("focus", _sb(bg, border, 1, 5, 10, 6))
-	b.add_theme_stylebox_override("disabled", _sb(Color(0.06, 0.07, 0.085, 0.7), Color(0.18, 0.22, 0.26, 0.6), 1, 5, 10, 6))
-	b.add_theme_color_override("font_color", Color(0.94, 0.99, 1.0, 1.0) if selected else COL_TEXT)
-	b.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_pressed_color", Color(1, 1, 1, 1))
+	# Bunker slot plate: selected = amber lamp plate, saved = moss-keyed border, empty = steel.
+	var bg: Color = Color(0.200, 0.153, 0.071, 0.94) if selected else Color(0.066, 0.078, 0.066, 0.94)
+	var border: Color = COL_ACCENT if selected else (Color(COL_OK.r, COL_OK.g, COL_OK.b, 0.78) if has_save else Color(0.290, 0.306, 0.267, 0.90))
+	b.add_theme_stylebox_override("normal", _sb(bg, border, 2 if selected else 1, 2, 10, 6, selected))
+	b.add_theme_stylebox_override("hover", _sb(bg.lightened(0.08), COL_ACCENT, 1, 2, 10, 6, selected))
+	b.add_theme_stylebox_override("pressed", _sb(bg.darkened(0.10), COL_ACCENT, 1, 2, 10, 6, false))
+	b.add_theme_stylebox_override("focus", _sb(bg, border, 1, 2, 10, 6, false))
+	b.add_theme_stylebox_override("disabled", _sb(Color(0.055, 0.063, 0.055, 0.70), Color(0.196, 0.208, 0.176, 0.60), 1, 2, 10, 6, false))
+	b.add_theme_color_override("font_color", Color(0.98, 0.93, 0.80, 1.0) if selected else COL_TEXT)
+	b.add_theme_color_override("font_hover_color", Color(1.0, 0.97, 0.88, 1.0))
+	b.add_theme_color_override("font_pressed_color", Color(0.98, 0.93, 0.80, 1.0))
 	b.add_theme_color_override("font_focus_color", COL_TEXT)
-	b.add_theme_color_override("font_disabled_color", Color(0.5, 0.56, 0.62, 0.85))
+	b.add_theme_color_override("font_disabled_color", Color(0.478, 0.467, 0.420, 0.85))
 
 
 func _add_detail_cell(grid: GridContainer, caption: String, value: String, value_color: Color = COL_TEXT) -> void:
@@ -1628,8 +1703,8 @@ func _add_detail_cell(grid: GridContainer, caption: String, value: String, value
 	cell.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_child(cell)
-	cell.add_child(_label(caption, 10, COL_DIM))
-	cell.add_child(_label(value, 14, value_color))
+	cell.add_child(_label(caption, 10, COL_DIM, false, "mono"))
+	cell.add_child(_label(value, 14, value_color, false, "mono"))
 
 
 func _refresh_elevator_ui() -> void:
@@ -1656,11 +1731,11 @@ func _refresh_elevator_ui() -> void:
 			head.add_theme_constant_override("separation", 12)
 			head.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			_elevator_detail_box.add_child(head)
-			head.add_child(_label("SAVED RUN — FLOOR %d" % int(sel.get("floor_depth", 1)), 18, COL_ACCENT))
-			var badge := _panel(Color(0.09, 0.16, 0.12, 0.92), Color(0.35, 0.55, 0.42, 0.85), 8, 2)
+			head.add_child(_label("SAVED RUN — FLOOR %d" % int(sel.get("floor_depth", 1)), 18, COL_ACCENT, false, "display_bold"))
+			var badge := _panel(Color(0.173, 0.200, 0.125, 0.92), Color(COL_OK.r, COL_OK.g, COL_OK.b, 0.85), 8, 2)
 			badge.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 			badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			badge.add_child(_label("AIRLOCK SAVEPOINT", 10, COL_OK))
+			badge.add_child(_label("AIRLOCK SAVEPOINT", 10, COL_OK, false, "mono"))
 			head.add_child(badge)
 			var grid := GridContainer.new()
 			grid.columns = 4
@@ -1676,14 +1751,14 @@ func _refresh_elevator_ui() -> void:
 			_add_detail_cell(grid, "ACTIVE SLOT", str(_selected_slot))
 			_elevator_detail_box.add_child(_label("Resume from the Airlock with inventories, health, Research, Scrap and upgrades intact. The vending terminal is waiting on the other side.", 12, COL_MUTED, true))
 		elif sel.has("error"):
-			_elevator_detail_box.add_child(_label("DAMAGED SAVE FILE — SLOT %d" % _selected_slot, 18, COL_WARN))
+			_elevator_detail_box.add_child(_label("DAMAGED SAVE FILE — SLOT %d" % _selected_slot, 18, COL_WARN, false, "display_bold"))
 			_elevator_detail_box.add_child(_label("This slot holds a file that is not a valid run (corrupt or unreadable). You cannot load it, but you can start a new descent here — the next Airlock autosave overwrites it.", 13, COL_MUTED, true))
-			_elevator_detail_box.add_child(_label("If you were hoping to resume an old run, stop here and inspect user://saves/run_slot_%d.json before starting a new descent." % _selected_slot, 11, COL_DIM, true))
+			_elevator_detail_box.add_child(_label("If you were hoping to resume an old run, stop here and inspect user://saves/run_slot_%d.json before starting a new descent." % _selected_slot, 11, COL_DIM, true, "mono"))
 		elif bool(sel.get("exists", false)):
-			_elevator_detail_box.add_child(_label("INCOMPLETE SAVE — SLOT %d" % _selected_slot, 18, COL_WARN))
+			_elevator_detail_box.add_child(_label("INCOMPLETE SAVE — SLOT %d" % _selected_slot, 18, COL_WARN, false, "display_bold"))
 			_elevator_detail_box.add_child(_label("The file in this slot is missing a valid seed or floor depth, so it cannot be resumed. Starting a new descent here replaces it at your next Airlock autosave.", 13, COL_MUTED, true))
 		else:
-			_elevator_detail_box.add_child(_label("EMPTY SLOT — SLOT %d" % _selected_slot, 18, Color(0.76, 0.84, 0.90, 1.0)))
+			_elevator_detail_box.add_child(_label("EMPTY SLOT — SLOT %d" % _selected_slot, 18, Color(0.80, 0.78, 0.70, 1.0), false, "display_bold"))
 			_elevator_detail_box.add_child(_label("No save on record for slot %d. Start a new descent here and your first autosave is written when the squad reaches an Airlock." % _selected_slot, 13, COL_MUTED, true))
 			_elevator_detail_box.add_child(_label("Empty slots are safe to use. A slot that already holds a save is overwritten only when a new run reaches its first Airlock.", 11, COL_DIM, true))
 
@@ -1782,13 +1857,18 @@ func _on_elevator_load_pressed() -> void:
 # ===========================================================================
 
 func _build_host_settings_info() -> void:
-	var panel := _panel(Color(0.07, 0.065, 0.05, 0.92), Color(0.48, 0.38, 0.2, 0.85), 18, 16)
+	var panel := _panel(Color(0.129, 0.102, 0.051, 0.94), Color(COL_ACCENT.r, COL_ACCENT.g, COL_ACCENT.b, 0.70), 18, 16)
 	_content.add_child(panel)
 	var b := VBoxContainer.new()
 	b.add_theme_constant_override("separation", 8)
 	b.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(b)
-	b.add_child(_label("HOST ONLY", 22, COL_WARN))
+	var lrow := HBoxContainer.new()
+	lrow.add_theme_constant_override("separation", 10)
+	lrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(lrow)
+	lrow.add_child(UIArt.icon_rect("warning", 24.0, COL_WARN))
+	lrow.add_child(_label("HOST ONLY", 22, COL_WARN, false, "display_bold"))
 	b.add_child(_label("Host only — API keys never leave the host machine.", 15, COL_TEXT, true))
 	b.add_child(_label("The host configures the AI Director, Cloudflare Whisper transcription and the TTS voice-clone provider on their own machine. Clients never receive keys and need none to play. If you are the host, interact with this terminal from your own session to open the settings.", 13, COL_MUTED, true))
 
@@ -1873,12 +1953,13 @@ func _row(separation: int = 10) -> HBoxContainer:
 
 
 func _row_label(text: String, min_width: float) -> Label:
-	var l := _label(text, 11, COL_MUTED)
+	var l := _label(text, 11, COL_MUTED, false, "mono")
 	l.custom_minimum_size = Vector2(min_width, 0)
 	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	return l
 
 
+## Tinted / dynamic bunker plate (cards, banners, badges keep their per-element tint).
 func _panel(bg: Color, border: Color, pad_x: int = 14, pad_y: int = 10, radius: int = 6) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1892,7 +1973,7 @@ func _make_button(text: String, kind: String, font_size: int = 13) -> Button:
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(150, 36)
-	b.add_theme_font_size_override("font_size", font_size)
+	UIArt.set_button_font_size(b, font_size)
 	_apply_button_kind(b, kind)
 	return b
 
@@ -1900,56 +1981,35 @@ func _make_button(text: String, kind: String, font_size: int = 13) -> Button:
 func _apply_button_kind(b: Button, kind: String) -> void:
 	if b == null:
 		return
-	var bg: Color = Color(0.09, 0.12, 0.145, 0.96)
-	var hover: Color = Color(0.14, 0.19, 0.22, 0.98)
-	var press: Color = Color(0.06, 0.09, 0.11, 1.0)
-	var border: Color = Color(0.30, 0.38, 0.44, 0.95)
-	var fg: Color = COL_TEXT
-	if kind == "primary":
-		bg = Color(0.10, 0.34, 0.42, 0.98)
-		hover = Color(0.13, 0.44, 0.54, 1.0)
-		press = Color(0.07, 0.26, 0.33, 1.0)
-		border = COL_ACCENT
-		fg = Color(0.93, 0.99, 1.0, 1.0)
-	elif kind == "danger":
-		bg = Color(0.36, 0.10, 0.09, 0.98)
-		hover = Color(0.50, 0.15, 0.12, 1.0)
-		press = Color(0.28, 0.07, 0.06, 1.0)
-		border = COL_DANGER
-		fg = Color(1.0, 0.92, 0.9, 1.0)
-	b.add_theme_stylebox_override("normal", _sb(bg, border, 1, 5, 14, 8))
-	b.add_theme_stylebox_override("hover", _sb(hover, border.lightened(0.15), 1, 5, 14, 8))
-	b.add_theme_stylebox_override("pressed", _sb(press, border, 1, 5, 14, 8))
-	b.add_theme_stylebox_override("focus", _sb(bg, border, 1, 5, 14, 8))
-	b.add_theme_stylebox_override("disabled", _sb(Color(0.07, 0.085, 0.10, 0.72), Color(0.20, 0.25, 0.29, 0.7), 1, 5, 14, 8))
-	b.add_theme_color_override("font_color", fg)
-	b.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_pressed_color", fg)
-	b.add_theme_color_override("font_focus_color", fg)
-	b.add_theme_color_override("font_hover_pressed_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_disabled_color", Color(0.45, 0.52, 0.58, 0.85))
+	if not b.has_meta("uiart_font_size"):
+		UIArt.set_button_font_size(b, 13)
+	# kind: "primary" (amber lamp), "success" (moss), "danger" (rust), "ghost", "secondary" (steel).
+	UIArt.style_button(b, kind)
 
 
 func _style_option(opt: OptionButton) -> void:
 	if opt == null:
 		return
-	var bg: Color = Color(0.035, 0.045, 0.058, 0.98)
-	opt.add_theme_stylebox_override("normal", _sb(bg, Color(0.24, 0.32, 0.38, 0.95), 1, 4, 10, 6))
-	opt.add_theme_stylebox_override("hover", _sb(Color(0.05, 0.065, 0.08, 1.0), COL_ACCENT, 1, 4, 10, 6))
-	opt.add_theme_stylebox_override("pressed", _sb(Color(0.045, 0.058, 0.072, 1.0), COL_ACCENT, 1, 4, 10, 6))
-	opt.add_theme_stylebox_override("focus", _sb(bg, COL_ACCENT, 1, 4, 10, 6))
-	opt.add_theme_stylebox_override("disabled", _sb(Color(0.03, 0.038, 0.048, 0.7), Color(0.18, 0.22, 0.26, 0.7), 1, 4, 10, 6))
+	# CRT mono drop-down field (ArtTheme variant colours).
+	var bg: Color = UIArt.BG_INSET
+	opt.add_theme_stylebox_override("normal", _sb(bg, Color(0.227, 0.239, 0.204, 0.95), 1, 2, 10, 6))
+	opt.add_theme_stylebox_override("hover", _sb(bg, UIArt.AMBER_DIM, 1, 2, 10, 6))
+	opt.add_theme_stylebox_override("pressed", _sb(bg, COL_ACCENT, 1, 2, 10, 6))
+	opt.add_theme_stylebox_override("focus", _sb(bg, UIArt.AMBER_DIM, 1, 2, 10, 6))
+	opt.add_theme_stylebox_override("disabled", _sb(Color(0.071, 0.075, 0.067, 0.7), Color(0.157, 0.165, 0.137, 0.7), 1, 2, 10, 6))
 	opt.add_theme_color_override("font_color", COL_TEXT)
-	opt.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
+	opt.add_theme_color_override("font_hover_color", Color(0.94, 0.91, 0.84, 1.0))
 	opt.add_theme_color_override("font_pressed_color", COL_ACCENT)
 	opt.add_theme_color_override("font_focus_color", COL_TEXT)
-	opt.add_theme_color_override("font_disabled_color", Color(0.42, 0.50, 0.57, 0.8))
+	opt.add_theme_color_override("font_disabled_color", COL_DIM)
+	opt.add_theme_font_override("font", UIArt.font("mono"))
 	opt.add_theme_font_size_override("font_size", 13)
 
 
-func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> Label:
+func _label(text: String, font_size: int, color: Color, wrap: bool = false, font_kind: String = "display_regular") -> Label:
 	var l := Label.new()
 	l.text = text
+	l.add_theme_font_override("font", UIArt.font(font_kind))
 	l.add_theme_font_size_override("font_size", font_size)
 	l.add_theme_color_override("font_color", color)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1959,17 +2019,9 @@ func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> L
 	return l
 
 
-func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(border_w)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = float(pad_x)
-	sb.content_margin_right = float(pad_x)
-	sb.content_margin_top = float(pad_y)
-	sb.content_margin_bottom = float(pad_y)
-	return sb
+func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8, heavy: bool = false) -> StyleBoxFlat:
+	# Boxy stamped-steel plate via UIArt (2 px corners, optional heavy top/left bevel).
+	return UIArt.box(bg, border, border_w, mini(radius, 3), pad_x, pad_y, heavy)
 
 
 # ===========================================================================
@@ -2003,12 +2055,12 @@ class _SuitPreview extends Control:
 		draw_circle(head_c, 34.0, suit_color.darkened(0.42))
 		draw_circle(head_c, 31.0, suit_color.darkened(0.12))
 		draw_circle(head_c + Vector2(0.0, -3.0), 25.0, suit_color.lightened(0.07))
-		# Antenna beacon.
-		var beacon_col: Color = Color(1.0, 0.46, 0.36, 0.95) if visor_style == "veteran" else Color(0.45, 0.95, 0.7, 0.95)
+		# Antenna beacon (failing rust / dim CRT-teal lamp).
+		var beacon_col: Color = Color(0.86, 0.48, 0.32, 0.95) if visor_style == "veteran" else Color(0.58, 0.74, 0.62, 0.95)
 		draw_line(head_c + Vector2(-24.0, -22.0), head_c + Vector2(-27.0, -36.0), suit_color.darkened(0.5), 2.0, true)
 		draw_circle(head_c + Vector2(-27.0, -37.0), 3.2, beacon_col)
-		# Visor per style.
-		var glow := Color(0.82, 0.97, 1.0, 0.96)
+		# Visor per style (old phosphor glow, muted).
+		var glow := Color(0.82, 0.89, 0.82, 0.94)
 		var vy: float = h - 67.0
 		match visor_style:
 			"split":
@@ -2027,7 +2079,7 @@ class _SuitPreview extends Control:
 			"veteran":
 				draw_rect(Rect2(cx - 26.0, vy, 52.0, 12.0), glow)
 				draw_rect(Rect2(cx - 26.0, vy, 52.0, 3.0), Color(1.0, 1.0, 1.0, 0.5))
-				var scar := Color(0.08, 0.10, 0.13, 0.88)
+				var scar := Color(0.09, 0.10, 0.08, 0.90)
 				draw_line(Vector2(cx - 15.0, vy - 1.0), Vector2(cx - 6.0, vy + 13.0), scar, 2.0, true)
 				draw_line(Vector2(cx + 2.0, vy - 1.0), Vector2(cx + 10.0, vy + 11.0), scar, 2.0, true)
 				draw_line(Vector2(cx + 15.0, vy - 0.5), Vector2(cx + 20.0, vy + 7.0), scar, 2.0, true)

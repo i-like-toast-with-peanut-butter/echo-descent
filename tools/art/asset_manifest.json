@@ -1193,6 +1193,264 @@
     ]
    }
   },
+  "fp_hand_l": {
+   "id": "fp_hand_l",
+   "file": "assets/models/fp_hand_l.glb",
+   "tris": 3734,
+   "verts": 1965,
+   "objects": [
+    {
+     "name": "FP_HandL",
+     "tris": 2054,
+     "verts": 1079,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "M_Rubber",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      -0.141,
+      -0.087,
+      -0.077
+     ],
+     "bounds_godot_max": [
+      0.066,
+      0.084,
+      0.086
+     ]
+    },
+    {
+     "name": "FP_Cuff",
+     "tris": 488,
+     "verts": 258,
+     "pivot_godot": [
+      -0.06,
+      -0.06,
+      0.082
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      -0.131,
+      -0.138,
+      0.032
+     ],
+     "bounds_godot_max": [
+      -0.007,
+      -0.01,
+      0.166
+     ]
+    },
+    {
+     "name": "FP_Sleeve",
+     "tris": 1192,
+     "verts": 628,
+     "pivot_godot": [
+      -0.06,
+      -0.06,
+      0.082
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Khaki",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "Suit_Base"
+     ],
+     "bounds_godot_min": [
+      -0.186,
+      -0.291,
+      0.117
+     ],
+     "bounds_godot_max": [
+      -0.011,
+      -0.022,
+      0.491
+     ]
+    }
+   ],
+   "materials": [
+    "M_Rubber",
+    "M_Rust_Dark",
+    "M_Steel_Dark",
+    "M_Steel_Light",
+    "M_Amber",
+    "M_Rust",
+    "M_Bare",
+    "M_Khaki",
+    "M_Steel",
+    "Suit_Base"
+   ],
+   "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
+   "meta": {
+    "category": "viewmodel",
+    "description": "First-person left support hand viewmodel (optional companion to fp_hand_r): worn rubber glove cupping an implied handle from below-left around the origin, armoured back, cuff + olive canvas sleeve with gauntlet plate, amber band, khaki wrap. ~0.25 x 0.21 x 0.50 m, forearm toward +Z.",
+    "notes": "Origin = support grip centre (sits under/left of the held item axis). Camera-space suggestion for two-handed holds: (-0.16, -0.26, -0.52) with yaw ~ +0.20 rad. Nodes: FP_HandL (pivot origin), FP_Cuff + FP_Sleeve (pivot wrist Godot (-0.060, -0.060, 0.082))."
+   },
+   "size_bytes": 104820,
+   "bounds_godot": {
+    "min": [
+     -0.186,
+     -0.291,
+     -0.077
+    ],
+    "max": [
+     0.066,
+     0.084,
+     0.491
+    ],
+    "size": [
+     0.252,
+     0.375,
+     0.568
+    ]
+   }
+  },
+  "fp_hand_r": {
+   "id": "fp_hand_r",
+   "file": "assets/models/fp_hand_r.glb",
+   "tris": 3778,
+   "verts": 1989,
+   "objects": [
+    {
+     "name": "FP_HandR",
+     "tris": 2098,
+     "verts": 1103,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "M_Rubber",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      -0.069,
+      -0.08,
+      -0.077
+     ],
+     "bounds_godot_max": [
+      0.128,
+      0.086,
+      0.09
+     ]
+    },
+    {
+     "name": "FP_Cuff",
+     "tris": 488,
+     "verts": 258,
+     "pivot_godot": [
+      0.058,
+      -0.035,
+      0.082
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      0.005,
+      -0.114,
+      0.032
+     ],
+     "bounds_godot_max": [
+      0.128,
+      0.015,
+      0.166
+     ]
+    },
+    {
+     "name": "FP_Sleeve",
+     "tris": 1192,
+     "verts": 628,
+     "pivot_godot": [
+      0.058,
+      -0.035,
+      0.082
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Khaki",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "Suit_Base"
+     ],
+     "bounds_godot_min": [
+      0.006,
+      -0.279,
+      0.115
+     ],
+     "bounds_godot_max": [
+      0.174,
+      0.0,
+      0.487
+     ]
+    }
+   ],
+   "materials": [
+    "M_Rubber",
+    "M_Rust_Dark",
+    "M_Steel_Dark",
+    "M_Steel_Light",
+    "M_Amber",
+    "M_Rust",
+    "M_Bare",
+    "M_Khaki",
+    "M_Steel",
+    "Suit_Base"
+   ],
+   "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
+   "meta": {
+    "category": "viewmodel",
+    "description": "First-person right hand viewmodel: worn rubber bunker glove gripping an implied handle through the origin (bore r~0.034 along Godot Z), armoured finger backs + knuckle bar, steel cuff, olive canvas sleeve with armoured gauntlet plate, faded amber band, khaki wrap, rust/grime. ~0.25 x 0.21 x 0.50 m, forearm toward +Z.",
+    "notes": "Origin = palm/grip centre (held item grip goes here; item long axis ~Godot Z pointing -Z). Camera-space suggestion: (0.24, -0.24, -0.38), slight inward yaw ~ +0.16 rad about Y. Nodes: FP_HandR (pivot origin), FP_Cuff + FP_Sleeve (pivot wrist Godot (0.058, -0.035, 0.082)). Suit_Base sleeve is tintable with ArtLibrary.tint_operator; no emissive materials."
+   },
+   "size_bytes": 107388,
+   "bounds_godot": {
+    "min": [
+     -0.069,
+     -0.279,
+     -0.077
+    ],
+    "max": [
+     0.174,
+     0.086,
+     0.487
+    ],
+    "size": [
+     0.243,
+     0.366,
+     0.564
+    ]
+   }
+  },
   "hero_culture_tank_broken": {
    "id": "hero_culture_tank_broken",
    "file": "assets/models/hero_culture_tank_broken.glb",
@@ -2622,8 +2880,8 @@
   "operator_body": {
    "id": "operator_body",
    "file": "assets/models/operator_body.glb",
-   "tris": 15320,
-   "verts": 8272,
+   "tris": 16506,
+   "verts": 8909,
    "objects": [
     {
      "name": "operator_leg_l",
@@ -2997,32 +3255,36 @@
      ]
     },
     {
-     "name": "operator_shoulder_lamp",
-     "tris": 748,
-     "verts": 394,
+     "name": "operator_chest_lamp",
+     "tris": 1934,
+     "verts": 1031,
      "pivot_godot": [
-      -0.315,
-      1.585,
-      -0.03
+      0.0,
+      1.37,
+      -0.19
      ],
      "materials": [
+      "E_Cyan",
+      "E_Warm",
       "LampLens",
       "M_Amber",
+      "M_Bare",
       "M_Khaki",
       "M_Rubber",
       "M_Rust",
+      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light"
      ],
      "bounds_godot_min": [
-      -0.427,
-      1.525,
-      -0.218
+      -0.086,
+      1.136,
+      -0.458
      ],
      "bounds_godot_max": [
-      -0.189,
-      1.739,
-      0.244
+      0.122,
+      1.48,
+      -0.056
      ]
     }
    ],
@@ -3049,21 +3311,22 @@
     "VisorGlow",
     "VisorGlow_A",
     "VisorGlow_B",
+    "E_Warm",
     "LampLens"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "character",
-    "description": "Hero operator exo-suit (PlayerAvatar / Mimic). 13 named part nodes; suit tint via Suit_Base / Suit_Dark; visor glow via VisorGlow / VisorGlow_A / VisorGlow_B.",
+    "description": "Hero operator exo-suit (PlayerAvatar / Mimic). 13 named part nodes; worn olive-grey Suit_Base / Suit_Dark (runtime tintable); visor glow via VisorGlow / VisorGlow_A / VisorGlow_B; primary chest-mounted flashlight node operator_chest_lamp.",
     "height_m": 1.88,
-    "notes": "Root origin between feet. Part pivots: hips, shoulders, neck, visor socket, pack mount, lamp mount. Facing -Z in Godot. Antenna tip reaches Godot y=2.09."
+    "notes": "Root origin between feet. Part pivots: hips, shoulders, neck, visor socket, pack mount, chest lamp mount (Godot 0.0, 1.37, -0.19). Chest lamp lens local (Godot) (0.0, 0.0, -0.25) -> rest-pose root space (0.0, 1.37, -0.44), facing -Z. Facing -Z in Godot. Antenna tip reaches Godot y=2.09."
    },
-   "size_bytes": 662776,
+   "size_bytes": 706400,
    "bounds_godot": {
     "min": [
      -0.516,
      0.0,
-     -0.218
+     -0.458
     ],
     "max": [
      0.487,
@@ -3073,7 +3336,7 @@
     "size": [
      1.003,
      2.09,
-     0.648
+     0.888
     ]
    }
   },

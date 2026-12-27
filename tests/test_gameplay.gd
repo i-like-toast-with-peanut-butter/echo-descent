@@ -59,6 +59,11 @@ func _check(label: String, condition: bool, detail: String = "") -> void:
 		print("  [FAIL] %s" % msg)
 
 
+## Per-channel colour comparison (Color has no distance_to in Godot 4.3).
+func _col_close(a: Color, b: Color, tol: float = 0.02) -> bool:
+	return absf(a.r - b.r) <= tol and absf(a.g - b.g) <= tol and absf(a.b - b.b) <= tol
+
+
 func _section(title: String) -> void:
 	print("\n== Gameplay: %s ==" % title)
 
@@ -92,6 +97,8 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_world_item()
 	await _test_player_controller_local()
 	await _test_player_controller_remote()
+	await _test_viewmodel_slots_and_anims()
+	await _test_walkie_state()
 	await _test_network_sync_helpers()
 	# Leave the mouse free for any UI that follows in the same process.
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -276,10 +283,242 @@ func _test_player_avatar() -> void:
 	av.set_crouched(false)
 	av.set_radio_indicator(false)
 	_check("flashlight off hides light", not av.get_flashlight_node().visible)
+	await _check_player_avatar_art(av)
 	av.set_look_pitch(0.3)
 	await get_tree().process_frame
 	av.queue_free()
 	await get_tree().process_frame
+
+
+## Art-pack (`operator_body` GLB) assertions for PlayerAvatar (ART_DIRECTION §11.1), with the
+## primitive fallback covered when the art library / model is unavailable.
+func _check_player_avatar_art(av: PlayerAvatar) -> void:
+	var al_path := "res://scripts/art/asset_library.gd"
+	var am_path := "res://scripts/art/material_library.gd"
+	if not ResourceLoader.exists(al_path) or not ResourceLoader.exists(am_path) or not av.is_using_art_model():
+		_check("primitive fallback avatar built when operator_body is unavailable", not av.is_using_art_model() and av.get_body_node() != null and av.get_body_node().get_node_or_null("HeadPivot") != null)
+		return
+	var al: Script = load(al_path)
+	var am: Script = load(am_path)
+	var art_root: Node3D = av.get_art_root()
+	_check("art path: operator_body GLB mounted under Body/ArtRoot", art_root != null and art_root.get_parent() == av.get_body_node() and art_root.name == "ArtRoot")
+	var parts_ok := true
+	for pn in ["operator_torso", "operator_pelvis", "operator_leg_l", "operator_leg_r", "operator_arm_l", "operator_arm_r", "operator_helmet", "operator_backpack", "operator_chest_lamp", "operator_visor_standard", "operator_visor_split", "operator_visor_halo", "operator_visor_veteran"]:
+		if al.find_part(art_root, pn) == null:
+			parts_ok = false
+	_check("art path: all 13 operator parts present (chest lamp replaces shoulder lamp)", parts_ok)
+	# Chest-mounted flashlight: avatar light origin is the `operator_chest_lamp` lens (0, 1.37, -0.44).
+	var lamp_node: Node3D = al.find_part(art_root, "operator_chest_lamp")
+	var light_node: SpotLight3D = av.get_flashlight_node()
+	_check("chest lamp: operator_chest_lamp detected as lamp source", lamp_node != null and av.get_lamp_source() == "operator_chest_lamp" and av.get_lamp_node() == lamp_node)
+	_check("chest lamp: lens at rest-pose chest (0, 1.37, -0.44)", av.get_lamp_lens_position().distance_to(Vector3(0.0, 1.37, -0.44)) < 0.01, str(av.get_lamp_lens_position()))
+	_check("chest lamp: avatar SpotLight parented under Body at the chest lens", light_node != null and light_node.get_parent() == av.get_body_node() and light_node.position.distance_to(Vector3(0.0, 1.37, -0.44)) < 0.01, str(light_node.position if light_node != null else Vector3.ZERO))
+	var suit_c := Color(0.62, 0.2, 0.22, 1.0)
+	av.set_suit_color(suit_c, "split")
+	await get_tree().process_frame
+	var sb: Variant = am.find_material(art_root, "Suit_Base")
+	var sd: Variant = am.find_material(art_root, "Suit_Dark")
+	_check("art path: suit tint applies to Suit_Base + darkened Suit_Dark", sb is StandardMaterial3D and sd is StandardMaterial3D and (sb as StandardMaterial3D).albedo_color.is_equal_approx(suit_c) and (sd as StandardMaterial3D).albedo_color.is_equal_approx(suit_c.darkened(0.42)))
+	# Each visor style shows exactly its own GLB visor mesh, changes glow colour and keeps the tint.
+	var visor_ok := true
+	var glow_colors := {}
+	var glow_energies := {}
+	for style in ["standard", "split", "halo", "veteran"]:
+		av.set_visor_style(style)
+		await get_tree().process_frame
+		var visible_visors: Array = []
+		for vn in al.VISOR_NODES:
+			var vnode: Node3D = al.find_part(art_root, str(vn))
+			if vnode != null and vnode.visible:
+				visible_visors.append(str(vn).replace("operator_visor_", ""))
+		var gm: Variant = am.find_material(art_root, "VisorGlow_A" if style == "split" else "VisorGlow")
+		var sb2: Variant = am.find_material(art_root, "Suit_Base")
+		var gm_ok: bool = gm is StandardMaterial3D and (gm as StandardMaterial3D).emission_enabled
+		if visible_visors.size() != 1 or str(visible_visors[0]) != str(style) or not gm_ok or not (sb2 is StandardMaterial3D and (sb2 as StandardMaterial3D).albedo_color.is_equal_approx(suit_c)):
+			visor_ok = false
+		if gm_ok:
+			var gms: StandardMaterial3D = gm as StandardMaterial3D
+			glow_colors[gms.emission.to_html(false)] = true
+			glow_energies[str(style)] = gms.emission_energy_multiplier
+	_check("art path: each visor style shows only its own GLB visor mesh + keeps suit tint", visor_ok)
+	_check("art path: 4 distinct visor glow colours, dim energy 1.15-1.25", glow_colors.size() == 4 and float(glow_energies.get("standard", 0.0)) >= 1.12 and float(glow_energies.get("standard", 0.0)) <= 1.2 and float(glow_energies.get("halo", 0.0)) >= 1.2 and float(glow_energies.get("standard", 0.0)) <= 1.3 and float(glow_energies.get("veteran", 0.0)) <= 1.3)
+	# Flashlight tuning + chest-lamp lens / warm emitter emissive toggle.
+	av.set_flashlight(true, 13.0)
+	await get_tree().process_frame
+	var fl: SpotLight3D = av.get_flashlight_node()
+	var lens_mat: Variant = am.find_material(art_root, "LampLens")
+	var warm_mat: Variant = am.find_material(art_root, "E_Warm")
+	_check("art path: chest-lamp light tuned (energy 2.6-3.4, angle 26-29, range 13, warm)", fl.light_energy >= 2.6 and fl.light_energy <= 3.4 and fl.spot_angle >= 26.0 and fl.spot_angle <= 29.0 and is_equal_approx(fl.spot_range, 13.0) and fl.spot_attenuation >= 0.8 and fl.spot_attenuation <= 1.0 and fl.light_color.r > 0.9 and fl.light_color.b < 0.8)
+	_check("art path: LampLens emissive bright when on (1.8)", lens_mat is StandardMaterial3D and absf((lens_mat as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05)
+	_check("art path: chest-lamp E_Warm emitter dot bright when on (1.1)", warm_mat is StandardMaterial3D and absf((warm_mat as StandardMaterial3D).emission_energy_multiplier - 1.1) < 0.06)
+	av.set_flashlight(false)
+	_check("art path: LampLens + E_Warm emissives dimmed when off (0) + light hidden", lens_mat is StandardMaterial3D and absf((lens_mat as StandardMaterial3D).emission_energy_multiplier) < 0.001 and warm_mat is StandardMaterial3D and absf((warm_mat as StandardMaterial3D).emission_energy_multiplier) < 0.001 and not fl.visible)
+	# Radio indicator repurposes the pack/helmet E_Cyan LEDs.
+	av.set_radio_indicator(false)
+	var cyan_idle_mat: Variant = am.find_material(art_root, "E_Cyan")
+	var cyan_idle: float = (cyan_idle_mat as StandardMaterial3D).emission_energy_multiplier if cyan_idle_mat is StandardMaterial3D else -1.0
+	av.set_radio_indicator(true)
+	var cyan_tx_mat: Variant = am.find_material(art_root, "E_Cyan")
+	var cyan_tx: float = (cyan_tx_mat as StandardMaterial3D).emission_energy_multiplier if cyan_tx_mat is StandardMaterial3D else -1.0
+	_check("art path: radio indicator brightens E_Cyan LEDs when transmitting", cyan_idle > 0.3 and cyan_tx > cyan_idle + 0.5, "idle=%.2f tx=%.2f" % [cyan_idle, cyan_tx])
+	av.set_radio_indicator(false)
+	# Head pitch rotates the helmet + visible visor about the neck pivot.
+	var helm: Node3D = al.find_part(art_root, "operator_helmet")
+	av.set_look_pitch(0.5)
+	await get_tree().process_frame
+	_check("art path: look pitch rotates helmet about the neck pivot", helm != null and absf(helm.rotation.x - 0.3) < 0.02 and helm.position.distance_to(Vector3(0.0, 1.6, 0.0)) < 0.005)
+	av.set_look_pitch(0.0)
+	await get_tree().process_frame
+	_check("art path: look pitch reset", helm != null and absf(helm.rotation.x) < 0.001)
+	# Per-instance materials: a second avatar tinted differently must not affect this one.
+	var av2 := PlayerAvatar.new()
+	av2.configure({"name": "Bravo", "suit_color": Color(0.15, 0.3, 0.6, 1.0), "visor": "standard"})
+	_host.add_child(av2)
+	await get_tree().process_frame
+	var sb_a: Variant = am.find_material(art_root, "Suit_Base")
+	var sb_b: Variant = null
+	if av2.get_art_root() != null:
+		sb_b = am.find_material(av2.get_art_root(), "Suit_Base")
+	_check("art path: per-instance suit materials (no cross-tint between avatars)", sb_a is StandardMaterial3D and sb_b is StandardMaterial3D and (sb_a as StandardMaterial3D).albedo_color.is_equal_approx(suit_c) and (sb_b as StandardMaterial3D).albedo_color.is_equal_approx(Color(0.15, 0.3, 0.6, 1.0)) and (sb_a as StandardMaterial3D) != (sb_b as StandardMaterial3D))
+	av2.queue_free()
+	await get_tree().process_frame
+	await _check_avatar_first_person_view(al, am)
+	await _check_avatar_primitive_fallback()
+
+
+## First-person body view semantics on the GLB operator (local player): torso / legs stay visible,
+## head + visors hidden, body right arm replaced by the viewmodel hand, shadows off, external light.
+func _check_avatar_first_person_view(al: Script, am: Script) -> void:
+	var av3 := PlayerAvatar.new()
+	av3.configure({"name": "FPS", "suit_color": Color(0.4, 0.5, 0.3, 1.0), "visor": "halo"})
+	av3.set_first_person_view(true)
+	av3.set_external_flashlight(true)
+	av3.set_flashlight(true, 12.0)
+	_host.add_child(av3)
+	await get_tree().process_frame
+	var art3: Node3D = av3.get_art_root()
+	var torso3: Node3D = al.find_part(art3, "operator_torso")
+	var helmet3: Node3D = al.find_part(art3, "operator_helmet")
+	var arm_r3: Node3D = al.find_part(art3, "operator_arm_r")
+	var arm_l3: Node3D = al.find_part(art3, "operator_arm_l")
+	_check("fp body view: torso, pelvis, legs and left arm stay visible", av3.get_body_node().visible and torso3 != null and torso3.visible and (al.find_part(art3, "operator_pelvis") as Node3D).visible and (al.find_part(art3, "operator_leg_l") as Node3D).visible and (al.find_part(art3, "operator_leg_r") as Node3D).visible and arm_l3 != null and arm_l3.visible)
+	_check("fp body view: helmet + all four visors + nameplate hidden", helmet3 != null and not helmet3.visible and not (al.find_part(art3, "operator_visor_standard") as Node3D).visible and not (al.find_part(art3, "operator_visor_split") as Node3D).visible and not (al.find_part(art3, "operator_visor_halo") as Node3D).visible and not (al.find_part(art3, "operator_visor_veteran") as Node3D).visible and not av3.get_nameplate_node().visible and av3.is_first_person_view() and not av3.is_first_person())
+	_check("fp body view: body meshes cast no shadows", (al.find_part(art3, "operator_torso") as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and (al.find_part(art3, "operator_leg_l") as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and (al.find_part(art3, "operator_chest_lamp") as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
+	var ext_light: SpotLight3D = av3.get_flashlight_node()
+	var ext_lens: Variant = am.find_material(art3, "LampLens")
+	_check("fp body view: external flashlight hides avatar SpotLight but lights the chest lens", not ext_light.visible and ext_lens is StandardMaterial3D and absf((ext_lens as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05)
+	_check("fp body view: body lowered 0.28 / forward 0.06 so the collar clears the eye; chest lens at (0, 1.07, -0.54)", absf(av3.get_body_node().position.y + 0.28) < 0.001 and absf(av3.get_body_node().position.z + 0.06) < 0.001 and av3.get_current_lamp_position().distance_to(Vector3(0.0, 1.07, -0.54)) < 0.01, "body=%s lens=%s" % [str(av3.get_body_node().position), str(av3.get_current_lamp_position())])
+	# FP-only torso trim + chest-lamp stand-off: narrower/shallower chest, lamp proud of the collar.
+	_check("fp body view: torso trimmed narrower/shallower (0.92, 1.0, 0.90) + chest lamp stood off (rest + (0, -0.02, -0.04))", torso3.scale.distance_to(Vector3(0.92, 1.0, 0.90)) < 0.001 and av3.get_lamp_node() != null and av3.get_lamp_node().position.distance_to(Vector3(0.0, 1.35, -0.23)) < 0.001, "scale=%s lamp=%s" % [str(torso3.scale), str(av3.get_lamp_node().position if av3.get_lamp_node() != null else Vector3.ZERO)])
+	# Angular check from the eye (1.68): looking down, the lit lamp lens must sit clearly ABOVE the
+	# torso's top-front collar edge (smaller angle below the horizon) and inside the frame at
+	# pitch -0.50 rad, above the hotbar.
+	var eye3 := Vector3(0.0, 1.68, 0.0)
+	var torso_aabb3: AABB = (torso3 as MeshInstance3D).get_aabb()
+	var collar_local3: Vector3 = torso3.transform * Vector3(torso_aabb3.position.x + torso_aabb3.size.x * 0.5, torso_aabb3.position.y + torso_aabb3.size.y, torso_aabb3.position.z)
+	var collar3: Vector3 = av3.get_body_node().transform * collar_local3
+	var lens3: Vector3 = av3.get_current_lamp_position()
+	var collar_deg: float = rad_to_deg(atan2(eye3.y - collar3.y, absf(collar3.z - eye3.z)))
+	var lens_deg: float = rad_to_deg(atan2(eye3.y - lens3.y, absf(lens3.z - eye3.z)))
+	var lens_screen_y: float = 360.0 + (lens_deg - rad_to_deg(0.50)) / 37.5 * 360.0
+	_check("fp body view: at look-down pitch -0.50 rad the chest lamp lens sits clearly above the collar edge and in frame above the hotbar", collar_deg - lens_deg >= 3.0 and collar_deg <= 56.0 and lens_screen_y >= 470.0 and lens_screen_y <= 600.0, "collar=%.1fdeg lens=%.1fdeg screen_y=%.0f" % [collar_deg, lens_deg, lens_screen_y])
+	# FP-only lens glow dome on the lamp (warm-lit when the flashlight is on, dark glass when off).
+	var lamp3: Node3D = av3.get_lamp_node()
+	var glow3: MeshInstance3D = null
+	if lamp3 != null:
+		for gc in lamp3.get_children():
+			if gc is MeshInstance3D and (gc as MeshInstance3D).name == "FPLensGlow":
+				glow3 = gc as MeshInstance3D
+	var glow_mat3: StandardMaterial3D = null
+	if glow3 != null:
+		glow_mat3 = glow3.material_override as StandardMaterial3D
+	_check("fp body view: FP lens glow dome on the lamp is visible and warm-lit when the flashlight is on", glow3 != null and glow3.visible and glow_mat3 != null and glow_mat3.emission_enabled and absf(glow_mat3.emission_energy_multiplier - 1.15) < 0.01 and glow3.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "glow=%s energy=%s" % [str(glow3 != null and glow3.visible), str(glow_mat3.emission_energy_multiplier if glow_mat3 != null else -1.0)])
+	av3.set_flashlight(false, 12.0)
+	_check("fp body view: FP lens glow dome goes dark when the flashlight is off", glow_mat3 != null and glow_mat3.emission_energy_multiplier <= 0.001)
+	av3.set_flashlight(true, 12.0)
+	# FP body palette: worn dark olive-grey jacket/torso (per-instance albedo overrides, not the pale suit).
+	var fp_suit3: Variant = am.find_material(art3, "Suit_Base")
+	var fp_steel3: Variant = am.find_material(art3, "M_Steel_Light")
+	var fresh_op: Node3D = al.model("operator_body")
+	var fresh_steel3: Variant = am.find_material(fresh_op, "M_Steel_Light") if fresh_op != null else null
+	var fresh_steel_col3 := Color(0.63, 0.64, 0.61, 1.0)
+	var fresh_ok3: bool = fresh_steel3 is StandardMaterial3D and not _col_close((fresh_steel3 as StandardMaterial3D).albedo_color, Color(0.30, 0.31, 0.27, 1.0), 0.05)
+	if fresh_steel3 is StandardMaterial3D:
+		fresh_steel_col3 = (fresh_steel3 as StandardMaterial3D).albedo_color
+	if fresh_op != null:
+		fresh_op.free()
+	_check("fp body view: worn dark olive-grey FP palette on the visible jacket/torso (Suit_Base 0.20/0.22/0.17, M_Steel_Light 0.30/0.31/0.27)", fp_suit3 is StandardMaterial3D and _col_close((fp_suit3 as StandardMaterial3D).albedo_color, Color(0.20, 0.22, 0.17, 1.0), 0.02) and fp_steel3 is StandardMaterial3D and _col_close((fp_steel3 as StandardMaterial3D).albedo_color, Color(0.30, 0.31, 0.27, 1.0), 0.02), "suit=%s steel=%s" % [str((fp_suit3 as StandardMaterial3D).albedo_color if fp_suit3 is StandardMaterial3D else Color.BLACK), str((fp_steel3 as StandardMaterial3D).albedo_color if fp_steel3 is StandardMaterial3D else Color.BLACK)])
+	_check("fp body view: FP palette is per-instance only (pristine operator_body keeps pale M_Steel_Light; torso surface has an override)", fresh_ok3 and (torso3 as MeshInstance3D).get_surface_override_material(0) != null and (torso3 as MeshInstance3D).get_surface_override_material(0) != (torso3 as MeshInstance3D).mesh.surface_get_material(0), "fresh=%s" % str(fresh_steel_col3))
+	av3.set_crouched(true)
+	_check("fp body view: crouch drops + leans the body further (camera stays clear above the torso)", absf(av3.get_body_node().position.y + (0.28 + 0.42 + 0.06)) < 0.001 and absf(av3.get_body_node().rotation.x - deg_to_rad(-11.0)) < 0.01 and av3.get_current_lamp_position().y < 0.95, "y=%.3f" % av3.get_body_node().position.y)
+	av3.set_crouched(false)
+	# Viewmodel hand replaces the body's right arm only.
+	av3.set_viewmodel_active(true)
+	_check("fp body view: active viewmodel hides body right arm, left arm stays", arm_r3 != null and not arm_r3.visible and arm_l3.visible)
+	av3.set_viewmodel_active(false)
+	_check("fp body view: empty slot restores the natural right arm", arm_r3 != null and arm_r3.visible)
+	# Leaving first-person body view restores head, selected visor, nameplate, shadows and light.
+	av3.set_first_person_view(false)
+	await get_tree().process_frame
+	_check("fp body view off: helmet, selected halo visor, nameplate + shadows restored (external light stays hidden)", helmet3.visible and (al.find_part(art3, "operator_visor_halo") as Node3D).visible and not (al.find_part(art3, "operator_visor_standard") as Node3D).visible and av3.get_nameplate_node().visible and (torso3 as MeshInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and not ext_light.visible)
+	# FP-only trim is reverted for the full-body look: suit colour + pale steel restored, torso scale 1,
+	# lamp back at rest, glow dome hidden.
+	var suit_off3: Variant = am.find_material(art3, "Suit_Base")
+	var steel_off3: Variant = am.find_material(art3, "M_Steel_Light")
+	_check("fp body view off: FP trim reverted (suit colour + GLB steel restored, torso scale 1, lamp at rest, glow dome hidden)", suit_off3 is StandardMaterial3D and _col_close((suit_off3 as StandardMaterial3D).albedo_color, av3.suit_color, 0.02) and steel_off3 is StandardMaterial3D and _col_close((steel_off3 as StandardMaterial3D).albedo_color, fresh_steel_col3, 0.02) and torso3.scale.distance_to(Vector3.ONE) < 0.001 and lamp3.position.distance_to(Vector3(0.0, 1.37, -0.19)) < 0.001 and glow3 != null and not glow3.visible and av3.get_current_lamp_position().distance_to(Vector3(0.0, 1.37, -0.44)) < 0.01, "suit=%s steel=%s scale=%s lamp=%s" % [str((suit_off3 as StandardMaterial3D).albedo_color if suit_off3 is StandardMaterial3D else Color.BLACK), str((steel_off3 as StandardMaterial3D).albedo_color if steel_off3 is StandardMaterial3D else Color.BLACK), str(torso3.scale), str(lamp3.position)])
+	# Legacy set_first_person(true) still hides the whole body.
+	av3.set_first_person(true)
+	_check("legacy set_first_person(true) still hides whole body + nameplate + light", not av3.get_body_node().visible and not av3.get_nameplate_node().visible and not ext_light.visible and av3.is_first_person())
+	av3.set_first_person(false)
+	# Death in first-person body view hides the whole avatar.
+	av3.set_first_person_view(true)
+	av3.set_alive(false)
+	_check("fp body view: death hides the whole avatar body", not av3.visible and not av3.get_body_node().visible)
+	av3.set_alive(true)
+	av3.queue_free()
+	await get_tree().process_frame
+
+
+## Primitive avatar fallback (no art library): chest-ish primitive lamp light + first-person view.
+func _check_avatar_primitive_fallback() -> void:
+	var pa_path := "res://scripts/player/player_avatar.gd"
+	var src: String = FileAccess.get_file_as_string(pa_path)
+	var fb_script: Script = null
+	if src != "":
+		var fb_code: String = src.replace("class_name PlayerAvatar\r\n", "").replace("class_name PlayerAvatar\n", "").replace("const ART_LIBRARY_PATH := \"res://scripts/art/asset_library.gd\"", "const ART_LIBRARY_PATH := \"res://scripts/art/__missing_asset_library__.gd\"")
+		var fb_path := "user://test_gameplay_pa_fallback.gd"
+		var f: FileAccess = FileAccess.open(fb_path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(fb_code)
+			f.close()
+			fb_script = load(fb_path)
+	if fb_script == null:
+		_check("primitive fallback avatar available for FP-body check", false)
+		return
+	var av: Node3D = fb_script.new()
+	av.call("configure", {"name": "Fallback", "suit_color": Color(0.5, 0.2, 0.2), "visor": "veteran"})
+	av.call("set_first_person_view", true)
+	av.call("set_external_flashlight", true)
+	av.call("set_flashlight", true, 12.0)
+	_host.add_child(av)
+	await get_tree().process_frame
+	var body: Node3D = av.call("get_body_node") as Node3D
+	var hp: Node3D = body.get_node_or_null("HeadPivot")
+	var lamp_pos: Vector3 = av.call("get_lamp_lens_position") as Vector3
+	var cur_lamp: Vector3 = av.call("get_current_lamp_position") as Vector3
+	var fb_light: SpotLight3D = av.call("get_flashlight_node") as SpotLight3D
+	_check("primitive fallback: art path inactive, lamp source primitive at the right-chest lamp lens", not bool(av.call("is_using_art_model")) and str(av.call("get_lamp_source")) == "primitive" and lamp_pos.distance_to(Vector3(0.2, 1.55, -0.165)) < 0.01 and cur_lamp.distance_to(Vector3(0.2, 1.27, -0.225)) < 0.01, "%s %s / cur %s" % [str(av.call("get_lamp_source")), str(lamp_pos), str(cur_lamp)])
+	_check("primitive fallback fp body view: torso/legs visible, HeadPivot (head + visors) hidden", body.visible and hp != null and not hp.visible and body.get_node_or_null("Torso") != null and (body.get_node_or_null("Torso") as Node3D).visible and (body.get_node_or_null("LegL") as Node3D).visible)
+	av.call("set_viewmodel_active", true)
+	var arm_l: Node3D = body.get_node_or_null("ArmL")
+	var arm_r: Node3D = body.get_node_or_null("ArmR")
+	_check("primitive fallback fp body view: viewmodel hides right-arm nodes only", arm_r != null and not arm_r.visible and arm_l != null and arm_l.visible)
+	av.call("set_viewmodel_active", false)
+	_check("primitive fallback fp body view: right arm restored when viewmodel inactive", arm_r != null and arm_r.visible)
+	_check("primitive fallback fp body view: external light hidden, lens material lit", fb_light != null and not fb_light.visible)
+	av.queue_free()
+	await get_tree().process_frame
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://test_gameplay_pa_fallback.gd"))
 
 
 # ===========================================================================
@@ -294,19 +533,140 @@ func _test_coop_console() -> void:
 	con.setup(1, holder)
 	host_add(con)
 	await get_tree().process_frame
+	await get_tree().process_frame
 	_check("layer 2 interactable area", con.collision_layer == 2 and con.collision_mask == 0 and not con.monitoring and con.monitorable and not con.input_ray_pickable)
 	_check("in interactables group", con.is_in_group("interactables"))
 	_check("console_id 1 -> Console B", con.console_id == 1 and con.get_display_name() == "Console B")
 	_check("prompt mentions Activate Console B", con.get_interact_prompt(null).find("Activate Console B") != -1 and con.get_interact_prompt(null).begins_with("Press E"), con.get_interact_prompt(null))
 	con.interact(null)
 	_check("interact forwards console_id to holder", holder.calls.size() == 1 and int(holder.calls[0].get("console_id", -1)) == 1)
-	con.set_online(true)
-	_check("online state changes prompt", con.get_interact_prompt(null).find("Online") != -1)
+	# ---- Art-pack console visual (`console_coop` GLB) with primitive fallback ----
+	var al: Script = load("res://scripts/art/asset_library.gd")
+	var am: Script = load("res://scripts/art/material_library.gd")
+	var has_art: bool = ResourceLoader.exists("res://assets/models/console_coop.glb") or bool(al.has_model("console_coop"))
+	var visuals: Node3D = con.get_node_or_null("Visuals") as Node3D
+	var shape_node: CollisionShape3D = con.get_node_or_null("InteractShape") as CollisionShape3D
+	_check("art swap keeps the layer-2 interact collider (1.3 x 1.9 x 1.0 at y 0.95) and the floating labels", shape_node != null and shape_node.shape is BoxShape3D and (shape_node.shape as BoxShape3D).size.distance_to(Vector3(1.3, 1.9, 1.0)) < 0.001 and shape_node.position.distance_to(Vector3(0.0, 0.95, 0.0)) < 0.001 and visuals != null and visuals.get_node_or_null("ConsoleLabel") is Label3D and visuals.get_node_or_null("HintLabel") is Label3D)
+	_check("CoopConsole uses the console_coop GLB when available (art root under Visuals)", con.is_using_art_model() == has_art, "art=%s has_asset=%s" % [str(con.is_using_art_model()), str(has_art)])
+	if con.is_using_art_model():
+		var art_root: Node3D = con.get_art_root()
+		_check("art console: console_coop GLB root parented under Visuals with the full model", art_root != null and art_root.get_parent() == visuals and art_root.name == "ConsoleCoopArt" and al.count_triangles(art_root) > 4000, "tris=%d" % al.count_triangles(art_root))
+		_check("art console: old primitive pedestal meshes are skipped", visuals.get_node_or_null("Pedestal") == null and visuals.get_node_or_null("BasePlate") == null and visuals.get_node_or_null("LeftPad") == null and visuals.get_node_or_null("Screen") == null and visuals.get_node_or_null("BeaconDome") == null)
+		var em: Dictionary = con.get_art_emissive_materials()
+		_check("art console: five emissive materials resolved (pads A/B, screen, orb, beacon)", em.get("pad_a") is StandardMaterial3D and em.get("pad_b") is StandardMaterial3D and em.get("screen") is StandardMaterial3D and em.get("orb") is StandardMaterial3D and em.get("beacon") is StandardMaterial3D, str(em.keys()))
+		# Per-instance surface overrides on the console's own mesh (never shared GLB materials).
+		var art_mesh: MeshInstance3D = null
+		for mi in am.mesh_instances(art_root):
+			art_mesh = mi as MeshInstance3D
+			break
+		var em_names: Array = ["E_Cyan", "E_Amber", "Screen", "E_Teal", "E_White"]
+		var overrides_ok: bool = art_mesh != null and art_mesh.mesh != null
+		var emissive_seen := 0
+		if overrides_ok:
+			for si in art_mesh.mesh.get_surface_count():
+				var src_mat: Material = art_mesh.mesh.surface_get_material(si)
+				var bname: String = am.base_material_name(src_mat) if src_mat != null else ""
+				if bname in em_names:
+					emissive_seen += 1
+					var ov: Material = art_mesh.get_surface_override_material(si)
+					if ov == null or art_mesh.get_active_material(si) != ov or not (ov is StandardMaterial3D):
+						overrides_ok = false
+		_check("art console: all 5 emissive surfaces use per-instance surface overrides (not the shared GLB materials)", overrides_ok and emissive_seen >= 5, "seen=%d ok=%s" % [emissive_seen, str(overrides_ok)])
+		var pad_a: StandardMaterial3D = em.get("pad_a") as StandardMaterial3D
+		var pad_b: StandardMaterial3D = em.get("pad_b") as StandardMaterial3D
+		# Offline: dim pads (0.4-0.6), pad A in accent A (cyan), pad B in accent B (amber); subtle amber light for console B.
+		var all_off_dim := true
+		for k in em.keys():
+			var m: StandardMaterial3D = em.get(k) as StandardMaterial3D
+			if m == null or m.emission_energy_multiplier < 0.4 - 0.0001 or m.emission_energy_multiplier > 0.6 + 0.0001:
+				all_off_dim = false
+		_check("art console OFFLINE: pads dim (0.4-0.6) in accent colours (pad A cyan, pad B amber)", all_off_dim and pad_a != null and pad_b != null and _col_close(pad_a.emission, CoopConsole.ACCENT_A, 0.02) and _col_close(pad_b.emission, CoopConsole.ACCENT_B, 0.02) and absf(pad_a.emission_energy_multiplier - 0.5) < 0.01 and absf(pad_b.emission_energy_multiplier - 0.5) < 0.01, "a=%s/%.2f b=%s/%.2f" % [str(pad_a.emission if pad_a != null else Color.BLACK), pad_a.emission_energy_multiplier if pad_a != null else -1.0, str(pad_b.emission if pad_b != null else Color.BLACK), pad_b.emission_energy_multiplier if pad_b != null else -1.0])
+		var off_light: OmniLight3D = visuals.get_node_or_null("AccentLight") as OmniLight3D
+		_check("art console OFFLINE: accent light stays subtle in accent B amber (energy 0.3-0.7, no shadows)", off_light != null and off_light.light_energy >= 0.3 and off_light.light_energy <= 0.7 and not off_light.shadow_enabled and _col_close(off_light.light_color, CoopConsole.ACCENT_B.lightened(0.25), 0.05), "energy=%.2f" % (off_light.light_energy if off_light != null else -1.0))
+		# Online: brighter (1.2-1.6), pads switch to synced green, labels/prompt update.
+		con.set_online(true)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var all_on_bright := true
+		for k in em.keys():
+			var m2: StandardMaterial3D = em.get(k) as StandardMaterial3D
+			if m2 == null or m2.emission_energy_multiplier < 1.2 - 0.0001 or m2.emission_energy_multiplier > 1.6 + 0.0001:
+				all_on_bright = false
+		_check("art console ONLINE: all emissives brighter (1.2-1.6); both pads synced green", all_on_bright and _col_close(pad_a.emission, CoopConsole.ACCENT_ONLINE, 0.02) and _col_close(pad_b.emission, CoopConsole.ACCENT_ONLINE, 0.02) and pad_a.emission_energy_multiplier >= 1.2 and pad_a.emission_energy_multiplier <= 1.6 and pad_b.emission_energy_multiplier >= 1.2 and pad_b.emission_energy_multiplier <= 1.6, "a=%.2f b=%.2f scr=%.2f" % [pad_a.emission_energy_multiplier, pad_b.emission_energy_multiplier, (em.get("screen") as StandardMaterial3D).emission_energy_multiplier])
+		_check("online state changes prompt + labels; subtle green accent light", con.get_interact_prompt(null).find("Online") != -1 and (visuals.get_node("ConsoleLabel") as Label3D).text == "CONSOLE B  ONLINE" and (visuals.get_node("HintLabel") as Label3D).text == "SYNC COMPLETE" and _col_close(off_light.light_color, CoopConsole.ACCENT_ONLINE.lightened(0.25), 0.05) and off_light.light_energy >= 0.3 and off_light.light_energy <= 0.7)
+		# Per-instance isolation: a second console keeps its own materials / state, the pristine
+		# template is untouched (no global shared mutations).
+		var con_other := CoopConsole.new()
+		con_other.setup(0, holder)
+		host_add(con_other)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var em_o: Dictionary = con_other.get_art_emissive_materials()
+		var isolated := true
+		for k in em.keys():
+			var ma: Variant = em.get(k)
+			var mb: Variant = em_o.get(k)
+			if ma == null or mb == null or ma == mb or (ma as Object).get_instance_id() == (mb as Object).get_instance_id():
+				isolated = false
+		var other_pad_a: StandardMaterial3D = em_o.get("pad_a") as StandardMaterial3D
+		var other_pad_b: StandardMaterial3D = em_o.get("pad_b") as StandardMaterial3D
+		_check("art console isolation: online console B does not bleed into console A (distinct override materials, A still offline dim in its own accents)", isolated and other_pad_a != null and other_pad_b != null and _col_close(other_pad_a.emission, CoopConsole.ACCENT_A, 0.02) and _col_close(other_pad_b.emission, CoopConsole.ACCENT_B, 0.02) and other_pad_a.emission_energy_multiplier < 0.6 + 0.0001, "a=%.2f" % (other_pad_a.emission_energy_multiplier if other_pad_a != null else -1.0))
+		var fresh: Node3D = al.model("console_coop")
+		var fresh_cyan: Material = am.find_material(fresh, "E_Cyan") if fresh != null else null
+		var fresh_ok: bool = fresh_cyan is StandardMaterial3D and (fresh_cyan as StandardMaterial3D).emission_energy_multiplier > 0.7 and fresh_cyan != pad_a
+		_check("art console: pristine console_coop template material is untouched (not globally mutated)", fresh_ok, "fresh=%s" % (str((fresh_cyan as StandardMaterial3D).emission_energy_multiplier) if fresh_cyan is StandardMaterial3D else "null"))
+		if fresh != null:
+			fresh.free()
+		# Back offline: dim accents again, labels/prompt revert.
+		con.set_online(false)
+		await get_tree().process_frame
+		_check("art console OFFLINE again: pads dim in accent colours, prompt/labels revert", _col_close(pad_a.emission, CoopConsole.ACCENT_A, 0.02) and _col_close(pad_b.emission, CoopConsole.ACCENT_B, 0.02) and pad_a.emission_energy_multiplier < 0.6 + 0.0001 and pad_b.emission_energy_multiplier < 0.6 + 0.0001 and con.get_interact_prompt(null).find("Activate Console B") != -1 and (visuals.get_node("ConsoleLabel") as Label3D).text == "CONSOLE B" and (visuals.get_node("HintLabel") as Label3D).text.find("ACTIVATE SYNC") != -1)
+		con_other.queue_free()
 	con.setup(0, holder)
 	_check("console_id 0 -> Console A", con.get_display_name() == "Console A")
 	con.queue_free()
 	holder.queue_free()
 	await get_tree().process_frame
+	await _check_coop_console_primitive_fallback()
+
+
+## Primitive fallback: a copy of coop_console.gd with the art-library path broken must build the
+## old pedestal visuals and keep collider / labels / prompt / holder wiring / online state.
+func _check_coop_console_primitive_fallback() -> void:
+	var src: String = FileAccess.get_file_as_string("res://scripts/items/coop_console.gd")
+	var fb_script: Script = null
+	if src != "":
+		var fb_code: String = src.replace("class_name CoopConsole\r\n", "").replace("class_name CoopConsole\n", "").replace("const ART_LIBRARY_PATH := \"res://scripts/art/asset_library.gd\"", "const ART_LIBRARY_PATH := \"res://scripts/art/__missing_asset_library__.gd\"")
+		var fb_path := "user://test_gameplay_coop_fallback.gd"
+		var f: FileAccess = FileAccess.open(fb_path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(fb_code)
+			f.close()
+			fb_script = load(fb_path)
+	if fb_script == null:
+		_check("primitive fallback console available for check", false)
+		return
+	var holder := FakeLevel.new()
+	host_add(holder)
+	var con: Area3D = fb_script.new() as Area3D
+	con.call("setup", 1, holder)
+	host_add(con)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var visuals: Node3D = con.get_node_or_null("Visuals") as Node3D
+	var em: Dictionary = con.call("get_art_emissive_materials") as Dictionary
+	_check("primitive fallback console: art path inactive, pedestal/deck/screen/beacon meshes built", not bool(con.call("is_using_art_model")) and con.call("get_art_root") == null and visuals != null and visuals.get_node_or_null("Pedestal") != null and visuals.get_node_or_null("LeftPad") != null and visuals.get_node_or_null("Screen") != null and visuals.get_node_or_null("BeaconDome") != null and visuals.get_node_or_null("ConsoleLabel") is Label3D and visuals.get_node_or_null("HintLabel") is Label3D and visuals.get_node_or_null("AccentLight") is OmniLight3D, "art=%s" % str(con.call("is_using_art_model")))
+	_check("primitive fallback console: layer-2 collider + groups kept", con.collision_layer == 2 and con.is_in_group("interactables") and con.is_in_group("coop_consoles") and con.get_node_or_null("InteractShape") != null)
+	_check("primitive fallback console: prompt + holder wiring intact, no art emissive refs", str(con.call("get_interact_prompt", null)).find("Activate Console B") != -1 and em.get("pad_a") == null and em.get("screen") == null and em.get("orb") == null)
+	con.call("interact", null)
+	_check("primitive fallback console: interact forwards to holder", holder.calls.size() == 1 and int(holder.calls[0].get("console_id", -1)) == 1)
+	con.call("set_online", true)
+	await get_tree().process_frame
+	_check("primitive fallback console: online prompt + hint label", str(con.call("get_interact_prompt", null)).find("Online") != -1 and (visuals.get_node("HintLabel") as Label3D).text == "SYNC COMPLETE" and (visuals.get_node("ConsoleLabel") as Label3D).text == "CONSOLE B  ONLINE")
+	con.queue_free()
+	holder.queue_free()
+	await get_tree().process_frame
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://test_gameplay_coop_fallback.gd"))
 
 
 func host_add(node: Node) -> void:
@@ -467,6 +827,16 @@ func _test_world_item() -> void:
 	pack.set_spawn_velocity(Vector3(1.0, 2.0, 0.0))
 	await get_tree().physics_frame
 	_check("set_spawn_velocity keeps name and node", is_instance_valid(pack) and pack.get_item_id() == "battery_pack" and pack.get_count() == 2)
+	# Art pack pickup model (item_battery_pack GLB) replaces the primitive icon + halo ring.
+	var pack_art: Node3D = pack.get_art_model()
+	if pack.is_using_art_model() and pack_art != null:
+		var spinner_node: Node = pack.get("_spinner")
+		_check("art pickup: battery_pack GLB inside Spinner, primitive icon + halo removed", pack_art.get_parent() == spinner_node and spinner_node.get_node_or_null("GlowRing") == null and spinner_node.get_node_or_null("Cell") == null)
+		_check("art pickup: model scaled up for legibility (>1x) and centred on the spinner axis", pack_art.scale.x > 1.0 and pack_art.scale.x <= 2.2 and pack_art.position.length() > 0.001, "scale=%.2f pos=%s" % [pack_art.scale.x, str(pack_art.position)])
+		var pack_label: Label3D = pack.get("_label")
+		_check("art pickup: label + layer-2 collider kept", pack_label != null and pack_label.text.find("Battery Pack") != -1 and pack.collision_layer == 2 and pack.get("_shape") != null and pack.get("_visual_root") != null)
+	else:
+		_check("primitive pickup icon + halo used when art model is unavailable", pack.get_art_model() == null and (pack.get("_spinner") as Node).get_node_or_null("GlowRing") != null)
 	# Network helpers: pickup-denied notification + idempotent replicated removal.
 	if has_node("/root/GameSession"):
 		var notes: Array = []
@@ -516,7 +886,7 @@ func _test_player_controller_local() -> void:
 	_check("groups players + local_player", p.is_in_group("players") and p.is_in_group("local_player"))
 	_check("callsign/uuid/peer", p.callsign == "Lead Tester" and p.player_uuid == "uuid-lead" and p.peer_id == 1 and p.is_local_player)
 	_check("collision layer 4 mask 1|16", p.collision_layer == 4 and p.collision_mask == 17)
-	_check("runtime nodes built", p.camera != null and p.audio_listener != null and p.interact_ray != null and p.flashlight != null and p.head != null and p.avatar == null)
+	_check("runtime nodes built", p.camera != null and p.audio_listener != null and p.interact_ray != null and p.flashlight != null and p.head != null and p.avatar != null)
 	_check("camera is current", p.camera.current)
 	_check("interact ray 2.8m mask 1|2 with areas", is_equal_approx(absf(p.interact_ray.target_position.z), 2.8) and p.interact_ray.collision_mask == 3 and p.interact_ray.collide_with_areas)
 	_check("inventory restored from state", p.inventory.count_item("battery_pack") == 2 and p.inventory.has_item("motion_sensor") and p.inventory.has_item("stun_baton") and p.inventory.has_item("flashlight"))
@@ -526,35 +896,125 @@ func _test_player_controller_local() -> void:
 	_check("max stats base 100", is_equal_approx(p.get_max_health(), 100.0) and is_equal_approx(p.max_health, 100.0) and is_equal_approx(p.max_stamina, 100.0) and is_equal_approx(p.max_battery, 100.0))
 	_check("light range base 14", is_equal_approx(p.get_light_range(), 14.0))
 	_check("flashlight starts off", not p.flashlight_on and not p.is_flashlight_active() and not p.flashlight.visible)
+	# ---- Local first-person body view, chest-mounted flashlight and viewmodel ----
+	_check("local player has first-person body avatar", p.avatar.is_inside_tree() and p.avatar.get_parent() == p and p.avatar.is_first_person_view() and not p.avatar.is_first_person() and p.avatar.is_alive())
+	_check("local chest flashlight parented to avatar at the FP chest lens (not camera)", p.flashlight.get_parent() == p.avatar and p.flashlight.get_parent() != p.camera and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.01, "%s vs %s" % [str(p.flashlight.position), str(p.avatar.get_current_lamp_position())])
+	_check("local avatar lamp source is chest lamp (or legacy/primitive fallback)", p.avatar.get_lamp_source() in ["operator_chest_lamp", "operator_shoulder_lamp", "primitive", "fallback"], p.avatar.get_lamp_source())
+	_check("FP body pose: body lowered 0.28 / nudged forward 0.06, light origin below eye in front of the torso (chest, not camera lens)", absf(p.avatar.get_body_node().position.y + 0.28) < 0.01 and absf(p.avatar.get_body_node().position.z + 0.06) < 0.01 and p.flashlight.position.y < 1.3 and p.flashlight.position.z < -0.3 and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.01, "body=%s light=%s" % [str(p.avatar.get_body_node().position), str(p.flashlight.position)])
+	_check("local avatar's own SpotLight is external/hidden (single beam)", p.avatar.get_flashlight_node() != p.flashlight and not p.avatar.get_flashlight_node().visible)
+	if p.avatar.is_using_art_model():
+		var art_l: Script = load("res://scripts/art/asset_library.gd")
+		var am_l0: Script = load("res://scripts/art/material_library.gd")
+		var l_art: Node3D = p.avatar.get_art_root()
+		var l_helm: Node3D = art_l.find_part(l_art, "operator_helmet")
+		var l_torso: Node3D = art_l.find_part(l_art, "operator_torso")
+		var l_visors_hidden := true
+		for vn in art_l.VISOR_NODES:
+			var vnode: Node3D = art_l.find_part(l_art, str(vn))
+			if vnode != null and vnode.visible:
+				l_visors_hidden = false
+		_check("local fp body: torso/legs visible, helmet + visors + nameplate hidden", l_torso != null and l_torso.visible and l_helm != null and not l_helm.visible and l_visors_hidden and not p.avatar.get_nameplate_node().visible and (art_l.find_part(l_art, "operator_leg_l") as Node3D).visible)
+		_check("local fp body: body on render layer 2, no body shadows in first person", int((l_torso as MeshInstance3D).layers) == 2 and int((art_l.find_part(l_art, "operator_leg_l") as MeshInstance3D).layers) == 2 and (l_torso as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
+		_check("local fp body: chest lamp is on the visible body", art_l.find_part(l_art, "operator_chest_lamp") != null and (art_l.find_part(l_art, "operator_chest_lamp") as Node3D).visible)
+		# FP trim from the Art review: darker worn torso palette, narrower chest, lamp stood off with a
+		# lens glow dome (layer 2, no shadows) that lights up with the beam.
+		var l_suit: Variant = am_l0.find_material(l_art, "Suit_Base")
+		var l_lamp: Node3D = p.avatar.get_lamp_node()
+		var l_glow: MeshInstance3D = p.avatar._fp_lens_glow
+		_check("local fp body: worn dark olive-grey torso palette (not the pale suit tint) + trimmed torso (0.92, 1.0, 0.90)", l_suit is StandardMaterial3D and _col_close((l_suit as StandardMaterial3D).albedo_color, Color(0.20, 0.22, 0.17, 1.0), 0.02) and l_torso != null and l_torso.scale.distance_to(Vector3(0.92, 1.0, 0.90)) < 0.001, "suit=%s scale=%s" % [str((l_suit as StandardMaterial3D).albedo_color if l_suit is StandardMaterial3D else Color.BLACK), str(l_torso.scale if l_torso != null else Vector3.ZERO)])
+		_check("local fp body: chest lamp stood off in FP, lens glow dome on layer 2 / no shadows (dark while the light is off)", l_lamp != null and l_lamp.position.distance_to(Vector3(0.0, 1.35, -0.23)) < 0.001 and l_glow != null and l_glow.visible and int(l_glow.layers) == 2 and l_glow.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and p.avatar._fp_lens_glow_mat != null and p.avatar._fp_lens_glow_mat.emission_energy_multiplier <= 0.001, "lamp=%s" % str(l_lamp.position if l_lamp != null else Vector3.ZERO))
+		var arm_r_node: Node3D = l_art.get_node_or_null("operator_arm_r")
+		_check("viewmodel hand active -> body right arm hidden (fp body)", arm_r_node != null and not arm_r_node.visible)
+	_check("viewmodel built under camera with fill light on layer 2 only, tempered low energy (~0.30)", p.viewmodel_root != null and p.viewmodel_root.get_parent() == p.camera and p.viewmodel_root.name == "ViewmodelRoot" and p._vm_fill_light != null and p._vm_fill_light.get_parent() == p.camera and p._vm_fill_light.light_cull_mask == 2 and not p._vm_fill_light.shadow_enabled and absf(p._vm_fill_light.light_energy - 0.30) < 0.02 and p._vm_fill_light.light_color.r <= 0.86 and p._vm_fill_light.light_color.b >= 0.70, "energy=%.2f color=%s" % [p._vm_fill_light.light_energy if p._vm_fill_light != null else -1.0, str(p._vm_fill_light.light_color if p._vm_fill_light != null else Color.BLACK)])
+	var vm0: Dictionary = p.get_viewmodel_state()
+	_check("viewmodel starts visible with the flashlight in hand (GLB hand + item)", bool(vm0.get("visible", false)) and str(vm0.get("item_id", "")) == "flashlight" and bool(vm0.get("hand_art", false)) and bool(vm0.get("item_art", false)), str(vm0))
 
 	# Look helpers.
 	var dir0: Vector3 = p.get_look_direction()
 	_check("default look direction is -Z", dir0.distance_to(Vector3(0, 0, -1)) < 0.01, str(dir0))
-	_check("look origin ~ eye height", absf(p.get_look_origin().y - 1.62) < 0.05)
+	_check("look origin ~ eye height (1.68, above collar)", absf(p.get_look_origin().y - 1.68) < 0.03, "y=%.3f" % p.get_look_origin().y)
 	p.apply_look_delta(Vector2(100.0, 0.0))
 	_check("look delta turns yaw", absf(p.rotation.y) > 0.01 and absf(p.get_look_direction().length() - 1.0) < 0.001)
 	p.apply_look_delta(Vector2(-100.0, 0.0))
 	_check("look delta returns to -Z", p.get_look_direction().distance_to(Vector3(0, 0, -1)) < 0.01)
 
-	# Selected item: flashlight toggle.
+	# Selected item: flashlight toggle (Left Click) — chest beam, chest lens + viewmodel flick.
 	p.selected_slot = 0
+	await get_tree().process_frame
 	p.use_selected_item()
 	_check("use flashlight toggles light", p.flashlight_on and p.is_flashlight_active() and p.flashlight.visible)
 	_check("flashlight spot range == light range", is_equal_approx(p.flashlight.spot_range, p.get_light_range()))
+	_check("flashlight on: light stays at the chest lens (not camera) and aims along the camera", p.flashlight.get_parent() == p.avatar and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.02 and absf(p.flashlight.rotation.x - p._pitch) < 0.01)
+	_check("flashlight item use triggers wrist-flick (flashlight_click) animation", str(p.get_viewmodel_state().get("anim", "")) == "flashlight_click")
+	# Let the flick animation finish before the F-key checks (F must not replay it for other items).
+	await get_tree().create_timer(0.34).timeout
+	await get_tree().process_frame   # resume at frame start so Input.action_press is seen as just-pressed
+	_check("flashlight_click animation ends after ~0.28s", str(p.get_viewmodel_state().get("anim", "")) == "")
+	if p.avatar.is_using_art_model():
+		var am_l: Script = load("res://scripts/art/material_library.gd")
+		var lens_l: Variant = am_l.find_material(p.avatar.get_art_root(), "LampLens")
+		var vm_lens_l: Variant = am_l.find_material(p.viewmodel_root, "LampLens")
+		_check("flashlight on: avatar chest lens 1.8 + viewmodel flashlight lens lit", lens_l is StandardMaterial3D and absf((lens_l as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05 and vm_lens_l is StandardMaterial3D and (vm_lens_l as StandardMaterial3D).emission_energy_multiplier > 1.0)
+		_check("flashlight on: FP chest lens glow dome lit warm (1.15) so the lamp reads when looking down", p.avatar._fp_lens_glow_mat != null and p.avatar._fp_lens_glow != null and p.avatar._fp_lens_glow.visible and absf(p.avatar._fp_lens_glow_mat.emission_energy_multiplier - 1.15) < 0.01 and p.avatar._fp_lens_glow_mat.emission_energy_multiplier > 0.5)
 	# Battery drain 0.5%/s.
+	var bat_before_drain: float = p.flashlight_battery
 	p._update_flashlight_battery(10.0)
-	_check("battery drains 0.5%/s", absf(p.flashlight_battery - 35.0) < 0.01, "battery=%s" % str(p.flashlight_battery))
-	# Battery pack restores 60% and consumes one.
+	_check("battery drains 0.5%/s", absf((bat_before_drain - p.flashlight_battery) - 5.0) < 0.01, "battery=%s" % str(p.flashlight_battery))
+	# F (InputMap action `flashlight`) toggles the chest light regardless of the selected slot.
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("F toggles chest light OFF (slot 0)", not p.flashlight_on and not p.flashlight.visible and not p.is_flashlight_active())
+	_check("F while the flashlight is the selected item plays its wrist-flick", str(p.get_viewmodel_state().get("anim", "")) == "flashlight_click")
+	await get_tree().create_timer(0.32).timeout
+	await get_tree().process_frame
 	p.selected_slot = 1
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("F toggles chest light ON while another slot (battery pack) is selected", p.flashlight_on and p.flashlight.visible and p.is_flashlight_active())
+	_check("F with a non-flashlight item selected does not play the flashlight item flick", str(p.get_viewmodel_state().get("anim", "")) != "flashlight_click")
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("F again turns the chest light OFF (and the chest lens dims)", not p.flashlight_on and not p.flashlight.visible)
+	# Battery pack restores 60% and consumes one (raise/twist + consumed-item ghost viewmodel).
+	await get_tree().process_frame
+	var bat_before_use: float = p.flashlight_battery
 	p.use_selected_item()
 	_check("battery pack consumed one", p.inventory.count_item("battery_pack") == 1)
-	_check("battery pack restores 60%", absf(p.flashlight_battery - 95.0) < 0.01, "battery=%s" % str(p.flashlight_battery))
-	# Motion sensor.
+	var vm_bat: Dictionary = p.get_viewmodel_state()
+	_check("battery pack restores 60%", absf(p.flashlight_battery - minf(p.max_battery, bat_before_use + 60.0)) < 0.01, "battery=%s" % str(p.flashlight_battery))
+	_check("battery use plays raise/twist animation + consumed-item ghost", str(vm_bat.get("anim", "")) == "battery_use" and bool(vm_bat.get("ghost", false)) and str(vm_bat.get("ghost_kind", "")) == "battery_use", str(vm_bat))
+	# Motion sensor (last one -> slot becomes empty, hand hides, ghost exits on its own).
 	p.selected_slot = 2
+	await get_tree().process_frame
+	await get_tree().process_frame
 	p.use_selected_item()
 	_check("motion sensor consumed + timer 25s", p.motion_sensor_time > 24.9 and not p.inventory.has_item("motion_sensor"))
+	var vm_ms: Dictionary = p.get_viewmodel_state()
+	_check("motion sensor use plays raise/press animation + consumed-item ghost", str(vm_ms.get("anim", "")) == "motion_sensor_use" and bool(vm_ms.get("ghost", false)) and str(vm_ms.get("ghost_kind", "")) == "motion_sensor_use", str(vm_ms))
+	await get_tree().process_frame
+	_check("empty selected slot hides the viewmodel hand", not bool(p.get_viewmodel_state().get("visible", true)) and str(p.get_viewmodel_state().get("item_id", "x")) == "")
+	if p.avatar.is_using_art_model():
+		_check("empty slot restores the body right arm in first-person view", (p.avatar.get_art_root().get_node_or_null("operator_arm_r") as Node3D).visible)
+	await get_tree().create_timer(0.5).timeout
+	_check("consumed-item ghost finishes and frees itself (no leftover ghost nodes)", not bool(p.get_viewmodel_state().get("ghost", true)) and p._vm_ghost_root.get_child_count() == 0)
 	# Stun baton.
 	p.selected_slot = 3
+	# Reset the (unfloored) test player so it stands at the origin within reach of the fake enemies.
+	p.global_position = Vector3(0.0, 0.0, 0.0)
+	p.velocity = Vector3.ZERO
+	await get_tree().process_frame
+	await get_tree().process_frame
 	var enemy_front := FakeEnemy.new()
 	enemy_front.position = Vector3(0.0, 0.0, -1.4)
 	host_add(enemy_front)
@@ -566,6 +1026,15 @@ func _test_player_controller_local() -> void:
 	await get_tree().process_frame
 	p.use_selected_item()
 	_check("stun baton hits enemy in forward cone", enemy_front.stun_calls.size() == 1 and enemy_back.stun_calls.size() == 0)
+	_check("stun baton use plays wind-up + diagonal swing animation", str(p.get_viewmodel_state().get("anim", "")) == "stun_swing")
+	# Mid-swing the hand/viewmodel is displaced from its rest pose, then settles back.
+	await get_tree().create_timer(0.13).timeout
+	var vm_mid: Dictionary = p.get_viewmodel_state()
+	var mid_off: float = ((vm_mid.get("pos", Vector3.ZERO) as Vector3) - PlayerController.VM_BASE_POS).length()
+	_check("stun swing mid-animation displaces the viewmodel", str(vm_mid.get("anim", "")) == "stun_swing" and mid_off > 0.03, "off=%.3f" % mid_off)
+	await get_tree().create_timer(0.45).timeout
+	var vm_end: Dictionary = p.get_viewmodel_state()
+	_check("stun swing animation ends and the viewmodel returns to rest", str(vm_end.get("anim", "")) == "" and ((vm_end.get("pos", Vector3.ZERO) as Vector3) - PlayerController.VM_BASE_POS).length() < 0.03, str(vm_end.get("pos", Vector3.ZERO)))
 	if enemy_front.stun_calls.size() == 1:
 		var call_info: Dictionary = enemy_front.stun_calls[0]
 		_check("request_stun args (peer, origin, dir, 2.4)", int(call_info.get("peer", -1)) == 1 and is_equal_approx(float(call_info.get("reach", 0.0)), 2.4) and (call_info.get("dir", Vector3.ZERO) as Vector3).distance_to(Vector3(0, 0, -1)) < 0.05)
@@ -573,7 +1042,10 @@ func _test_player_controller_local() -> void:
 	_check("stun cooldown blocks immediate second swing", enemy_front.stun_calls.size() == 1)
 	enemy_front.queue_free()
 	enemy_back.queue_free()
-	# Drop flow.
+	# Drop flow (reset the falling test player back to the origin first).
+	p.global_position = Vector3(0.0, 0.0, 0.0)
+	p.velocity = Vector3.ZERO
+	await get_tree().physics_frame
 	p.selected_slot = 1
 	var drop_pos: Vector3 = p.get_drop_position()
 	_check("drop position 1.2m forward, y = foot+0.5 (>= 0.35)", absf(drop_pos.z + 1.2) < 0.05 and absf(drop_pos.x) < 0.05 and drop_pos.y >= 0.35 and absf(drop_pos.y - (p.global_position.y + 0.5)) < 0.02, str(drop_pos))
@@ -640,6 +1112,18 @@ func _test_player_controller_remote() -> void:
 	_check("ratios -> health/battery", is_equal_approx(r.health, r.max_health * 0.8) and is_equal_approx(r.flashlight_battery, r.max_battery * 0.5))
 	_check("hallucination timer from state", absf(r.hallucination_time - 2.0) < 0.5)
 	_check("avatar reflects state", r.avatar.is_crouched() and r.avatar.is_flashlight_on() and r.avatar.get_flashlight_node().visible and r.avatar.get_nameplate_node().visible)
+	# Remote / Mimic copies: the chest-mounted light sits at the operator's chest lamp lens.
+	var r_light: SpotLight3D = r.avatar.get_flashlight_node()
+	_check("proxy avatar light is at the chest lamp lens (chest lamp on new asset)", r_light.get_parent() == r.avatar.get_body_node() and r.avatar.get_lamp_source() == "operator_chest_lamp" and r_light.position.distance_to(Vector3(0.0, 1.37, -0.44)) < 0.01, "%s @ %s" % [r.avatar.get_lamp_source(), str(r_light.position)])
+	_check("proxy avatar chest light points forward (-Z) with tuning intact", r_light.rotation.length() < 0.001 and r_light.light_energy >= 2.6 and r_light.light_energy <= 3.4 and r_light.spot_angle >= 26.0 and r_light.spot_angle <= 29.0 and r_light.spot_attenuation >= 0.8 and r_light.spot_attenuation <= 1.0)
+	# Mimic-style copy: configuring/toggling the avatar calls used by MimicEnemy keeps the chest light in sync.
+	r.avatar.configure({"name": "Ghost", "suit_color": Color(0.8, 0.3, 0.15), "visor": "veteran", "alive": true})
+	r.avatar.set_first_person(false)
+	r.avatar.set_flashlight(true, 12.0)
+	await get_tree().process_frame
+	_check("mimic-style copy: chest light at lens, full body + nameplate visible", r_light.visible and r_light.get_parent() == r.avatar.get_body_node() and r_light.position.distance_to(Vector3(0.0, 1.37, -0.44)) < 0.01 and r.avatar.get_body_node().visible and r.avatar.get_nameplate_node().text == "Ghost" and is_equal_approx(r_light.spot_range, 12.0))
+	# Restore the proxy state for the remaining checks (flashlight on, ratios 0.8 / 0.5).
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.6, 0.15, flags, 0.8, 0.5, 2.0)
 	# Next state moves target; interpolation approaches it over frames.
 	r.apply_remote_state(2, Vector3(4.0, 0.0, 4.0), 0.6, 0.15, flags, 0.8, 0.5, 0.0)
 	await get_tree().physics_frame
@@ -681,6 +1165,322 @@ func _make_remote_proxy(p_peer_id: int) -> PlayerController:
 	var r := PlayerController.new()
 	r.setup(p_peer_id, {"name": "Peer %d" % p_peer_id, "uuid": "uuid-peer-%d" % p_peer_id, "suit_color": Color(0.4, 0.5, 0.6), "visor": "standard", "alive": true}, false)
 	return r
+
+
+# ===========================================================================
+# First-person viewmodel: per-slot hand, ghost exits, PTT raise
+# ===========================================================================
+
+func _test_viewmodel_slots_and_anims() -> void:
+	_section("First-person viewmodel: hand per hotbar slot, ghost exits, PTT raise")
+	var al_path := "res://scripts/art/asset_library.gd"
+	var has_hand_art: bool = false
+	if ResourceLoader.exists(al_path):
+		var al_tmp: Script = load(al_path)
+		has_hand_art = bool(al_tmp.has_model("fp_hand_r"))
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	p.inventory.add_item("battery_pack", 2)   # slot 2
+	p.inventory.add_item("stun_baton", 1)     # slot 3 (inventory full)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().create_timer(0.3).timeout   # let the equip-raise animation settle
+	_check("viewmodel: right hand uses fp_hand_r GLB when available (procedural fallback otherwise)", bool(p.get_viewmodel_state().get("hand_art", false)) == has_hand_art, "hand_art=%s has_asset=%s" % [str(p.get_viewmodel_state().get("hand_art", "?")), str(has_hand_art)])
+	if bool(p.get_viewmodel_state().get("hand_art", false)):
+		# Art review polish: worn dark bunker palette on the hand (per-instance albedo overrides only).
+		var am_v: Script = load("res://scripts/art/material_library.gd")
+		var al_v: Script = load("res://scripts/art/asset_library.gd")
+		var hs: Variant = am_v.find_material(p._vm_hand_anchor, "Suit_Base")
+		var hg: Variant = am_v.find_material(p._vm_hand_anchor, "M_Steel_Light")
+		var ha: Variant = am_v.find_material(p._vm_hand_anchor, "M_Amber")
+		var hr: Variant = am_v.find_material(p._vm_hand_anchor, "M_Rubber")
+		_check("hand art: worn dark olive-grey palette (sleeve 0.20/0.22/0.17, steel glove/cuff 0.30/0.30/0.26, dim amber band 0.42/0.31/0.13, rubber 0.07/0.075/0.07)", hs is StandardMaterial3D and _col_close((hs as StandardMaterial3D).albedo_color, Color(0.20, 0.22, 0.17, 1.0), 0.02) and hg is StandardMaterial3D and _col_close((hg as StandardMaterial3D).albedo_color, Color(0.30, 0.30, 0.26, 1.0), 0.02) and ha is StandardMaterial3D and _col_close((ha as StandardMaterial3D).albedo_color, Color(0.42, 0.31, 0.13, 1.0), 0.02) and hr is StandardMaterial3D and _col_close((hr as StandardMaterial3D).albedo_color, Color(0.07, 0.075, 0.07, 1.0), 0.02), "sleeve=%s steel=%s amber=%s" % [str((hs as StandardMaterial3D).albedo_color if hs is StandardMaterial3D else Color.BLACK), str((hg as StandardMaterial3D).albedo_color if hg is StandardMaterial3D else Color.BLACK), str((ha as StandardMaterial3D).albedo_color if ha is StandardMaterial3D else Color.BLACK)])
+		var hand_mi: MeshInstance3D = null
+		for hmi in am_v.mesh_instances(p._vm_hand_anchor):
+			var hcand: MeshInstance3D = hmi as MeshInstance3D
+			if hcand != null and am_v.find_surface(hcand, "Suit_Base") >= 0:
+				hand_mi = hcand
+				break
+		var suit_si: int = am_v.find_surface(hand_mi, "Suit_Base") if hand_mi != null else -1
+		var fresh_hand: Node3D = al_v.model("fp_hand_r")
+		var fresh_suit: Variant = am_v.find_material(fresh_hand, "Suit_Base") if fresh_hand != null else null
+		var fresh_hand_ok: bool = fresh_suit is StandardMaterial3D and not _col_close((fresh_suit as StandardMaterial3D).albedo_color, Color(0.20, 0.22, 0.17, 1.0), 0.04)
+		if fresh_hand != null:
+			fresh_hand.free()
+		_check("hand art: palette applied as per-instance surface overrides only (pristine fp_hand_r template keeps its original pale Suit_Base)", hand_mi != null and suit_si >= 0 and hand_mi.get_surface_override_material(suit_si) != null and hand_mi.get_surface_override_material(suit_si) != hand_mi.mesh.surface_get_material(suit_si) and fresh_hand_ok, "fresh=%s" % str((fresh_suit as StandardMaterial3D).albedo_color if fresh_suit is StandardMaterial3D else Color.BLACK))
+	var vm_rest: Dictionary = p.get_viewmodel_state()
+	var rest_pos: Vector3 = vm_rest.get("pos", Vector3.ZERO) as Vector3
+	_check("viewmodel sits further right/down/back, clear of the crosshair (x 0.24-0.34, y -0.33..-0.25, z -0.48..-0.36)", rest_pos.x > 0.24 and rest_pos.x < 0.34 and rest_pos.y < -0.25 and rest_pos.y > -0.33 and rest_pos.z < -0.36 and rest_pos.z > -0.48, str(rest_pos))
+	# Rest-pose hand/forearm polish: 25% scale-down so the forearm does not dominate the forward
+	# view (items keep their own scale; layout stays legible).
+	var rest_hand_scale: float = float(vm_rest.get("hand_scale", 1.0))
+	_check("rest-pose hand/forearm scaled down 25% (hand_scale 0.72-0.78; items keep their own pose scale)", rest_hand_scale > 0.72 and rest_hand_scale < 0.78 and is_equal_approx(p._vm_item_holder.scale.x, float((PlayerController.VM_ITEM_POSES["flashlight"] as Dictionary).get("scale", 1.0))), "hand_scale=%.3f" % rest_hand_scale)
+	# Every item is shown in hand in its slot.
+	var want_ids := ["flashlight", "walkie_talkie", "battery_pack", "stun_baton"]
+	for slot in 4:
+		p.selected_slot = slot
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var st: Dictionary = p.get_viewmodel_state()
+		_check("viewmodel shows slot %d item '%s' (GLB item model)" % [slot, want_ids[slot]], bool(st.get("visible", false)) and str(st.get("item_id", "")) == want_ids[slot] and bool(st.get("item_art", false)), str(st))
+		if slot == 0:
+			var hand: Node3D = p.viewmodel_root.get_node_or_null("Hand")
+			_check("viewmodel hand anchor carries one model child", hand != null and hand.get_child_count() >= 1)
+			var vm_meshes_ok := true
+			var stack: Array = [p.viewmodel_root]
+			while not stack.is_empty():
+				var n: Node = stack.pop_back()
+				if n is MeshInstance3D:
+					var mi: MeshInstance3D = n as MeshInstance3D
+					if mi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF or int(mi.layers) != 2:
+						vm_meshes_ok = false
+				for c in n.get_children():
+					stack.append(c)
+			_check("viewmodel meshes cast no shadows and render on layer 2 only", vm_meshes_ok)
+	# Empty the selected slot by dropping the stun baton: hand hides, body right arm returns.
+	p.selected_slot = 3
+	await get_tree().process_frame
+	await get_tree().process_frame
+	p.request_drop_selected()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var st_empty: Dictionary = p.get_viewmodel_state()
+	_check("dropping the selected item hides the viewmodel hand", not bool(st_empty.get("visible", true)) and str(st_empty.get("item_id", "x")) == "" and p.inventory.get_slot(3).is_empty())
+	if p.avatar != null and p.avatar.is_using_art_model():
+		_check("empty slot: body right arm is visible again (viewmodel inactive)", (p.avatar.get_art_root().get_node_or_null("operator_arm_r") as Node3D).visible)
+	# Picking an item into that empty selected slot brings the hand back.
+	p.inventory.add_item("keycard", 1)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var st_key: Dictionary = p.get_viewmodel_state()
+	_check("pickup into the selected empty slot shows the hand again (keycard)", bool(st_key.get("visible", false)) and str(st_key.get("item_id", "")) == "keycard" and bool(st_key.get("item_art", false)), str(st_key))
+	# Present/pulse animation for keycard (non-consumed, notification only).
+	p.use_selected_item()
+	var st_present: Dictionary = p.get_viewmodel_state()
+	_check("keycard use plays present animation, keeps item, no ghost", str(st_present.get("anim", "")) == "present" and p.inventory.has_item("keycard") and not bool(st_present.get("ghost", true)))
+	await get_tree().create_timer(0.45).timeout
+	# Walkie: LMB switches power ON + switch-press flick; PTT raises the walkie toward the face.
+	p.selected_slot = 1
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var base_pos: Vector3 = p.get_viewmodel_state().get("pos", Vector3.ZERO) as Vector3
+	p.use_selected_item()
+	await get_tree().process_frame
+	_check("walkie use plays switch-press flick and turns the radio ON", str(p.get_viewmodel_state().get("anim", "")) == "walkie_use" and p.walkie_on, str(p.get_viewmodel_state().get("anim", "")))
+	Input.action_press("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().create_timer(0.3).timeout
+	var st_ptt: Dictionary = p.get_viewmodel_state()
+	_check("PTT while walkie ON + equipped: radio_active + walkie raised toward the camera", p.radio_active and float(st_ptt.get("ptt_blend", 0.0)) > 0.8 and (st_ptt.get("pos", Vector3.ZERO) as Vector3).x < base_pos.x - 0.08, "blend=%.2f pos=%s" % [float(st_ptt.get("ptt_blend", 0.0)), str(st_ptt.get("pos", Vector3.ZERO))])
+	# PTT polish: the raised arm is pulled a bit further left/lower and scaled down (~17% vs rest)
+	# so it no longer fills the right/lower screen, while the walkie stays clearly in hand.
+	var ptt_pos: Vector3 = st_ptt.get("pos", Vector3.ZERO) as Vector3
+	var ptt_hand_scale: float = float(st_ptt.get("hand_scale", 1.0))
+	_check("PTT raise holds the walkie left/lower/nearer and shrinks the arm (~0.705 vs 0.75 at rest) with the walkie still shown", ptt_pos.x < base_pos.x - 0.14 and ptt_pos.z > base_pos.z + 0.015 and ptt_hand_scale < rest_hand_scale - 0.03 and ptt_hand_scale > 0.66 and str(st_ptt.get("item_id", "")) == "walkie_talkie" and bool(st_ptt.get("visible", false)) and bool(st_ptt.get("item_art", false)), "pos=%s hand_scale=%.3f" % [str(ptt_pos), ptt_hand_scale])
+	Input.action_release("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().create_timer(0.35).timeout
+	var st_low: Dictionary = p.get_viewmodel_state()
+	_check("releasing PTT stops radio_active and lowers the walkie", not p.radio_active and float(st_low.get("ptt_blend", 1.0)) < 0.1 and absf(float(st_low.get("hand_scale", 0.0)) - rest_hand_scale) < 0.005, "blend=%.2f hand_scale=%.3f" % [float(st_low.get("ptt_blend", 1.0)), float(st_low.get("hand_scale", 0.0))])
+	# Switching away keeps the radio ON but the hand shows the other item and V no longer transmits.
+	p.selected_slot = 0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_press("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie unequipped: viewmodel shows flashlight, radio stays ON but V does not raise/transmit", str(p.get_viewmodel_state().get("item_id", "")) == "flashlight" and p.walkie_on and not p.radio_active and float(p.get_viewmodel_state().get("ptt_blend", 1.0)) < 0.1)
+	Input.action_release("radio_transmit")
+	await get_tree().process_frame
+	# Death hides hand, body and clears any ghost.
+	p.selected_slot = 2
+	await get_tree().process_frame
+	p._apply_damage_local(999.0, "Viewmodel Test")
+	await get_tree().process_frame
+	var st_dead: Dictionary = p.get_viewmodel_state()
+	_check("death hides the viewmodel hand and clears ghosts; avatar body hidden", not bool(st_dead.get("visible", true)) and not bool(st_dead.get("ghost", true)) and not p.avatar.visible and p._vm_ghost_root.get_child_count() == 0)
+	p.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
+# Walkie-Talkie power state: ON monitors/drains, equipped + PTT replies, persistence
+# ===========================================================================
+
+func _test_walkie_state() -> void:
+	_section("Walkie-Talkie power, drain, transmit gating & persistence")
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var notes: Array = []
+	var note_cb: Callable = func(t: String) -> void: notes.append(t)
+	p.selected_slot = 0
+	await get_tree().process_frame
+	# --- initial state: OFF, 100% ---
+	_check("walkie: fresh spawn defaults OFF with 100% charge", not p.walkie_on and is_equal_approx(p.walkie_charge, 100.0) and not p.is_walkie_on() and p.has_walkie() and is_equal_approx(p.get_walkie_charge_ratio(), 1.0))
+	_check("walkie: only equipped while the walkie is the selected slot", not p.is_walkie_equipped() and not p.walkie_equipped)
+	# PTT while OFF (even equipped) must not transmit.
+	p.selected_slot = 1
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie: selected walkie -> equipped", p.is_walkie_equipped() and p.walkie_equipped)
+	Input.action_press("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie OFF + PTT: no transmission", not p.radio_active)
+	Input.action_release("radio_transmit")
+	await get_tree().process_frame
+	# --- LMB toggles ON with notification ---
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p.use_selected_item()
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("walkie: LMB turns it ON + notification", p.walkie_on and p.is_walkie_on() and notes.has("Walkie-Talkie ON — monitoring channel. Hold V with it equipped to reply."), str(notes))
+	_check("walkie: ON reports state (report counter + reported charge)", p.walkie_report_count >= 1 and absf(p._walkie_reported_charge - p.walkie_charge) < 0.2)
+	# PTT while ON + equipped transmits.
+	Input.action_press("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie ON + equipped + PTT: radio_active true", p.radio_active)
+	Input.action_release("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie: releasing V stops transmission", not p.radio_active)
+	# --- switching slots keeps power & drain, blocks transmit ---
+	p.selected_slot = 0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie: switching to flashlight keeps power ON but unequips", p.walkie_on and p.is_walkie_on() and not p.is_walkie_equipped() and not p.walkie_equipped)
+	var c0: float = p.walkie_charge
+	p._update_walkie(10.0)
+	_check("walkie: drains 0.3%/s while ON even when unequipped", absf((c0 - p.walkie_charge) - 3.0) < 0.02, "charge=%.3f" % p.walkie_charge)
+	Input.action_press("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie ON but unequipped + PTT: no transmission", not p.radio_active)
+	Input.action_release("radio_transmit")
+	await get_tree().process_frame
+	# Draining reports about once per second.
+	var reports_before: int = p.walkie_report_count
+	p._update_walkie(1.05)
+	_check("walkie: throttled ~1/s state report while draining", p.walkie_report_count == reports_before + 1 and p._walkie_reported_charge <= p.walkie_charge + 0.0001, "count %d -> %d" % [reports_before, p.walkie_report_count])
+	# --- drain to empty auto-off ---
+	p.walkie_charge = 0.6
+	p.walkie_on = true
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p._update_walkie(3.0)   # would drain 0.9 -> clamps at 0, auto-off
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("walkie: reaching 0 clamps at 0, switches OFF, notifies battery dead", is_equal_approx(p.walkie_charge, 0.0) and not p.walkie_on and not p.is_walkie_on() and notes.has("Walkie-Talkie battery dead."), str(notes))
+	# --- cannot enable at 0 charge ---
+	p.selected_slot = 1
+	await get_tree().process_frame
+	await get_tree().process_frame
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p.use_selected_item()
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("walkie: LMB at 0 charge refuses + dead-battery hint", not p.walkie_on and notes.has("Walkie-Talkie battery dead — use a Battery Pack."), str(notes))
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p.set_walkie_power(true)
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("walkie: set_walkie_power(true) at 0 charge stays OFF + hint", not p.walkie_on and notes.has("Walkie-Talkie battery dead — use a Battery Pack."), str(notes))
+	# --- battery pack: flashlight +60%, walkie +25, stays OFF when it was OFF/dead ---
+	p.inventory.add_item("battery_pack", 1)   # slot 2
+	await get_tree().process_frame
+	p.flashlight_battery = 30.0
+	p.walkie_charge = 10.0
+	p.selected_slot = 2
+	await get_tree().process_frame
+	await get_tree().process_frame
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	var rc_before: int = p.walkie_report_count
+	p.use_selected_item()
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("battery pack: flashlight +60 AND walkie +25 in one use (consumed, state reported)", is_equal_approx(p.flashlight_battery, 90.0) and is_equal_approx(p.walkie_charge, 35.0) and p.inventory.count_item("battery_pack") == 0 and p.walkie_report_count == rc_before + 1, "fl=%.2f wk=%.2f" % [p.flashlight_battery, p.walkie_charge])
+	_check("battery pack: notification mentions flashlight and walkie; dead/off walkie stays off", p.walkie_on == false and notes.has("Battery pack used: flashlight battery +60%, Walkie-Talkie +25% charge."), str(notes))
+	# An ON walkie stays ON when recharged; pack usable when the flashlight is full but the walkie is not.
+	p.walkie_charge = 35.0
+	p.walkie_on = true
+	p.flashlight_battery = p.max_battery
+	p.inventory.add_item("battery_pack", 1)
+	await get_tree().process_frame
+	p.selected_slot = 2
+	await get_tree().process_frame
+	await get_tree().process_frame
+	p.use_selected_item()
+	_check("battery pack: usable when only the walkie needs charge; ON walkie stays ON at +25", p.walkie_on and absf(p.walkie_charge - 60.0) < 0.2 and is_equal_approx(p.flashlight_battery, p.max_battery) and not p.inventory.has_item("battery_pack"), "wk=%.2f" % p.walkie_charge)
+	# Both full -> refuses without consuming.
+	p.inventory.add_item("battery_pack", 1)
+	await get_tree().process_frame
+	p.walkie_charge = 100.0
+	p.flashlight_battery = p.max_battery
+	p.selected_slot = 2
+	await get_tree().process_frame
+	await get_tree().process_frame
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p.use_selected_item()
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("battery pack: refused when flashlight and walkie are both full", p.inventory.count_item("battery_pack") == 1 and notes.has("Flashlight and Walkie-Talkie batteries are already full."), str(notes))
+	p.inventory.remove_from_slot(2, -1)
+	await get_tree().process_frame
+	# --- toggling OFF notification ---
+	p.selected_slot = 1
+	await get_tree().process_frame
+	await get_tree().process_frame
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p.use_selected_item()
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("walkie: LMB again turns it OFF + notification, item kept", not p.walkie_on and notes.has("Walkie-Talkie OFF.") and p.inventory.has_item("walkie_talkie"), str(notes))
+	# --- losing the walkie: inactive, stored state remains, no drain, no transmit ---
+	p.set_walkie_power(true)
+	_check("walkie: set_walkie_power(true) turns ON (with charge, carried)", p.walkie_on and p.is_walkie_on())
+	p.inventory.remove_from_slot(1, -1)   # lose the walkie while it is ON
+	_check("walkie: without the item in inventory it is inactive but stored state remains", not p.has_walkie() and not p.is_walkie_on() and p.walkie_on)
+	var c_lost: float = p.walkie_charge
+	p._update_walkie(5.0)
+	_check("walkie: no drain while the walkie is not carried", is_equal_approx(p.walkie_charge, c_lost))
+	Input.action_press("radio_transmit")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("walkie: no transmission without the item", not p.radio_active)
+	Input.action_release("radio_transmit")
+	await get_tree().process_frame
+	p.inventory.add_item("walkie_talkie", 1)   # back in slot 1
+	await get_tree().process_frame
+	_check("walkie: re-picked walkie resumes its stored ON state", p.has_walkie() and p.is_walkie_on())
+	# --- restore / persistence ---
+	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 80.0, "battery": 70.0, "walkie_on": true, "walkie_charge": 63.5})
+	_check("walkie restore: ON + charge 63.5 from saved state", p.walkie_on and is_equal_approx(p.walkie_charge, 63.5) and p.is_walkie_on() and absf(p.get_walkie_charge_ratio() - 0.635) < 0.001)
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}], "health": 80.0, "walkie_on": true, "walkie_charge": 0.0})
+	_check("walkie restore: saved ON with 0 charge clamps OFF", not p.walkie_on and is_equal_approx(p.walkie_charge, 0.0) and not p.is_walkie_on())
+	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}], "health": 80.0})
+	_check("walkie restore: missing fields default to OFF + 100%", not p.walkie_on and is_equal_approx(p.walkie_charge, 100.0))
+	# --- death turns the radio off and reports ---
+	p.set_walkie_power(true)
+	var rd_before: int = p.walkie_report_count
+	p._apply_damage_local(999.0, "Walkie Test")
+	_check("walkie: death switches the radio OFF and reports it", not p.walkie_on and p.walkie_report_count > rd_before and not p.is_walkie_on())
+	# --- item database descriptions ---
+	var wmeta: Dictionary = ItemDatabase.get_item("walkie_talkie")
+	var bmeta: Dictionary = ItemDatabase.get_item("battery_pack")
+	var wdesc: String = str(wmeta.get("description", ""))
+	var bdesc: String = str(bmeta.get("description", ""))
+	_check("ItemDatabase: walkie description documents ON/OFF, monitoring, drain and equipped PTT", wdesc.find("ON") != -1 and wdesc.find("monitor") != -1 and wdesc.find("0.3%") != -1 and wdesc.find("equipped") != -1 and wdesc.find("V") != -1)
+	_check("ItemDatabase: battery pack description mentions flashlight 60% + walkie +25 charge", bdesc.find("60%") != -1 and bdesc.find("Walkie-Talkie") != -1 and bdesc.find("+25") != -1)
+	p.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
 
 
 # ===========================================================================

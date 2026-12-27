@@ -581,6 +581,57 @@ func _test_listener(p_host: Node) -> void:
 	_check("Listener joins 'enemies' group, layer 8 / mask 1", listener.is_in_group("enemies") and listener.collision_layer == GameConfig.COLLISION_ENEMY and listener.collision_mask == GameConfig.LAYER_MASK_WORLD)
 	_check("Listener starts patrolling", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL, "state=%d" % int(listener.get_state_info().get("state_id", -1)))
 
+	# Art pack (enemy_listener GLB) replaces the primitive build; named parts + local glow material.
+	var l_parts_ok: bool = true
+	for l_part in ["Listener_Body", "Listener_Claws", "Listener_Ears", "Listener_SonarGlow"]:
+		if listener.find_child(l_part, true, false) == null:
+			l_parts_ok = false
+	var l_glow: StandardMaterial3D = listener.get("_art_glow_mat")
+	var l_ears: Node3D = listener.get("_art_ears")
+	_check("Listener uses the art-pack model (Listener_Body, Listener_Claws, Listener_Ears, Listener_SonarGlow)", l_parts_ok and listener.get("_art_root") != null)
+	_check("Listener sonar glow is an instance-local E_Bio_Green copy on the ear-hub pivot", l_glow != null and l_ears != null and ArtMaterials.base_material_name(l_glow) == "E_Bio_Green" and l_ears.position.distance_to(Vector3(0.0, 1.735, -0.335)) < 0.02, str(l_ears.position) if l_ears != null else "no ears")
+
+	# Review follow-up: nameplate sits above the head (not on the chest), and the pale organics are
+	# restyled per instance so the torch beam does not wash the Listener out.
+	var l_label: Label3D = listener.get_node_or_null("Visuals/NameLabel") as Label3D
+	var l_art: Node3D = listener.get("_art_root") as Node3D
+	var l_top_y: float = 0.0
+	for l_part_name in ["Listener_Body", "Listener_Claws", "Listener_Ears", "Listener_SonarGlow"]:
+		var l_part: MeshInstance3D = ArtLibrary.find_part(l_art, l_part_name) as MeshInstance3D
+		if l_part != null:
+			var l_part_top: Vector3 = l_part.global_transform * l_part.get_aabb().end
+			l_top_y = maxf(l_top_y, l_art.to_local(l_part_top).y)
+	_check("Listener nameplate: billboarded 'Listener' Label3D raised above the head (y 2.25-2.5, clear of the ~2.08 m model top)", l_label != null and l_label.text == "Listener" and l_label.billboard == BaseMaterial3D.BILLBOARD_ENABLED and is_zero_approx(l_label.position.x) and is_zero_approx(l_label.position.z) and l_label.position.y >= 2.25 and l_label.position.y <= 2.5 and l_label.position.y - 0.12 >= l_top_y and not l_label.shaded and l_label.visible and l_label.outline_size > 0, "label_y=%.2f top=%.2f text=%s billboard=%d" % [l_label.position.y if l_label != null else -1.0, l_top_y, l_label.text if l_label != null else "none", l_label.billboard if l_label != null else -1])
+	var l_flesh: StandardMaterial3D = ArtMaterials.find_material(l_art, "Flesh_Pale") as StandardMaterial3D
+	var l_bone: StandardMaterial3D = ArtMaterials.find_material(l_art, "Bone") as StandardMaterial3D
+	var l_membrane: StandardMaterial3D = ArtMaterials.find_material(l_art, "Membrane") as StandardMaterial3D
+	_check("Listener organics restyled per instance: sickly grey-green skin, darker bone, murky membrane with its glow dimmed to 0.55 (below the sonar pulse base)", l_flesh != null and l_bone != null and l_membrane != null and _col_near(l_flesh.albedo_color, ListenerEnemy.ART_SKIN_TINT) and _col_near(l_bone.albedo_color, ListenerEnemy.ART_BONE_TINT) and _col_near(l_membrane.albedo_color, ListenerEnemy.ART_MEMBRANE_TINT, 0.01) and l_membrane.emission_enabled and is_equal_approx(l_membrane.emission_energy_multiplier, ListenerEnemy.ART_MEMBRANE_GLOW) and l_glow.emission_energy_multiplier > l_membrane.emission_energy_multiplier and l_flesh.albedo_color.v < 0.55, "flesh=%s bone=%s membrane=%s m_e=%.2f glow_e=%.2f" % [l_flesh.albedo_color.to_html(false) if l_flesh != null else "-", l_bone.albedo_color.to_html(false) if l_bone != null else "-", l_membrane.albedo_color.to_html(false) if l_membrane != null else "-", l_membrane.emission_energy_multiplier if l_membrane != null else -1.0, l_glow.emission_energy_multiplier])
+	# A pristine instance still carries the untouched shared GLB colours: restyle did not edit the source.
+	var l_fresh: Node3D = ArtLibrary.model("enemy_listener")
+	var l_fresh_flesh: StandardMaterial3D = ArtMaterials.find_material(l_fresh, "Flesh_Pale") as StandardMaterial3D
+	var l_fresh_membrane: StandardMaterial3D = ArtMaterials.find_material(l_fresh, "Membrane") as StandardMaterial3D
+	_check("restyle(shared=false) leaves the shared GLB material untouched (a fresh instance keeps pale Flesh_Pale + bright Membrane)", l_fresh_flesh != null and l_fresh_membrane != null and l_fresh_flesh.get_instance_id() != l_flesh.get_instance_id() and l_fresh_membrane.get_instance_id() != l_membrane.get_instance_id() and _col_near(l_fresh_flesh.albedo_color, Color(0.643, 0.651, 0.62), 0.02) and l_fresh_membrane.emission_energy_multiplier > 0.95, "fresh=%s e=%.2f" % [l_fresh_flesh.albedo_color.to_html(false) if l_fresh_flesh != null else "-", l_fresh_membrane.emission_energy_multiplier if l_fresh_membrane != null else -1.0])
+	if l_fresh != null and l_fresh.get_parent() == null:
+		l_fresh.free()
+	# Per-instance isolation: a second Listener gets its own restyled copies + its own sonar glow.
+	var listener2 := ListenerEnemy.new()
+	listener2.name = "Enemy_Listener_1"
+	listener2.position = Vector3(9.0, 0.0, 22.0)
+	listener2.setup_enemy("Enemy_Listener_1", 1)
+	root.add_child(listener2)
+	await _sim_seconds(p_host, 0.05)
+	var l2_art: Node3D = listener2.get("_art_root") as Node3D
+	var l2_flesh: StandardMaterial3D = ArtMaterials.find_material(l2_art, "Flesh_Pale") as StandardMaterial3D
+	var l2_bone: StandardMaterial3D = ArtMaterials.find_material(l2_art, "Bone") as StandardMaterial3D
+	var l2_membrane: StandardMaterial3D = ArtMaterials.find_material(l2_art, "Membrane") as StandardMaterial3D
+	var l2_glow: StandardMaterial3D = listener2.get("_art_glow_mat") as StandardMaterial3D
+	if l2_glow != null:
+		l2_glow.emission_energy_multiplier = 9.0
+	_check("Listener materials are per-instance (skin/bone/membrane overrides + sonar glow are independent copies)", l2_flesh != null and l2_bone != null and l2_membrane != null and l2_glow != null and l2_flesh.get_instance_id() != l_flesh.get_instance_id() and l2_bone.get_instance_id() != l_bone.get_instance_id() and l2_membrane.get_instance_id() != l_membrane.get_instance_id() and l2_glow.get_instance_id() != l_glow.get_instance_id() and _col_near(l2_flesh.albedo_color, ListenerEnemy.ART_SKIN_TINT) and l_glow.emission_energy_multiplier < 2.5, "l1_glow=%.2f l2_glow=%.2f" % [l_glow.emission_energy_multiplier, l2_glow.emission_energy_multiplier if l2_glow != null else -1.0])
+	root.remove_child(listener2)
+	listener2.queue_free()
+	await _sim_seconds(p_host, 0.02)
+
 	# Faint noise far away does not qualify (score 0.25 / 10 = 0.025 < 0.035).
 	listener.apply_noise(Vector3(0.0, 0.0, 0.0), 0.25, 1, "footstep")
 	await _sim_seconds(p_host, 0.1)
@@ -592,6 +643,7 @@ func _test_listener(p_host: Node) -> void:
 	var linfo: Dictionary = listener.get_state_info()
 	_check("Qualifying player noise triggers CHASE", int(linfo.get("state_id", -1)) == BaseEnemy.STATE_CHASE and int(linfo.get("target_peer", 0)) == 1, "state=%d" % int(linfo.get("state_id", -1)))
 	_check("Listener records noise position as last known target", (linfo.get("target_pos", Vector3.ONE) as Vector3).distance_to(Vector3(0.0, 0.0, 0.0)) < 0.05)
+	_check("Listener art: sonar ears swell + E_Bio_Green glow flares while chasing (> 1.2)", l_glow.emission_energy_multiplier > 1.2 and l_ears.scale.x > 0.86 and l_ears.scale.x < 1.1, "energy=%.2f scale=%.3f" % [l_glow.emission_energy_multiplier, l_ears.scale.x])
 
 	var listener_hit: bool = await _wait_until(p_host, func() -> bool: return player.damage_taken > 0.0, 4.0)
 	_check("Listener reaches noise origin and claws the player", listener_hit, "dmg=%.1f pos=%.1f" % [player.damage_taken, listener.global_position.z])
@@ -633,12 +685,19 @@ func _test_listener(p_host: Node) -> void:
 	listener.request_stun(1, stun_orig, Vector3(-1.0, 0.0, 0.0), 2.4)
 	await _sim_seconds(p_host, 0.1)
 	_check("Listener can be stunned (state 6)", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED)
+	_check("Listener art: stun folds the ears (~0.9) and nearly kills the sonar glow (< 0.45)", absf(l_ears.scale.x - 0.9) < 0.02 and l_glow.emission_energy_multiplier < 0.45, "scale=%.3f energy=%.2f" % [l_ears.scale.x, l_glow.emission_energy_multiplier])
 	var lpos: Vector3 = listener.global_position
 	await _sim_seconds(p_host, 0.4)
 	_check("Stunned Listener stays put", listener.global_position.distance_to(lpos) < 0.08)
 	var _unused_stun_d: float = stun_d
 	await _sim_seconds(p_host, 0.6)
 	_check("Listener recovers from stun", int(listener.get_state_info().get("state_id", -1)) != BaseEnemy.STATE_STUNNED)
+
+	# Death: the nameplate hides with the visual root and the sonar glow dies out.
+	listener.apply_damage_from_host(500.0, 1)
+	await _sim_seconds(p_host, 0.05)
+	var l_dead_info: Dictionary = listener.get_state_info()
+	_check("Listener art: death hides the nameplate + art root and extinguishes the sonar glow", not bool(l_dead_info.get("alive", true)) and l_label != null and not l_label.visible and not l_label.is_visible_in_tree() and not (listener.get("_visual_root") as Node3D).visible and l_glow.emission_energy_multiplier <= 0.01, "alive=%s label=%s glow=%.2f" % [str(l_dead_info.get("alive", "?")), str(l_label.visible) if l_label != null else "none", l_glow.emission_energy_multiplier])
 
 	await _free_arena(p_host, root)
 
@@ -693,6 +752,12 @@ func _test_lurker(p_host: Node) -> void:
 	var was_observed: bool = bool(lurker.get_state_info().get("observed", false))
 	_check("Lurker observation scan reports the observer", was_observed or int(lurker.get_state_info().get("observer_count", 0)) >= 0)
 
+	# Art pack (enemy_lurker GLB): named parts + localized Eye_Violet; gaze/flee shrinks the eye cluster.
+	var k_eye_node: Node3D = lurker.get("_art_eye_cluster")
+	var k_eye_mat: StandardMaterial3D = lurker.get("_art_eye_mat")
+	_check("Lurker uses the art-pack model (Lurker_Body, Lurker_EyeCluster, Eye_Violet)", lurker.get("_art_root") != null and lurker.find_child("Lurker_Body", true, false) != null and k_eye_node != null and k_eye_mat != null and ArtMaterials.base_material_name(k_eye_mat) == "Eye_Violet")
+	_check("Lurker art: fleeing from gaze shrinks/flickers the eyes (< 0.95 scale, energy < 1.3)", k_eye_node.scale.x < 0.95 and k_eye_mat.emission_energy_multiplier < 1.3, "scale=%.3f energy=%.2f" % [k_eye_node.scale.x, k_eye_mat.emission_energy_multiplier])
+
 	var hid: bool = await _wait_until(p_host, func() -> bool: return lurker.is_hidden(), 9.0)
 	var hinfo: Dictionary = lurker.get_state_info()
 	_check("Lurker reaches a hiding spot and hides (state 7)", hid and int(hinfo.get("state_id", -1)) == BaseEnemy.STATE_SPECIAL, "hidden=%s state=%d" % [str(hinfo.get("hidden", false)), int(hinfo.get("state_id", -1))])
@@ -706,6 +771,7 @@ func _test_lurker(p_host: Node) -> void:
 	await _sim_seconds(p_host, 0.8)
 	var winfo: Dictionary = lurker.get_state_info()
 	_check("Hidden Lurker waits while players are far away", lurker.is_hidden() and int(winfo.get("emerge_count", 0)) == 0, "hidden=%s emerge=%d pos=%s hide=%s player=%s hidden_state=%s" % [str(lurker.is_hidden()), int(winfo.get("emerge_count", 0)), str(lurker.global_position), str(winfo.get("hide_target", Vector3.ZERO)), str(player.global_position), str(winfo.get("hidden", false))])
+	_check("Lurker art: hiding hides the art with the visual root and pulls the eye cluster in (~0.8)", not (lurker.get("_visual_root") as Node3D).visible and not (lurker.get("_art_root") as Node3D).is_visible_in_tree() and absf(k_eye_node.scale.x - 0.8) < 0.03, "scale=%.3f" % k_eye_node.scale.x)
 
 	# Move next to the hidden Lurker but look AWAY from it and keep battery healthy.
 	var to_lurker: Vector3 = hide_pos - player.global_position
@@ -727,6 +793,7 @@ func _test_lurker(p_host: Node) -> void:
 		_check("Lurker hit deals 28 damage", is_equal_approx(float(kev.get("amount", 0.0)), 28.0), "amount=%.1f" % float(kev.get("amount", 0.0)))
 		_check("Lurker hit source name is 'Lurker'", str(kev.get("source", "")) == "Lurker", str(kev.get("source", "")))
 	_check("Lurker hit is not an instakill", player.damage_taken < 80.0, "total=%.1f" % player.damage_taken)
+	_check("Lurker art: ambushing/chasing swells the eye cluster (>= 1.0) and pulses Eye_Violet (> 1.25)", k_eye_node.scale.x >= 0.999 and k_eye_mat.emission_energy_multiplier > 1.25, "scale=%.3f energy=%.2f" % [k_eye_node.scale.x, k_eye_mat.emission_energy_multiplier])
 
 	# Hidden Lurker rejects stun requests (not targetable while hidden).
 	await _free_arena(p_host, root)
@@ -842,6 +909,15 @@ func _test_blast_door(p_host: Node) -> void:
 	_check("Door blocker is a StaticBody3D on layer 16", blocker != null and blocker is StaticBody3D and (blocker as StaticBody3D).collision_layer == GameConfig.COLLISION_DOOR)
 	_check("Door blocker is hidden while open", blocker != null and not (blocker as StaticBody3D).visible)
 
+	# Art pack: blast_door slab + blast_door_frame + override_panel (primitives are the fallback).
+	var art_root: Node3D = trap.get("_door_art_root")
+	var art_holder: Node3D = trap.get("_door_art_holder")
+	var strip_mat: StandardMaterial3D = trap.get("_strip_mat")
+	var screen_mat: StandardMaterial3D = trap.get("_panel_screen_mat")
+	_check("Blast door uses art models (Blast_Door, Blast_Door_Frame, Override_Panel)", trap.get_node_or_null("DoorRig/DoorArt/DoorSlide/blast_door/Blast_Door") != null and trap.get_node_or_null("DoorRig/FrameArt/blast_door_frame/Blast_Door_Frame") != null and trap.get_node_or_null("ConsoleRig/OverridePanelArt/override_panel/Override_Panel") != null)
+	_check("Blast door state materials localized per trap (E_Red strips, Screen panel)", bool(trap.get_state_info().get("art_door", false)) and bool(trap.get_state_info().get("art_console", false)) and art_holder != null and strip_mat != null and ArtMaterials.base_material_name(strip_mat) == "E_Red" and screen_mat != null and ArtMaterials.base_material_name(screen_mat) == "Screen")
+	_check("Blast door open: art slab hidden/raised, strips neutral amber-grey (not red/green)", art_root != null and not art_root.visible and is_equal_approx(float(trap.get_state_info().get("door_slide", 0.0)), 1.0) and strip_mat.emission.g > 0.45 and strip_mat.emission.r > strip_mat.emission.b, "col=%s" % strip_mat.emission.to_html(false))
+
 	# Player inside room -> door closes on the next host tick.
 	await _sim_seconds(p_host, 0.2)
 	var sinfo: Dictionary = trap.get_state_info()
@@ -849,6 +925,8 @@ func _test_blast_door(p_host: Node) -> void:
 	_check("Blocker becomes visible when closed", blocker != null and (blocker as StaticBody3D).visible)
 	_check("Trapped player is notified", trap.last_notification.find("Lockdown engaged") != -1, trap.last_notification)
 	_check("Override prompt offers the 2.5 s hack", trap.get_override_prompt(p_outside) == "[E] Hack override (2.5 s)", trap.get_override_prompt(p_outside))
+	await _sim_seconds(p_host, 0.2)
+	_check("Lockdown art: slab drops in (slide ~0.0 on the floor) and strips pulse dim red", art_root != null and art_root.visible and absf(float(trap.get_state_info().get("door_slide", 1.0))) < 0.02 and absf(art_holder.position.y) < 0.02 and strip_mat.emission.r > 0.6 and strip_mat.emission.g < 0.25, "slide=%.3f col=%s" % [float(trap.get_state_info().get("door_slide", 1.0)), strip_mat.emission.to_html(false)])
 
 	# Trapped player using the override from inside is rejected.
 	trap._on_override_interact(p_inside)
@@ -884,6 +962,7 @@ func _test_blast_door(p_host: Node) -> void:
 	var oinfo: Dictionary = trap.get_state_info()
 	_check("2.5 s hack reopens the blast door", not trap.is_closed() and int(oinfo.get("override_count", 0)) == 1 and str(oinfo.get("last_open_reason", "")) == "override", "closed=%s reason=%s" % [str(oinfo.get("closed", true)), str(oinfo.get("last_open_reason", ""))])
 	_check("Blocker hidden again after reopening", blocker != null and not (blocker as StaticBody3D).visible)
+	_check("Release art: slab raised + hidden again, strips back to neutral amber-grey", art_root != null and not art_root.visible and absf(float(oinfo.get("door_slide", 0.0)) - 1.0) < 0.02 and strip_mat.emission.g > 0.45 and strip_mat.emission.r > strip_mat.emission.b, "slide=%.3f col=%s" % [float(oinfo.get("door_slide", 0.0)), strip_mat.emission.to_html(false)])
 	_check("8 s re-arm cooldown starts after reopening", float(oinfo.get("cooldown", 0.0)) > 7.0 and float(oinfo.get("cooldown", 0.0)) <= 8.0, "cooldown=%.2f" % float(oinfo.get("cooldown", 0.0)))
 	_check("Override completion notifies the hacker", trap.last_notification.find("Override complete") != -1, trap.last_notification)
 	_check("no longer hacking after completion", not trap.is_hacking())
@@ -933,9 +1012,14 @@ func _test_blast_door(p_host: Node) -> void:
 	var trap2 := LockdownBlastDoorTrap.new()
 	trap2.name = "BlastDoor_Rect"
 	trap2.position = Vector3(0.0, 0.0, 7.0)
-	trap2.configure(_make_blast_cfg({"room_id": 4, "room_size": Vector2(5.0, 5.0)}))
+	trap2.configure(_make_blast_cfg({"room_id": 4, "room_size": Vector2(5.0, 5.0), "width": 2.6}))
 	root2.add_child(trap2)
 	await _sim_seconds(p_host, 0.25)
+	var holder2: Node3D = trap2.get("_door_art_holder")
+	var fholder2: Node3D = trap2.get_node_or_null("DoorRig/FrameArt") as Node3D
+	var bcol2: CollisionShape3D = trap2.get("_blocker_col") as CollisionShape3D
+	var bshape2: BoxShape3D = bcol2.shape as BoxShape3D
+	_check("Blast door art scales with config width (2.6 m: slab 2.6/3.02, frame 2.6/2.6, blocker 2.6, own E_Red copy)", holder2 != null and absf(holder2.scale.x - 2.6 / 3.02) < 0.001 and fholder2 != null and absf(fholder2.scale.x - 1.0) < 0.001 and absf(bshape2.size.z - 2.6) < 0.001 and trap2.get("_strip_mat") != strip_mat and ArtMaterials.base_material_name(trap2.get("_strip_mat")) == "E_Red", "slab=%.3f frame=%.3f" % [holder2.scale.x if holder2 != null else -1.0, fholder2.scale.x if fholder2 != null else -1.0])
 	_check("room_size footprint: player outside the rectangle does not trigger (even within 6.5 m radius)", not trap2.is_closed())
 	p_far.global_position = Vector3(1.5, 0.0, 1.5)
 	await _sim_seconds(p_host, 0.25)
@@ -958,7 +1042,7 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	# Listener parked far away to observe the alarm noise reach it (dist ~ 18.4 m -> score > threshold).
 	var listener := ListenerEnemy.new()
 	listener.name = "Enemy_Listener_Alarm"
-	listener.global_position = Vector3(12.0, 0.0, 16.0)
+	listener.position = Vector3(12.0, 0.0, 16.0)
 	listener.setup_enemy("Enemy_Listener_Alarm", 1)
 	root.add_child(listener)
 	await _sim_seconds(p_host, 0.2)
@@ -970,8 +1054,13 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	root.add_child(trap)
 	await _sim_seconds(p_host, 0.2)
 
+	var t_ainfo: Dictionary = trap.get_state_info()
+	var t_beam_mat: StandardMaterial3D = trap.get("_beam_mat")
+	var t_lens_mat: StandardMaterial3D = trap.get("_lens_mat")
 	_check("Tripwire joins 'traps' group", trap.is_in_group("traps"))
 	_check("Tripwire builds emitter posts + beam", bool(trap.get_state_info().get("has_beam", false)))
+	_check("Tripwire uses art emitters at both endpoints + keeps the LaserBeam mesh", int(t_ainfo.get("art_emitters", 0)) == 2 and trap.get_node_or_null("EmitterArt0/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("EmitterArt1/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("BeamRig/LaserBeam") != null, "emitters=%d" % int(t_ainfo.get("art_emitters", 0)))
+	_check("Tripwire beam is a thin semi-transparent red line (armed alpha ~0.55) with localized art LaserLens", t_beam_mat != null and t_beam_mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA and t_beam_mat.cull_mode == BaseMaterial3D.CULL_DISABLED and t_beam_mat.albedo_color.a >= 0.45 and t_beam_mat.albedo_color.a <= 0.56 and t_beam_mat.emission.r > 0.5 and t_lens_mat != null and ArtMaterials.base_material_name(t_lens_mat) == "LaserLens", "alpha=%.2f beam_e=%.2f lens_e=%.2f" % [t_beam_mat.albedo_color.a if t_beam_mat != null else -1.0, t_beam_mat.emission_energy_multiplier if t_beam_mat != null else -1.0, t_lens_mat.emission_energy_multiplier if t_lens_mat != null else -1.0])
 	_check("Standing player on the beam takes 28 damage", is_equal_approx(p1.damage_taken, 28.0), "dmg=%.1f" % p1.damage_taken)
 	var events: Array = p1.damage_events.duplicate(true)
 	if not events.is_empty():
@@ -982,6 +1071,9 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	_check("Beam dims while recharging", bool(info.get("has_beam", false)) and float(info.get("visual_cooldown", 0.0)) > 0.0)
 	_check("Alarm noise is dispatched and attracts the Listener", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_CHASE or int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_INVESTIGATE, "listener state=%d" % int(listener.get_state_info().get("state_id", -1)))
 	_check("Listener was alerted by the alarm (has_target)", bool(listener.get_state_info().get("has_target", false)))
+	# After the short trigger flicker the beam dims almost off and the LaserLens dims for the recharge.
+	await _sim_seconds(p_host, 0.45)
+	_check("Tripwire art: flicker settles into near-off beam + dim LaserLens during cooldown", t_lens_mat.emission_energy_multiplier < 0.35 and t_beam_mat.emission_energy_multiplier < 0.25 and t_beam_mat.albedo_color.a < 0.2, "lens=%.2f beam=%.2f alpha=%.2f" % [t_lens_mat.emission_energy_multiplier, t_beam_mat.emission_energy_multiplier, t_beam_mat.albedo_color.a])
 
 	# Free the listener so it cannot interfere with the cooldown/crouch checks.
 	listener.queue_free()
@@ -993,6 +1085,7 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	p2.global_position = Vector3(1.0, 0.0, 0.0)
 	var rearmed: bool = await _wait_until(p_host, func() -> bool: return bool(trap.get_state_info().get("armed", false)), 7.0)
 	_check("Tripwire re-arms after ~6 s cooldown", rearmed and float(trap.get_state_info().get("cooldown", 1.0)) <= 0.0)
+	_check("Tripwire art: re-arm restores the armed beam (alpha 0.55, emission 1.6) + LaserLens (2.15)", absf(t_lens_mat.emission_energy_multiplier - 2.15) < 0.02 and absf(t_beam_mat.emission_energy_multiplier - 1.6) < 0.01 and absf(t_beam_mat.albedo_color.a - 0.55) < 0.01, "lens=%.2f beam=%.2f" % [t_lens_mat.emission_energy_multiplier, t_beam_mat.emission_energy_multiplier])
 	await _sim_seconds(p_host, 0.3)
 	_check("Crouched player passes under the beam unharmed", is_equal_approx(p2.damage_taken, 0.0), "dmg=%.1f" % p2.damage_taken)
 	# Standing up in the beam triggers it again.
@@ -1024,17 +1117,21 @@ func _test_hallucination_vent(p_host: Node) -> void:
 	await _sim_seconds(p_host, 0.45)
 
 	_check("Vent joins 'traps' group", trap.is_in_group("traps"))
+	var v_glow: StandardMaterial3D = trap.get("_glow_mat")
+	_check("Vent uses the art-pack vent_grate (Vent_Grate node) with an under-glow material", bool(trap.get_state_info().get("art_vent", false)) and trap.get_node_or_null("VentRig/VentGrateArt/Vent_Grate") != null and v_glow != null, "art_vent=%s" % str(trap.get_state_info().get("art_vent", false)))
 	_check("Vent trigger radius follows config radius", is_equal_approx(trap.trigger_radius, 2.0))
 	_check("Vent applies hallucination for 8 s to every player inside radius", p1.hallucination_calls == [8.0] and p3.hallucination_calls == [8.0], "p1=%s p3=%s" % [str(p1.hallucination_calls), str(p3.hallucination_calls)])
 	_check("Vent does not affect players outside radius", p2.hallucination_calls.is_empty(), str(p2.hallucination_calls))
 	var vinfo: Dictionary = trap.get_state_info()
 	_check("Vent enters 12 s cooldown after firing", int(vinfo.get("trigger_count", 0)) == 1 and float(vinfo.get("cooldown", 0.0)) > 10.0, "cooldown=%.2f" % float(vinfo.get("cooldown", 0.0)))
 	_check("Vent gas visual state runs (~2 s) and is headless-safe (no particles)", float(vinfo.get("gas_time", 0.0)) > 0.0 and not bool(vinfo.get("has_particles", true)))
+	_check("Vent art: gas brightens the murky moss/violet under-glow (0.8-1.3, not neon)", v_glow.emission_energy_multiplier > 0.8 and v_glow.emission_energy_multiplier <= 1.3, "e=%.2f" % v_glow.emission_energy_multiplier)
 	_check("Inside players get a gas notification", trap.last_notification.find("gas") != -1, trap.last_notification)
 
 	# Gas emission visual ends after ~2 s, but the cooldown keeps the vent silent.
 	await _sim_seconds(p_host, 2.2)
 	_check("Gas visual ends after ~2 s while cooldown continues", float(trap.get_state_info().get("gas_time", 1.0)) <= 0.0 and int(trap.get_state_info().get("trigger_count", 0)) == 1, "cooldown=%.2f" % float(trap.get_state_info().get("cooldown", 0.0)))
+	_check("Vent art: under-glow returns to dim murky idle after the gas clears (<= 0.3)", v_glow.emission_energy_multiplier <= 0.3, "e=%.2f" % v_glow.emission_energy_multiplier)
 
 	# Move p3 out; once the 12 s cooldown expires only p1 is gassed again.
 	p3.global_position = Vector3(4.0, 0.0, 0.0)
@@ -1078,6 +1175,10 @@ func _suite_result() -> Dictionary:
 	return {"passed": _passes, "failed": _failures.size(), "failures": _failures.duplicate()}
 
 
+func _col_near(a: Color, b: Color, eps: float = 0.004) -> bool:
+	return absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b) < eps
+
+
 func _fac_teleport(player: Node, pos: Vector3) -> void:
 	player.set("velocity", Vector3.ZERO)
 	(player as Node3D).global_position = Vector3(pos.x, 0.0, pos.z)
@@ -1110,6 +1211,45 @@ func _fac_room_center(facility: Node, pos: Vector3) -> Vector3:
 		if c is Vector3:
 			return c as Vector3
 	return Vector3.ZERO
+
+
+func _fac_clear_spot_near(facility: Node, from_pos: Vector3, preferred_dir: Vector3, dist: float) -> Vector3:
+	## Picks a spot `dist` metres from `from_pos` (preferring `preferred_dir`) that lies inside the
+	## same room, outside any hero-landmark keep-out ring, and in clear line of sight — so an enemy
+	## can actually path to a noise reported there (hero rooms have a central landmark island).
+	var dir: Vector3 = preferred_dir
+	dir.y = 0.0
+	if dir.length() < 0.05:
+		dir = Vector3(1.0, 0.0, 0.0)
+	dir = dir.normalized()
+	var fallback: Vector3 = Vector3((from_pos + dir * dist).x, 0.0, (from_pos + dir * dist).z)
+	var plan_v: Variant = facility.get("plan")
+	if not (plan_v is Dictionary) or not (facility is Node3D):
+		return fallback
+	var plan: Dictionary = plan_v as Dictionary
+	var room_idx: int = FacilityGenerator.find_room_index_for_position(plan, from_pos)
+	var rooms: Array = plan.get("rooms", []) as Array
+	if room_idx < 0 or room_idx >= rooms.size():
+		return fallback
+	var room: Dictionary = rooms[room_idx] as Dictionary
+	var center: Vector3 = room.get("center", Vector3.ZERO) as Vector3
+	var half: Vector2 = (room.get("size", Vector2(8.0, 8.0)) as Vector2) * 0.5
+	var min_center_dist: float = float(room.get("keep_out_radius", 0.0)) + 1.0
+	var space: PhysicsDirectSpaceState3D = (facility as Node3D).get_world_3d().direct_space_state
+	for dist_try in [dist, dist - 0.8, dist + 0.8]:
+		for angle_deg in [0.0, 35.0, -35.0, 70.0, -70.0, 105.0, -105.0, 140.0, -140.0]:
+			var cand: Vector3 = from_pos + dir.rotated(Vector3.UP, deg_to_rad(float(angle_deg))) * float(dist_try)
+			cand.y = 0.0
+			if absf(cand.x - center.x) > half.x - 0.8 or absf(cand.z - center.z) > half.y - 0.8:
+				continue
+			if Vector2(cand.x - center.x, cand.z - center.z).length() < min_center_dist:
+				continue
+			if space == null:
+				return cand
+			var q := PhysicsRayQueryParameters3D.create(from_pos + Vector3(0.0, 1.0, 0.0), cand + Vector3(0.0, 1.0, 0.0), GameConfig.LAYER_MASK_WORLD)
+			if space.intersect_ray(q).is_empty():
+				return cand
+	return fallback
 
 
 func _fac_stun_enemy(enemy: Node, duration: float) -> bool:
@@ -1364,6 +1504,11 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		# ===================================================================
 		# STEP 3: Lurker flees from the real player's camera gaze, hides, ambushes
 		# ===================================================================
+		# In the current facility layout the Lurker lives in the blast-door room (room 5): gazing
+		# at it from inside that room would trigger the lockdown and seal its hide route. Hold the
+		# blast door's re-arm cooldown during the Lurker step so the room stays open; STEP 4 then
+		# starts from a clean, un-triggered door.
+		blast.set("_cooldown", 60.0)
 		var lurker_pos: Vector3 = lurker.global_position
 		var l_center: Vector3 = _fac_room_center(facility, lurker_pos)
 		var toward_center: Vector3 = l_center - lurker_pos
@@ -1383,7 +1528,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 			await _sim_seconds(p_host, 0.1)
 			l_fled = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_FLEE or lurker.is_hidden(), 1.6)
 		_check("Real local player's gaze makes the Lurker flee (real camera look direction)", l_fled, "state=%d lurker=%s player=%s" % [int(lurker.get_state_info().get("state_id", -1)), str(lurker.global_position), str(player.global_position)])
-		var l_hid: bool = await _wait_until(p_host, func() -> bool: return lurker.is_hidden(), 12.0)
+		var l_hid: bool = await _wait_until(p_host, func() -> bool: return lurker.is_hidden(), 18.0)
 		var lh_info: Dictionary = lurker.get_state_info()
 		_check("Lurker reaches a real facility hiding spot and hides (state 7, hidden flag off, no collision)", l_hid and int(lh_info.get("state_id", -1)) == BaseEnemy.STATE_SPECIAL and (int(lh_info.get("flags", 1)) & BaseEnemy.FLAG_VISIBLE) == 0 and lurker.collision_layer == 0, "hidden=%s state=%d pos=%s hide=%s flags=%d layer=%d" % [str(l_hid), int(lh_info.get("state_id", -1)), str(lurker.global_position), str(lh_info.get("hide_target", Vector3.ZERO)), int(lh_info.get("flags", 0)), lurker.collision_layer])
 		var hide_pos: Vector3 = lh_info.get("hide_target", Vector3.ZERO) as Vector3
@@ -1408,6 +1553,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		_fac_teleport(player, home_pos)
 		_fac_heal_full(player)
 		_fac_stun_enemy(lurker, 120.0)
+		blast.set("_cooldown", 0.0)
 		await _sim_seconds(p_host, 0.25)
 
 		# ===================================================================
@@ -1484,7 +1630,10 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		if li_dir.length() < 0.5:
 			li_dir = Vector3(1.0, 0.0, 0.0)
 		li_dir = li_dir.normalized()
-		_fac_teleport(player, listener_pos + li_dir * 4.0)
+		# The Listener's room is a hero room (centre landmark): stand in the open near it rather
+		# than inside the keep-out ring, so the alarm noise origin is reachable on foot.
+		var li_spot: Vector3 = _fac_clear_spot_near(facility, Vector3(listener_pos.x, 0.0, listener_pos.z), li_dir, 4.0)
+		_fac_teleport(player, li_spot)
 		await _sim_seconds(p_host, 0.2)
 		var hp_before_s: float = float(player.get("health"))
 		var noise_pos: Vector3 = Vector3(player.global_position.x, 0.0, player.global_position.z)

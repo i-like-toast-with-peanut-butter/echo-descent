@@ -3,6 +3,18 @@ extends Area3D
 ## Keycard-locked supply cache (ROADMAP §5.11).
 ## Interactable Area3D on collision layer 2. Forwards interactions to the facility
 ## root (`cache_interact(cache_id, player)`), which owns the host-authoritative flow.
+##
+## Derelict-bunker look: olive-drab armoured crate from the art pack (`supply_cache` GLB)
+## with a hinged `Cache_Lid` that swings open (-1.25 rad), a dim amber keycard reader that
+## turns moss-green when opened, and a weak local amber/moss light. Primitive fallback.
+
+const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
+const COL_AMBER := Color(0.95, 0.55, 0.20)
+const COL_MOSS := Color(0.36, 0.82, 0.34)
+const COL_READER := Color(0.20, 0.62, 0.56)
+
+static var _art_lib: Script = null
+static var _art_checked: bool = false
 
 var cache_id: int = 0
 var contents: Array = []
@@ -16,6 +28,10 @@ var _light: OmniLight3D = null
 var _label: Label3D = null
 var _lid_pivot: Node3D = null
 var _glow_plate_mat: StandardMaterial3D = null
+var _art_node: Node3D = null
+var _lid_node: Node3D = null
+var _art_led_mat: StandardMaterial3D = null
+var _art_lid_opened_applied: bool = false
 
 
 func setup(p_cache_id: int, p_contents: Array) -> void:
@@ -34,19 +50,34 @@ func _ready() -> void:
 	_build_visuals()
 	if opened:
 		_apply_opened_visuals()
+		# Already-open caches (late join sync) snap the lid open immediately.
+		if _lid_node != null:
+			_lid_node.rotation.x = -1.25
+		set_process(false)
 	else:
 		set_process(true)
 
 
 func _process(delta: float) -> void:
-	if opened:
-		return
 	_t += delta
-	var wave: float = sin(_t * 2.6 + float(cache_id) * 1.7)
-	if _light != null:
-		_light.light_energy = 1.35 + 0.4 * wave
-	if _beacon_mat != null:
-		_beacon_mat.emission_energy_multiplier = 2.2 + 0.8 * wave
+	if not opened:
+		var wave: float = sin(_t * 2.6 + float(cache_id) * 1.7)
+		if _light != null:
+			_light.light_energy = 0.62 + 0.14 * wave
+		if _art_led_mat != null:
+			_art_led_mat.emission_energy_multiplier = 1.0 + 0.3 * wave
+		if _beacon_mat != null:
+			_beacon_mat.emission_energy_multiplier = 1.0 + 0.3 * wave
+		return
+	# Lid swing animation (art model only; the primitive lid snaps in _apply_opened_visuals).
+	if _lid_node != null and is_instance_valid(_lid_node):
+		if _lid_node.rotation.x > -1.249:
+			_lid_node.rotation.x = lerpf(_lid_node.rotation.x, -1.25, clampf(delta * 8.0, 0.0, 1.0))
+			if _lid_node.rotation.x > -1.26:
+				_lid_node.rotation.x = -1.25
+				set_process(false)
+		else:
+			set_process(false)
 
 
 func interact(player: Node = null) -> void:
@@ -82,6 +113,15 @@ func _find_facility() -> Node:
 # Runtime visuals
 # ---------------------------------------------------------------------------
 
+static func _ensure_art() -> void:
+	if _art_checked:
+		return
+	_art_checked = true
+	if ResourceLoader.exists(ART_LIB_PATH):
+		var res: Resource = load(ART_LIB_PATH)
+		_art_lib = res as Script if res is Script else null
+
+
 func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
@@ -106,20 +146,57 @@ func _add_box(parent: Node3D, box_name: String, size: Vector3, pos: Vector3, mat
 	return mi
 
 
+func _mat_base_name(mat: Material) -> String:
+	if mat == null:
+		return ""
+	var n: String = mat.resource_name
+	if n == "":
+		return ""
+	return n.split(".")[0]
+
+
+func _replace_model_mat(root: Node, mat_name: String, replacement: Material) -> int:
+	if root == null or replacement == null:
+		return 0
+	var touched := 0
+	if root is MeshInstance3D:
+		var mi := root as MeshInstance3D
+		if mi.mesh != null:
+			for i in mi.mesh.get_surface_count():
+				var mat: Material = mi.get_active_material(i)
+				if mat != null and _mat_base_name(mat) == mat_name:
+					mi.set_surface_override_material(i, replacement)
+					touched += 1
+	for c in root.get_children():
+		touched += _replace_model_mat(c, mat_name, replacement)
+	return touched
+
+
+func _find_node_by_name(root: Node, target_name: String) -> Node3D:
+	if root == null:
+		return null
+	var base: String = str(root.name).split("@")[0]
+	if base == target_name and root is Node3D:
+		return root as Node3D
+	for c in root.get_children():
+		var found := _find_node_by_name(c, target_name)
+		if found != null:
+			return found
+	return null
+
+
+func _emit_mat(color: Color, energy: float, albedo: Color) -> StandardMaterial3D:
+	return _make_mat(albedo, 0.35, 0.05, color, energy)
+
+
 func _build_visuals() -> void:
 	if _built:
 		return
 	_built = true
+	_ensure_art()
 
-	var mat_body := _make_mat(Color(0.14, 0.19, 0.17), 0.55, 0.55)
-	var mat_trim := _make_mat(Color(0.3, 0.35, 0.34), 0.4, 0.75)
-	var mat_dark := _make_mat(Color(0.06, 0.08, 0.08), 0.5, 0.5)
-	var mat_keycard := _make_mat(Color(0.2, 0.8, 0.95), 0.3, 0.1, Color(0.25, 0.85, 1.0), 1.2)
-	_beacon_mat = _make_mat(Color(0.55, 0.35, 0.08), 0.3, 0.0, Color(1.0, 0.62, 0.18), 2.4)
-	_lock_mat = _make_mat(Color(0.4, 0.28, 0.06), 0.35, 0.1, Color(1.0, 0.62, 0.18), 2.0)
-	_glow_plate_mat = _make_mat(Color(0.12, 0.3, 0.32), 0.4, 0.0, Color(0.3, 0.95, 0.8), 1.4)
-
-	# Interact collider (layer 2 only).
+	# Interact collider (layer 2 only). Kept 1.8 m tall so the player's horizontal eye-height
+	# interact ray (1.62 m) hits the low art crate from a normal standing aim.
 	var shape := BoxShape3D.new()
 	shape.size = Vector3(1.4, 1.8, 1.4)
 	var col := CollisionShape3D.new()
@@ -132,7 +209,65 @@ func _build_visuals() -> void:
 	root.name = "Visuals"
 	add_child(root)
 
-	# Crate body (visual only — caches never block navigation).
+	var art: Node3D = null
+	if _art_lib != null:
+		var inst: Variant = _art_lib.call("model", "supply_cache")
+		if inst is Node3D:
+			art = inst as Node3D
+		elif inst is Node:
+			(inst as Node).free()
+	if art != null:
+		_art_node = art
+		art.name = "ArtCache"
+		art.scale = Vector3.ONE * 1.12
+		root.add_child(art)
+		_lid_node = _find_node_by_name(art, "Cache_Lid")
+		# Per-instance emissive overrides: dim amber reader/LEDs (turn moss green when opened).
+		_art_led_mat = _emit_mat(COL_AMBER, 1.0, Color(0.2, 0.11, 0.025))
+		_replace_model_mat(art, "E_Amber", _art_led_mat)
+		_beacon_mat = _emit_mat(COL_READER, 0.9, Color(0.03, 0.12, 0.11))
+		_replace_model_mat(art, "E_Cyan", _beacon_mat)
+		_glow_plate_mat = _emit_mat(COL_MOSS, 0.55, Color(0.05, 0.14, 0.06))
+		_replace_model_mat(art, "E_Green", _glow_plate_mat)
+	else:
+		_build_primitive_crate(root)
+
+	# Floating label.
+	_label = Label3D.new()
+	_label.name = "CacheLabel"
+	_label.text = "SUPPLY CACHE\nKEYCARD REQUIRED"
+	_label.font_size = 44
+	_label.pixel_size = 0.0036
+	_label.modulate = Color(0.95, 0.72, 0.38, 1.0)
+	_label.outline_size = 14
+	_label.outline_modulate = Color(0.03, 0.028, 0.02, 1.0)
+	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_label.no_depth_test = true
+	_label.shaded = false
+	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_label.position = Vector3(0, 1.38, 0)
+	root.add_child(_label)
+
+	# Weak amber keycard glow.
+	_light = OmniLight3D.new()
+	_light.name = "CacheLight"
+	_light.light_color = COL_AMBER
+	_light.light_energy = 0.62
+	_light.omni_range = 3.6
+	_light.omni_attenuation = 1.8
+	_light.shadow_enabled = false
+	_light.position = Vector3(0, 1.0, -0.3)
+	root.add_child(_light)
+
+
+func _build_primitive_crate(root: Node3D) -> void:
+	# Fallback primitive crate (used only when the art pack GLB is unavailable).
+	var mat_body := _make_mat(Color(0.19, 0.2, 0.12), 0.72, 0.32)
+	var mat_trim := _make_mat(Color(0.25, 0.27, 0.24), 0.5, 0.6)
+	var mat_dark := _make_mat(Color(0.05, 0.06, 0.055), 0.6, 0.45)
+	_beacon_mat = _emit_mat(COL_AMBER, 1.0, Color(0.2, 0.11, 0.025))
+	_lock_mat = _emit_mat(COL_READER, 0.9, Color(0.03, 0.12, 0.11))
+	_glow_plate_mat = _emit_mat(COL_MOSS, 0.55, Color(0.05, 0.14, 0.06))
 	_add_box(root, "Body", Vector3(1.0, 0.72, 0.82), Vector3(0, 0.36, 0), mat_body)
 	_add_box(root, "SkidPlate", Vector3(1.08, 0.08, 0.9), Vector3(0, 0.04, 0), mat_dark)
 	for sx in [-1.0, 1.0]:
@@ -140,67 +275,58 @@ func _build_visuals() -> void:
 			_add_box(root, "CornerPost", Vector3(0.07, 0.74, 0.07), Vector3(sx * 0.48, 0.37, sz * 0.39), mat_trim)
 	_add_box(root, "BandLow", Vector3(1.03, 0.055, 0.85), Vector3(0, 0.18, 0), mat_dark)
 	_add_box(root, "BandHigh", Vector3(1.03, 0.055, 0.85), Vector3(0, 0.6, 0), mat_dark)
-	# Front lock panel + reader slit (front = -Z).
 	_add_box(root, "LockPanel", Vector3(0.34, 0.24, 0.05), Vector3(0, 0.42, -0.42), mat_dark)
 	_add_box(root, "LockSlit", Vector3(0.24, 0.05, 0.03), Vector3(0, 0.45, -0.45), _lock_mat)
-	_add_box(root, "CardSlot", Vector3(0.08, 0.1, 0.02), Vector3(0, 0.36, -0.45), mat_keycard)
-	# Inner glow plate (revealed when the lid opens).
 	_add_box(root, "InnerGlow", Vector3(0.74, 0.03, 0.56), Vector3(0, 0.7, 0), _glow_plate_mat)
-
-	# Hinged lid (hinge at the back edge, +Z).
 	_lid_pivot = Node3D.new()
 	_lid_pivot.name = "LidPivot"
 	_lid_pivot.position = Vector3(0, 0.72, 0.41)
 	root.add_child(_lid_pivot)
 	_add_box(_lid_pivot, "Lid", Vector3(1.04, 0.14, 0.86), Vector3(0, 0.07, -0.41), mat_body)
 	_add_box(_lid_pivot, "LidTrim", Vector3(1.07, 0.05, 0.89), Vector3(0, 0.03, -0.41), mat_trim)
-	_add_box(_lid_pivot, "LidBeaconHousing", Vector3(0.3, 0.06, 0.2), Vector3(0, 0.17, -0.66), mat_dark)
-	_add_box(_lid_pivot, "LidBeacon", Vector3(0.22, 0.05, 0.12), Vector3(0, 0.21, -0.66), _beacon_mat)
-
-	# Floating label.
-	_label = Label3D.new()
-	_label.name = "CacheLabel"
-	_label.text = "SUPPLY CACHE\nKEYCARD REQUIRED"
-	_label.font_size = 48
-	_label.pixel_size = 0.0038
-	_label.modulate = Color(1.0, 0.76, 0.36, 1.0)
-	_label.outline_size = 14
-	_label.outline_modulate = Color(0.03, 0.02, 0.01, 1.0)
-	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.no_depth_test = true
-	_label.shaded = false
-	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.position = Vector3(0, 1.62, 0)
-	root.add_child(_label)
-
-	# Amber keycard glow.
-	_light = OmniLight3D.new()
-	_light.name = "CacheLight"
-	_light.light_color = Color(1.0, 0.64, 0.24)
-	_light.light_energy = 1.5
-	_light.omni_range = 4.5
-	_light.omni_attenuation = 1.3
-	_light.shadow_enabled = false
-	_light.position = Vector3(0, 1.35, -0.2)
-	root.add_child(_light)
+	_add_box(_lid_pivot, "LidBeacon", Vector3(0.24, 0.06, 0.14), Vector3(0, 0.17, -0.64), _beacon_mat)
 
 
 func _apply_opened_visuals() -> void:
-	set_process(false)
+	if not opened:
+		return
+	if _art_node != null:
+		# Moss-green reader / dim amber LEDs + green inner plate; lid is swung open in _process.
+		_art_lid_opened_applied = true
+		var green_led := _emit_mat(COL_MOSS, 0.5, Color(0.05, 0.16, 0.07))
+		_replace_model_mat(_art_node, "E_Amber", green_led)
+		if _beacon_mat != null:
+			_beacon_mat.emission = COL_MOSS
+			_beacon_mat.emission_energy_multiplier = 0.25
+			_beacon_mat.albedo_color = Color(0.05, 0.14, 0.08)
+		if _glow_plate_mat != null:
+			_glow_plate_mat.emission_energy_multiplier = 0.8
+		if _light != null:
+			_light.light_color = COL_MOSS
+			_light.light_energy = 0.28
+		if _label != null:
+			_label.text = "SUPPLY CACHE\nOPENED"
+			_label.modulate = Color(0.58, 0.66, 0.55, 0.95)
+		if _lid_node != null:
+			if not is_processing():
+				_lid_node.rotation.x = -1.25
+			set_process(true)
+		return
+	# Primitive fallback.
 	if _lid_pivot != null:
 		_lid_pivot.rotation.x = deg_to_rad(-74.0)
 	if _beacon_mat != null:
-		_beacon_mat.emission = Color(0.3, 1.0, 0.55)
+		_beacon_mat.emission = COL_MOSS
 		_beacon_mat.emission_energy_multiplier = 0.45
 		_beacon_mat.albedo_color = Color(0.1, 0.25, 0.15)
 	if _lock_mat != null:
-		_lock_mat.emission_energy_multiplier = 0.15
-		_lock_mat.albedo_color = Color(0.12, 0.15, 0.14)
+		_lock_mat.emission_energy_multiplier = 0.2
+		_lock_mat.albedo_color = Color(0.08, 0.2, 0.12)
 	if _light != null:
-		_light.light_color = Color(0.4, 0.95, 0.6)
-		_light.light_energy = 0.35
+		_light.light_color = COL_MOSS
+		_light.light_energy = 0.28
 	if _label != null:
 		_label.text = "SUPPLY CACHE\nOPENED"
-		_label.modulate = Color(0.55, 0.66, 0.64, 0.95)
+		_label.modulate = Color(0.58, 0.66, 0.55, 0.95)
 	if _glow_plate_mat != null:
-		_glow_plate_mat.emission_energy_multiplier = 0.6
+		_glow_plate_mat.emission_energy_multiplier = 0.8

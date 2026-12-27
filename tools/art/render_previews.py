@@ -380,14 +380,16 @@ def scene_terminals():
         puddles=[(-1.2, 1.6, 1.1, 0.5), (0.9, 1.2, 1.0, 0.45), (2.2, 0.6, 0.6, 0.35)],
         mosses=[(-3.1, 1.1, 0.7, 0.5, 0.18), (1.4, 1.5, 0.6, 0.5, 0.16), (2.6, 1.2, 0.5, 0.4, 0.14), (-0.4, 1.7, 0.6, 0.35, 0.1)])
     wall = _mat("TermWall", (0.065, 0.068, 0.06), 0.08, 0.88)
-    add_box_prim("TermBackWall", (0.0, 2.1, 2.4), (14.0, 0.3, 4.8), wall)
+    # camera sits at +Y looking -Y, so the back wall goes to negative Y behind the props
+    add_box_prim("TermBackWall", (0.0, -1.45, 2.4), (14.0, 0.3, 4.8), wall)
+    add_box_prim("TermWallBand", (0.0, -1.28, 1.05), (14.0, 0.05, 0.16), _mat("TermBand", (0.10, 0.13, 0.115), 0.2, 0.8))
     import_glb("terminal_hub", loc=(-2.55, 0.45, 0.0), rot_z=0.22)
     import_glb("console_coop", loc=(-1.12, 0.9, 0.0), rot_z=0.08)
     import_glb("supply_cache", loc=(0.12, 1.1, 0.0), rot_z=-0.2)
     import_glb("terminal_vending", loc=(1.32, 0.72, 0.0), rot_z=-0.15,
                emissive={"E_White": ((0.72, 0.80, 0.72), 1.8), "Screen": ((0.20, 0.66, 0.48), 1.2)})
     import_glb("tripwire_emitter", loc=(2.35, 0.65, 0.0), rot_z=-0.3, dim={"LaserLens": 0.6})
-    import_glb("override_panel", loc=(2.6, 1.88, 1.15), rot_z=0.0)
+    import_glb("override_panel", loc=(2.62, -1.29, 1.18), rot_z=0.0)
     # single weak cold pool from the front-left + dim practical rims (CRT teal / amber beacon)
     add_spot("TorchPool", (-0.6, 5.4, 2.8), (-0.25, 0.9, 0.85), (0.82, 0.84, 0.74), 360.0, 66.0, 0.9, 0.25)
     add_area("RimTeal", (-3.8, -0.8, 2.6), (-1.8, 0.7, 1.0), (0.24, 0.58, 0.52), 300.0, 1.2)
@@ -406,20 +408,20 @@ def scene_airlock():
         mosses=[(-2.5, 0.9, 0.5, 0.4, 0.16), (0.3, 0.8, 0.5, 0.4, 0.14), (4.8, 0.9, 0.5, 0.45, 0.16), (1.9, 0.8, 0.4, 0.3, 0.12)])
     wall = _mat("DioWall", (0.075, 0.078, 0.068), 0.08, 0.88)
     corr = _mat("Corrugated", (0.08, 0.082, 0.072), 0.5, 0.58)
-    # concrete bulkhead backdrop with rusted ribs (behind the props)
-    add_box_prim("BackWall", (1.0, 1.30, 2.2), (16.0, 0.3, 4.4), wall)
+    # concrete bunker backdrop with rusted ribs (camera at +Y looking -Y => wall behind props at -Y)
+    add_box_prim("BackWall", (1.0, -1.55, 2.2), (16.0, 0.3, 4.4), wall)
     for x in (-4.0, -2.6, -0.25, 1.0, 2.25, 4.7, 5.9):
-        add_box_prim(f"Rib{x}", (x, 1.12, 2.2), (0.24, 0.18, 4.4), corr)
-    add_box_prim("BulkheadBand", (1.0, 1.10, 1.05), (16.0, 0.10, 0.18), _mat("BandMat", (0.10, 0.13, 0.115), 0.2, 0.8))
-    # overhead pipe run + dead lamp housings
+        add_box_prim(f"Rib{x}", (x, -1.36, 2.2), (0.24, 0.18, 4.4), corr)
+    add_box_prim("BulkheadBand", (1.0, -1.30, 1.05), (16.0, 0.10, 0.18), _mat("BandMat", (0.10, 0.13, 0.115), 0.2, 0.8))
+    # overhead pipe run above the arch
     pipe_m = _mat("PipeSteel", (0.12, 0.125, 0.115), 0.55, 0.5)
-    for k, (y, z, r) in enumerate(((0.95, 2.96, 0.06), (1.05, 2.90, 0.04))):
+    for k, (y, z, r) in enumerate(((-0.95, 3.06, 0.06), (-1.06, 3.00, 0.04))):
         add_cyl_prim(f"OverheadPipe{k}", (1.0, y, z), r, 9.0, pipe_m, rot=(0.0, math.pi * 0.5, 0.0), verts=12)
     # props
     import_glb("elevator_arch", loc=(-1.05, 0.32, 0.0))
     import_glb("blast_door_frame", loc=(3.15, 0.32, 0.0))
     import_glb("blast_door", loc=(3.15, 0.35, 0.0))
-    import_glb("override_panel", loc=(0.98, 1.09, 1.22), rot_z=0.0)
+    import_glb("override_panel", loc=(1.12, -1.39, 1.25), rot_z=0.0)
     import_glb("ceiling_light", loc=(-1.05, 1.55, 2.72), scale=1.5, dim={"E_White": 0.5})
     # light: one weak failing overhead pool, dim teal ring / red beacon / amber panel glints, thin haze
     add_spot("LiftPool", (-1.05, 1.55, 2.66), (-1.05, 0.55, 0.25), (0.72, 0.80, 0.72), 210.0, 96.0, 0.95, 0.2)
@@ -469,7 +471,10 @@ def scene_hub():
         puddles=[(-1.6, 1.5, 1.0, 0.45), (0.6, 1.6, 0.9, 0.4), (2.4, 1.4, 0.8, 0.35)],
         mosses=[(-3.6, 1.0, 0.6, 0.5, 0.16), (-0.9, 0.9, 0.5, 0.4, 0.14), (1.9, 0.9, 0.5, 0.4, 0.14), (3.4, 1.2, 0.6, 0.5, 0.16)])
     wall = _mat("HubWall", (0.06, 0.064, 0.056), 0.08, 0.9)
-    add_box_prim("HubBackWall", (0.0, 2.3, 2.2), (15.0, 0.3, 4.4), wall)
+    # camera at +Y looking -Y: cavernous bunker wall goes behind the props at -Y
+    add_box_prim("HubBackWall", (0.0, -1.75, 2.3), (15.0, 0.3, 4.6), wall)
+    for x in (-4.6, -2.3, 0.2, 2.4, 5.0):
+        add_box_prim(f"HubPilaster{x}", (x, -1.56, 2.3), (0.34, 0.16, 4.6), _mat(f"HubPil{x}", (0.045, 0.048, 0.042), 0.25, 0.72))
     import_glb("hub_console_bank", loc=(-0.1, 0.2, 0.0), rot_z=0.0)
     import_glb("hub_signal_dish", loc=(-2.95, 0.75, 0.0), rot_z=0.55)
     import_glb("hub_generator", loc=(2.55, 0.55, 0.0), rot_z=-0.35)
@@ -521,10 +526,10 @@ def scene_diorama():
     """Mock facility corridor: 2.3 m wide, 2.8 m ceiling, ribbed bulkheads, low pipes, failing lamp,
     flashlight cone from a lone operator, moss & standing water, Listener and Lurker silhouettes."""
     setup_scene(world_color=(0.0008, 0.001, 0.0009), floor_kind="dry", exposure=0.25, glare_mix=-0.45)
-    hull_m = _mat("DioHull", (0.075, 0.078, 0.068), 0.12, 0.86)
-    hull_d = _mat("DioHullDark", (0.04, 0.042, 0.038), 0.25, 0.72)
-    rib_m = _mat("DioRib", (0.085, 0.085, 0.075), 0.5, 0.58)
-    floor_m = _mat("DioFloor", (0.06, 0.064, 0.056), 0.22, 0.30)
+    hull_m = _mat("DioHull", (0.052, 0.055, 0.048), 0.12, 0.88)
+    hull_d = _mat("DioHullDark", (0.03, 0.032, 0.028), 0.25, 0.74)
+    rib_m = _mat("DioRib", (0.065, 0.066, 0.056), 0.5, 0.6)
+    floor_m = _mat("DioFloor", (0.045, 0.048, 0.042), 0.22, 0.32)
     paint_g = _mat("DioPaintG", (0.10, 0.17, 0.14), 0.15, 0.8)
     paint_a = _mat("DioPaintA", (0.52, 0.34, 0.08), 0.05, 0.75)
     # corridor shell: width 2.3 (x -1.15..1.15), ceiling 2.8, long run in +Y from -3 to +5.5
@@ -575,21 +580,21 @@ def scene_diorama():
     import_glb("blast_door", loc=(0.0, 4.88, 0.0), scale=0.84, dim={"E_Red": 0.7})
     # operator in foreground (back to camera, facing down the corridor +Y) with flashlight
     import_glb("operator_body", loc=(0.40, -1.55, 0.0), rot_z=math.radians(4.0),
-               tint=_tint_ops((0.26, 0.35, 0.40), (0.12, 0.16, 0.19)), emissive=_visor_emissive("standard"),
+               tint=_tint_ops((0.20, 0.27, 0.30), (0.09, 0.12, 0.14)), emissive=_visor_emissive("standard"),
                hide=["operator_visor_split", "operator_visor_halo", "operator_visor_veteran"])
-    # enemies: Listener mid-corridor facing the player, Lurker low near the right wall
-    import_glb("enemy_listener", loc=(-0.18, 3.0, 0.0), rot_z=math.radians(188.0))
-    import_glb("enemy_lurker", loc=(0.48, 0.95, 0.0), rot_z=math.radians(140.0), dim={"Eye_Violet": 0.95})
-    # ---- lighting: darkness + flashlight cone + one failing lamp + dim red beacon - long shadows
-    add_spot("Flashlight", (0.38, -1.32, 1.42), (-0.12, 2.7, 1.0), (1.0, 0.86, 0.66), 900.0, 33.0, 0.8, 0.05)
-    add_area("BackFill", (0.1, -3.5, 2.1), (0.38, -1.5, 1.2), (0.48, 0.56, 0.58), 60.0, 1.0)
-    add_spot("FailingLamp", (0.0, 2.35, 2.74), (0.0, 2.45, 0.0), (0.68, 0.78, 0.68), 150.0, 98.0, 0.95, 0.14)
-    add_spot("DeadLampGlow", (0.0, -1.1, 2.74), (0.0, -0.8, 0.0), (0.64, 0.72, 0.66), 14.0, 100.0, 0.95, 0.1)
-    add_point("VentTeal", (-0.9, 2.6, 1.25), (0.24, 0.58, 0.52), 16.0, 0.12)
-    add_point("DoorRed", (0.0, 4.25, 1.35), (0.86, 0.15, 0.07), 22.0, 0.15)
-    add_area("ExitHint", (0.0, 5.0, 1.9), (0.0, 1.8, 1.1), (0.40, 0.48, 0.46), 70.0, 1.2)
+    # enemies: Listener mid-corridor facing the player, Lurker low on the left in the flashlight cone
+    import_glb("enemy_listener", loc=(-0.14, 3.0, 0.0), rot_z=math.radians(188.0))
+    import_glb("enemy_lurker", loc=(-0.42, 1.55, 0.0), rot_z=math.radians(150.0), scale=0.92, dim={"Eye_Violet": 0.9})
+    # ---- lighting: deep darkness + flashlight cone + one failing lamp + dim red beacon - long shadows
+    add_spot("Flashlight", (0.38, -1.32, 1.42), (-0.14, 2.7, 0.95), (1.0, 0.86, 0.66), 760.0, 32.0, 0.8, 0.05)
+    add_area("BackFill", (0.1, -3.6, 2.1), (0.38, -1.5, 1.2), (0.46, 0.54, 0.56), 22.0, 1.0)
+    add_spot("FailingLamp", (0.0, 2.35, 2.74), (0.0, 2.45, 0.0), (0.68, 0.78, 0.68), 95.0, 98.0, 0.95, 0.14)
+    add_spot("DeadLampGlow", (0.0, -1.1, 2.74), (0.0, -0.8, 0.0), (0.64, 0.72, 0.66), 9.0, 100.0, 0.95, 0.1)
+    add_point("VentTeal", (-0.9, 2.6, 1.25), (0.24, 0.58, 0.52), 12.0, 0.12)
+    add_point("DoorRed", (0.0, 4.25, 1.35), (0.86, 0.15, 0.07), 13.0, 0.15)
+    add_area("ExitHint", (0.0, 5.0, 1.9), (0.0, 1.8, 1.1), (0.40, 0.48, 0.46), 42.0, 1.2)
     # hazy air only ahead of the camera, inside the corridor walls (camera at y=-4.3 stays outside)
-    add_volume_haze(0.045, (0.62, 0.68, 0.60), center=(0.0, 2.9, 1.4), size=(2.2, 4.5, 2.7))
+    add_volume_haze(0.04, (0.62, 0.68, 0.60), center=(0.0, 3.1, 1.4), size=(2.2, 4.2, 2.7))
     add_camera((0.0, -4.3, 1.60), (-0.02, 2.6, 1.15), lens=26.0)
     render("preview_corridor", samples=96)
 
@@ -624,9 +629,9 @@ def scene_hero_rooms():
     import_glb("wall_pipe_set", loc=(-7.2, 2.2, 2.0), rot_z=0.0, scale=1.6)
     import_glb("wall_pipe_set", loc=(3.2, 2.3, 2.4), rot_z=0.0, scale=1.5)
     # landmarks (facing the camera)
-    import_glb("hero_reactor_turbine", loc=(-4.55, 0.65, 0.0), rot_z=math.radians(155.0))
-    import_glb("hero_culture_tank_broken", loc=(4.35, 0.75, 0.0), rot_z=math.radians(205.0),
-               dim={"E_Bio_Green": 0.9, "Specimen": 0.9})
+    import_glb("hero_reactor_turbine", loc=(-4.2, 0.65, 0.0), rot_z=math.radians(155.0))
+    import_glb("hero_culture_tank_broken", loc=(4.1, 0.75, 0.0), rot_z=math.radians(205.0),
+               dim={"E_Bio_Green": 0.8, "Specimen": 0.75})
     # lone operator walking into the hall, flashlight ahead
     import_glb("operator_body", loc=(-0.35, -2.2, 0.0), rot_z=math.radians(6.0),
                tint=_tint_ops((0.26, 0.35, 0.40), (0.12, 0.16, 0.19)), emissive=_visor_emissive("standard"),
@@ -639,19 +644,59 @@ def scene_hero_rooms():
     #     operator flashlight pool, low fill; haze catches the shafts ---
     add_spot("SkyShaft", (4.25, 1.5, 6.05), (4.2, 0.65, 0.8), (0.58, 0.68, 0.64), 950.0, 30.0, 0.85, 0.45)
     add_spot("DustShaftB", (-2.2, 1.2, 6.0), (-2.4, 0.9, 0.4), (0.5, 0.6, 0.6), 320.0, 36.0, 0.95, 0.5)
-    add_point("ReactorBeacon", (-4.0, 0.55, 5.15), (0.88, 0.14, 0.07), 38.0, 0.2)
-    add_point("ResidueGlow", (4.3, 0.55, 0.65), (0.30, 0.62, 0.30), 26.0, 0.25)
+    add_point("ReactorBeacon", (-3.7, 0.55, 5.15), (0.88, 0.14, 0.07), 24.0, 0.2)
+    add_point("ResidueGlow", (4.05, 0.55, 0.65), (0.30, 0.62, 0.30), 24.0, 0.25)
     add_spot("OperatorTorch", (-0.32, -1.95, 1.42), (0.6, 1.4, 1.1), (1.0, 0.86, 0.66), 420.0, 38.0, 0.8, 0.07)
-    add_area("FillBack", (0.0, -7.2, 3.2), (0.0, 0.5, 2.6), (0.36, 0.44, 0.5), 260.0, 4.0)
-    add_area("RimRedLow", (-7.6, -1.0, 2.0), (-4.5, 0.6, 1.4), (0.82, 0.24, 0.1), 120.0, 1.6)
-    # haze ahead of the camera (volume spans y -4.6..2.6; camera sits at y=-9.6 outside it)
-    add_volume_haze(0.022, (0.6, 0.66, 0.6), center=(0.0, -1.0, 3.2), size=(18.0, 7.2, 6.4))
-    add_camera((0.3, -9.6, 2.75), (0.0, 0.6, 2.55), lens=25.0)
+    add_area("FillBack", (0.0, -7.4, 3.2), (0.0, 0.5, 2.6), (0.36, 0.44, 0.5), 300.0, 4.0)
+    add_area("RimRedLow", (-7.6, -1.0, 2.0), (-4.5, 0.6, 1.4), (0.82, 0.24, 0.1), 130.0, 1.6)
+    add_spot("FloorPoolMid", (0.2, -3.5, 6.0), (0.1, 0.4, 0.0), (0.55, 0.64, 0.62), 140.0, 44.0, 0.95, 0.5)
+    # haze ahead of the camera (volume spans y -4.8..2.4; camera sits at y=-10.5 outside it)
+    add_volume_haze(0.022, (0.6, 0.66, 0.6), center=(0.0, -1.2, 3.2), size=(18.0, 7.0, 6.4))
+    add_camera((0.0, -10.5, 2.85), (-0.1, 0.6, 2.55), lens=24.0)
     render("preview_hero_rooms", samples=96)
+
+
+def scene_fp_view():
+    """First-person viewmodel mock: fp_hand_r gripping item_flashlight at camera-space
+    (0.24, -0.24, -0.38), optional fp_hand_l support hand, dim warm lamp bounce in a dark bunker."""
+    setup_scene(world_color=(0.0015, 0.002, 0.002), floor=False, exposure=-0.15, glare_mix=-0.55,
+                res=(1440, 810), samples=96)
+    # dark wet bunker floor below camera eye height + out-of-focus concrete wall ahead (Blender +Y = Godot -Z)
+    fp_floor = _mat("FpFloor", (0.05, 0.055, 0.05), 0.18, 0.34)
+    add_box_prim("FpFloor", (0.0, 1.6, -0.72), (9.0, 8.0, 0.08), fp_floor)
+    wall = _mat("FpWall", (0.08, 0.085, 0.075), 0.08, 0.9)
+    add_box_prim("FpBackWall", (0.0, 3.6, 0.9), (9.0, 0.2, 4.0), wall)
+    add_box_prim("FpWallDado", (0.0, 3.48, 0.1), (9.0, 0.06, 0.9), _mat("FpWallDadoM", (0.10, 0.14, 0.125), 0.15, 0.82))
+    # hand placement: camera-space (0.24, -0.24, -0.38) -> Blender (0.24, 0.38, -0.24)
+    hand_loc = (0.20, 0.43, -0.205)
+    hand_rot = (0.05, -0.08, 0.19)
+    # suit tint as Gameplay would apply it (muted field grey-blue), keeps the canvas dark
+    sleeve_tint = {"Suit_Base": (0.17, 0.23, 0.26), "Suit_Dark": (0.08, 0.11, 0.13)}
+    import_glb("fp_hand_r", loc=hand_loc, rot=hand_rot, tint=sleeve_tint)
+    # held flashlight: sits at the grip centre nudged forward; scale 1.25 for the preview
+    item_loc = (hand_loc[0] + 0.008, hand_loc[1] + 0.075, hand_loc[2] + 0.004)
+    import_glb("item_flashlight", loc=item_loc, rot=hand_rot, scale=1.25, dim={"LampLens": 1.0})
+    # optional left support hand cradling the barrel further forward
+    import_glb("fp_hand_l", loc=(0.165, 0.865, -0.20), rot=(-0.04, 0.05, -0.19), scale=0.92, tint=sleeve_tint)
+    # --- light: a thin warm haze pool from the failing torch, dim bounce on glove/forearm,
+    #     faint cold glow on the far corridor wall so the scene reads (not a black void) ---
+    lens = (0.135, 0.815, -0.175)
+    add_point("LampBounce", lens, (1.0, 0.84, 0.58), 19.0, 0.045)
+    add_area("GloveBounce", (-0.05, 0.18, 0.02), (0.20, 0.48, -0.22), (1.0, 0.84, 0.66), 11.0, 0.55)
+    add_area("ColdKey", (-0.45, 0.35, 0.38), (0.21, 0.5, -0.21), (0.55, 0.66, 0.65), 5.0, 0.65)
+    add_area("AmberRim", (0.75, 0.15, 0.18), (0.3, 0.45, -0.2), (0.92, 0.52, 0.22), 4.0, 0.55)
+    add_spot("TorchOnWall", (0.11, 0.75, -0.19), (-0.08, 3.5, 0.35), (0.86, 0.82, 0.70), 95.0, 46.0, 0.9, 0.14)
+    add_spot("TorchOnFloor", (0.11, 0.75, -0.19), (0.05, 1.7, -0.72), (0.82, 0.80, 0.70), 24.0, 48.0, 0.9, 0.14)
+    add_volume_haze(0.022, (0.60, 0.66, 0.60), center=(0.1, 2.0, -0.1), size=(3.2, 2.6, 1.4))
+    # 14.5 mm on a 36 mm sensor at 16:9 ≈ 70° vertical / 104° horizontal FOV - like a 75° FPS camera
+    add_camera((0.0, 0.0, 0.0), (0.0, 1.0, -0.045), lens=14.5)
+    bpy.context.scene.camera.data.clip_start = 0.02
+    render("preview_fp_view", samples=96)
 
 
 SCENES = {
     "characters": scene_characters,
+    "fp_view": scene_fp_view,
     "enemies": scene_enemies,
     "terminals": scene_terminals,
     "airlock": scene_airlock,

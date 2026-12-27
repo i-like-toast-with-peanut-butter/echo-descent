@@ -24,3 +24,5 @@ Thumbs.db
 saves/
 voice_pool/
 *.cfg.bak
+__pycache__/
+*.pyc

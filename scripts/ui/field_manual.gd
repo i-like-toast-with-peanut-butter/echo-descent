@@ -1,18 +1,21 @@
 class_name FieldManualPanel
 extends Control
 ## FieldManualPanel — reusable bestiary/manual panel (ROADMAP §5.13).
-## Renders every auto-discovered BaseEnemy / BaseTrap entry as readable cards.
-## Embed anywhere (HubUI terminal, overlay, etc.). Full-rect anchors are applied
-## to itself and its frame so it also works when dropped into a plain Control.
+## Renders every auto-discovered BaseEnemy / BaseTrap entry as readable bunker-terminal
+## dossier cards. Embed anywhere (HubUI terminal, overlay, etc.). Full-rect anchors are
+## applied to itself and its frame so it also works when dropped into a plain Control.
+## Styled through UIArt (ArtTheme when present, built-in bunker fallback otherwise).
 
-const COL_BG := Color(0.045, 0.058, 0.072, 0.97)
-const COL_BORDER := Color(0.24, 0.34, 0.40, 0.95)
-const COL_ACCENT := Color(0.45, 0.9, 1.0, 1.0)
-const COL_ENEMY := Color(1.0, 0.44, 0.40, 1.0)
-const COL_TRAP := Color(1.0, 0.78, 0.35, 1.0)
-const COL_TEXT := Color(0.88, 0.93, 0.96, 1.0)
-const COL_MUTED := Color(0.56, 0.65, 0.72, 1.0)
-const COL_CARD := Color(0.07, 0.088, 0.108, 0.95)
+const COL_BG := UIArt.BG_PANEL
+const COL_ACCENT := UIArt.AMBER
+const COL_TEAL := UIArt.TEAL
+const COL_ENEMY := UIArt.RUST
+const COL_TRAP := UIArt.WARNING
+const COL_TEXT := UIArt.TEXT
+const COL_MUTED := UIArt.TEXT_DIM
+const COL_FAINT := UIArt.TEXT_FAINT
+const COL_CARD := Color(0.070, 0.084, 0.071, 0.96)
+const COL_RULE := Color(0.290, 0.306, 0.267, 0.70)
 
 var _entries: Array[Dictionary] = []
 var _filter: String = "all"
@@ -49,9 +52,14 @@ func is_compact() -> bool:
 func _apply_compact_state() -> void:
 	if _frame != null:
 		if _compact:
-			_frame.add_theme_stylebox_override("panel", _sb(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 0, 0, 0, 0))
+			UIArt.style_panel(_frame, "transparent")
 		else:
-			_frame.add_theme_stylebox_override("panel", _sb(COL_BG, COL_BORDER, 1, 8, 18, 14))
+			# CRT tube bezel: slightly rounder corners + faint scanline glass behind content.
+			UIArt.style_crt_screen(_frame, "panel", 0.07, 4)
+		# The glass backing only belongs to the standalone frame (the host modal has its own).
+		var glass: ColorRect = UIArt.crt_glass_for(_frame)
+		if glass != null:
+			glass.visible = not _compact
 	if _header_row != null:
 		_header_row.visible = not _compact
 
@@ -60,6 +68,8 @@ func _ensure_built() -> void:
 	if _built:
 		return
 	_built = true
+	# Control root: the bunker theme is inherited by every child built below.
+	UIArt.apply_theme(self)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -68,7 +78,8 @@ func _ensure_built() -> void:
 	_frame = PanelContainer.new()
 	_frame.name = "ManualFrame"
 	_frame.mouse_filter = Control.MOUSE_FILTER_STOP
-	_frame.add_theme_stylebox_override("panel", _sb(COL_BG, COL_BORDER, 1, 8, 18, 14))
+	# Standalone CRT tube bezel: slightly rounder corners + faint scanline glass behind content.
+	UIArt.style_crt_screen(_frame, "panel", 0.07, 4)
 	add_child(_frame)
 	_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -84,34 +95,42 @@ func _ensure_built() -> void:
 	_header_row.add_theme_constant_override("separation", 12)
 	_header_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_header_row)
-	_header_row.add_child(_label("FIELD MANUAL", 24, COL_ACCENT))
-	var sub := _label("SURVIVAL COMPENDIUM  ·  AUTO-DISCOVERED", 11, COL_MUTED)
+	var head_icon: TextureRect = UIArt.icon_rect("manual", 26.0, COL_ACCENT)
+	head_icon.name = "ManualIcon"
+	_header_row.add_child(head_icon)
+	_header_row.add_child(_label("FIELD MANUAL", 24, COL_ACCENT, false, "display_bold"))
+	var sub := _label("SURVIVAL COMPENDIUM  ·  AUTO-DISCOVERED", 11, COL_FAINT, false, "mono")
 	sub.size_flags_vertical = Control.SIZE_SHRINK_END
 	_header_row.add_child(sub)
+	# Tiny old-TV OSD tag.
+	var osd := _label("● CH 04  ·  ARCHIVE", 9, Color(0.50, 0.62, 0.55, 0.55), false, "mono")
+	osd.name = "ManualOsdLabel"
+	osd.size_flags_vertical = Control.SIZE_SHRINK_END
+	_header_row.add_child(osd)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_header_row.add_child(spacer)
-	_count_label = _label("0 RECORDS", 12, COL_MUTED)
+	_count_label = _label("0 RECORDS", 12, COL_TEAL, false, "mono")
 	_count_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_header_row.add_child(_count_label)
 	_refresh_button = Button.new()
 	_refresh_button.name = "RescanButton"
-	_refresh_button.text = "RESCAN"
 	_refresh_button.tooltip_text = "Re-scan the project for newly catalogued entities and traps."
 	_refresh_button.focus_mode = Control.FOCUS_NONE
-	_refresh_button.add_theme_font_size_override("font_size", 12)
 	_refresh_button.pressed.connect(_on_refresh_pressed)
 	_header_row.add_child(_refresh_button)
+	UIArt.style_icon_button(_refresh_button, "eye", "RESCAN", "default")
+	UIArt.set_button_font_size(_refresh_button, 12)
 
 	# --- Tabs row ---
 	var tabs_row := HBoxContainer.new()
 	tabs_row.add_theme_constant_override("separation", 8)
 	tabs_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(tabs_row)
-	_add_tab(tabs_row, "all", "ALL RECORDS")
-	_add_tab(tabs_row, "enemy", "ENTITIES")
-	_add_tab(tabs_row, "trap", "TRAPS")
+	_add_tab(tabs_row, "all", "ALL RECORDS", "manual")
+	_add_tab(tabs_row, "enemy", "ENTITIES", "skull")
+	_add_tab(tabs_row, "trap", "TRAPS", "warning")
 	var tabs_spacer := Control.new()
 	tabs_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tabs_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -122,7 +141,7 @@ func _ensure_built() -> void:
 	root.add_child(intro)
 
 	var rule := ColorRect.new()
-	rule.color = Color(0.24, 0.34, 0.40, 0.55)
+	rule.color = COL_RULE
 	rule.custom_minimum_size = Vector2(0, 1)
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(rule)
@@ -141,19 +160,20 @@ func _ensure_built() -> void:
 	_list_box = VBoxContainer.new()
 	_list_box.name = "EntryList"
 	_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_list_box.add_theme_constant_override("separation", 12)
+	_list_box.add_theme_constant_override("separation", 10)
 	_list_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_scroll.add_child(_list_box)
 	_apply_compact_state()
 
 
-func _add_tab(parent: HBoxContainer, id: String, text: String) -> void:
+func _add_tab(parent: HBoxContainer, id: String, text: String, icon_name: String) -> void:
 	var btn := Button.new()
 	btn.name = "Tab_" + id
-	btn.text = text
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.pressed.connect(_on_tab_pressed.bind(id))
 	parent.add_child(btn)
+	UIArt.style_icon_button(btn, icon_name, text, "default")
+	UIArt.set_button_font_size(btn, 13)
 	_tabs[id] = btn
 
 
@@ -162,18 +182,9 @@ func _style_tabs() -> void:
 		var id: String = str(id_v)
 		var btn: Button = _tabs[id] as Button
 		var active: bool = id == _filter
-		var bg: Color = Color(0.10, 0.27, 0.33, 0.96) if active else Color(0.07, 0.085, 0.10, 0.9)
-		var border: Color = COL_ACCENT if active else Color(0.22, 0.30, 0.36, 0.9)
-		btn.add_theme_stylebox_override("normal", _sb(bg, border, 1, 4, 14, 6))
-		btn.add_theme_stylebox_override("hover", _sb(bg.lightened(0.08), COL_ACCENT, 1, 4, 14, 6))
-		btn.add_theme_stylebox_override("pressed", _sb(bg, COL_ACCENT, 1, 4, 14, 6))
-		btn.add_theme_stylebox_override("focus", _sb(bg, border, 1, 4, 14, 6))
-		var fg: Color = COL_ACCENT if active else COL_TEXT
-		btn.add_theme_color_override("font_color", fg)
-		btn.add_theme_color_override("font_hover_color", COL_ACCENT)
-		btn.add_theme_color_override("font_pressed_color", COL_ACCENT)
-		btn.add_theme_color_override("font_focus_color", fg)
-		btn.add_theme_font_size_override("font_size", 12)
+		# Active tab uses the amber "primary" plate, inactive tabs the neutral steel plate.
+		UIArt.style_button(btn, "primary" if active else "default")
+		UIArt.set_button_font_size(btn, 13)
 
 
 ## Re-scans the project for BaseEnemy/BaseTrap subclasses and rebuilds cards.
@@ -253,9 +264,12 @@ func _make_section_header(category: String) -> Control:
 	var is_enemy: bool = category == Bestiary.CATEGORY_ENEMY
 	var color: Color = COL_ENEMY if is_enemy else COL_TRAP
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
+	row.add_theme_constant_override("separation", 8)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var title := _label("ENTITIES  ·  THINGS THAT HUNT" if is_enemy else "TRAPS  ·  THINGS THAT WAIT", 13, color)
+	var icon: TextureRect = UIArt.icon_rect("skull" if is_enemy else "warning", 15.0, color)
+	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(icon)
+	var title := _label("ENTITIES  ·  THINGS THAT HUNT" if is_enemy else "TRAPS  ·  THINGS THAT WAIT", 13, color, false, "display_bold")
 	row.add_child(title)
 	var line := ColorRect.new()
 	line.color = Color(color.r, color.g, color.b, 0.35)
@@ -274,35 +288,49 @@ func _make_card(entry: Dictionary) -> Control:
 	var card := PanelContainer.new()
 	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.add_theme_stylebox_override("panel", _sb(COL_CARD, Color(accent.r, accent.g, accent.b, 0.55), 1, 6, 16, 12))
+	card.add_theme_stylebox_override("panel", UIArt.box(COL_CARD, Color(accent.r, accent.g, accent.b, 0.45), 1, 2, 12, 10, false))
 
+	# Accent stripe (rust = entities, amber = traps) + dossier content.
+	var outer := HBoxContainer.new()
+	outer.add_theme_constant_override("separation", 12)
+	outer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(outer)
+	var stripe := ColorRect.new()
+	stripe.color = Color(accent.r, accent.g, accent.b, 0.85)
+	stripe.custom_minimum_size = Vector2(3, 0)
+	stripe.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stripe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outer.add_child(stripe)
 	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 6)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card.add_child(box)
+	outer.add_child(box)
 
-	# Header: name + category badge + class name
+	# Header: icon + name + category badge + class name
 	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 10)
+	head.add_theme_constant_override("separation", 8)
 	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(head)
-	head.add_child(_label(str(entry.get("name", "Unknown")), 19, accent))
+	var head_icon: TextureRect = UIArt.icon_rect("skull" if is_enemy else "warning", 18.0, accent)
+	head.add_child(head_icon)
+	head.add_child(_label(str(entry.get("name", "Unknown")), 19, accent, false, "display_bold"))
 	var badge := PanelContainer.new()
 	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	badge.add_theme_stylebox_override("panel", _sb(Color(accent.r, accent.g, accent.b, 0.14), accent, 1, 3, 7, 1))
-	badge.add_child(_label("ENTITY" if is_enemy else "TRAP", 10, accent))
+	badge.add_theme_stylebox_override("panel", UIArt.box(Color(accent.r, accent.g, accent.b, 0.14), Color(accent.r, accent.g, accent.b, 0.85), 1, 2, 7, 1, false))
+	badge.add_child(_label("ENTITY" if is_enemy else "TRAP", 10, accent, false, "mono"))
 	head.add_child(badge)
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
-	var cls := _label(str(entry.get("class", "")), 11, Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.8))
+	var cls := _label(str(entry.get("class", "")), 11, COL_FAINT, false, "mono")
 	cls.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(cls)
 
-	# Lore paragraph
-	var lore := _label(str(entry.get("lore", "")), 14, Color(0.84, 0.89, 0.92, 1.0), true)
+	# Lore paragraph (bone body copy on the dark card)
+	var lore := _label(str(entry.get("lore", "")), 14, Color(0.80, 0.78, 0.70, 1.0), true)
 	lore.name = "Lore"
 	box.add_child(lore)
 
@@ -313,7 +341,7 @@ func _make_card(entry: Dictionary) -> Control:
 		gap.custom_minimum_size = Vector2(0, 2)
 		gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		box.add_child(gap)
-		box.add_child(_label("SURVIVAL TIPS", 11, COL_ACCENT))
+		box.add_child(_label("SURVIVAL TIPS", 11, COL_TEAL, false, "mono"))
 		for tip in (tips_v as Array):
 			var row := HBoxContainer.new()
 			row.add_theme_constant_override("separation", 8)
@@ -328,9 +356,10 @@ func _make_card(entry: Dictionary) -> Control:
 	return card
 
 
-func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> Label:
+func _label(text: String, font_size: int, color: Color, wrap: bool = false, font_kind: String = "display_regular") -> Label:
 	var l := Label.new()
 	l.text = text
+	l.add_theme_font_override("font", UIArt.font(font_kind))
 	l.add_theme_font_size_override("font_size", font_size)
 	l.add_theme_color_override("font_color", color)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -338,16 +367,3 @@ func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> L
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return l
-
-
-func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(border_w)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = float(pad_x)
-	sb.content_margin_right = float(pad_x)
-	sb.content_margin_top = float(pad_y)
-	sb.content_margin_bottom = float(pad_y)
-	return sb

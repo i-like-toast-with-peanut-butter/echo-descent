@@ -58,6 +58,15 @@ var _fx_swing: float = 0.0
 var _hide_count: int = 0
 var _emerge_count: int = 0
 
+# Art pack (Blender GLB) state. Null when the model is missing -> primitive fallback is used.
+var _art_root: Node3D = null
+var _art_eye_cluster: Node3D = null
+var _art_eye_mat: StandardMaterial3D = null
+var _art_time: float = 0.0
+
+const ART_LUNGE_TIME := 0.22
+const ART_EYE_BASE_ENERGY := 1.33
+
 
 func _init() -> void:
 	display_name = "Lurker"
@@ -108,6 +117,23 @@ func _collision_center_y() -> float:
 
 
 func _build_visuals(root: Node3D) -> void:
+	# Prefer the Blender art-pack model (low spiny chitin crawler with a violet eye cluster).
+	# The primitive build below stays as the fallback when the GLB is unavailable.
+	var art: Node3D = ArtLibrary.model("enemy_lurker")
+	if art != null:
+		root.add_child(art)
+		_art_root = art
+		_art_eye_cluster = ArtLibrary.find_part(art, "Lurker_EyeCluster")
+		# Localize the eye material for this instance (GLB materials are shared across instances).
+		_art_eye_mat = _localize_art_material(_art_eye_cluster, "Eye_Violet")
+		if _art_eye_mat != null:
+			_art_eye_mat.emission_enabled = true
+			_art_eye_mat.emission_energy_multiplier = ART_EYE_BASE_ENERGY
+		return
+	_build_primitive_visuals(root)
+
+
+func _build_primitive_visuals(root: Node3D) -> void:
 	# Low, spindly, pale creature with a hunched back and clustered glowing eyes.
 	var pale: StandardMaterial3D = _make_material(Color(0.68, 0.67, 0.62), Color(0.05, 0.05, 0.04), 0.12, 0.82, 0.0)
 	var bone: StandardMaterial3D = _make_material(Color(0.5, 0.49, 0.45), Color(0.0, 0.0, 0.0), 0.0, 0.9, 0.0)
@@ -146,8 +172,67 @@ func _process(delta: float) -> void:
 	if _fx_swing > 0.0:
 		_fx_swing = maxf(0.0, _fx_swing - delta)
 	if _visual_root != null and is_instance_valid(_visual_root):
-		var target_rot: float = -0.3 * clampf(_fx_swing / 0.22, 0.0, 1.0)
+		var target_rot: float = -0.3 * clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
 		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+	_update_art_life(delta)
+
+
+func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMaterial3D:
+	## Duplicates the imported GLB material for this instance only (GLB materials are shared
+	## across every instance of a model) and binds the copy to that surface.
+	if mesh_root == null or not is_instance_valid(mesh_root) or not (mesh_root is Node):
+		return null
+	for mi in ArtMaterials.mesh_instances(mesh_root):
+		if mi == null or mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_active_material(i)
+			if mat is StandardMaterial3D and ArtMaterials.base_material_name(mat) == mat_name:
+				var dup: StandardMaterial3D = (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				mi.set_surface_override_material(i, dup)
+				return dup
+	return null
+
+
+func _update_art_life(delta: float) -> void:
+	## Deterministic eye-cluster pulse driven by replicated state (art model only; the
+	## primitive fallback has no cluster node to animate). Visibility itself is handled by
+	## BaseEnemy via FLAG_VISIBLE, so hidden Lurkers stay hidden.
+	if _art_root == null or not is_instance_valid(_art_root):
+		return
+	_art_time += delta
+	var eye_scale: float = 1.0
+	var eye_energy: float = ART_EYE_BASE_ENERGY
+	if not alive:
+		eye_scale = 0.8
+		eye_energy = 0.0
+	elif _stun_time > 0.0 or state_id == STATE_STUNNED:
+		eye_scale = 0.9
+		eye_energy = 0.35
+	elif _hidden or state_id == STATE_SPECIAL:
+		# Hiding: eyes pulled in and nearly dark (root is also hidden by the visibility flag).
+		eye_scale = 0.8
+		eye_energy = 0.3
+	elif state_id == STATE_CHASE or state_id == STATE_ATTACK or _has_flag(FLAG_AGGRESSIVE):
+		# Ambush / chase: eyes flare wide and pulse hard.
+		eye_scale = 1.0 + 0.08 * (0.5 + 0.5 * sin(_art_time * 5.2))
+		eye_energy = 1.85 + 0.55 * sin(_art_time * 5.2)
+	elif _observed:
+		# Caught in a gaze / flashlight on the host: shrink and flicker.
+		eye_scale = 0.86 + 0.03 * sin(_art_time * 33.0)
+		eye_energy = 0.7 + 0.35 * absf(sin(_art_time * 21.0))
+	elif state_id == STATE_FLEE:
+		# Bolting for cover: small, flickering slit-eyes.
+		eye_scale = 0.9 + 0.02 * sin(_art_time * 24.0)
+		eye_energy = 0.85 + 0.3 * absf(sin(_art_time * 15.0))
+	else:
+		# Patrol / idle: slow dim breathing pulse.
+		eye_scale = 1.0 + 0.03 * sin(_art_time * 2.4)
+		eye_energy = ART_EYE_BASE_ENERGY + 0.2 * sin(_art_time * 2.4)
+	if _art_eye_cluster != null and is_instance_valid(_art_eye_cluster):
+		_art_eye_cluster.scale = Vector3.ONE * eye_scale
+	if _art_eye_mat != null:
+		_art_eye_mat.emission_energy_multiplier = maxf(0.0, eye_energy)
 
 
 # ===========================================================================

@@ -4,7 +4,7 @@ One combined GLB `operator_body.glb` with separately named top-level nodes:
   operator_torso, operator_pelvis, operator_leg_l, operator_leg_r,
   operator_arm_l, operator_arm_r, operator_helmet, operator_backpack,
   operator_visor_standard, operator_visor_split, operator_visor_halo,
-  operator_visor_veteran, operator_shoulder_lamp
+  operator_visor_veteran, operator_chest_lamp
 
 Tintable materials: Suit_Base (primary), Suit_Dark (secondary).
 Emissive visor materials: VisorGlow (standard/halo/veteran), VisorGlow_A (split left/amber),
@@ -133,24 +133,23 @@ def _torso():
                              "M_Steel_Dark", bevel=0.028))
         parts.append(add_box(f"SidePadStripe{s}", (0.02, 0.15, 0.028), (s * 0.252, 0.005, 1.46),
                              "M_Teal_Paint", bevel=0.005))
-    # Front chest armor plate + sternum + LEDs + chevrons
+    # Front chest armor plate + status LEDs (chest centre is kept clear for operator_chest_lamp)
     parts.append(add_box("ChestPlate", (0.31, 0.06, 0.225), (0.0, 0.152, 1.40), "M_Steel_Dark",
                          bevel=0.03))
-    parts.append(add_box("ChestSternum", (0.045, 0.025, 0.175), (0.0, 0.186, 1.40), "M_Steel_Light",
-                         bevel=0.01))
+    parts.append(add_box("ChestPlateLower", (0.20, 0.03, 0.035), (0.0, 0.184, 1.52), "M_Steel_Light", bevel=0.01))
     parts.append(add_sphere("ChestLedCyan", 0.016, (0.085, 0.186, 1.468), "E_Cyan", subdiv=1))
     parts.append(add_sphere("ChestLedAmber", 0.014, (-0.085, 0.186, 1.468), "E_Amber", subdiv=1))
     for s in (-1.0, 1.0):
-        parts.append(add_box(f"ChestChevron{s}", (0.075, 0.02, 0.022), (s * 0.062, 0.187, 1.335),
-                             "M_Amber", rot=(0.0, s * 0.62, 0.0), bevel=0.005))
-    # Chest harness band + pouches
+        parts.append(add_box(f"ChestHazardMark{s}", (0.04, 0.02, 0.03), (s * 0.125, 0.186, 1.485),
+                             "M_Amber", rot=(0.0, s * 0.5, 0.0), bevel=0.005))
+    # Chest harness band + side pouches (shifted outward to leave the lamp mount clear)
     parts.append(add_box("Harness", (0.452, 0.318, 0.05), (0.0, 0.005, 1.275), "M_Rubber", bevel=0.018))
     for s in (-1.0, 1.0):
-        parts.append(add_box(f"HarnessPouch{s}", (0.098, 0.065, 0.10), (s * 0.10, 0.168, 1.30),
+        parts.append(add_box(f"HarnessPouch{s}", (0.09, 0.065, 0.10), (s * 0.127, 0.168, 1.30),
                              "M_Steel_Dark", bevel=0.02))
-        parts.append(add_box(f"HarnessFlap{s}", (0.10, 0.03, 0.035), (s * 0.10, 0.195, 1.335),
+        parts.append(add_box(f"HarnessFlap{s}", (0.092, 0.03, 0.035), (s * 0.127, 0.195, 1.335),
                              "M_Rubber", bevel=0.01))
-        parts.append(add_box(f"HarnessTab{s}", (0.03, 0.02, 0.04), (s * 0.10, 0.204, 1.30),
+        parts.append(add_box(f"HarnessTab{s}", (0.03, 0.02, 0.04), (s * 0.127, 0.204, 1.30),
                              "M_Amber", bevel=0.006))
     # Shoulder yokes + collar
     for s in (-1.0, 1.0):
@@ -166,17 +165,17 @@ def _torso():
     for s in (-1.0, 1.0):
         parts.append(add_box(f"BackMount{s}", (0.05, 0.05, 0.09), (s * 0.13, -0.175, 1.46),
                              "M_Steel_Light", bevel=0.012))
-    # Breathing hose from collar to chest
+    # Breathing hose from collar to upper-left chest (clear of the centre lamp mount)
     parts.append(add_tube("BreathHose", [(-0.125, 0.07, 1.565), (-0.185, 0.12, 1.52),
-                                         (-0.185, 0.17, 1.44), (-0.135, 0.19, 1.36)],
+                                         (-0.175, 0.16, 1.47), (-0.115, 0.185, 1.43)],
                           0.023, "M_Rubber", sides=8, samples=4))
     parts.append(add_cyl("HosePortTop", 0.032, 0.03, (-0.135, 0.085, 1.565), "M_Steel_Light", segs=10))
-    parts.append(add_cyl("HosePortChest", 0.032, 0.03, (-0.125, 0.195, 1.35), "M_Steel_Light",
-                         rot=(PI * 0.5, 0.0, 0.0), segs=10))
+    parts.append(add_cyl("HosePortChest", 0.032, 0.03, (-0.112, 0.182, 1.43), "M_Steel_Light",
+                         rot=(-PI * 0.5, 0.0, 0.0), segs=10))
     # --- bunker wear: rust drips on the chest plate, moss on left yoke, tape patch, scratches ---
     parts.append(add_streak("ChestRustA", (0.135, 0.190, 1.50), 0.13, width=0.05, thick=0.024, mat="M_Rust", seed=1))
     parts.append(add_streak("ChestRustB", (-0.12, 0.188, 1.325), 0.085, width=0.04, thick=0.018, mat="M_Rust_Dark", seed=6))
-    parts.append(add_box("ChestScratch", (0.07, 0.012, 0.018), (0.078, 0.197, 1.362), "M_Bare", rot=(0.0, 0.5, 0.0), bevel=0.004))
+    parts.append(add_box("ChestScratch", (0.07, 0.012, 0.018), (0.128, 0.188, 1.37), "M_Bare", rot=(0.0, 0.5, 0.0), bevel=0.004))
     parts.append(add_box("ChestTape", (0.14, 0.016, 0.045), (0.148, 0.176, 1.30), "M_Khaki", rot=(0.0, 0.3, 0.0), bevel=0.005))
     parts.append(add_clump("ShoulderMoss", (-0.235, 0.02, 1.592), (0.10, 0.15, 0.035), "M_Moss_Dark", seed=21, blobs=3))
     parts.append(add_box("AbdomenGrime", (0.29, 0.03, 0.045), (0.0, 0.131, 1.135), "M_Rust_Dark", bevel=0.012))
@@ -431,37 +430,79 @@ def _backpack():
     return join(parts, "operator_backpack", pivot=(0.0, -0.15, 1.33))
 
 
-def _shoulder_lamp():
+CHEST_LAMP_PIVOT = (0.0, 0.19, 1.37)   # Blender mount plane, chest centre -> Godot (0.0, 1.37, -0.19)
+
+
+def _chest_lamp():
+    """Primary chest-mounted flashlight / lamp unit (node `operator_chest_lamp`).
+
+    Mounted on the centre of the chest plate, barrel pointing forward (+Y Blender = -Z Godot).
+    Lens centre (Godot): world/rest-pose (0.0, 1.37, -0.44), local to the node (0.0, 0.0, -0.25).
+    """
     parts = []
-    # Mount bracket on left yoke
-    parts.append(add_box("LampBracket", (0.08, 0.08, 0.12), (-0.315, 0.035, 1.585), "M_Steel_Dark", bevel=0.018))
-    parts.append(add_box("LampArm", (0.07, 0.05, 0.05), (-0.345, 0.06, 1.63), "M_Steel_Dark", bevel=0.012))
-    cx, cy, cz = -0.355, 0.10, 1.665
-    # Lamp body (axis along Y)
-    parts.append(add_cyl("LampBody", 0.06, 0.17, (cx, cy, cz), "M_Steel_Dark", rot=(PI * 0.5, 0.0, 0.0), segs=14, bevel=0.012))
-    parts.append(add_cyl("LampGripRing", 0.067, 0.03, (cx, cy + 0.025, cz), "M_Amber", rot=(PI * 0.5, 0.0, 0.0), segs=14))
-    parts.append(add_cyl("LampBezel", 0.074, 0.045, (cx, cy + 0.085, cz), "M_Steel_Dark", rot=(PI * 0.5, 0.0, 0.0), segs=14, bevel=0.01))
-    parts.append(add_cyl("LampLens", 0.058, 0.022, (cx, cy + 0.107, cz), "LampLens", rot=(PI * 0.5, 0.0, 0.0), segs=14))
-    parts.append(add_cyl("LampRearCap", 0.052, 0.05, (cx, cy - 0.075, cz), "M_Steel_Light", rot=(PI * 0.5, 0.0, 0.0), segs=12, bevel=0.008))
-    # Cable from lamp rear to pack
-    parts.append(add_tube("LampCable", [(cx, cy - 0.09, cz + 0.02), (-0.36, -0.05, 1.68),
-                                        (-0.30, -0.16, 1.63), (-0.2, -0.23, 1.56)],
-                          0.016, "M_Rubber", sides=6, samples=4))
-    # weathered lamp: rust collar + repair tape around the housing
-    parts.append(add_cyl("LampRustRing", 0.063, 0.022, (cx, cy - 0.03, cz), "M_Rust", rot=(PI * 0.5, 0.0, 0.0), segs=14))
-    parts.append(add_box("LampTape", (0.075, 0.03, 0.045), (cx, cy + 0.03, cz + 0.05), "M_Khaki", bevel=0.008))
-    return join(parts, "operator_shoulder_lamp", pivot=(-0.315, 0.03, 1.585))
+    lz = 1.37          # Blender z of the lamp axis (= Godot y)
+    # --- mount: bolted bracket plate with clamp saddle + amber band ---
+    parts.append(add_box("LampBracket", (0.15, 0.062, 0.21), (0.0, 0.196, lz), "M_Steel_Dark", bevel=0.022))
+    parts.append(add_box("LampBracketLip", (0.165, 0.03, 0.03), (0.0, 0.226, lz + 0.095), "M_Steel", bevel=0.01))
+    parts.append(add_box("LampBracketStripe", (0.095, 0.018, 0.026), (0.0, 0.224, lz - 0.085), "M_Amber", bevel=0.006))
+    for sx in (-1.0, 1.0):
+        for dz in (-0.068, 0.068):
+            parts.append(add_cyl(f"LampBolt{sx}_{dz}", 0.016, 0.022, (sx * 0.055, 0.233, lz + dz), "M_Steel_Light",
+                                 rot=(-PI * 0.5, 0.0, 0.0), segs=6))
+    parts.append(add_cyl("LampSaddle", 0.068, 0.095, (0.0, 0.238, lz), "M_Steel_Dark", rot=(-PI * 0.5, 0.0, 0.0),
+                         segs=14, bevel=0.012))
+    # --- lamp body: worn steel barrel with grip rings, tape and rust collar ---
+    parts.append(add_cyl("LampBody", 0.056, 0.17, (0.0, 0.275, lz), "M_Steel_Dark", rot=(-PI * 0.5, 0.0, 0.0),
+                         segs=14, bevel=0.012))
+    for i, y in enumerate((0.214, 0.242)):
+        parts.append(add_cyl(f"LampGripRing{i}", 0.061, 0.02, (0.0, y, lz), "M_Rubber", rot=(-PI * 0.5, 0.0, 0.0), segs=14))
+    parts.append(add_cyl("LampTape", 0.060, 0.046, (0.0, 0.305, lz), "M_Khaki", rot=(-PI * 0.5, 0.0, 0.0), segs=14))
+    parts.append(add_cyl("LampRustRing", 0.059, 0.02, (0.0, 0.334, lz), "M_Rust", rot=(-PI * 0.5, 0.0, 0.0), segs=14))
+    # --- head: flared bezel, dim warm lens, hot emitter dot, bezel tabs, protective brow ---
+    parts.append(add_cyl("LampHead", 0.058, 0.058, (0.0, 0.368, lz), "M_Steel_Light", rot=(-PI * 0.5, 0.0, 0.0),
+                         segs=16, radius_top=0.078, bevel=0.006))
+    parts.append(add_cyl("LampBezel", 0.086, 0.036, (0.0, 0.412, lz), "M_Steel_Dark", rot=(-PI * 0.5, 0.0, 0.0),
+                         segs=16, bevel=0.01))
+    parts.append(add_cyl("LampLens", 0.066, 0.02, (0.0, 0.434, lz), "LampLens", rot=(-PI * 0.5, 0.0, 0.0), segs=16))
+    parts.append(add_torus("LampLensRing", 0.055, 0.007, (0.0, 0.446, lz), "M_Steel_Light", rot=(PI * 0.5, 0.0, 0.0),
+                           major_segs=18, minor_segs=5))
+    parts.append(add_sphere("LampEmitter", 0.024, (0.0, 0.4455, lz), "E_Warm", scale=(1.0, 0.35, 1.0), subdiv=2))
+    for k in range(4):
+        ang = k * PI * 0.5 + PI * 0.25
+        parts.append(add_box(f"LampBezelTab{k}", (0.02, 0.036, 0.026),
+                             (math.cos(ang) * 0.084, 0.418, lz + math.sin(ang) * 0.084), "M_Steel_Light",
+                             rot=(0.0, -ang, 0.0), bevel=0.006))
+    parts.append(add_box("LampBrow", (0.12, 0.06, 0.014), (0.0, 0.428, lz + 0.091), "M_Steel_Dark",
+                         rot=(-0.18, 0.0, 0.0), bevel=0.005))
+    # --- rear cap, side switch, status LED, strain-relief cable running down to the belt ---
+    parts.append(add_cyl("LampRearCap", 0.05, 0.048, (0.0, 0.176, lz), "M_Steel_Light", rot=(-PI * 0.5, 0.0, 0.0),
+                         segs=12, bevel=0.008))
+    parts.append(add_box("LampSwitchBase", (0.02, 0.072, 0.046), (-0.06, 0.262, lz), "M_Steel_Dark", bevel=0.008))
+    parts.append(add_box("LampSwitch", (0.03, 0.055, 0.032), (-0.07, 0.262, lz), "M_Amber", bevel=0.008))
+    parts.append(add_sphere("LampLed", 0.012, (0.063, 0.228, lz + 0.062), "E_Cyan", subdiv=1))
+    parts.append(add_tube("LampCable", [(0.03, 0.18, lz - 0.03), (0.078, 0.186, lz - 0.075),
+                                        (0.108, 0.172, 1.24), (0.104, 0.118, 1.17), (0.09, 0.06, 1.145)],
+                          [0.014, 0.014, 0.013, 0.012, 0.010], "M_Rubber", sides=7, samples=3))
+    parts.append(add_cyl("LampStrainRelief", 0.02, 0.03, (0.032, 0.18, lz - 0.032), "M_Steel_Light",
+                         rot=(0.25, 0.0, -0.35), segs=8))
+    # --- bunker wear: rust bloom on the underside of the head, bare-metal scuff on the body ---
+    parts.append(add_clump("LampRust", (0.034, 0.335, lz - 0.048), (0.085, 0.11, 0.032), "M_Rust", seed=41, blobs=3))
+    parts.append(add_box("LampScuff", (0.055, 0.02, 0.014), (-0.012, 0.276, lz + 0.054), "M_Bare",
+                         rot=(0.0, 0.2, 0.0), bevel=0.004))
+    return join(parts, "operator_chest_lamp", pivot=CHEST_LAMP_PIVOT)
 
 
 def build():
     reset("operator_body", meta={
         "category": "character",
-        "description": "Hero operator exo-suit (PlayerAvatar / Mimic). 13 named part nodes; "
-                       "suit tint via Suit_Base / Suit_Dark; visor glow via VisorGlow / "
-                       "VisorGlow_A / VisorGlow_B.",
+        "description": "Hero operator exo-suit (PlayerAvatar / Mimic). 13 named part nodes; worn "
+                       "olive-grey Suit_Base / Suit_Dark (runtime tintable); visor glow via VisorGlow / "
+                       "VisorGlow_A / VisorGlow_B; primary chest-mounted flashlight node operator_chest_lamp.",
         "height_m": 1.88,
-        "notes": "Root origin between feet. Part pivots: hips, shoulders, neck, visor socket, "
-                 "pack mount, lamp mount. Facing -Z in Godot. Antenna tip reaches Godot y=2.09.",
+        "notes": "Root origin between feet. Part pivots: hips, shoulders, neck, visor socket, pack mount, "
+                 "chest lamp mount (Godot 0.0, 1.37, -0.19). Chest lamp lens local (Godot) (0.0, 0.0, -0.25) "
+                 "-> rest-pose root space (0.0, 1.37, -0.44), facing -Z. Facing -Z in Godot. Antenna tip "
+                 "reaches Godot y=2.09.",
     })
     _leg(-1.0)
     _leg(1.0)
@@ -475,7 +516,7 @@ def build():
     _visor_split()
     _visor_halo()
     _visor_veteran()
-    _shoulder_lamp()
+    _chest_lamp()
     stats = finish_asset(export=True)
     return {"operator_body": stats}
 
@@ -495,6 +536,7 @@ def parts_for_manifest():
         "operator_visor_split": {"pivot_godot": (0.0, 1.683, -0.152)},
         "operator_visor_halo": {"pivot_godot": (0.0, 1.683, -0.152)},
         "operator_visor_veteran": {"pivot_godot": (0.0, 1.683, -0.152)},
-        "operator_shoulder_lamp": {"pivot_godot": (-0.315, 1.585, -0.03)},
-        "shoulder_lamp_lens_local_godot": (-0.04, 0.08, -0.177),
+        "operator_chest_lamp": {"pivot_godot": (0.0, 1.37, -0.19)},
+        "chest_lamp_lens_local_godot": (0.0, 0.0, -0.25),
+        "chest_lamp_lens_rest_world_godot": (0.0, 1.37, -0.44),
     }

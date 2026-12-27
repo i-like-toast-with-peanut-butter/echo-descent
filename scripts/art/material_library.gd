@@ -404,19 +404,41 @@ static func find_material(root: Node, mat_name: String) -> Material:
 
 ## Replace or tint a material by base name on every mesh below root.
 ## mode: "albedo" (default), "emission", "both". Returns number of surfaces touched.
+##
+## Instance isolation: glTF-imported materials are shared between all instances of the same
+## PackedScene, so by default (shared = false) the first change on a surface duplicates the
+## material and installs it as a surface override on THAT MeshInstance3D only. Suits of different
+## players, per-terminal screen tints and pulsing enemies therefore never bleed into each other.
+## Set shared = true to deliberately edit the shared source material (affects all instances,
+## including future ones, until the scene is re-imported).
 static func restyle(root: Node, mat_name: String, color: Color, emission_energy: float = -1.0,
-		mode: String = "albedo") -> int:
+		mode: String = "albedo", shared: bool = false) -> int:
 	var touched := 0
 	var seen: Dictionary = {}
+	var rev_seen: Dictionary = {}
 	for mi in mesh_instances(root):
-		for i in mi.mesh.get_surface_count() if mi.mesh != null else 0:
+		if mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
 			var mat: Material = mi.get_active_material(i)
 			if mat == null or base_material_name(mat) != mat_name:
 				continue
 			touched += 1
-			if mat is StandardMaterial3D and not seen.has(mat.get_instance_id()):
+			var target: Material = mat
+			if not shared:
+				# reuse our own per-instance override if present, otherwise duplicate the shared source
+				if mi.get_surface_override_material(i) == null:
+					target = _duplicate_with_name(mat, base_material_name(mat))
+					mi.set_surface_override_material(i, target)
+				if rev_seen.has(target.get_instance_id()):
+					continue
+				rev_seen[target.get_instance_id()] = true
+			else:
+				if seen.has(mat.get_instance_id()):
+					continue
 				seen[mat.get_instance_id()] = true
-				var sm := mat as StandardMaterial3D
+			if target is StandardMaterial3D:
+				var sm := target as StandardMaterial3D
 				if mode == "albedo" or mode == "both":
 					sm.albedo_color = color
 				if mode == "emission" or mode == "both":
@@ -426,7 +448,28 @@ static func restyle(root: Node, mat_name: String, color: Color, emission_energy:
 						sm.emission_energy_multiplier = emission_energy
 				elif emission_energy >= 0.0 and sm.emission_enabled:
 					sm.emission_energy_multiplier = emission_energy
+			elif target is BaseMaterial3D and (mode == "emission" or mode == "both"):
+				# non-Standard BaseMaterial3D fallback (albedo + emission exist on BaseMaterial3D)
+				var bm := target as BaseMaterial3D
+				bm.albedo_color = color
+				bm.emission_enabled = true
+				bm.emission = color
+				if emission_energy >= 0.0:
+					bm.emission_energy_multiplier = emission_energy
 	return touched
+
+
+static func _duplicate_with_name(mat: Material, keep_name: String) -> Material:
+	var dup: Material = mat.duplicate() as Material
+	if dup != null:
+		dup.resource_name = keep_name
+		if dup is StandardMaterial3D:
+			(dup as StandardMaterial3D).resource_local_to_scene = true
+		elif dup is BaseMaterial3D:
+			(dup as BaseMaterial3D).resource_local_to_scene = true
+	else:
+		dup = mat
+	return dup
 
 
 ## Replace material slots named `mat_name` with `replacement` on every mesh below root.

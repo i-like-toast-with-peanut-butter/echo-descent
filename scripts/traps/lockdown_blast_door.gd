@@ -25,6 +25,13 @@ const REOPEN_COOLDOWN := 8.0
 const OUTSIDE_RESPONDER_RANGE := 9.0
 const HACK_PROGRESS_INTERVAL := 0.12
 const NOTIFY_OUTSIDE_ONLY := "Override is on the outside."
+# Art pack (Blender GLB) dimensions: blast_door slab 3.02 x 2.82 x 0.46 m, blast_door_frame
+# outer 3.60 x 3.04 m with a 2.6 m clear opening. Models are scaled to the configured width.
+const DOOR_ART_WIDTH := 3.02
+const DOOR_ART_HEIGHT := 2.82
+const FRAME_ART_OPENING_WIDTH := 2.6
+const DOOR_SLIDE_TIME := 0.28
+const DOOR_SLIDE_CLEARANCE := 0.06
 
 
 ## Interactable override console (Area3D layer 2, group "interactables").
@@ -97,6 +104,14 @@ var _panel: OverridePanel = null
 var _slam_player: AudioStreamPlayer3D = null
 var _slam_stream: AudioStreamWAV = null
 var _open_stream: AudioStreamWAV = null
+# Art pack visuals (null when the GLB models are unavailable -> primitive fallback).
+var _door_art_root: Node3D = null
+var _door_art_holder: Node3D = null
+var _door_slide: float = 1.0
+var _door_slide_target: float = 1.0
+var _art_frame_glow: bool = false
+var _art_console: bool = false
+var _progress_center_z: float = 0.0
 
 # ---- Stats (debug / tests) -------------------------------------------------
 var _trigger_count: int = 0
@@ -156,21 +171,14 @@ func _apply_config(cfg: Dictionary) -> void:
 # ===========================================================================
 
 func _build() -> void:
-	var axis: Vector3 = _corridor_axis
-	var mat_door: StandardMaterial3D = _make_material(Color(0.46, 0.07, 0.05), Color(0.0, 0.0, 0.0), 0.0, 0.55, 0.35)
 	var mat_dark: StandardMaterial3D = _make_material(Color(0.1, 0.11, 0.13), Color(0.0, 0.0, 0.0), 0.0, 0.5, 0.65)
 	var mat_steel: StandardMaterial3D = _make_material(Color(0.27, 0.29, 0.32), Color(0.0, 0.0, 0.0), 0.0, 0.42, 0.75)
-	var mat_hazard: StandardMaterial3D = _make_material(Color(0.78, 0.6, 0.12), Color(0.0, 0.0, 0.0), 0.0, 0.6, 0.2)
-	_strip_mat = _make_material(Color(0.5, 0.06, 0.04), Color(1.0, 0.14, 0.08), 3.2, 0.35, 0.0)
-	_status_mat = _make_material(Color(0.08, 0.3, 0.14), Color(0.25, 1.0, 0.45), 1.3, 0.35, 0.0)
-	_strip_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_status_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	# ---- Door rig: local +X = corridor axis (thickness), local Z = width ----
 	_door_rig = Node3D.new()
 	_door_rig.name = "DoorRig"
 	_door_rig.position = _world_to_local(_door_center)
-	_door_rig.rotation.y = atan2(-axis.z, axis.x)
+	_door_rig.rotation.y = atan2(-_corridor_axis.z, _corridor_axis.x)
 	add_child(_door_rig)
 
 	# Blocker on layer 16 (blocks the local player on every peer while closed).
@@ -188,15 +196,100 @@ func _build() -> void:
 	_blocker_col.position = Vector3(0.0, DOOR_HEIGHT * 0.5, 0.0)
 	_blocker.add_child(_blocker_col)
 
-	# Red industrial slab with steel ribs and hazard bands.
+	# Visuals: Blender art pack (blast_door slab + blast_door_frame) with primitive fallback.
+	_build_door_art()
+
+	# ---- Outside override console (art override_panel + kept label / interact Area3D) ----
+	_build_console_art(mat_dark, mat_steel)
+
+	# Procedural audio (headless-safe: streams are null when headless).
+	_slam_stream = _make_tone_stream(0.72, 96.0, 30.0, 0.95, 0.38)
+	_open_stream = _make_tone_stream(0.42, 190.0, 85.0, 0.42, 0.22)
+	_slam_player = _create_audio_player(_world_to_local(_door_center) + Vector3(0.0, 1.4, 0.0), 36.0, 6.0)
+
+
+func _localize_art_material(root: Node, mat_name: String) -> StandardMaterial3D:
+	## Duplicates the imported GLB material for this trap instance only (GLB materials are
+	## shared across every instance of a model) and binds the copy to all matching surfaces.
+	if root == null or not is_instance_valid(root):
+		return null
+	var dup: StandardMaterial3D = null
+	for mi in ArtMaterials.mesh_instances(root):
+		if mi == null or mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_active_material(i)
+			if mat is StandardMaterial3D and ArtMaterials.base_material_name(mat) == mat_name:
+				if dup == null:
+					dup = (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				mi.set_surface_override_material(i, dup)
+	return dup
+
+
+func _build_door_art() -> void:
+	# State materials: red when locked, amber-grey when released (updated by _update_strip_material).
+	_strip_mat = _make_material(Color(0.36, 0.07, 0.05), Color(0.88, 0.12, 0.06), 1.8, 0.35, 0.0)
+	_status_mat = _make_material(Color(0.3, 0.26, 0.18), Color(0.8, 0.58, 0.3), 1.1, 0.35, 0.0)
+	_strip_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_status_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	# Slab (3.02 x 2.82 x 0.46 m, origin at floor centre, front -Z in model space) mounted in a
+	# slide holder: drops in on lockdown, raises out of sight when released.
+	var door_model: Node3D = ArtLibrary.model("blast_door")
+	if door_model != null:
+		_door_art_root = Node3D.new()
+		_door_art_root.name = "DoorArt"
+		_door_rig.add_child(_door_art_root)
+		_door_art_holder = Node3D.new()
+		_door_art_holder.name = "DoorSlide"
+		# Rig local Z = door width, rig local X = corridor axis -> rotate so the slab's width
+		# spans the opening and its thickness follows the corridor axis.
+		_door_art_holder.rotation.y = -PI * 0.5
+		var slab_sx: float = _door_width / DOOR_ART_WIDTH
+		var slab_sy: float = DOOR_HEIGHT / DOOR_ART_HEIGHT
+		var slab_sz: float = clampf(_door_width / DOOR_DEFAULT_WIDTH, 0.75, 1.0)
+		_door_art_holder.scale = Vector3(slab_sx, slab_sy, slab_sz)
+		_door_art_root.add_child(_door_art_holder)
+		_door_art_holder.add_child(door_model)
+		var door_glow: StandardMaterial3D = _localize_art_material(door_model, "E_Red")
+		if door_glow != null:
+			_strip_mat = door_glow
+		_door_slide = 0.0 if _closed else 1.0
+		_door_slide_target = _door_slide
+		_door_art_root.visible = _closed
+		_door_art_holder.position.y = _door_slide * (DOOR_HEIGHT + DOOR_SLIDE_CLEARANCE)
+	else:
+		_build_primitive_door_slab()
+
+	# Frame around the opening (art clear opening 2.6 m at scale 1 -> scale with config width).
+	var frame_model: Node3D = ArtLibrary.model("blast_door_frame")
+	if frame_model != null:
+		var frame_holder := Node3D.new()
+		frame_holder.name = "FrameArt"
+		frame_holder.rotation.y = -PI * 0.5
+		var frame_scale: float = _door_width / FRAME_ART_OPENING_WIDTH
+		frame_holder.scale = Vector3(frame_scale, frame_scale, frame_scale)
+		_door_rig.add_child(frame_holder)
+		frame_holder.add_child(frame_model)
+		var frame_glow: StandardMaterial3D = _localize_art_material(frame_model, "E_Red")
+		if frame_glow != null:
+			_status_mat = frame_glow
+			_art_frame_glow = true
+	else:
+		_build_primitive_door_frame()
+
+
+func _build_primitive_door_slab() -> void:
+	# Fallback: red industrial slab with steel ribs, hazard bands and emissive strips.
+	var mat_door: StandardMaterial3D = _make_material(Color(0.46, 0.07, 0.05), Color(0.0, 0.0, 0.0), 0.0, 0.55, 0.35)
+	var mat_steel: StandardMaterial3D = _make_material(Color(0.27, 0.29, 0.32), Color(0.0, 0.0, 0.0), 0.0, 0.42, 0.75)
+	var mat_hazard: StandardMaterial3D = _make_material(Color(0.78, 0.6, 0.12), Color(0.0, 0.0, 0.0), 0.0, 0.6, 0.2)
 	_add_box_mesh(_blocker, Vector3(DOOR_THICKNESS, DOOR_HEIGHT, _door_width), Vector3(0.0, DOOR_HEIGHT * 0.5, 0.0), mat_door, Vector3.ZERO, "DoorSlab")
 	_add_box_mesh(_blocker, Vector3(DOOR_THICKNESS + 0.07, 0.16, _door_width + 0.02), Vector3(0.0, 0.42, 0.0), mat_steel, Vector3.ZERO, "RibLow")
 	_add_box_mesh(_blocker, Vector3(DOOR_THICKNESS + 0.07, 0.2, _door_width + 0.02), Vector3(0.0, 1.42, 0.0), mat_steel, Vector3.ZERO, "RibMid")
 	_add_box_mesh(_blocker, Vector3(DOOR_THICKNESS + 0.07, 0.16, _door_width + 0.02), Vector3(0.0, 2.42, 0.0), mat_steel, Vector3.ZERO, "RibHigh")
 	_add_box_mesh(_blocker, Vector3(DOOR_THICKNESS + 0.09, 0.24, _door_width * 0.5), Vector3(0.0, 1.98, 0.0), mat_hazard, Vector3.ZERO, "HazardBandHigh")
 	_add_box_mesh(_blocker, Vector3(DOOR_THICKNESS + 0.09, 0.1, _door_width * 0.36), Vector3(0.0, 0.9, 0.0), mat_hazard, Vector3.ZERO, "HazardBandLow")
-
-	# Emissive strips on both faces so the door reads from inside and outside.
 	var sx_values: Array[float] = [-1.0, 1.0]
 	var sz_values: Array[float] = [-1.0, 1.0]
 	for sx in sx_values:
@@ -205,12 +298,15 @@ func _build() -> void:
 			var strip: MeshInstance3D = _add_box_mesh(_blocker, Vector3(0.035, DOOR_HEIGHT - 0.55, 0.07), strip_pos, _strip_mat, Vector3.ZERO, "Strip")
 			strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# Always-visible frame posts + lintel (no collision when the door is open).
+
+func _build_primitive_door_frame() -> void:
+	# Fallback: always-visible frame posts + lintel + outside status light (no collision).
+	var mat_dark: StandardMaterial3D = _make_material(Color(0.1, 0.11, 0.13), Color(0.0, 0.0, 0.0), 0.0, 0.5, 0.65)
+	var mat_steel: StandardMaterial3D = _make_material(Color(0.27, 0.29, 0.32), Color(0.0, 0.0, 0.0), 0.0, 0.42, 0.75)
 	_add_box_mesh(_door_rig, Vector3(DOOR_THICKNESS + 0.26, DOOR_FRAME_HEIGHT, 0.28), Vector3(0.0, DOOR_FRAME_HEIGHT * 0.5, _door_width * 0.5 + 0.14), mat_steel, Vector3.ZERO, "FramePostA")
 	_add_box_mesh(_door_rig, Vector3(DOOR_THICKNESS + 0.26, DOOR_FRAME_HEIGHT, 0.28), Vector3(0.0, DOOR_FRAME_HEIGHT * 0.5, -_door_width * 0.5 - 0.14), mat_steel, Vector3.ZERO, "FramePostB")
 	_add_box_mesh(_door_rig, Vector3(DOOR_THICKNESS + 0.3, 0.26, _door_width + 0.56), Vector3(0.0, DOOR_FRAME_HEIGHT - 0.13, 0.0), mat_dark, Vector3.ZERO, "Lintel")
-	# Status light on the outside face of the lintel.
-	var outside_side: float = axis.dot(_outside_dir)
+	var outside_side: float = _corridor_axis.dot(_outside_dir)
 	if outside_side >= 0.0:
 		outside_side = 1.0
 	else:
@@ -218,42 +314,74 @@ func _build() -> void:
 	var sig: MeshInstance3D = _add_box_mesh(_door_rig, Vector3(0.06, 0.1, _door_width * 0.5), Vector3(outside_side * (DOOR_THICKNESS * 0.5 + 0.2), DOOR_FRAME_HEIGHT - 0.13, 0.0), _status_mat, Vector3.ZERO, "StatusLight")
 	sig.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# ---- Outside override console -------------------------------------------
+
+func _build_console_art(mat_dark: StandardMaterial3D, mat_steel: StandardMaterial3D) -> void:
 	_console_rig = Node3D.new()
 	_console_rig.name = "ConsoleRig"
 	_console_rig.position = _world_to_local(_console_world_pos)
 	_console_rig.rotation.y = atan2(-_outside_dir.z, _outside_dir.x)
 	add_child(_console_rig)
 
-	_panel_screen_mat = _make_material(Color(0.1, 0.3, 0.16), Color(0.3, 1.0, 0.5), 1.4, 0.3, 0.0)
-	_panel_screen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_progress_mat = _make_material(Color(0.2, 0.85, 0.5), Color(0.3, 1.0, 0.55), 2.6, 0.3, 0.0)
 	_progress_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
-	_add_cylinder_mesh(_console_rig, 0.04, 0.055, CONSOLE_HEIGHT, Vector3(0.0, -CONSOLE_HEIGHT * 0.5, 0.0), mat_steel, Vector3.ZERO, "ConsolePole")
-	_add_box_mesh(_console_rig, Vector3(0.36, 0.06, 0.36), Vector3(0.0, -CONSOLE_HEIGHT + 0.03, 0.0), mat_dark, Vector3.ZERO, "ConsoleBase")
-	_add_box_mesh(_console_rig, Vector3(0.12, 0.66, 0.56), Vector3.ZERO, mat_dark, Vector3.ZERO, "ConsoleBody")
-	_add_box_mesh(_console_rig, Vector3(0.04, 0.56, 0.46), Vector3(0.065, 0.0, 0.0), mat_steel, Vector3.ZERO, "ConsoleBezel")
-	var screen_mi: MeshInstance3D = _add_box_mesh(_console_rig, Vector3(0.025, 0.26, 0.4), Vector3(0.085, -0.06, 0.0), _panel_screen_mat, Vector3.ZERO, "ConsoleScreen")
-	screen_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var panel_model: Node3D = ArtLibrary.model("override_panel")
+	var label_pos := Vector3(0.094, 0.2, 0.0)
+	var label_font: int = 44
+	var label_pix: float = 0.0032
+	var bar_x: float = 0.08
+	_progress_center_z = 0.0
+	_art_console = false
+	if panel_model != null:
+		# Art panel: 0.56 m wide (local X), front faces -Z, body extends 0.30 m in front of its
+		# mounting plane. Rotate -90 deg so the front faces the outside (+X of ConsoleRig).
+		_art_console = true
+		var panel_holder := Node3D.new()
+		panel_holder.name = "OverridePanelArt"
+		panel_holder.position = Vector3(-0.14, 0.09, 0.0)
+		panel_holder.rotation.y = -PI * 0.5
+		_console_rig.add_child(panel_holder)
+		panel_holder.add_child(panel_model)
+		_panel_screen_mat = _localize_art_material(panel_model, "Screen")
+		if _panel_screen_mat != null:
+			_panel_screen_mat.emission_enabled = true
+		# Slim post + foot from the floor to the back of the panel.
+		_add_cylinder_mesh(_console_rig, 0.045, 0.06, CONSOLE_HEIGHT - 0.42, Vector3(-0.14, -(CONSOLE_HEIGHT + 0.42) * 0.5, 0.0), mat_steel, Vector3.ZERO, "ConsolePole")
+		_add_box_mesh(_console_rig, Vector3(0.36, 0.06, 0.36), Vector3(-0.14, -CONSOLE_HEIGHT + 0.03, 0.0), mat_dark, Vector3.ZERO, "ConsoleBase")
+		# Legend + hack bar float just in front of the art panel face (x ~ 0.16).
+		label_pos = Vector3(0.19, 0.3, 0.04)
+		label_font = 26
+		label_pix = 0.002
+		bar_x = 0.185
+		_progress_center_z = 0.04
+	else:
+		_panel_screen_mat = _make_material(Color(0.1, 0.3, 0.16), Color(0.3, 1.0, 0.5), 1.4, 0.3, 0.0)
+		_panel_screen_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_add_cylinder_mesh(_console_rig, 0.04, 0.055, CONSOLE_HEIGHT, Vector3(0.0, -CONSOLE_HEIGHT * 0.5, 0.0), mat_steel, Vector3.ZERO, "ConsolePole")
+		_add_box_mesh(_console_rig, Vector3(0.36, 0.06, 0.36), Vector3(0.0, -CONSOLE_HEIGHT + 0.03, 0.0), mat_dark, Vector3.ZERO, "ConsoleBase")
+		_add_box_mesh(_console_rig, Vector3(0.12, 0.66, 0.56), Vector3.ZERO, mat_dark, Vector3.ZERO, "ConsoleBody")
+		_add_box_mesh(_console_rig, Vector3(0.04, 0.56, 0.46), Vector3(0.065, 0.0, 0.0), mat_steel, Vector3.ZERO, "ConsoleBezel")
+		var screen_mi: MeshInstance3D = _add_box_mesh(_console_rig, Vector3(0.025, 0.26, 0.4), Vector3(0.085, -0.06, 0.0), _panel_screen_mat, Vector3.ZERO, "ConsoleScreen")
+		screen_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# "OVERRIDE" legend faces the outside (+X of the console rig).
+	# "OVERRIDE" legend faces the outside (+X of the console rig). Kept at the same node path
+	# (ConsoleRig/OverrideLabel) so tests/probes keep resolving it.
 	var lbl := Label3D.new()
 	lbl.name = "OverrideLabel"
 	lbl.text = "OVERRIDE"
-	lbl.font_size = 44
-	lbl.pixel_size = 0.0032
+	lbl.font_size = label_font
+	lbl.pixel_size = label_pix
 	lbl.modulate = Color(1.0, 0.82, 0.55, 1.0)
 	lbl.outline_size = 12
 	lbl.outline_modulate = Color(0.02, 0.01, 0.01, 1.0)
 	lbl.shaded = false
-	lbl.position = Vector3(0.094, 0.2, 0.0)
+	lbl.position = label_pos
 	lbl.rotation.y = PI * 0.5
 	_console_rig.add_child(lbl)
 
 	# Hack progress bar (hidden unless a hack is running).
-	_progress_bg = _add_box_mesh(_console_rig, Vector3(0.02, 0.064, 0.46), Vector3(0.08, -0.255, 0.0), mat_dark, Vector3.ZERO, "ProgressBg")
-	_progress_fill = _add_box_mesh(_console_rig, Vector3(0.028, 0.052, 0.42), Vector3(0.095, -0.255, -0.21), _progress_mat, Vector3.ZERO, "ProgressFill")
+	_progress_bg = _add_box_mesh(_console_rig, Vector3(0.02, 0.064, 0.46), Vector3(bar_x, -0.255, _progress_center_z), mat_dark, Vector3.ZERO, "ProgressBg")
+	_progress_fill = _add_box_mesh(_console_rig, Vector3(0.028, 0.052, 0.42), Vector3(bar_x + 0.015, -0.255, _progress_center_z - 0.21), _progress_mat, Vector3.ZERO, "ProgressFill")
 	_progress_bg.visible = false
 	_progress_fill.visible = false
 
@@ -276,11 +404,6 @@ func _build() -> void:
 	_panel.add_child(panel_col)
 	_console_rig.add_child(_panel)
 
-	# Procedural audio (headless-safe: streams are null when headless).
-	_slam_stream = _make_tone_stream(0.72, 96.0, 30.0, 0.95, 0.38)
-	_open_stream = _make_tone_stream(0.42, 190.0, 85.0, 0.42, 0.22)
-	_slam_player = _create_audio_player(_world_to_local(_door_center) + Vector3(0.0, 1.4, 0.0), 36.0, 6.0)
-
 
 # ===========================================================================
 # Visual state
@@ -296,64 +419,89 @@ func _apply_door_state() -> void:
 		_blocker.visible = _closed
 		if _blocker_col != null and is_instance_valid(_blocker_col):
 			_blocker_col.set_deferred("disabled", not _closed)
+	# Art door slab: drops in from above when locking, raises out of sight when released.
+	# Collision still toggles instantly with the blocker; this is visual-only.
+	if _door_art_root != null and is_instance_valid(_door_art_root):
+		var want_slide: float = 0.0 if _closed else 1.0
+		if not is_equal_approx(want_slide, _door_slide_target):
+			_door_slide_target = want_slide
+			if _closed:
+				_door_slide = 1.0
+			_door_art_root.visible = true
+		elif _closed:
+			_door_art_root.visible = true
+		elif _door_slide >= 0.995:
+			_door_art_root.visible = false
 	_update_strip_material()
 
 
 func _update_strip_material() -> void:
+	# Locked: dim red emissive pulse; released: neutral amber-grey.
 	if _strip_mat != null:
+		_strip_mat.emission_enabled = true
 		if _closed:
-			_strip_mat.albedo_color = Color(0.5, 0.06, 0.04)
-			_strip_mat.emission = Color(1.0, 0.14, 0.08)
-			_strip_mat.emission_energy_multiplier = 3.0
+			_strip_mat.albedo_color = Color(0.36, 0.07, 0.05)
+			_strip_mat.emission = Color(0.88, 0.12, 0.06)
+			_strip_mat.emission_energy_multiplier = 1.85
 		else:
-			_strip_mat.albedo_color = Color(0.08, 0.3, 0.14)
-			_strip_mat.emission = Color(0.25, 1.0, 0.45)
-			_strip_mat.emission_energy_multiplier = 1.1
+			_strip_mat.albedo_color = Color(0.3, 0.27, 0.2)
+			_strip_mat.emission = Color(0.8, 0.62, 0.36)
+			_strip_mat.emission_energy_multiplier = 0.55
 	if _status_mat != null:
+		_status_mat.emission_enabled = true
 		if _closed:
-			_status_mat.albedo_color = Color(0.5, 0.06, 0.04)
-			_status_mat.emission = Color(1.0, 0.14, 0.08)
-			_status_mat.emission_energy_multiplier = 2.6
+			_status_mat.albedo_color = Color(0.36, 0.07, 0.05)
+			_status_mat.emission = Color(0.88, 0.12, 0.06)
+			_status_mat.emission_energy_multiplier = 1.75
 		elif _cooldown > 0.0:
-			_status_mat.albedo_color = Color(0.4, 0.28, 0.06)
-			_status_mat.emission = Color(1.0, 0.65, 0.15)
-			_status_mat.emission_energy_multiplier = 1.6
+			_status_mat.albedo_color = Color(0.32, 0.24, 0.1)
+			_status_mat.emission = Color(0.9, 0.62, 0.28)
+			_status_mat.emission_energy_multiplier = 1.0
 		else:
-			_status_mat.albedo_color = Color(0.08, 0.3, 0.14)
-			_status_mat.emission = Color(0.25, 1.0, 0.45)
-			_status_mat.emission_energy_multiplier = 1.3
+			_status_mat.albedo_color = Color(0.3, 0.26, 0.18)
+			_status_mat.emission = Color(0.75, 0.58, 0.34)
+			_status_mat.emission_energy_multiplier = 0.6
 
 
 func _update_panel_visuals() -> void:
 	if _panel_screen_mat != null:
+		_panel_screen_mat.emission_enabled = true
 		if _closed:
-			_panel_screen_mat.albedo_color = Color(0.4, 0.06, 0.04)
-			_panel_screen_mat.emission = Color(1.0, 0.2, 0.1)
+			_panel_screen_mat.albedo_color = Color(0.3, 0.08, 0.06)
+			_panel_screen_mat.emission = Color(0.9, 0.18, 0.1)
 			if _hack_visual_active:
-				_panel_screen_mat.emission = Color(1.0, 0.72, 0.2)
-			_panel_screen_mat.emission_energy_multiplier = 1.7
+				_panel_screen_mat.emission = Color(0.95, 0.62, 0.2)
+			_panel_screen_mat.emission_energy_multiplier = 1.35
 		else:
-			_panel_screen_mat.albedo_color = Color(0.1, 0.3, 0.16)
-			_panel_screen_mat.emission = Color(0.3, 1.0, 0.5)
-			_panel_screen_mat.emission_energy_multiplier = 1.4
+			_panel_screen_mat.albedo_color = Color(0.14, 0.24, 0.17)
+			_panel_screen_mat.emission = Color(0.36, 0.72, 0.48)
+			_panel_screen_mat.emission_energy_multiplier = 0.95
 	if _progress_bg != null and is_instance_valid(_progress_bg):
 		_progress_bg.visible = _hack_visual_active
 	if _progress_fill != null and is_instance_valid(_progress_fill):
 		_progress_fill.visible = _hack_visual_active
 		var prog: float = clampf(_hack_visual_progress, 0.0, 1.0)
 		_progress_fill.scale.z = maxf(0.001, prog)
-		_progress_fill.position.z = -0.21 + 0.21 * prog
+		_progress_fill.position.z = _progress_center_z - 0.21 + 0.21 * prog
 
 
-func _process(_delta: float) -> void:
-	# Subtle emissive pulsing (visual only).
+func _process(delta: float) -> void:
+	# Subtle emissive pulsing + art door slide (visual only, all peers).
 	if not _built:
 		return
+	if _door_art_root != null and is_instance_valid(_door_art_root) and _door_art_holder != null and is_instance_valid(_door_art_holder):
+		if not is_equal_approx(_door_slide, _door_slide_target):
+			_door_slide = move_toward(_door_slide, _door_slide_target, delta / DOOR_SLIDE_TIME)
+			_door_art_holder.position.y = _door_slide * (DOOR_HEIGHT + DOOR_SLIDE_CLEARANCE)
+			if _door_slide >= 0.995 and not _closed:
+				_door_art_root.visible = false
 	var t: float = float(Time.get_ticks_msec())
 	if _strip_mat != null and _closed:
-		_strip_mat.emission_energy_multiplier = 2.8 + 0.7 * sin(t * 0.006)
+		_strip_mat.emission_energy_multiplier = 1.65 + 0.4 * sin(t * 0.006)
+	if _status_mat != null and _closed and _art_frame_glow:
+		_status_mat.emission_energy_multiplier = 1.45 + 0.35 * sin(t * 0.006)
 	if _panel_screen_mat != null and _closed and _hack_visual_active:
-		_panel_screen_mat.emission_energy_multiplier = 1.9 + 0.6 * sin(t * 0.014)
+		_panel_screen_mat.emission_energy_multiplier = 1.5 + 0.5 * sin(t * 0.014)
 
 
 # ===========================================================================
@@ -723,6 +871,11 @@ func get_state_info() -> Dictionary:
 	info["failsafe_count"] = _failsafe_count
 	info["last_open_reason"] = _last_open_reason
 	info["exempt_peers"] = _exempt_inside.keys()
+	info["art_door"] = _door_art_root != null and is_instance_valid(_door_art_root)
+	info["art_frame"] = _art_frame_glow
+	info["art_console"] = _art_console
+	info["door_slide"] = _door_slide
+	info["door_art_visible"] = _door_art_root != null and is_instance_valid(_door_art_root) and _door_art_root.visible
 	return info
 
 

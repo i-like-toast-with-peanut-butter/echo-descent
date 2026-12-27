@@ -1,12 +1,19 @@
 class_name HubTerminal
 extends Area3D
-## Generic interactable terminal used in the Surface Hub, the Airlock and anywhere a
-## "press E to request a terminal UI" style interaction is needed (ROADMAP §5.11).
+## Generic interactable terminal used in the Surface Hub and the Airlock (ROADMAP §5.11).
 ##
-## Built entirely at runtime from primitive meshes + emissive materials + Label3D + light.
-## Front of the console faces local -Z (so `Basis.looking_at(center - pos, UP)` faces the room).
+## Derelict-bunker look: art-pack GLB models (`terminal_hub`, `terminal_vending` or an
+## `override_panel` on a steel post) with per-instance muted CRT screen tints and a weak
+## local accent glow. Falls back to the runtime primitive kiosk when the art pack is missing.
+## Front of the kiosk faces local -Z (so `Basis.looking_at(center - pos, UP)` faces the room).
 
-const DEFAULT_ACCENT := Color(0.25, 0.85, 1.0, 1.0)
+const DEFAULT_ACCENT := Color(0.88, 0.58, 0.24, 1.0)   # dying amber CRT
+const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
+const ART_MATS_PATH := "res://scripts/art/material_library.gd"
+
+static var _art_lib: Script = null
+static var _art_mats: Script = null
+static var _art_checked: bool = false
 
 var terminal_type: String = ""
 var display_name: String = "Terminal"
@@ -16,6 +23,8 @@ var _screen_mat: StandardMaterial3D = null
 var _strip_mat: StandardMaterial3D = null
 var _light: OmniLight3D = null
 var _name_label: Label3D = null
+var _hint_label: Label3D = null
+var _art_node: Node3D = null
 var _pulse: float = 0.0
 var _phase: float = 0.0
 var _built: bool = false
@@ -42,9 +51,11 @@ func _process(delta: float) -> void:
 	_pulse += delta
 	var wave: float = sin(_pulse * 2.1 + _phase)
 	if _screen_mat != null:
-		_screen_mat.emission_energy_multiplier = 2.0 + 0.45 * wave
+		_screen_mat.emission_energy_multiplier = 0.95 + 0.2 * wave
+	if _strip_mat != null:
+		_strip_mat.emission_energy_multiplier = 0.85 + 0.25 * wave
 	if _light != null:
-		_light.light_energy = 1.45 + 0.22 * wave
+		_light.light_energy = 0.64 + 0.08 * wave
 
 
 func interact(player: Node = null) -> void:
@@ -62,6 +73,21 @@ func get_terminal_type() -> String:
 # ---------------------------------------------------------------------------
 # Runtime visuals
 # ---------------------------------------------------------------------------
+
+static func _ensure_art() -> void:
+	if _art_checked:
+		return
+	_art_checked = true
+	_art_lib = _load_script(ART_LIB_PATH)
+	_art_mats = _load_script(ART_MATS_PATH)
+
+
+static func _load_script(path: String) -> Script:
+	if not ResourceLoader.exists(path):
+		return null
+	var res: Resource = load(path)
+	return res as Script if res is Script else null
+
 
 func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -82,7 +108,6 @@ func _add_mesh(parent: Node3D, mesh: Mesh, pos: Vector3, mat: Material, rot: Vec
 	mi.material_override = mat
 	mi.position = pos
 	mi.rotation = rot
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 	return mi
 
@@ -93,20 +118,55 @@ func _box_mesh(size: Vector3) -> BoxMesh:
 	return bm
 
 
+func _mat_base_name(mat: Material) -> String:
+	if mat == null:
+		return ""
+	var n: String = mat.resource_name
+	if n == "":
+		return ""
+	return n.split(".")[0]
+
+
+## Per-instance emissive replacement for a named GLB material (keeps shared imports untouched).
+func _replace_model_mat(root: Node, mat_name: String, replacement: Material) -> int:
+	if root == null or replacement == null:
+		return 0
+	var touched := 0
+	if root is MeshInstance3D:
+		var mi := root as MeshInstance3D
+		if mi.mesh != null:
+			for i in mi.mesh.get_surface_count():
+				var mat: Material = mi.get_active_material(i)
+				if mat != null and _mat_base_name(mat) == mat_name:
+					mi.set_surface_override_material(i, replacement)
+					touched += 1
+	for c in root.get_children():
+		touched += _replace_model_mat(c, mat_name, replacement)
+	return touched
+
+
+func _model_id_for_type() -> String:
+	match terminal_type:
+		"vending":
+			return "terminal_vending"
+		"host_override":
+			return "override_panel"
+		_:
+			return "terminal_hub"
+
+
 func _build_visuals() -> void:
 	if _built:
 		return
 	_built = true
 	_phase = float(absi(hash(terminal_type)) % 17) * 0.37
+	_ensure_art()
 
 	var accent := accent_color
-	var accent_bright := accent.lightened(0.25)
-	var mat_body := _make_mat(Color(0.12, 0.14, 0.17), 0.42, 0.6)
-	var mat_dark := _make_mat(Color(0.06, 0.07, 0.09), 0.55, 0.45)
-	var mat_trim := _make_mat(Color(0.30, 0.34, 0.39), 0.35, 0.7)
-	var mat_key := _make_mat(Color(0.16, 0.18, 0.21), 0.7, 0.1)
-	_strip_mat = _make_mat(accent * 0.55, 0.3, 0.1, accent, 2.6)
-	_screen_mat = _make_mat(accent * 0.35, 0.2, 0.0, accent_bright, 2.0)
+	var accent_bright := accent.lightened(0.12)
+	# Muted CRT screen tint (per-instance override): dim glowing phosphor, dark glass body.
+	_screen_mat = _make_mat(accent.darkened(0.80), 0.25, 0.0, accent, 1.0)
+	_strip_mat = _make_mat(accent.darkened(0.78), 0.4, 0.1, accent, 0.9)
 
 	var visual_root := Node3D.new()
 	visual_root.name = "Visuals"
@@ -121,77 +181,110 @@ func _build_visuals() -> void:
 	col.position = Vector3(0.0, 1.0, 0.0)
 	add_child(col)
 
-	# --- Base plate + pedestal ---
-	_add_mesh(visual_root, _box_mesh(Vector3(1.2, 0.1, 0.86)), Vector3(0, 0.05, 0), mat_dark, Vector3.ZERO, "BasePlate")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.94, 0.88, 0.62)), Vector3(0, 0.54, 0), mat_body, Vector3.ZERO, "Pedestal")
-	# Front kick strip + corner glow bars (front = -Z).
-	_add_mesh(visual_root, _box_mesh(Vector3(0.86, 0.045, 0.03)), Vector3(0, 0.16, -0.325), _strip_mat, Vector3.ZERO, "KickStrip")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.04, 0.72, 0.04)), Vector3(-0.51, 0.58, -0.27), _strip_mat, Vector3.ZERO, "GlowBarL")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.04, 0.72, 0.04)), Vector3(0.51, 0.58, -0.27), _strip_mat, Vector3.ZERO, "GlowBarR")
+	# --- Art-pack kiosk (fallback: primitive console) ---
+	var model_id := _model_id_for_type()
+	var art: Node3D = null
+	if _art_lib != null:
+		var inst: Variant = _art_lib.call("model", model_id)
+		if inst is Node3D:
+			art = inst as Node3D
+		elif inst is Node:
+			(inst as Node).free()
+	if art != null:
+		_art_node = art
+		art.name = "ArtTerminal"
+		if model_id == "override_panel":
+			# Wall-style override panel mounted on a rusted steel post so it reads as a pedestal console.
+			_build_override_post(visual_root)
+			art.position = Vector3(0.0, 1.34, 0.16)
+			visual_root.add_child(art)
+			_replace_model_mat(art, "Screen", _screen_mat)
+			# Kill the bright white lamp material on the panel; keep the muted amber LED only.
+			_replace_model_mat(art, "E_White", _strip_mat)
+		else:
+			art.position = Vector3.ZERO
+			art.scale = Vector3.ONE * 1.04
+			visual_root.add_child(art)
+			_replace_model_mat(art, "Screen", _screen_mat)
+			if model_id == "terminal_vending":
+				_replace_model_mat(art, "E_White", _strip_mat)
+		# Faint floor marker strip in front of the kiosk (helps find terminals in the dark).
+		_add_mesh(visual_root, _box_mesh(Vector3(0.86, 0.035, 0.04)), Vector3(0, 0.018, -0.62), _strip_mat, Vector3.ZERO, "FloorMarker")
+		# Base plate under the kiosk.
+		_add_mesh(visual_root, _box_mesh(Vector3(1.12, 0.08, 0.86)), Vector3(0, 0.04, 0), _make_mat(Color(0.07, 0.074, 0.07), 0.62, 0.45), Vector3.ZERO, "BasePlate")
+	else:
+		_build_primitive_console(visual_root, accent, accent_bright)
 
-	# Processing slots on the pedestal front.
-	for i in 3:
-		_add_mesh(visual_root, _box_mesh(Vector3(0.5, 0.035, 0.03)), Vector3(0, 0.36 + float(i) * 0.11, -0.325), mat_key, Vector3.ZERO, "Vent%d" % i)
-
-	# --- Keyboard deck (slanted toward the player) ---
-	_add_mesh(visual_root, _box_mesh(Vector3(1.04, 0.08, 0.5)), Vector3(0, 1.0, -0.12), mat_trim, Vector3(deg_to_rad(24.0), 0, 0), "Deck")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.86, 0.03, 0.32)), Vector3(0, 1.045, -0.15), mat_key, Vector3(deg_to_rad(24.0), 0, 0), "KeyPad")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.5, 0.025, 0.05)), Vector3(0, 1.072, -0.21), _strip_mat, Vector3(deg_to_rad(24.0), 0, 0), "KeyGlow")
-
-	# --- Screen housing + emissive screen (leaning back so it reads from the room) ---
-	var housing_rot := Vector3(deg_to_rad(15.0), 0, 0)
-	_add_mesh(visual_root, _box_mesh(Vector3(1.12, 0.76, 0.1)), Vector3(0, 1.47, 0.1), mat_body, housing_rot, "ScreenHousing")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.98, 0.62, 0.03)), Vector3(0, 1.47, 0.035), _screen_mat, housing_rot, "Screen")
-	# Dark scan-lines / UI blocks on the screen for a "live console" look.
-	_add_mesh(visual_root, _box_mesh(Vector3(0.78, 0.05, 0.012)), Vector3(0, 1.63, 0.005), mat_dark, housing_rot, "UiBlock1")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.52, 0.05, 0.012)), Vector3(-0.12, 1.52, -0.005), mat_dark, housing_rot, "UiBlock2")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.66, 0.05, 0.012)), Vector3(-0.05, 1.41, -0.015), mat_dark, housing_rot, "UiBlock3")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.3, 0.05, 0.012)), Vector3(-0.23, 1.31, -0.025), mat_dark, housing_rot, "UiBlock4")
-
-	# Header bar with accent trim.
-	_add_mesh(visual_root, _box_mesh(Vector3(1.16, 0.1, 0.74)), Vector3(0, 1.9, 0.02), mat_trim, Vector3.ZERO, "HeaderBar")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.9, 0.035, 0.76)), Vector3(0, 1.955, 0.02), _strip_mat, Vector3.ZERO, "HeaderGlow")
-
-	# Shoulder fins.
-	_add_mesh(visual_root, _box_mesh(Vector3(0.08, 0.42, 0.5)), Vector3(-0.6, 1.55, 0.06), mat_trim, Vector3.ZERO, "FinL")
-	_add_mesh(visual_root, _box_mesh(Vector3(0.08, 0.42, 0.5)), Vector3(0.6, 1.55, 0.06), mat_trim, Vector3.ZERO, "FinR")
-
-	# --- Floating name label above the terminal ---
+	# --- Floating name label + interact hint ---
 	_name_label = Label3D.new()
 	_name_label.name = "NameLabel"
 	_name_label.text = display_name.to_upper()
-	_name_label.font_size = 64
-	_name_label.pixel_size = 0.0042
-	_name_label.modulate = accent_bright.lightened(0.35)
+	_name_label.font_size = 56
+	_name_label.pixel_size = 0.0040
+	_name_label.modulate = accent_bright.lerp(Color(0.86, 0.82, 0.72, 1.0), 0.45)
 	_name_label.outline_size = 18
-	_name_label.outline_modulate = Color(0.02, 0.03, 0.05, 1.0)
+	_name_label.outline_modulate = Color(0.02, 0.024, 0.022, 1.0)
 	_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_name_label.no_depth_test = true
 	_name_label.shaded = false
-	_name_label.position = Vector3(0, 2.42, 0)
+	_name_label.position = Vector3(0, 2.34, 0)
 	visual_root.add_child(_name_label)
 
-	var hint := Label3D.new()
-	hint.name = "HintLabel"
-	hint.text = "[ E ]  INTERACT"
-	hint.font_size = 30
-	hint.pixel_size = 0.0042
-	hint.modulate = Color(0.78, 0.86, 0.95, 0.92)
-	hint.outline_size = 10
-	hint.outline_modulate = Color(0.02, 0.03, 0.05, 1.0)
-	hint.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	hint.no_depth_test = true
-	hint.shaded = false
-	hint.position = Vector3(0, 2.16, 0)
-	visual_root.add_child(hint)
+	_hint_label = Label3D.new()
+	_hint_label.name = "HintLabel"
+	_hint_label.text = "[ E ]  INTERACT"
+	_hint_label.font_size = 28
+	_hint_label.pixel_size = 0.0038
+	_hint_label.modulate = Color(0.66, 0.68, 0.6, 0.92)
+	_hint_label.outline_size = 10
+	_hint_label.outline_modulate = Color(0.02, 0.024, 0.022, 1.0)
+	_hint_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_hint_label.no_depth_test = true
+	_hint_label.shaded = false
+	_hint_label.position = Vector3(0, 2.11, 0)
+	visual_root.add_child(_hint_label)
 
-	# --- Colored accent light so each terminal glows in the room ---
+	# --- Weak local accent glow so the terminal is findable in the dark ---
 	_light = OmniLight3D.new()
 	_light.name = "AccentLight"
 	_light.light_color = accent_bright
-	_light.light_energy = 1.5
-	_light.omni_range = 6.0
-	_light.omni_attenuation = 1.2
+	_light.light_energy = 0.66
+	_light.omni_range = 4.2
+	_light.omni_attenuation = 1.7
 	_light.shadow_enabled = false
-	_light.position = Vector3(0, 2.3, -0.6)
+	_light.position = Vector3(0, 1.95, -0.55)
 	visual_root.add_child(_light)
+
+
+func _build_override_post(visual_root: Node3D) -> void:
+	var mat_dark := _make_mat(Color(0.07, 0.076, 0.072), 0.6, 0.5)
+	var mat_steel := _make_mat(Color(0.19, 0.2, 0.19), 0.52, 0.6)
+	_add_mesh(visual_root, _box_mesh(Vector3(0.46, 0.06, 0.42)), Vector3(0, 0.03, 0.12), mat_dark, Vector3.ZERO, "PostBase")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.14, 1.42, 0.14)), Vector3(0, 0.74, 0.16), mat_steel, Vector3.ZERO, "Post")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.62, 0.08, 0.34)), Vector3(0, 1.86, 0.14), mat_dark, Vector3.ZERO, "PanelHood")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.06, 0.26, 0.06)), Vector3(0, 2.02, 0.14), _strip_mat, Vector3.ZERO, "Beacon")
+
+
+func _build_primitive_console(visual_root: Node3D, accent: Color, accent_bright: Color) -> void:
+	# Fallback primitives (used only when the art pack GLBs are unavailable).
+	var mat_body := _make_mat(Color(0.1, 0.105, 0.1), 0.62, 0.45)
+	var mat_dark := _make_mat(Color(0.05, 0.052, 0.05), 0.7, 0.35)
+	var mat_trim := _make_mat(Color(0.2, 0.21, 0.2), 0.5, 0.6)
+	_add_mesh(visual_root, _box_mesh(Vector3(1.2, 0.1, 0.86)), Vector3(0, 0.05, 0), mat_dark, Vector3.ZERO, "BasePlate")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.94, 0.88, 0.62)), Vector3(0, 0.54, 0), mat_body, Vector3.ZERO, "Pedestal")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.86, 0.045, 0.03)), Vector3(0, 0.16, -0.325), _strip_mat, Vector3.ZERO, "KickStrip")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.04, 0.72, 0.04)), Vector3(-0.51, 0.58, -0.27), _strip_mat, Vector3.ZERO, "GlowBarL")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.04, 0.72, 0.04)), Vector3(0.51, 0.58, -0.27), _strip_mat, Vector3.ZERO, "GlowBarR")
+	_add_mesh(visual_root, _box_mesh(Vector3(1.04, 0.08, 0.5)), Vector3(0, 1.0, -0.12), mat_trim, Vector3(deg_to_rad(24.0), 0, 0), "Deck")
+	var housing_rot := Vector3(deg_to_rad(15.0), 0, 0)
+	_add_mesh(visual_root, _box_mesh(Vector3(1.12, 0.76, 0.1)), Vector3(0, 1.47, 0.1), mat_body, housing_rot, "ScreenHousing")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.98, 0.62, 0.03)), Vector3(0, 1.47, 0.035), _screen_mat, housing_rot, "Screen")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.78, 0.05, 0.012)), Vector3(0, 1.63, 0.005), mat_dark, housing_rot, "UiBlock1")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.52, 0.05, 0.012)), Vector3(-0.12, 1.52, -0.005), mat_dark, housing_rot, "UiBlock2")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.66, 0.05, 0.012)), Vector3(-0.05, 1.41, -0.015), mat_dark, housing_rot, "UiBlock3")
+	_add_mesh(visual_root, _box_mesh(Vector3(1.16, 0.1, 0.74)), Vector3(0, 1.9, 0.02), mat_trim, Vector3.ZERO, "HeaderBar")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.9, 0.035, 0.76)), Vector3(0, 1.955, 0.02), _strip_mat, Vector3.ZERO, "HeaderGlow")
+	_add_mesh(visual_root, _box_mesh(Vector3(0.86, 0.035, 0.04)), Vector3(0, 0.018, -0.62), _strip_mat, Vector3.ZERO, "FloorMarker")
+	# Keep the accent parameter referenced for clarity of intent (tint comes from _screen_mat/_strip_mat).
+	if accent.a < 0.0:
+		_screen_mat.emission = accent_bright

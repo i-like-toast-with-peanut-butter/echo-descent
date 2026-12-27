@@ -43,7 +43,7 @@ const ITEMS := {
 	"walkie_talkie": {
 		"id": "walkie_talkie",
 		"name": "Walkie-Talkie",
-		"description": "Short-range radio handset. While carried, hold V to transmit over the global radio channel. The signal carries to every headset on the floor — and to anything else listening.",
+		"description": "Short-range radio handset. Use it (Left Click) to switch the radio ON or OFF. While ON it monitors the global radio channel and slowly drains its own charge (about 0.3% per second); hold V while the Walkie-Talkie is the equipped hotbar item to reply. The radio stays powered while carried even if another item is selected, but you can only transmit while it is ON, charged and held in hand.",
 		"color": Color(0.36, 0.78, 0.48, 1.0),
 		"stackable": false,
 		"max_stack": 1,
@@ -55,7 +55,7 @@ const ITEMS := {
 	"battery_pack": {
 		"id": "battery_pack",
 		"name": "Battery Pack",
-		"description": "A sealed cell pack for the suit lamp. Use it to restore 60% of your flashlight's maximum battery. Stacks up to 3.",
+		"description": "A sealed cell pack for the suit lamp and radio. Use it to restore 60% of your flashlight's maximum battery and, if you carry a Walkie-Talkie, +25 charge to the handset. Stacks up to 3.",
 		"color": Color(1.0, 0.72, 0.22, 1.0),
 		"stackable": true,
 		"max_stack": 3,

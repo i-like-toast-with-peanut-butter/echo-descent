@@ -42,6 +42,11 @@ var _console_nodes: Array = []
 var _console_labels: Array = []
 var _cache_nodes: Dictionary = {}
 var _point_rng: RandomNumberGenerator = null
+# Purely visual practical-light animation (flicker / pulse) gathered from the geometry metadata.
+var _practical_lights: Array = []
+var _fx_time: float = 0.0
+var _art_atmo: Script = null
+var _atmo_checked: bool = false
 
 # Host-only console arming state.
 var _host_clock: float = 0.0
@@ -62,15 +67,35 @@ var _refund_counts: Dictionary = {}
 # ===========================================================================
 
 class ElevatorInteractable extends Area3D:
+	const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
+	const COL_LOCKED := Color(0.22, 0.62, 0.56)     # dying teal ring
+	const COL_ARMED := Color(0.95, 0.55, 0.20)      # amber (console online / arming)
+	const COL_OPEN := Color(0.36, 0.82, 0.34)       # moss green when unlocked
+
+	static var _art_lib: Script = null
+	static var _art_checked: bool = false
+
 	var facility: Node = null
 	var _beacon_mat: StandardMaterial3D = null
 	var _ring_mat: StandardMaterial3D = null
+	var _amber_mat: StandardMaterial3D = null
+	var _red_mat: StandardMaterial3D = null
 	var _light: OmniLight3D = null
 	var _name_label: Label3D = null
 	var _status_label: Label3D = null
+	var _art_node: Node3D = null
 	var _state: Dictionary = {"unlocked": false, "inserted": 0, "required": 2, "console_online": false, "arm": false}
+	var _base_energy: float = 0.32
 	var _t: float = 0.0
 	var _built: bool = false
+
+	static func _ensure_art() -> void:
+		if _art_checked:
+			return
+		_art_checked = true
+		if ResourceLoader.exists(ART_LIB_PATH):
+			var res: Resource = load(ART_LIB_PATH)
+			_art_lib = res as Script if res is Script else null
 
 	func _ready() -> void:
 		collision_layer = GameConfig.COLLISION_INTERACT
@@ -88,13 +113,14 @@ class ElevatorInteractable extends Area3D:
 		_t += delta
 		var unlocked: bool = bool(_state.get("unlocked", false))
 		var arm: bool = bool(_state.get("arm", false))
-		var speed: float = 4.2 if arm else (1.7 if unlocked else 2.4)
+		var speed: float = 3.6 if arm else (1.6 if unlocked else 2.0)
 		var wave: float = 0.5 + 0.5 * sin(_t * speed)
 		if _light != null:
-			var base_energy: float = 2.1 if unlocked else 1.3
-			_light.light_energy = base_energy + 0.55 * wave
+			_light.light_energy = _base_energy * (0.84 + 0.24 * wave)
+		if _ring_mat != null:
+			_ring_mat.emission_energy_multiplier = 0.85 + 0.35 * wave
 		if _beacon_mat != null:
-			_beacon_mat.emission_energy_multiplier = 2.2 + 1.3 * wave
+			_beacon_mat.emission_energy_multiplier = 0.85 + 0.35 * wave
 
 	func interact(player: Node = null) -> void:
 		if facility != null and is_instance_valid(facility):
@@ -118,19 +144,23 @@ class ElevatorInteractable extends Area3D:
 		var arm: bool = bool(_state.get("arm", false))
 		var inserted: int = int(_state.get("inserted", 0))
 		var required: int = maxi(1, int(_state.get("required", 2)))
-		var col := Color(1.0, 0.24, 0.2, 1.0)
+		var col := COL_LOCKED
+		_base_energy = 0.32
 		if unlocked:
-			col = Color(0.28, 1.0, 0.52, 1.0)
+			col = COL_OPEN
+			_base_energy = 0.52
 		elif online or arm:
-			col = Color(1.0, 0.72, 0.26, 1.0)
-		if _beacon_mat != null:
-			_beacon_mat.albedo_color = col.darkened(0.55)
-			_beacon_mat.emission = col
+			col = COL_ARMED
+			_base_energy = 0.40
 		if _ring_mat != null:
-			_ring_mat.albedo_color = col.darkened(0.6)
+			_ring_mat.albedo_color = col.darkened(0.72)
 			_ring_mat.emission = col
+		if _beacon_mat != null:
+			_beacon_mat.albedo_color = col.darkened(0.72)
+			_beacon_mat.emission = col
 		if _light != null:
 			_light.light_color = col
+			_light.light_energy = _base_energy
 		var status := ""
 		if unlocked:
 			status = "UNLOCKED  ·  PRESS E TO DEPART"
@@ -142,7 +172,7 @@ class ElevatorInteractable extends Area3D:
 			status = "LOCKED"
 		if _status_label != null:
 			_status_label.text = status
-			_status_label.modulate = Color(0.76, 1.0, 0.82, 1.0) if unlocked else Color(1.0, 0.84, 0.72, 1.0)
+			_status_label.modulate = Color(0.64, 0.86, 0.62, 1.0) if unlocked else Color(0.82, 0.78, 0.66, 1.0)
 
 	func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:
 		var m := StandardMaterial3D.new()
@@ -166,16 +196,40 @@ class ElevatorInteractable extends Area3D:
 		parent.add_child(mi)
 		return mi
 
+	func _mat_base_name(mat: Material) -> String:
+		if mat == null:
+			return ""
+		var n: String = mat.resource_name
+		if n == "":
+			return ""
+		return n.split(".")[0]
+
+	## Per-instance emissive override for a named GLB surface (shared imports stay untouched).
+	func _replace_model_mat(root: Node, mat_name: String, replacement: Material) -> int:
+		if root == null or replacement == null:
+			return 0
+		var touched := 0
+		if root is MeshInstance3D:
+			var mi := root as MeshInstance3D
+			if mi.mesh != null:
+				for i in mi.mesh.get_surface_count():
+					var mat: Material = mi.get_active_material(i)
+					if mat != null and _mat_base_name(mat) == mat_name:
+						mi.set_surface_override_material(i, replacement)
+						touched += 1
+		for c in root.get_children():
+			touched += _replace_model_mat(c, mat_name, replacement)
+		return touched
+
 	func _build_visuals() -> void:
 		if _built:
 			return
 		_built = true
-		var mat_dark := _make_mat(Color(0.09, 0.11, 0.13), 0.45, 0.7)
-		var mat_steel := _make_mat(Color(0.31, 0.36, 0.41), 0.35, 0.8)
-		var mat_pad := _make_mat(Color(0.14, 0.17, 0.2), 0.5, 0.55)
-		var mat_door := _make_mat(Color(0.17, 0.2, 0.24), 0.3, 0.85)
-		_beacon_mat = _make_mat(Color(0.45, 0.08, 0.06), 0.3, 0.0, Color(1.0, 0.24, 0.2), 2.4)
-		_ring_mat = _make_mat(Color(0.3, 0.08, 0.06), 0.3, 0.1, Color(1.0, 0.24, 0.2), 2.2)
+		_ensure_art()
+		_ring_mat = _make_mat(Color(0.05, 0.15, 0.13), 0.4, 0.1, COL_LOCKED, 0.9)
+		_beacon_mat = _make_mat(Color(0.05, 0.15, 0.13), 0.4, 0.1, COL_LOCKED, 0.9)
+		_amber_mat = _make_mat(Color(0.17, 0.1, 0.03), 0.35, 0.0, COL_ARMED, 0.85)
+		_red_mat = _make_mat(Color(0.16, 0.03, 0.02), 0.35, 0.0, Color(0.88, 0.14, 0.08), 0.6)
 
 		# Interact collider (generous cube around the pad so the raycast lands easily).
 		var shape := BoxShape3D.new()
@@ -190,7 +244,75 @@ class ElevatorInteractable extends Area3D:
 		root.name = "Visuals"
 		add_child(root)
 
-		# Floor pad + glowing rings.
+		# Art-pack freight lift arch (status ring / beacons are re-tinted per instance).
+		if _art_lib != null:
+			var inst: Variant = _art_lib.call("model", "elevator_arch")
+			if inst is Node3D:
+				_art_node = inst as Node3D
+			elif inst is Node:
+				(inst as Node).free()
+		var label_y := 2.34
+		var status_y := 2.0
+		var label_z := 1.04
+		var light_pos := Vector3(0, 2.55, 0.2)
+		if _art_node != null:
+			_art_node.name = "ArtElevatorArch"
+			_art_node.position = Vector3.ZERO
+			root.add_child(_art_node)
+			_replace_model_mat(_art_node, "E_Cyan", _ring_mat)
+			_replace_model_mat(_art_node, "E_Amber", _amber_mat)
+			_replace_model_mat(_art_node, "E_Red", _red_mat)
+			# Floating labels sit just above the arch, facing the approach (-Z).
+			label_y = 3.34
+			status_y = 3.02
+			label_z = -0.1
+			light_pos = Vector3(0, 2.1, -0.65)
+		else:
+			_build_primitive_elevator(root)
+
+		# Labels face local -Z (toward the approach).
+		_name_label = Label3D.new()
+		_name_label.name = "ElevatorName"
+		_name_label.text = "AIRLOCK ELEVATOR"
+		_name_label.font_size = 56
+		_name_label.pixel_size = 0.0052
+		_name_label.modulate = Color(0.86, 0.84, 0.74, 1.0)
+		_name_label.outline_size = 16
+		_name_label.outline_modulate = Color(0.01, 0.014, 0.012, 1.0)
+		_name_label.shaded = false
+		_name_label.position = Vector3(0, label_y, label_z)
+		_name_label.rotation.y = PI
+		root.add_child(_name_label)
+
+		_status_label = Label3D.new()
+		_status_label.name = "ElevatorStatus"
+		_status_label.font_size = 32
+		_status_label.pixel_size = 0.0044
+		_status_label.modulate = Color(0.82, 0.78, 0.66, 1.0)
+		_status_label.outline_size = 12
+		_status_label.outline_modulate = Color(0.01, 0.014, 0.012, 1.0)
+		_status_label.shaded = false
+		_status_label.position = Vector3(0, status_y, label_z)
+		_status_label.rotation.y = PI
+		root.add_child(_status_label)
+
+		# Weak state-coloured practical light (teal locked / amber armed / moss unlocked).
+		_light = OmniLight3D.new()
+		_light.name = "ElevatorLight"
+		_light.position = light_pos
+		_light.light_color = COL_LOCKED
+		_light.light_energy = 0.32
+		_light.omni_range = 4.6
+		_light.omni_attenuation = 1.75
+		_light.shadow_enabled = false
+		root.add_child(_light)
+
+	func _build_primitive_elevator(root: Node3D) -> void:
+		# Fallback: primitive freight arch + pad (used only without the art pack).
+		var mat_dark := _make_mat(Color(0.07, 0.075, 0.07), 0.6, 0.5)
+		var mat_steel := _make_mat(Color(0.19, 0.2, 0.19), 0.5, 0.6)
+		var mat_pad := _make_mat(Color(0.085, 0.09, 0.082), 0.45, 0.35)
+		var mat_door := _make_mat(Color(0.14, 0.15, 0.145), 0.42, 0.65)
 		var pad_mesh := CylinderMesh.new()
 		pad_mesh.top_radius = 1.9
 		pad_mesh.bottom_radius = 1.96
@@ -225,8 +347,6 @@ class ElevatorInteractable extends Area3D:
 		ring2_mi.material_override = _ring_mat
 		ring2_mi.position = Vector3(0, 0.09, 0)
 		root.add_child(ring2_mi)
-
-		# Arch frame + lift doors on the back panel (back = local +Z, approach = local -Z).
 		_box(root, "PillarL", Vector3(-1.35, 1.3, 1.0), Vector3(0.3, 2.6, 0.3), mat_steel)
 		_box(root, "PillarR", Vector3(1.35, 1.3, 1.0), Vector3(0.3, 2.6, 0.3), mat_steel)
 		_box(root, "PillarGlowL", Vector3(-1.17, 1.3, 1.0), Vector3(0.04, 2.1, 0.04), _ring_mat)
@@ -238,11 +358,9 @@ class ElevatorInteractable extends Area3D:
 		_box(root, "DoorSeam", Vector3(0, 0.85, 1.03), Vector3(0.05, 1.2, 0.03), mat_steel)
 		_box(root, "SideStripL", Vector3(-1.02, 1.05, 1.07), Vector3(0.06, 1.9, 0.04), _ring_mat)
 		_box(root, "SideStripR", Vector3(1.02, 1.05, 1.07), Vector3(0.06, 1.9, 0.04), _ring_mat)
-
-		# Beacon on the arch (top stays below the 3.2 m ceiling).
 		var sph := SphereMesh.new()
-		sph.radius = 0.17
-		sph.height = 0.34
+		sph.radius = 0.15
+		sph.height = 0.3
 		sph.radial_segments = 18
 		sph.rings = 9
 		var beacon := MeshInstance3D.new()
@@ -251,43 +369,6 @@ class ElevatorInteractable extends Area3D:
 		beacon.material_override = _beacon_mat
 		beacon.position = Vector3(0, 2.96, 1.0)
 		root.add_child(beacon)
-
-		# Labels face local -Z (toward the approach).
-		_name_label = Label3D.new()
-		_name_label.name = "ElevatorName"
-		_name_label.text = "AIRLOCK ELEVATOR"
-		_name_label.font_size = 56
-		_name_label.pixel_size = 0.0052
-		_name_label.modulate = Color(0.86, 0.96, 1.0, 1.0)
-		_name_label.outline_size = 16
-		_name_label.outline_modulate = Color(0.01, 0.02, 0.03, 1.0)
-		_name_label.shaded = false
-		_name_label.position = Vector3(0, 2.34, 1.04)
-		_name_label.rotation.y = PI
-		root.add_child(_name_label)
-
-		_status_label = Label3D.new()
-		_status_label.name = "ElevatorStatus"
-		_status_label.font_size = 32
-		_status_label.pixel_size = 0.0044
-		_status_label.modulate = Color(1.0, 0.84, 0.72, 1.0)
-		_status_label.outline_size = 12
-		_status_label.outline_modulate = Color(0.01, 0.02, 0.03, 1.0)
-		_status_label.shaded = false
-		_status_label.position = Vector3(0, 2.0, 1.04)
-		_status_label.rotation.y = PI
-		root.add_child(_status_label)
-
-		# State-colored beacon light.
-		_light = OmniLight3D.new()
-		_light.name = "ElevatorLight"
-		_light.position = Vector3(0, 2.55, 0.2)
-		_light.light_color = Color(1.0, 0.24, 0.2)
-		_light.light_energy = 1.6
-		_light.omni_range = 9.0
-		_light.omni_attenuation = 1.15
-		_light.shadow_enabled = false
-		root.add_child(_light)
 
 
 # ===========================================================================
@@ -341,6 +422,7 @@ func _ready() -> void:
 	_build_caches()
 	_build_elevator()
 	_update_state_visuals()
+	_collect_practical_lights()
 
 	GameSession.register_scene(self, _spawn_points)
 
@@ -847,7 +929,72 @@ func get_elevator_prompt(player: Node = null) -> String:
 # Host-authoritative progress logic
 # ===========================================================================
 
+## Gather every practical light in the generated world (they carry flicker/pulse metadata)
+## so the dying lamps can be animated deterministically on all peers.
+func _collect_practical_lights() -> void:
+	_practical_lights.clear()
+	if _world_root == null or not is_instance_valid(_world_root):
+		return
+	var stack: Array = [_world_root]
+	while not stack.is_empty():
+		var n: Variant = stack.pop_back()
+		if not (n is Node):
+			continue
+		var node: Node = n
+		if (node is OmniLight3D or node is SpotLight3D) and node.has_meta("bunker_base_energy"):
+			_practical_lights.append({
+				"node": node,
+				"base": float(node.get_meta("bunker_base_energy")),
+				"flicker": float(node.get_meta("bunker_flicker", 0.0)),
+				"pulse": float(node.get_meta("bunker_pulse", 0.0)),
+				"speed": float(node.get_meta("bunker_pulse_speed", 1.6)),
+				"phase": float(node.get_meta("bunker_phase", 0.0)),
+				"seed": int(node.get_meta("bunker_seed", 0)),
+			})
+		for c in node.get_children():
+			stack.append(c)
+
+
+func _animate_practical_lights(delta: float) -> void:
+	if _practical_lights.is_empty():
+		return
+	_fx_time += delta
+	if not _atmo_checked:
+		_atmo_checked = true
+		var path := "res://scripts/art/atmosphere.gd"
+		if ResourceLoader.exists(path):
+			var res: Resource = load(path)
+			if res is Script:
+				_art_atmo = res as Script
+	for e_v in _practical_lights:
+		var e: Dictionary = e_v
+		var l: Variant = e["node"]
+		if l == null or not is_instance_valid(l):
+			continue
+		var light := l as Light3D
+		var mult := 1.0
+		var fl: float = float(e["flicker"])
+		var seed_v: int = int(e["seed"])
+		if fl > 0.0:
+			if _art_atmo != null:
+				var fm: Variant = _art_atmo.call("flicker_multiplier", _fx_time, seed_v, fl)
+				if fm is float or fm is int:
+					mult *= float(fm)
+			else:
+				# Local fallback flicker (same spirit as ArtAtmosphere.flicker_multiplier).
+				var ph: float = float(seed_v % 997) * 0.137
+				var slow: float = 0.86 + 0.14 * sin(_fx_time * 0.8 + ph)
+				var bad: float = 1.0 if fmod(_fx_time * 0.6 + ph, 4.5) > 0.35 else 0.3
+				mult *= slow * bad * (1.0 - 0.2 * absf(sin(_fx_time * 19.0 + ph)))
+		var pulse: float = float(e["pulse"])
+		if pulse > 0.0:
+			mult *= 1.0 - pulse * (0.5 + 0.5 * sin(_fx_time * float(e["speed"]) + float(e["phase"])))
+		light.light_energy = float(e["base"]) * clampf(mult, 0.0, 1.15)
+
+
 func _process(delta: float) -> void:
+	# Visual practical-light animation runs on every peer (no gameplay state touched).
+	_animate_practical_lights(delta)
 	if not _is_host() or _departing:
 		return
 	_host_clock += delta
@@ -1265,13 +1412,16 @@ func get_random_floor_point() -> Vector3:
 	var room: Dictionary = rooms[rid]
 	var c: Vector3 = room["center"]
 	var sz: Vector2 = room["size"]
-	var lx: float = maxf(0.5, sz.x * 0.5 - 2.6)
-	var lz: float = maxf(0.5, sz.y * 0.5 - 2.6)
-	for _i in 8:
+	var is_hero: bool = bool(room.get("is_hero", false))
+	var edge_margin: float = 2.7 if is_hero else 1.75
+	var keep_out: float = maxf(2.2, float(room.get("keep_out_radius", 0.0)) + 1.3) if is_hero else 1.8
+	var lx: float = maxf(0.5, sz.x * 0.5 - edge_margin)
+	var lz: float = maxf(0.5, sz.y * 0.5 - edge_margin)
+	for _i in 10:
 		var p := Vector3(c.x + _point_rng.randf_range(-lx, lx), 0.0, c.z + _point_rng.randf_range(-lz, lz))
-		if Vector2(p.x - c.x, p.z - c.z).length() > 2.2:
+		if Vector2(p.x - c.x, p.z - c.z).length() > keep_out:
 			return p
-	return Vector3(c.x + lx * 0.7, 0.0, c.z)
+	return Vector3(c.x + lx * 0.92, 0.0, c.z + lz * 0.92)
 
 
 func get_hiding_spots() -> Array:

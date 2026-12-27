@@ -28,6 +28,8 @@ var _particles: CPUParticles3D = null
 var _glow_mat: StandardMaterial3D = null
 var _hiss_player: AudioStreamPlayer3D = null
 var _hiss_stream: AudioStreamWAV = null
+# Art pack (Blender GLB vent_grate) presence; false -> primitive frame/slats are built.
+var _art_vent: bool = false
 
 # Stats (debug / tests)
 var _trigger_count: int = 0
@@ -72,7 +74,7 @@ func _apply_config(cfg: Dictionary) -> void:
 func _build() -> void:
 	var mat_dark: StandardMaterial3D = _make_material(Color(0.1, 0.11, 0.12), Color(0.0, 0.0, 0.0), 0.0, 0.55, 0.65)
 	var mat_steel: StandardMaterial3D = _make_material(Color(0.28, 0.3, 0.32), Color(0.0, 0.0, 0.0), 0.0, 0.45, 0.75)
-	_glow_mat = _make_material(Color(0.2, 0.45, 0.28), Color(0.45, 1.0, 0.6), 0.45, 0.4, 0.0)
+	_glow_mat = _make_material(Color(0.14, 0.19, 0.15), Color(0.42, 0.48, 0.42), 0.22, 0.4, 0.0)
 	_glow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	var rig := Node3D.new()
@@ -80,18 +82,30 @@ func _build() -> void:
 	rig.position = _world_to_local(Vector3(_vent_pos.x, _vent_pos.y, _vent_pos.z))
 	add_child(rig)
 
-	# Floor frame, glowing pit and grate slats.
-	_add_box_mesh(rig, Vector3(1.14, 0.045, 1.14), Vector3(0.0, 0.0225, 0.0), mat_steel, Vector3.ZERO, "VentFrame")
-	_add_box_mesh(rig, Vector3(0.9, 0.052, 0.9), Vector3(0.0, 0.03, 0.0), _glow_mat, Vector3.ZERO, "VentPit")
-	for i in 7:
-		var z: float = -0.36 + 0.12 * float(i)
-		_add_box_mesh(rig, Vector3(0.86, 0.04, 0.06), Vector3(0.0, 0.074, z), mat_dark, Vector3.ZERO, "Slat%d" % i)
-	var bolt_x: Array[float] = [-1.0, 1.0]
-	var bolt_z: Array[float] = [-1.0, 1.0]
-	for sx in bolt_x:
-		for sz in bolt_z:
-			var bolt: MeshInstance3D = _add_cylinder_mesh(rig, 0.035, 0.035, 0.03, Vector3(sx * 0.5, 0.055, sz * 0.5), mat_steel, Vector3.ZERO, "Bolt")
-			bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Prefer the Blender art-pack floor grate (0.74 x 0.10 x 0.82 m, origin at floor centre);
+	# keep a thin murky under-glow plane so the gas state still reads from the floor.
+	var art: Node3D = ArtLibrary.model("vent_grate")
+	_art_vent = art != null
+	if art != null:
+		art.position = Vector3(0.0, 0.045, 0.0)
+		art.scale = Vector3(1.1, 1.0, 1.1)
+		art.name = "VentGrateArt"
+		rig.add_child(art)
+		var under: MeshInstance3D = _add_box_mesh(rig, Vector3(0.94, 0.008, 0.98), Vector3(0.0, 0.006, 0.0), _glow_mat, Vector3.ZERO, "VentGlow")
+		under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	else:
+		# Fallback: floor frame, glowing pit and grate slats.
+		_add_box_mesh(rig, Vector3(1.14, 0.045, 1.14), Vector3(0.0, 0.0225, 0.0), mat_steel, Vector3.ZERO, "VentFrame")
+		_add_box_mesh(rig, Vector3(0.9, 0.052, 0.9), Vector3(0.0, 0.03, 0.0), _glow_mat, Vector3.ZERO, "VentPit")
+		for i in 7:
+			var z: float = -0.36 + 0.12 * float(i)
+			_add_box_mesh(rig, Vector3(0.86, 0.04, 0.06), Vector3(0.0, 0.074, z), mat_dark, Vector3.ZERO, "Slat%d" % i)
+		var bolt_x: Array[float] = [-1.0, 1.0]
+		var bolt_z: Array[float] = [-1.0, 1.0]
+		for sx in bolt_x:
+			for sz in bolt_z:
+				var bolt: MeshInstance3D = _add_cylinder_mesh(rig, 0.035, 0.035, 0.03, Vector3(sx * 0.5, 0.055, sz * 0.5), mat_steel, Vector3.ZERO, "Bolt")
+				bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# Gas particles are skipped entirely in headless mode.
 	_particles = null
@@ -128,19 +142,20 @@ func _build_gas_particles() -> CPUParticles3D:
 	p.damping_max = 0.45
 	p.scale_amount_min = 0.55
 	p.scale_amount_max = 1.35
-	p.color = Color(0.72, 0.95, 0.8, 0.5)
+	# Murky moss with violet accents -- never bright neon.
+	p.color = Color(0.42, 0.55, 0.36, 0.5)
 	var puff := SphereMesh.new()
 	puff.radius = 0.17
 	puff.height = 0.34
 	puff.radial_segments = 10
 	puff.rings = 5
 	var puff_mat := StandardMaterial3D.new()
-	puff_mat.albedo_color = Color(0.7, 0.95, 0.78, 0.3)
+	puff_mat.albedo_color = Color(0.4, 0.5, 0.36, 0.32)
 	puff_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	puff_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	puff_mat.emission_enabled = true
-	puff_mat.emission = Color(0.45, 0.9, 0.6)
-	puff_mat.emission_energy_multiplier = 0.5
+	puff_mat.emission = Color(0.54, 0.42, 0.68)
+	puff_mat.emission_energy_multiplier = 0.3
 	puff_mat.vertex_color_use_as_albedo = true
 	puff.material = puff_mat
 	p.mesh = puff
@@ -159,15 +174,16 @@ func _refresh_visuals() -> void:
 
 
 func _update_glow_visual() -> void:
+	# Murky moss/violet under-glow: barely visible at rest, sickly when gas is venting.
 	if _glow_mat != null:
 		if _gas_time > 0.0:
-			_glow_mat.albedo_color = Color(0.35, 0.75, 0.45)
-			_glow_mat.emission = Color(0.5, 1.0, 0.65)
-			_glow_mat.emission_energy_multiplier = 2.4
+			_glow_mat.albedo_color = Color(0.24, 0.3, 0.2)
+			_glow_mat.emission = Color(0.56, 0.44, 0.62)
+			_glow_mat.emission_energy_multiplier = 1.15
 		else:
-			_glow_mat.albedo_color = Color(0.2, 0.45, 0.28)
-			_glow_mat.emission = Color(0.45, 1.0, 0.6)
-			_glow_mat.emission_energy_multiplier = 0.45
+			_glow_mat.albedo_color = Color(0.14, 0.19, 0.15)
+			_glow_mat.emission = Color(0.42, 0.48, 0.42)
+			_glow_mat.emission_energy_multiplier = 0.22
 
 
 func _start_gas_visual() -> void:
@@ -256,6 +272,7 @@ func get_state_info() -> Dictionary:
 	info["affected_total"] = _affected_total
 	info["has_particles"] = _particles != null and is_instance_valid(_particles)
 	info["emitting"] = _particles != null and is_instance_valid(_particles) and _particles.emitting
+	info["art_vent"] = _art_vent
 	return info
 
 

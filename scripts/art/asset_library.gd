@@ -33,6 +33,8 @@ const MODEL_IDS: Array[String] = [
 	"hub_signal_dish", "hub_generator", "hub_console_bank",
 	# hero-room landmark set pieces (large decorative silhouettes)
 	"hero_reactor_turbine", "hero_culture_tank_broken",
+	# first-person viewmodel hands (origin at palm/grip centre, forearm toward +Z)
+	"fp_hand_r", "fp_hand_l",
 	# item pickups
 	"item_flashlight", "item_walkie_talkie", "item_battery_pack", "item_power_cell",
 	"item_keycard", "item_stun_baton", "item_motion_sensor", "item_research_data", "item_scrap",
@@ -56,6 +58,28 @@ const FONT_FILES := {
 }
 
 const VISOR_NODES := ["operator_visor_standard", "operator_visor_split", "operator_visor_halo", "operator_visor_veteran"]
+
+# --- Chest-mounted flashlight (primary lamp on operator_body) ------------------------------------
+const OPERATOR_CHEST_LAMP := "operator_chest_lamp"
+## Legacy node name kept only as a fallback lookup for older avatars/prefabs (no longer exported).
+const OPERATOR_CHEST_LAMP_LEGACY := "operator_shoulder_lamp"
+## Lens centre in operator_chest_lamp local space (Godot): straight ahead along the lamp's -Z.
+const CHEST_LAMP_LENS_LOCAL := Vector3(0.0, 0.0, -0.25)
+## Lens centre in rest-pose avatar/root space (operator_body origin between the feet).
+const CHEST_LAMP_LENS_REST_LOCAL := Vector3(0.0, 1.37, -0.44)
+## Legacy shoulder-lamp lens offset (Godot local) - only used if a legacy node is present.
+const LEGACY_SHOULDER_LAMP_LENS_LOCAL := Vector3(-0.04, 0.08, -0.177)
+
+# --- First-person viewmodel hands (origin = palm/grip centre; forearm runs toward +Z) -----------
+const FP_HAND_R_ID := "fp_hand_r"
+const FP_HAND_L_ID := "fp_hand_l"
+## Suggested camera-local placement for the right hand: forward-right-below the lens.
+const FP_HAND_R_CAMERA_POS := Vector3(0.24, -0.24, -0.38)
+## Suggested inward yaw in radians (positive Y rotation turns the hand's -Z toward the centre).
+const FP_HAND_R_CAMERA_YAW := 0.16
+## Suggested camera-local placement / inward yaw for the optional left support hand.
+const FP_HAND_L_CAMERA_POS := Vector3(-0.16, -0.26, -0.52)
+const FP_HAND_L_CAMERA_YAW := -0.20
 
 ## Visor glow colours per style (dim, sickly; index 0 = standard, 1 = split A, 2 = split B).
 const VISOR_GLOW := {
@@ -245,11 +269,64 @@ static func configure_operator(root: Node3D, suit_color: Color, visor_style: Str
 		style = "standard"
 	tint_operator(root, suit_color)
 	var parts := extract_parts(root, ["operator_torso", "operator_pelvis", "operator_leg_l", "operator_leg_r",
-		"operator_arm_l", "operator_arm_r", "operator_helmet", "operator_backpack", "operator_shoulder_lamp"])
+		"operator_arm_l", "operator_arm_r", "operator_helmet", "operator_backpack", OPERATOR_CHEST_LAMP,
+		OPERATOR_CHEST_LAMP_LEGACY])
 	var visor := set_operator_visor(root, style, visor_energy)
 	if visor != null:
 		parts["operator_visor_" + style] = visor
 	return parts
+
+
+## Return the avatar's primary lamp node: `operator_chest_lamp`, falling back to the legacy
+## `operator_shoulder_lamp` name for old assets/prefabs. Null if neither exists.
+static func chest_lamp_node(root: Node3D) -> Node3D:
+	if root == null:
+		return null
+	var node := find_part(root, OPERATOR_CHEST_LAMP)
+	if node != null:
+		return node
+	return find_part(root, OPERATOR_CHEST_LAMP_LEGACY)
+
+
+## Lens-centre offset in the lamp node's local space (Godot): chest lamp (0, 0, -0.25) facing -Z;
+## legacy shoulder lamp (-0.04, 0.08, -0.177). Use with attach_chest_flashlight() or manually.
+static func chest_lamp_lens_local(root: Node3D) -> Vector3:
+	var lamp := chest_lamp_node(root)
+	if lamp != null and _norm_node_name(lamp.name) == OPERATOR_CHEST_LAMP:
+		return CHEST_LAMP_LENS_LOCAL
+	if lamp != null:
+		return LEGACY_SHOULDER_LAMP_LENS_LOCAL
+	return CHEST_LAMP_LENS_LOCAL
+
+
+## Parent a SpotLight3D to the chest lamp at the lens position, pointing forward (-Z, the lamp's
+## own forward axis, so the light follows torso turns/leans). Returns false if no lamp node exists
+## (caller keeps the light on the avatar root / camera instead).
+static func attach_chest_flashlight(root: Node3D, light: SpotLight3D) -> bool:
+	if root == null or light == null:
+		return false
+	var lamp := chest_lamp_node(root)
+	if lamp == null:
+		return false
+	if light.get_parent() != lamp:
+		if light.get_parent() != null and light.get_parent().is_inside_tree() and lamp.is_inside_tree():
+			light.reparent(lamp)
+		else:
+			if light.get_parent() != null:
+				light.get_parent().remove_child(light)
+			lamp.add_child(light)
+	light.position = chest_lamp_lens_local(root)
+	light.rotation = Vector3.ZERO
+	return true
+
+
+## Instantiate a first-person viewmodel hand: side "r" (or "fp_hand_r") / "l" (or "fp_hand_l").
+## Origin is the palm/grip centre where the held item sits (grip axis ~ Godot Z, item points -Z).
+static func fp_hand(side: String = "r") -> Node3D:
+	var s := side.strip_edges().to_lower()
+	if s == "l" or s == "left" or s == FP_HAND_L_ID:
+		return model(FP_HAND_L_ID)
+	return model(FP_HAND_R_ID)
 
 
 ## Tint the suit regions only (materials Suit_Base = primary wear panels, Suit_Dark = secondary).

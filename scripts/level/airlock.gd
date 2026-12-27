@@ -1,22 +1,32 @@
 extends Node3D
-## Echo Descent — Airlock Intermission & Savepoint (ROADMAP §1.1 / §5.11).
-## Sealed 14 x 10 m room, 3.6 m tall, heavy blast door, 8 pod/spawn positions,
-## blinking beacon lights, floor markings, a live status panel and three
-## HubTerminal interactables: vending, ready_check, host_override.
+## Echo Descent — Airlock Intermission & Savepoint (ROADMAP §1.1 / §5.11, ART_DIRECTION §5.3 / §11.3).
+## A cramped, derelict freight hold: wet floor, stained concrete + steel ribbing, a sealed
+## rusted lift hatch (art-pack `elevator_arch` + closed `blast_door`) whose ring reads red /
+## amber / moss-green with the ready state, pod pads, status panel, freight-bay dressing
+## (lockers, relay rack, bunk, crates, dispenser, pipes) and exactly two dim pools:
+## a cold pool over the Ready-Check terminal and an amber pool over the Vending terminal.
 
 const ROOM_HALF_X := 7.0
 const ROOM_HALF_Z := 5.0
 const ROOM_HEIGHT := 3.6
 const WALL_T := 0.5
 
-const ACCENT_CYAN := Color(0.3, 0.9, 1.0, 1.0)
-const ACCENT_GREEN := Color(0.3, 1.0, 0.55, 1.0)
-const ACCENT_RED := Color(1.0, 0.34, 0.4, 1.0)
+const ACCENT_AMBER := Color(0.92, 0.56, 0.22, 1.0)
+const ACCENT_GREEN := Color(0.45, 0.70, 0.34, 1.0)
+const ACCENT_RED := Color(0.94, 0.52, 0.26, 1.0)
+
+const COL_WAITING := Color(0.88, 0.16, 0.10)    # red ring / beacons while sealed
+const COL_READY := Color(0.36, 0.82, 0.34)      # moss green when all ready / departing
+const COL_OVERRIDE := Color(0.95, 0.55, 0.20)   # amber when the host overrides
+
+const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
+const ART_MATS_PATH := "res://scripts/art/material_library.gd"
+const ART_ATMO_PATH := "res://scripts/art/atmosphere.gd"
 
 const TERMINAL_DEFS := [
-	{"type": "vending", "name": "Vending Terminal", "pos": Vector3(-6.45, 0.0, -0.55), "accent": Color(0.3, 0.9, 1.0, 1.0)},
-	{"type": "ready_check", "name": "Ready-Check Switch", "pos": Vector3(6.45, 0.0, 0.6), "accent": Color(0.3, 1.0, 0.55, 1.0)},
-	{"type": "host_override", "name": "Host Override", "pos": Vector3(4.6, 0.0, -4.25), "accent": Color(1.0, 0.34, 0.4, 1.0)},
+	{"type": "vending", "name": "Vending Terminal", "pos": Vector3(-6.45, 0.0, -0.55), "accent": Color(0.90, 0.55, 0.22, 1.0)},
+	{"type": "ready_check", "name": "Ready-Check Switch", "pos": Vector3(6.45, 0.0, 0.6), "accent": Color(0.45, 0.70, 0.34, 1.0)},
+	{"type": "host_override", "name": "Host Override", "pos": Vector3(4.6, 0.0, -4.25), "accent": Color(0.92, 0.50, 0.24, 1.0)},
 ]
 
 var spawn_points: Array[Transform3D] = []
@@ -26,17 +36,32 @@ var _world_root: Node3D = null
 var _terminals_root: Node3D = null
 var _mats: Dictionary = {}
 var _seq: int = 0
+var _art_lib: Script = null
+var _art_mats: Script = null
+var _art_atmo: Script = null
+
 var _time: float = 0.0
 var _status_accum: float = 0.0
 var _last_status_text: String = ""
+var _last_door_state: String = ""
 var _status_label: Label3D = null
 var _beacons: Array[OmniLight3D] = []
+var _beacon_base: float = 0.5
 var _beacon_mat: StandardMaterial3D = null
+var _ring_mat: StandardMaterial3D = null
+var _state_light: OmniLight3D = null
+var _state_light_base: float = 0.42
 var _pad_ring_mats: Array[StandardMaterial3D] = []
 var _panel_mat: StandardMaterial3D = null
+var _status_glow_mat: StandardMaterial3D = null
+var _tint_amber: StandardMaterial3D = null
+var _tint_red_dim: StandardMaterial3D = null
+var _dead_lens: StandardMaterial3D = null
+var _crt_teal: StandardMaterial3D = null
 
 
 func _ready() -> void:
+	_ensure_art()
 	_build_palette()
 	_world_root = Node3D.new()
 	_world_root.name = "World"
@@ -47,41 +72,59 @@ func _ready() -> void:
 
 	_build_environment()
 	_build_shell()
-	_build_blast_door()
+	_build_exit_hatch()
 	_build_floor_markings()
 	_build_pods()
+	_build_set_dressing()
 	_build_status_panel()
-	_build_vending_machine()
 	_build_lighting()
 	_build_terminals()
 	_build_spawn_points()
 
 	GameSession.register_scene(self, spawn_points)
 	_update_status_label()
+	_refresh_door_state()
 
 
 func _process(delta: float) -> void:
 	_time += delta
-	# Blinking door beacons.
-	var blink: float = maxf(0.0, sin(_time * 3.4))
+	# Blinking hatch beacons + breathing state ring / pod pads.
+	var blink: float = 0.5 + 0.5 * sin(_time * (3.2 if _last_door_state == "waiting" else 1.9))
 	for l in _beacons:
 		if is_instance_valid(l):
-			l.light_energy = 0.4 + 1.7 * blink
+			l.light_energy = _beacon_base * (0.62 + 0.62 * blink)
 	if _beacon_mat != null:
-		_beacon_mat.emission_energy_multiplier = 1.2 + 2.0 * blink
-	# Slow breathing glow on the pod pads.
-	var pad_wave: float = 0.5 + 0.5 * sin(_time * 1.6)
+		_beacon_mat.emission_energy_multiplier = 0.7 + 0.75 * blink
+	if _ring_mat != null:
+		_ring_mat.emission_energy_multiplier = 0.75 + 0.3 * (0.5 + 0.5 * sin(_time * 1.7))
+	if _state_light != null:
+		_state_light.light_energy = _state_light_base * (0.84 + 0.22 * blink)
+	var pad_wave: float = 0.5 + 0.5 * sin(_time * 1.3)
 	for m in _pad_ring_mats:
-		m.emission_energy_multiplier = 1.2 + 0.8 * pad_wave
+		m.emission_energy_multiplier = 0.55 + 0.3 * pad_wave
 	_status_accum += delta
 	if _status_accum >= 0.2:
 		_status_accum = 0.0
 		_update_status_label()
+		_refresh_door_state()
 
 
 # ---------------------------------------------------------------------------
-# Materials & primitive helpers
+# Art / material helpers (dynamic, graceful fallback)
 # ---------------------------------------------------------------------------
+
+func _ensure_art() -> void:
+	_art_lib = _try_script(ART_LIB_PATH)
+	_art_mats = _try_script(ART_MATS_PATH)
+	_art_atmo = _try_script(ART_ATMO_PATH)
+
+
+func _try_script(path: String) -> Script:
+	if not ResourceLoader.exists(path):
+		return null
+	var res: Resource = load(path)
+	return res as Script if res is Script else null
+
 
 func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -95,29 +138,83 @@ func _make_mat(color: Color, roughness: float, metallic: float, emission: Color 
 	return m
 
 
+func _material(kind: String, fallback_color: Color, rough: float, metal: float) -> Material:
+	if _art_mats != null:
+		var sm: Variant = _art_mats.call("make_bunker_surface", kind)
+		if sm is Material:
+			return sm as Material
+		var fb: Variant = null
+		match kind:
+			"floor_wet":
+				fb = _art_mats.call("wet_floor", true)
+			"concrete_wet":
+				fb = _art_mats.call("concrete", true, true)
+			"steel_rusted":
+				fb = _art_mats.call("steel", true, false)
+			"hazard_faded":
+				fb = _art_mats.call("hazard_faded")
+		if fb is Material:
+			return fb as Material
+	return _make_mat(fallback_color, rough, metal)
+
+
+func _palette_mat(id: String, fallback_color: Color, rough: float, metal: float) -> Material:
+	if _art_mats != null:
+		var pm: Variant = _art_mats.call("get_material", id)
+		if pm is Material:
+			return pm as Material
+	return _make_mat(fallback_color, rough, metal)
+
+
 func _build_palette() -> void:
 	_mats = {
-		"floor": _make_mat(Color(0.12, 0.135, 0.16), 0.68, 0.35),
-		"wall": _make_mat(Color(0.15, 0.17, 0.2), 0.82, 0.2),
-		"wall_dark": _make_mat(Color(0.07, 0.085, 0.1), 0.75, 0.25),
-		"ceiling": _make_mat(Color(0.055, 0.065, 0.08), 0.9, 0.1),
-		"steel": _make_mat(Color(0.31, 0.36, 0.41), 0.35, 0.8),
-		"steel_dark": _make_mat(Color(0.1, 0.12, 0.14), 0.45, 0.7),
-		"door": _make_mat(Color(0.21, 0.235, 0.27), 0.32, 0.86),
-		"hazard": _make_mat(Color(0.72, 0.52, 0.08), 0.5, 0.2, Color(1.0, 0.68, 0.12), 0.85),
-		"strip_cyan": _make_mat(Color(0.05, 0.16, 0.2), 0.3, 0.1, Color(0.2, 0.85, 1.0), 2.4),
-		"strip_green": _make_mat(Color(0.04, 0.16, 0.08), 0.3, 0.1, Color(0.3, 1.0, 0.55), 2.2),
-		"strip_dim": _make_mat(Color(0.04, 0.12, 0.17), 0.3, 0.1, Color(0.2, 0.72, 0.95), 0.95),
-		"strip_red": _make_mat(Color(0.22, 0.03, 0.04), 0.3, 0.1, Color(1.0, 0.2, 0.22), 2.6),
-		"panel": _make_mat(Color(0.045, 0.075, 0.11), 0.5, 0.4, Color(0.05, 0.18, 0.3), 0.45),
-		"fixture": _make_mat(Color(0.55, 0.65, 0.8), 0.4, 0.0, Color(0.66, 0.8, 1.0), 2.3),
+		"floor": _material("floor_wet", Color(0.06, 0.066, 0.06), 0.28, 0.12),
+		"wall": _material("concrete_wet", Color(0.15, 0.155, 0.14), 0.88, 0.02),
+		"steel_rust": _material("steel_rusted", Color(0.2, 0.16, 0.12), 0.62, 0.5),
+		"hazard": _material("hazard_faded", Color(0.5, 0.36, 0.1), 0.74, 0.08),
+		"steel_dark": _palette_mat("steel_dark", Color(0.07, 0.074, 0.07), 0.62, 0.45),
+		"steel": _palette_mat("steel", Color(0.19, 0.2, 0.19), 0.55, 0.55),
+		"dado": _palette_mat("paint_green", Color(0.125, 0.2, 0.175), 0.8, 0.15),
+		"rubber": _palette_mat("rubber", Color(0.038, 0.04, 0.036), 0.94, 0.0),
+		"puddle": _palette_mat("puddle", Color(0.025, 0.035, 0.03, 0.55), 0.05, 0.15),
+		"moss": _palette_mat("moss_dark", Color(0.065, 0.095, 0.04), 0.95, 0.0),
 	}
-	_beacon_mat = _mats["strip_red"]
-	_panel_mat = _mats["panel"]
+	var cb_v: Variant = _palette_mat("concrete", Color(0.09, 0.09, 0.085), 0.95, 0.0)
+	if cb_v is StandardMaterial3D:
+		var cm := (cb_v as StandardMaterial3D).duplicate() as StandardMaterial3D
+		cm.albedo_color = Color(0.32, 0.33, 0.32)
+		cm.roughness = 0.96
+		_mats["ceiling"] = cm
+	else:
+		_mats["ceiling"] = cb_v
+	var cp_v: Variant = _palette_mat("concrete", Color(0.2, 0.2, 0.185), 0.93, 0.0)
+	if cp_v is StandardMaterial3D:
+		var pm2 := (cp_v as StandardMaterial3D).duplicate() as StandardMaterial3D
+		pm2.albedo_color = Color(0.56, 0.55, 0.5)
+		_mats["concrete"] = pm2
+	else:
+		_mats["concrete"] = cp_v
+	# Dedicated per-instance emissive materials (safe to re-tint / pulse).
+	_beacon_mat = _make_mat(Color(0.2, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.9)
+	_ring_mat = _make_mat(Color(0.2, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.9)
+	_panel_mat = _make_mat(Color(0.035, 0.05, 0.055), 0.55, 0.35, Color(0.05, 0.14, 0.12), 0.35)
+	_status_glow_mat = _make_mat(Color(0.03, 0.12, 0.11), 0.4, 0.0, Color(0.22, 0.62, 0.54), 0.65)
+	_tint_amber = _make_mat(Color(0.18, 0.1, 0.03), 0.35, 0.0, COL_OVERRIDE, 0.8)
+	_tint_red_dim = _make_mat(Color(0.15, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.42)
+	_dead_lens = _make_mat(Color(0.055, 0.06, 0.055), 0.45, 0.1)
+	_crt_teal = _make_mat(Color(0.03, 0.1, 0.075), 0.3, 0.0, Color(0.22, 0.62, 0.44), 0.85)
+
+
+# ---------------------------------------------------------------------------
+# Primitive / art helpers
+# ---------------------------------------------------------------------------
+
+func _next_seq() -> int:
+	_seq += 1
+	return _seq
 
 
 func _add_box(parent: Node3D, base_name: String, pos: Vector3, size: Vector3, mat: Material, collide: bool = true, rot: Vector3 = Vector3.ZERO) -> Node3D:
-	_seq += 1
 	var node: Node3D
 	if collide:
 		var sb := StaticBody3D.new()
@@ -126,7 +223,7 @@ func _add_box(parent: Node3D, base_name: String, pos: Vector3, size: Vector3, ma
 		node = sb
 	else:
 		node = Node3D.new()
-	node.name = "%s_%03d" % [base_name, _seq]
+	node.name = "%s_%03d" % [base_name, _next_seq()]
 	node.position = pos
 	node.rotation = rot
 	var mi := MeshInstance3D.new()
@@ -147,10 +244,25 @@ func _add_box(parent: Node3D, base_name: String, pos: Vector3, size: Vector3, ma
 	return node
 
 
+func _add_blocker(parent: Node3D, base_name: String, pos: Vector3, size: Vector3) -> StaticBody3D:
+	var sb := StaticBody3D.new()
+	sb.name = "%s_%03d" % [base_name, _next_seq()]
+	sb.position = pos
+	sb.collision_layer = GameConfig.COLLISION_WORLD
+	sb.collision_mask = 0
+	var cs := CollisionShape3D.new()
+	cs.name = "Shape"
+	var bs := BoxShape3D.new()
+	bs.size = size
+	cs.shape = bs
+	sb.add_child(cs)
+	parent.add_child(sb)
+	return sb
+
+
 func _add_mesh(parent: Node3D, mesh: Mesh, pos: Vector3, mat: Material, base_name: String, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
-	_seq += 1
 	var mi := MeshInstance3D.new()
-	mi.name = "%s_%03d" % [base_name, _seq]
+	mi.name = "%s_%03d" % [base_name, _next_seq()]
 	mi.mesh = mesh
 	mi.material_override = mat
 	mi.position = pos
@@ -169,24 +281,50 @@ func _add_box_mesh(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, b
 	return _add_mesh(parent, _box_mesh(size), pos, mat, base_name, rot)
 
 
-func _add_light(parent: Node3D, pos: Vector3, color: Color, energy: float, light_range: float, base_name: String = "Light") -> OmniLight3D:
-	_seq += 1
+func _cyl_mesh(radius: float, height: float, segments: int = 24) -> CylinderMesh:
+	var cm := CylinderMesh.new()
+	cm.top_radius = radius
+	cm.bottom_radius = radius
+	cm.height = height
+	cm.radial_segments = segments
+	cm.rings = 1
+	return cm
+
+
+func _add_light(parent: Node3D, pos: Vector3, color: Color, energy: float, light_range: float, base_name: String = "Light", attenuation: float = 1.7) -> OmniLight3D:
 	var l := OmniLight3D.new()
-	l.name = "%s_%03d" % [base_name, _seq]
+	l.name = "%s_%03d" % [base_name, _next_seq()]
 	l.position = pos
 	l.light_color = color
 	l.light_energy = energy
 	l.omni_range = light_range
-	l.omni_attenuation = 1.15
+	l.omni_attenuation = attenuation
 	l.shadow_enabled = false
 	parent.add_child(l)
 	return l
 
 
+func _add_spot_pool(pos: Vector3, target: Vector3, color: Color, energy: float, spot_range: float, angle_deg: float, base_name: String) -> SpotLight3D:
+	var sp := SpotLight3D.new()
+	sp.name = "%s_%03d" % [base_name, _next_seq()]
+	var dirv: Vector3 = target - pos
+	if dirv.length_squared() < 0.01:
+		dirv = Vector3(0, -1, 0)
+	sp.transform = Transform3D(Basis.looking_at(dirv.normalized(), Vector3.UP), pos)
+	sp.light_color = color
+	sp.light_energy = energy
+	sp.spot_range = spot_range
+	sp.spot_angle = angle_deg
+	sp.spot_attenuation = 1.05
+	sp.spot_angle_attenuation = 1.25
+	sp.shadow_enabled = false
+	_world_root.add_child(sp)
+	return sp
+
+
 func _add_label(parent: Node3D, text: String, pos: Vector3, rot_y: float, font_size: int, pixel_size: float, color: Color, outline_size: int = 16, base_name: String = "Label") -> Label3D:
-	_seq += 1
 	var lb := Label3D.new()
-	lb.name = "%s_%03d" % [base_name, _seq]
+	lb.name = "%s_%03d" % [base_name, _next_seq()]
 	lb.text = text
 	lb.position = pos
 	lb.rotation.y = rot_y
@@ -194,11 +332,72 @@ func _add_label(parent: Node3D, text: String, pos: Vector3, rot_y: float, font_s
 	lb.pixel_size = pixel_size
 	lb.modulate = color
 	lb.outline_size = outline_size
-	lb.outline_modulate = Color(0.01, 0.025, 0.05, 1.0)
+	lb.outline_modulate = Color(0.012, 0.016, 0.014, 1.0)
 	lb.shaded = false
 	lb.double_sided = false
 	parent.add_child(lb)
 	return lb
+
+
+func _art_model(id: String) -> Node3D:
+	if _art_lib == null:
+		return null
+	var n: Variant = _art_lib.call("model", id)
+	if n is Node3D:
+		return n as Node3D
+	if n is Node:
+		(n as Node).free()
+	return null
+
+
+func _add_art(parent: Node3D, id: String, pos: Vector3, rot_y: float = 0.0, scl: float = 1.0, base_name: String = "Prop") -> Node3D:
+	var node := _art_model(id)
+	if node == null:
+		return null
+	node.name = "%s_%s_%03d" % [base_name, id, _next_seq()]
+	node.position = pos
+	node.rotation.y = rot_y
+	node.scale = Vector3.ONE * scl
+	parent.add_child(node)
+	return node
+
+
+func _add_art_rot(parent: Node3D, id: String, pos: Vector3, rot: Vector3, scl: float = 1.0, base_name: String = "Prop") -> Node3D:
+	var node := _art_model(id)
+	if node == null:
+		return null
+	node.name = "%s_%s_%03d" % [base_name, id, _next_seq()]
+	node.position = pos
+	node.rotation = rot
+	node.scale = Vector3.ONE * scl
+	parent.add_child(node)
+	return node
+
+
+func _mat_base_name(mat: Material) -> String:
+	if mat == null:
+		return ""
+	var n: String = mat.resource_name
+	if n == "":
+		return ""
+	return n.split(".")[0]
+
+
+func _replace_model_mat(root: Node, mat_name: String, replacement: Material) -> int:
+	if root == null or replacement == null:
+		return 0
+	var touched := 0
+	if root is MeshInstance3D:
+		var mi := root as MeshInstance3D
+		if mi.mesh != null:
+			for i in mi.mesh.get_surface_count():
+				var mat: Material = mi.get_active_material(i)
+				if mat != null and _mat_base_name(mat) == mat_name:
+					mi.set_surface_override_material(i, replacement)
+					touched += 1
+	for c in root.get_children():
+		touched += _replace_model_mat(c, mat_name, replacement)
+	return touched
 
 
 # ---------------------------------------------------------------------------
@@ -207,16 +406,27 @@ func _add_label(parent: Node3D, text: String, pos: Vector3, rot_y: float, font_s
 
 func _build_environment() -> void:
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.01, 0.014, 0.02)
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.42, 0.5, 0.62)
-	env.ambient_light_energy = 0.42
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 1.05
-	env.glow_enabled = true
-	env.glow_intensity = 0.5
-	env.glow_bloom = 0.1
+	if _art_atmo != null:
+		_art_atmo.call("apply_to_environment", env, "airlock")
+	else:
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = Color(0.006, 0.008, 0.008)
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.42, 0.50, 0.46)
+		env.ambient_light_energy = 0.05
+		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+		env.tonemap_exposure = 1.0
+		env.fog_enabled = true
+		env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+		env.fog_light_color = Color(0.30, 0.36, 0.33)
+		env.fog_light_energy = 0.32
+		env.fog_density = 0.025
+		env.glow_enabled = true
+		env.glow_intensity = 0.45
+		env.glow_strength = 0.70
+		env.glow_bloom = 0.05
+	# Slight ambient lift (still deep-shadow dark) so the cramped hold corners read.
+	env.ambient_light_energy = 0.058
 	var we := WorldEnvironment.new()
 	we.name = "AirlockEnvironment"
 	we.environment = env
@@ -235,73 +445,65 @@ func _build_shell() -> void:
 	_add_box(_world_root, "WallWest", Vector3(-(ROOM_HALF_X + WALL_T * 0.5), mid_y, 0), Vector3(WALL_T, ROOM_HEIGHT, ROOM_HALF_Z * 2.0), w)
 	_add_box(_world_root, "WallEast", Vector3(ROOM_HALF_X + WALL_T * 0.5, mid_y, 0), Vector3(WALL_T, ROOM_HEIGHT, ROOM_HALF_Z * 2.0), w)
 
-	# Ribbed wall armor panels + coves.
-	var dusky: Material = _mats["wall_dark"]
-	var steel: Material = _mats["steel"]
-	var cyan: Material = _mats["strip_cyan"]
-	_add_box(_world_root, "WainscotN", Vector3(0, 0.55, -ROOM_HALF_Z + 0.05), Vector3(ROOM_HALF_X * 2.0 - 0.3, 1.1, 0.1), dusky, false)
-	_add_box(_world_root, "WainscotS", Vector3(0, 0.55, ROOM_HALF_Z - 0.05), Vector3(ROOM_HALF_X * 2.0 - 0.3, 1.1, 0.1), dusky, false)
-	_add_box(_world_root, "WainscotW", Vector3(-ROOM_HALF_X + 0.05, 0.55, 0), Vector3(0.1, 1.1, ROOM_HALF_Z * 2.0 - 0.3), dusky, false)
-	_add_box(_world_root, "WainscotE", Vector3(ROOM_HALF_X - 0.05, 0.55, 0), Vector3(0.1, 1.1, ROOM_HALF_Z * 2.0 - 0.3), dusky, false)
-	_add_box(_world_root, "RailN", Vector3(0, 2.2, -ROOM_HALF_Z + 0.06), Vector3(ROOM_HALF_X * 2.0 - 0.3, 0.1, 0.12), steel, false)
-	_add_box(_world_root, "RailW", Vector3(-ROOM_HALF_X + 0.06, 2.2, 0), Vector3(0.12, 0.1, ROOM_HALF_Z * 2.0 - 0.3), steel, false)
-	_add_box(_world_root, "RailE", Vector3(ROOM_HALF_X - 0.06, 2.2, 0), Vector3(0.12, 0.1, ROOM_HALF_Z * 2.0 - 0.3), steel, false)
-	_add_box(_world_root, "CoveW", Vector3(-ROOM_HALF_X + 0.05, ROOM_HEIGHT - 0.28, 0), Vector3(0.07, 0.1, ROOM_HALF_Z * 2.0 - 0.8), cyan, false)
-	_add_box(_world_root, "CoveE", Vector3(ROOM_HALF_X - 0.05, ROOM_HEIGHT - 0.28, 0), Vector3(0.07, 0.1, ROOM_HALF_Z * 2.0 - 0.8), cyan, false)
-	for rz in [-2.6, 2.6]:
-		_add_box(_world_root, "RibW", Vector3(-ROOM_HALF_X + 0.08, 1.7, rz), Vector3(0.12, 3.0, 0.24), steel, false)
-		_add_box(_world_root, "RibE", Vector3(ROOM_HALF_X - 0.08, 1.7, rz), Vector3(0.12, 3.0, 0.24), steel, false)
+	# Dado band (peeling institutional paint) + rusted steel trim/ribs on the hold walls.
+	var ins := 0.035
+	var zin := ROOM_HALF_Z - ins
+	var xin := ROOM_HALF_X - ins
+	_add_box(_world_root, "DadoN", Vector3(0, 0.45, -zin), Vector3(ROOM_HALF_X * 2.0 - 0.2, 0.9, 0.07), _mats["dado"], false)
+	_add_box(_world_root, "DadoS", Vector3(0, 0.45, zin), Vector3(ROOM_HALF_X * 2.0 - 0.2, 0.9, 0.07), _mats["dado"], false)
+	_add_box(_world_root, "DadoW", Vector3(-xin, 0.45, 0), Vector3(0.07, 0.9, ROOM_HALF_Z * 2.0 - 0.2), _mats["dado"], false)
+	_add_box(_world_root, "DadoE", Vector3(xin, 0.45, 0), Vector3(0.07, 0.9, ROOM_HALF_Z * 2.0 - 0.2), _mats["dado"], false)
+	for rz in [-3.6, -1.8, 1.8, 3.6]:
+		_add_box(_world_root, "RibW", Vector3(-ROOM_HALF_X + 0.09, ROOM_HEIGHT * 0.5, rz), Vector3(0.16, ROOM_HEIGHT, 0.2), _mats["steel_rust"], false)
+		_add_box(_world_root, "RibE", Vector3(ROOM_HALF_X - 0.09, ROOM_HEIGHT * 0.5, rz), Vector3(0.16, ROOM_HEIGHT, 0.2), _mats["steel_rust"], false)
+	for rx in [-4.6, 4.6]:
+		_add_box(_world_root, "RibN", Vector3(rx, ROOM_HEIGHT * 0.5, -ROOM_HALF_Z + 0.09), Vector3(0.2, ROOM_HEIGHT, 0.16), _mats["steel_rust"], false)
+	# Upper steel band at the ceiling edge.
+	_add_box(_world_root, "BandN", Vector3(0, ROOM_HEIGHT - 0.3, -ROOM_HALF_Z + 0.07), Vector3(ROOM_HALF_X * 2.0 - 0.1, 0.24, 0.1), _mats["steel_rust"], false)
+	_add_box(_world_root, "BandS", Vector3(0, ROOM_HEIGHT - 0.3, ROOM_HALF_Z - 0.07), Vector3(ROOM_HALF_X * 2.0 - 0.1, 0.24, 0.1), _mats["steel_rust"], false)
+	_add_box(_world_root, "BandW", Vector3(-ROOM_HALF_X + 0.07, ROOM_HEIGHT - 0.3, 0), Vector3(0.1, 0.24, ROOM_HALF_Z * 2.0 - 0.1), _mats["steel_rust"], false)
+	_add_box(_world_root, "BandE", Vector3(ROOM_HALF_X - 0.07, ROOM_HEIGHT - 0.3, 0), Vector3(0.1, 0.24, ROOM_HALF_Z * 2.0 - 0.1), _mats["steel_rust"], false)
 
 
 # ---------------------------------------------------------------------------
-# Heavy blast door (north wall)
+# Sealed exit hatch on the north wall (art-pack lift arch + closed blast door)
 # ---------------------------------------------------------------------------
 
-func _build_blast_door() -> void:
-	var z_wall := -ROOM_HALF_Z
-	var door_mat: Material = _mats["door"]
-	var steel: Material = _mats["steel"]
-	var dark: Material = _mats["steel_dark"]
+func _build_exit_hatch() -> void:
+	var z_wall: float = -ROOM_HALF_Z
+	var arch := _add_art(_world_root, "elevator_arch", Vector3(0, 0, z_wall + 0.52), PI, 1.06, "ExitArch")
+	var door := _add_art(_world_root, "blast_door", Vector3(0, 1.42 * 0.8, z_wall + 0.42), PI, 0.80, "ExitHatch")
+	if arch != null:
+		_replace_model_mat(arch, "E_Cyan", _ring_mat)
+		_replace_model_mat(arch, "E_Amber", _tint_amber)
+		_replace_model_mat(arch, "E_Red", _tint_red_dim)
+	if door != null:
+		_replace_model_mat(door, "E_Red", _tint_red_dim)
+		_replace_model_mat(door, "E_Amber", _tint_amber)
+	if arch == null and door == null:
+		# Primitive fallback hatch.
+		_add_box(_world_root, "HatchFrameL", Vector3(-1.3, 1.5, z_wall + 0.16), Vector3(0.32, 3.0, 0.34), _mats["steel_rust"], false)
+		_add_box(_world_root, "HatchFrameR", Vector3(1.3, 1.5, z_wall + 0.16), Vector3(0.32, 3.0, 0.34), _mats["steel_rust"], false)
+		_add_box(_world_root, "HatchFrameTop", Vector3(0, 3.05, z_wall + 0.16), Vector3(2.92, 0.34, 0.36), _mats["steel_rust"], false)
+		_add_box(_world_root, "HatchSlab", Vector3(0, 1.42, z_wall + 0.1), Vector3(2.3, 2.84, 0.16), _mats["steel_dark"], false)
+		_add_box(_world_root, "HatchSeam", Vector3(0, 1.42, z_wall + 0.19), Vector3(0.06, 2.7, 0.03), _mats["steel"], false)
+		_add_box(_world_root, "HatchRing", Vector3(0, 2.55, z_wall + 0.2), Vector3(0.9, 0.12, 0.05), _ring_mat, false)
+		_add_box(_world_root, "HatchGlowL", Vector3(-0.95, 1.4, z_wall + 0.2), Vector3(0.07, 2.3, 0.04), _tint_red_dim, false)
+		_add_box(_world_root, "HatchGlowR", Vector3(0.95, 1.4, z_wall + 0.2), Vector3(0.07, 2.3, 0.04), _tint_red_dim, false)
 
-	# Frame.
-	_add_box(_world_root, "DoorFrameL", Vector3(-2.6, 1.8, z_wall + 0.14), Vector3(0.55, 3.6, 0.44), steel, false)
-	_add_box(_world_root, "DoorFrameR", Vector3(2.6, 1.8, z_wall + 0.14), Vector3(0.55, 3.6, 0.44), steel, false)
-	_add_box(_world_root, "DoorFrameTop", Vector3(0, 3.36, z_wall + 0.14), Vector3(5.75, 0.48, 0.44), steel, false)
-	# Door slab + armor.
-	_add_box(_world_root, "DoorSlab", Vector3(0, 1.56, z_wall + 0.12), Vector3(4.3, 3.06, 0.24), door_mat, false)
-	_add_box(_world_root, "DoorSeam", Vector3(0, 1.56, z_wall + 0.26), Vector3(0.09, 3.0, 0.05), dark, false)
-	for by in [0.92, 2.2]:
-		_add_box(_world_root, "DoorBar", Vector3(0, by, z_wall + 0.26), Vector3(4.24, 0.18, 0.07), dark, false)
-	_add_box(_world_root, "DoorHazardLow", Vector3(0, 0.32, z_wall + 0.26), Vector3(4.24, 0.16, 0.04), _mats["hazard"], false)
-	_add_box(_world_root, "DoorHazardHigh", Vector3(0, 2.92, z_wall + 0.26), Vector3(4.24, 0.14, 0.04), _mats["hazard"], false)
-	# Red warning strips down the door edges.
-	_add_box(_world_root, "DoorWarnL", Vector3(-1.86, 1.6, z_wall + 0.26), Vector3(0.07, 2.5, 0.04), _mats["strip_red"], false)
-	_add_box(_world_root, "DoorWarnR", Vector3(1.86, 1.6, z_wall + 0.26), Vector3(0.07, 2.5, 0.04), _mats["strip_red"], false)
-
-	# Locking bolts (cylinders poking out of the slab).
-	var bolt_mesh := CylinderMesh.new()
-	bolt_mesh.top_radius = 0.13
-	bolt_mesh.bottom_radius = 0.13
-	bolt_mesh.height = 0.26
-	bolt_mesh.radial_segments = 14
-	for bx in [-2.05, 2.05]:
-		for by2 in [0.55, 1.56, 2.57]:
-			_add_mesh(_world_root, bolt_mesh, Vector3(bx, by2, z_wall + 0.3), steel, "DoorBolt", Vector3(deg_to_rad(90.0), 0, 0))
-
-	# Blinking beacons flanking the frame.
-	var sphere := SphereMesh.new()
-	sphere.radius = 0.15
-	sphere.height = 0.3
-	sphere.radial_segments = 16
-	sphere.rings = 8
-	for sx in [-3.2, 3.2]:
-		_add_box(_world_root, "BeaconBracket", Vector3(sx, 3.0, z_wall + 0.1), Vector3(0.42, 0.42, 0.2), dark, false)
-		_add_mesh(_world_root, sphere, Vector3(sx, 3.0, z_wall + 0.28), _mats["strip_red"], "Beacon")
-		var bl := _add_light(_world_root, Vector3(sx, 2.95, z_wall + 0.65), Color(1.0, 0.22, 0.2), 1.4, 6.5, "BeaconLight")
+	# Blinking beacon lenses flanking the hatch + their dim local lights.
+	var sph := SphereMesh.new()
+	sph.radius = 0.075
+	sph.height = 0.15
+	sph.radial_segments = 12
+	sph.rings = 6
+	for sx in [-2.32, 2.32]:
+		_add_box(_world_root, "BeaconBracket", Vector3(sx, 2.72, z_wall + 0.1), Vector3(0.26, 0.26, 0.14), _mats["steel_dark"], false)
+		_add_mesh(_world_root, sph, Vector3(sx, 2.72, z_wall + 0.2), _beacon_mat, "BeaconLens")
+		var bl := _add_light(_world_root, Vector3(sx, 2.62, z_wall + 0.72), COL_WAITING, 0.5, 3.4, "BeaconLight", 1.8)
 		_beacons.append(bl)
-
-	# Door signage.
-	_add_label(_world_root, "BLAST DOOR  ·  SEALED", Vector3(0, 3.36, z_wall + 0.4), 0.0, 38, 0.006, Color(0.96, 0.86, 0.72, 1.0), 12, "DoorSign")
+	# Door stencil above the hatch.
+	_add_label(_world_root, "LIFT HATCH 01  ·  SEALED", Vector3(0, 3.32, z_wall + 0.14), 0.0, 34, 0.0058, Color(0.72, 0.68, 0.56, 1.0), 12, "HatchSign")
 
 
 # ---------------------------------------------------------------------------
@@ -310,117 +512,155 @@ func _build_blast_door() -> void:
 
 func _build_floor_markings() -> void:
 	var hazard: Material = _mats["hazard"]
-	var dim: Material = _mats["strip_dim"]
-	# Hazard threshold under the blast door.
-	_add_box(_world_root, "ThresholdHazard", Vector3(0, 0.012, -4.28), Vector3(4.7, 0.024, 0.38), hazard, false)
-	_add_box(_world_root, "ThresholdHazard2", Vector3(0, 0.012, -3.75), Vector3(4.7, 0.024, 0.12), hazard, false)
-	# Central floor ring + cross.
+	# Hazard threshold in front of the hatch.
+	_add_box(_world_root, "ThresholdHazard", Vector3(0, 0.012, -3.95), Vector3(3.6, 0.024, 0.34), hazard, false)
+	_add_box(_world_root, "ThresholdHazard2", Vector3(0, 0.012, -3.5), Vector3(3.6, 0.024, 0.1), hazard, false)
+	# Hold centre ring (dim teal paint/emissive) + inner ring.
 	var ring := TorusMesh.new()
-	ring.inner_radius = 2.1
-	ring.outer_radius = 2.22
+	ring.inner_radius = 1.95
+	ring.outer_radius = 2.06
 	ring.rings = 40
 	ring.ring_segments = 6
-	_add_mesh(_world_root, ring, Vector3(0, 0.018, 0), _mats["steel"], "FloorRing")
-	var ring2 := TorusMesh.new()
-	ring2.inner_radius = 1.0
-	ring2.outer_radius = 1.08
-	ring2.rings = 32
-	ring2.ring_segments = 6
-	_add_mesh(_world_root, ring2, Vector3(0, 0.018, 0), dim, "FloorRingInner")
-	# Guide lanes from the pod grid to the door.
+	_add_mesh(_world_root, ring, Vector3(0, 0.018, 0), _make_mat(Color(0.05, 0.12, 0.11), 0.4, 0.0, Color(0.20, 0.56, 0.5), 0.5), "FloorRing")
+	# Guide lanes toward the hatch.
 	for gx in [-1.6, 1.6]:
-		_add_box(_world_root, "GuideLane", Vector3(gx, 0.01, -1.9), Vector3(0.12, 0.02, 3.4), dim, false)
-	_add_box(_world_root, "GuideLaneCross", Vector3(0, 0.01, -0.3), Vector3(3.3, 0.02, 0.12), dim, false)
-	# Chevron arrow markers toward the door.
-	for i in 3:
-		var az := -0.9 - float(i) * 0.85
-		_add_box(_world_root, "ArrowL", Vector3(-0.32, 0.013, az), Vector3(0.55, 0.022, 0.1), hazard, false, Vector3(0, deg_to_rad(35.0), 0))
-		_add_box(_world_root, "ArrowR", Vector3(0.32, 0.013, az), Vector3(0.55, 0.022, 0.1), hazard, false, Vector3(0, deg_to_rad(-35.0), 0))
+		_add_box(_world_root, "GuideLane", Vector3(gx, 0.01, -1.9), Vector3(0.1, 0.02, 2.9), _make_mat(Color(0.14, 0.1, 0.04), 0.5, 0.0, COL_OVERRIDE, 0.35), false)
+	_add_box(_world_root, "GuideLaneCross", Vector3(0, 0.01, -0.4), Vector3(3.3, 0.02, 0.1), _mats["steel_dark"], false)
+	# Puddles + moss in corners.
+	for pv in [Vector3(-3.1, 0.012, -1.6), Vector3(3.4, 0.012, 1.4), Vector3(-1.2, 0.012, 3.9)]:
+		var pp: Vector3 = pv
+		_add_mesh(_world_root, _cyl_mesh(0.62, 0.012, 14), pp, _mats["puddle"], "Puddle")
+	for mv in [Vector3(-6.7, 0.0, -4.7), Vector3(6.7, 0.0, -4.7), Vector3(6.72, 0.0, 4.65), Vector3(-6.7, 0.0, 4.7)]:
+		var mp: Vector3 = mv
+		var sm := SphereMesh.new()
+		sm.radius = 0.28
+		sm.height = 0.26
+		sm.radial_segments = 10
+		sm.rings = 5
+		var mmi := _add_mesh(_world_root, sm, Vector3(mp.x, 0.07, mp.z), _mats["moss"], "Moss")
+		mmi.scale = Vector3(1.0, 0.42, 1.0)
 
 
 # ---------------------------------------------------------------------------
-# Pods (8 positions along the south side)
+# Pods: 8 floor pads (4 x 2) with dim breathing rings at the spawn grid
 # ---------------------------------------------------------------------------
 
 func _build_pods() -> void:
 	var xs: Array[float] = [-4.2, -1.4, 1.4, 4.2]
 	var zs: Array[float] = [1.3, 2.9]
 	var pad_mesh := CylinderMesh.new()
-	pad_mesh.top_radius = 0.58
-	pad_mesh.bottom_radius = 0.62
-	pad_mesh.height = 0.05
-	pad_mesh.radial_segments = 24
+	pad_mesh.top_radius = 0.56
+	pad_mesh.bottom_radius = 0.6
+	pad_mesh.height = 0.045
+	pad_mesh.radial_segments = 22
 	var ring_mesh := TorusMesh.new()
 	ring_mesh.inner_radius = 0.5
-	ring_mesh.outer_radius = 0.6
-	ring_mesh.rings = 28
+	ring_mesh.outer_radius = 0.58
+	ring_mesh.rings = 26
 	ring_mesh.ring_segments = 6
-	for ri in zs.size():
-		var row_z: float = zs[ri]
-		for xi in xs.size():
-			var px: float = xs[xi]
-			_add_mesh(_world_root, pad_mesh, Vector3(px, 0.025, row_z), _mats["steel_dark"], "PodPad")
-			var ring_mat := _make_mat(Color(0.04, 0.16, 0.1), 0.3, 0.1, Color(0.3, 1.0, 0.6), 1.4)
+	for rz in zs:
+		for px in xs:
+			_add_mesh(_world_root, pad_mesh, Vector3(px, 0.024, rz), _mats["steel_dark"], "PodPad")
+			var ring_mat := _make_mat(Color(0.03, 0.12, 0.1), 0.35, 0.1, Color(0.24, 0.66, 0.5), 0.7)
 			_pad_ring_mats.append(ring_mat)
-			_add_mesh(_world_root, ring_mesh, Vector3(px, 0.055, row_z), ring_mat, "PodRing")
-	# Back-row pod alcoves along the south wall (visual only; tucked against the wall).
-	for xi in xs.size():
-		var ax: float = xs[xi]
-		_add_box(_world_root, "PodBack", Vector3(ax, 1.16, 4.52), Vector3(1.0, 2.32, 0.3), _mats["steel_dark"], false)
-		_add_box(_world_root, "PodInnerGlow", Vector3(ax, 1.2, 4.36), Vector3(0.5, 1.7, 0.04), _mats["strip_dim"], false)
-		_add_box(_world_root, "PodCap", Vector3(ax, 2.38, 4.46), Vector3(1.12, 0.14, 0.44), _mats["steel"], false)
-		_add_box(_world_root, "PodSideL", Vector3(ax - 0.52, 1.16, 4.44), Vector3(0.08, 2.3, 0.4), _mats["steel"], false)
-		_add_box(_world_root, "PodSideR", Vector3(ax + 0.52, 1.16, 4.44), Vector3(0.08, 2.3, 0.4), _mats["steel"], false)
+			_add_mesh(_world_root, ring_mesh, Vector3(px, 0.052, rz), ring_mat, "PodRing")
+	# Small caged marker lamps at the back-row pads.
+	for px2 in xs:
+		_add_box(_world_root, "PodLampHousing", Vector3(px2 - 0.66, 0.16, 3.55), Vector3(0.1, 0.14, 0.1), _mats["steel_dark"], false)
+		_add_box(_world_root, "PodLampLens", Vector3(px2 - 0.66, 0.16, 3.49), Vector3(0.05, 0.07, 0.03), _tint_amber, false)
 
 
 # ---------------------------------------------------------------------------
-# Status panel (south wall, above the pods)
+# Freight-bay set dressing along the walls (off the pod grid and walking lanes)
+# ---------------------------------------------------------------------------
+
+func _build_set_dressing() -> void:
+	# South wall (behind the second pod row): relay rack + two locker banks under the status panel.
+	var rack_pos := Vector3(0.0, 0.0, ROOM_HALF_Z - 0.58)
+	var rack := _add_art(_world_root, "server_rack", rack_pos, 0.0, 0.96, "RelayRack")
+	if rack == null:
+		_add_box(_world_root, "RackFallback", rack_pos + Vector3(0, 0.98, 0), Vector3(1.0, 1.96, 0.9), _mats["steel_dark"], false)
+	_add_blocker(_world_root, "RackBlock", rack_pos + Vector3(0, 0.98, 0), Vector3(1.02, 1.96, 0.92))
+	for lx in [-2.86, 2.86]:
+		var lpos := Vector3(lx, 0.0, ROOM_HALF_Z - 0.5)
+		var locker := _add_art(_world_root, "locker_bank", lpos, 0.0, 0.97, "LockerBank")
+		if locker == null:
+			_add_box(_world_root, "LockerFallback", lpos + Vector3(0, 0.98, 0), Vector3(1.24, 1.96, 0.66), _mats["steel_dark"], false)
+		_add_blocker(_world_root, "LockerBlock", lpos + Vector3(0, 0.98, 0), Vector3(1.24, 1.96, 0.66))
+
+	# East wall: bunk + crates.
+	var bunk_pos := Vector3(ROOM_HALF_X - 0.62, 0.0, 3.35)
+	_add_art(_world_root, "bunk_bed", bunk_pos, PI * 0.5, 1.0, "HoldBunk")
+	_add_blocker(_world_root, "BunkBlock", bunk_pos + Vector3(0, 0.35, 0), Vector3(1.0, 0.7, 2.0))
+	var crate_e := Vector3(ROOM_HALF_X - 0.75, 0.0, -3.5)
+	var ce := _add_art(_world_root, "crate_lab_b", crate_e, -0.22, 1.0, "HoldCrate")
+	if ce == null:
+		_add_box(_world_root, "CrateFallbackE", crate_e + Vector3(0, 0.56, 0), Vector3(1.1, 1.12, 0.9), _mats["steel_dark"], false)
+	_add_blocker(_world_root, "CrateBlockE", crate_e + Vector3(0, 0.56, 0), Vector3(1.15, 1.12, 0.92))
+	_add_art(_world_root, "barrel_hazard", Vector3(ROOM_HALF_X - 0.62, 0.0, -2.3), 0.0, 1.0, "HoldBarrel")
+
+	# West wall: stacked crates + barrel near the dispenser.
+	var crate_w := Vector3(-ROOM_HALF_X + 0.72, 0.0, 3.65)
+	var cw := _add_art(_world_root, "crate_lab_b", crate_w, 0.2, 1.0, "HoldCrate")
+	if cw == null:
+		_add_box(_world_root, "CrateFallbackW", crate_w + Vector3(0, 0.56, 0), Vector3(1.1, 1.12, 0.9), _mats["steel_dark"], false)
+	_add_blocker(_world_root, "CrateBlockW", crate_w + Vector3(0, 0.56, 0), Vector3(1.15, 1.12, 0.92))
+	_add_art(_world_root, "crate_lab_c", Vector3(crate_w.x + 0.1, 0.0, crate_w.z + 0.95), 0.5, 1.0, "HoldCrate")
+	_add_art(_world_root, "barrel_hazard", Vector3(-ROOM_HALF_X + 0.62, 0.0, -3.7), 0.0, 1.0, "HoldBarrel")
+
+	# West wall vending dispenser prop (second, non-interactive machine beside the Vending Terminal).
+	var disp_pos := Vector3(-ROOM_HALF_X + 0.56, 0.0, -2.55)
+	var disp := _add_art(_world_root, "terminal_vending", disp_pos, PI * 0.5, 1.08, "Dispenser")
+	if disp != null:
+		_replace_model_mat(disp, "Screen", _crt_teal)
+		_replace_model_mat(disp, "E_White", _tint_amber)
+	else:
+		_add_box(_world_root, "DispenserFallback", disp_pos + Vector3(0.2, 1.1, 0), Vector3(0.6, 2.2, 1.35), _mats["steel_dark"], false)
+		_add_box(_world_root, "DispenserPanel", disp_pos + Vector3(0.52, 1.25, 0), Vector3(0.04, 1.3, 1.05), _crt_teal, false)
+	_add_blocker(_world_root, "DispenserBlock", disp_pos + Vector3(0.12, 1.05, 0), Vector3(0.78, 2.1, 1.3))
+
+	# Floor vents, wall pipes, dead ceiling fixtures.
+	_add_art_rot(_world_root, "vent_grate", Vector3(-2.95, 0.03, 0.25), Vector3(-PI * 0.5, 0.0, 0.0), 0.9, "HoldVent")
+	_add_art_rot(_world_root, "vent_grate", Vector3(2.95, 0.03, -1.1), Vector3(-PI * 0.5, 0.0, 0.0), 0.9, "HoldVent")
+	_add_art(_world_root, "wall_pipe_set", Vector3(ROOM_HALF_X - 0.03, 3.02, -3.2), PI * 0.5, 1.05, "HoldPipes")
+	_add_art(_world_root, "wall_pipe_set", Vector3(-ROOM_HALF_X + 0.03, 3.02, 1.9), -PI * 0.5, 1.05, "HoldPipes")
+	for fp in [Vector3(0.0, ROOM_HEIGHT - 0.03, 0.5), Vector3(0.0, ROOM_HEIGHT - 0.03, 3.1)]:
+		var fpos: Vector3 = fp
+		var fx := _add_art(_world_root, "ceiling_light", fpos, 0.0, 0.9, "DeadFixture")
+		if fx != null:
+			_replace_model_mat(fx, "E_White", _dead_lens)
+
+
+# ---------------------------------------------------------------------------
+# Status panel (south wall, above the lockers / rack)
 # ---------------------------------------------------------------------------
 
 func _build_status_panel() -> void:
 	var z := ROOM_HALF_Z - 0.07
 	_add_box(_world_root, "StatusPanelBack", Vector3(0, 2.98, z), Vector3(11.6, 0.92, 0.1), _panel_mat, false)
-	_add_box(_world_root, "StatusPanelEdgeTop", Vector3(0, 3.46, z - 0.07), Vector3(11.7, 0.05, 0.05), _mats["strip_cyan"], false)
-	_add_box(_world_root, "StatusPanelEdgeBottom", Vector3(0, 2.5, z - 0.07), Vector3(11.7, 0.05, 0.05), _mats["strip_cyan"], false)
-	_status_label = _add_label(_world_root, "AIRLOCK  ·  FLOOR 1\nSTAND BY", Vector3(0, 2.98, z - 0.1), PI, 56, 0.0062, Color(0.75, 0.95, 1.0, 1.0), 16, "StatusLabel")
+	_add_box(_world_root, "StatusPanelEdgeTop", Vector3(0, 3.46, z - 0.07), Vector3(11.7, 0.04, 0.04), _status_glow_mat, false)
+	_add_box(_world_root, "StatusPanelEdgeBottom", Vector3(0, 2.5, z - 0.07), Vector3(11.7, 0.04, 0.04), _status_glow_mat, false)
+	_status_label = _add_label(_world_root, "AIRLOCK  ·  FLOOR 1\nSTAND BY", Vector3(0, 2.98, z - 0.1), PI, 56, 0.0062, Color(0.74, 0.86, 0.78, 1.0), 16, "StatusLabel")
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_last_status_text = _status_label.text
-	# A soft cyan wash so the panel reads from anywhere in the room.
-	_add_light(_world_root, Vector3(0, 2.7, 3.9), Color(0.34, 0.78, 1.0), 1.0, 4.5, "StatusWash")
+	# Faint teal wash so the panel reads from the pod grid.
+	_add_light(_world_root, Vector3(0, 2.6, 3.75), Color(0.30, 0.62, 0.56), 0.42, 3.6, "StatusWash", 1.8)
 
 
 # ---------------------------------------------------------------------------
-# Vending machine prop (west wall)
-# ---------------------------------------------------------------------------
-
-func _build_vending_machine() -> void:
-	var body_x := -6.55
-	var body_z := -2.3
-	_add_box(_world_root, "VendingBody", Vector3(body_x, 1.125, body_z), Vector3(0.85, 2.25, 1.5), _mats["steel_dark"])
-	_add_box(_world_root, "VendingTop", Vector3(body_x, 2.3, body_z), Vector3(0.95, 0.12, 1.6), _mats["steel"], false)
-	# Glass front (+X side faces the room).
-	_add_box(_world_root, "VendingGlass", Vector3(body_x + 0.44, 1.28, body_z), Vector3(0.04, 1.36, 1.12), _mats["panel"], false)
-	for i in 4:
-		_add_box(_world_root, "VendingShelf", Vector3(body_x + 0.47, 0.74 + float(i) * 0.36, body_z), Vector3(0.03, 0.08, 1.0), _mats["strip_cyan"], false)
-		_add_box(_world_root, "VendingItem", Vector3(body_x + 0.47, 0.62 + float(i) * 0.36, body_z - 0.3 + float(i % 2) * 0.5), Vector3(0.02, 0.14, 0.18), _mats["strip_green"], false)
-	_add_box(_world_root, "VendingSign", Vector3(body_x + 0.46, 2.12, body_z), Vector3(0.04, 0.22, 1.2), _mats["strip_cyan"], false)
-	_add_box(_world_root, "VendingDispenser", Vector3(body_x + 0.44, 0.32, body_z), Vector3(0.05, 0.2, 0.8), _mats["hazard"], false)
-	_add_light(_world_root, Vector3(body_x + 0.95, 1.55, body_z), Color(0.3, 0.85, 1.0), 1.1, 4.8, "VendingWash")
-	_add_label(_world_root, "SUPPLY", Vector3(body_x + 0.5, 2.55, body_z), PI * 0.5, 44, 0.0055, Color(0.55, 0.9, 1.0, 1.0), 12, "VendingSignLabel")
-
-
-# ---------------------------------------------------------------------------
-# Lighting
+# Lighting: exactly two pools (vending amber / ready-check cold) + dim state accents
 # ---------------------------------------------------------------------------
 
 func _build_lighting() -> void:
-	var cool := Color(0.66, 0.78, 0.95)
-	for lz in [-2.3, 2.3]:
-		_add_light(_world_root, Vector3(0, 3.25, lz), cool, 1.25, 11.0, "CeilingLight")
-		_add_box_mesh(_world_root, Vector3(2.2, 0.07, 0.5), Vector3(0, ROOM_HEIGHT - 0.05, lz), _mats["fixture"], "Fixture")
-	# Green wash around the ready-check console and a soft cyan wash on the vending side.
-	_add_light(_world_root, Vector3(5.6, 2.3, 0.6), Color(0.3, 1.0, 0.6), 0.85, 5.5, "ReadyWash")
-	_add_light(_world_root, Vector3(-5.4, 2.3, -0.55), Color(0.3, 0.85, 1.0), 0.8, 5.5, "VendingTerminalWash")
+	# Cold pool above the Ready-Check terminal (east wall).
+	_add_spot_pool(Vector3(5.35, ROOM_HEIGHT - 0.14, 0.35), Vector3(6.5, 0.85, 0.62), Color(0.68, 0.76, 0.66), 1.0, 5.2, 44.0, "ReadyPool")
+	# Amber pool over the Vending Terminal / dispenser corner (west wall).
+	_add_spot_pool(Vector3(-5.25, ROOM_HEIGHT - 0.14, -0.85), Vector3(-6.5, 0.85, -0.6), Color(0.95, 0.58, 0.24), 0.9, 5.0, 44.0, "VendingPool")
+	# Faint cool fill near the vending (west) wall so the side opposite the hatch is not pitch black.
+	_add_light(_world_root, Vector3(-4.6, 2.8, -2.55), Color(0.50, 0.68, 0.66), 0.58, 6.4, "VendingWallFill", 1.75)
+	# State light near the hatch ring (red waiting / amber override / green ready).
+	_state_light = _add_light(_world_root, Vector3(0, 2.05, -3.9), COL_WAITING, 0.42, 4.2, "HatchRingLight", 1.8)
+	_beacon_base = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +679,18 @@ func _build_terminals() -> void:
 		term.transform = Transform3D(Basis.looking_at(toward.normalized(), Vector3.UP), pos)
 		_terminals_root.add_child(term)
 		terminals.append(term)
+		if str(def["type"]) == "ready_check":
+			# Nudge the floating Ready-Check labels ~0.55 m toward the room centre and slightly smaller
+			# so the long title cannot clip the frame's right edge from south-east camera positions.
+			var name_lv: Variant = term.get("_name_label")
+			if name_lv is Label3D:
+				var name_l := name_lv as Label3D
+				name_l.position = Vector3(0.0, 2.3, -0.55)
+				name_l.font_size = 48
+				name_l.pixel_size = 0.0038
+			var hint_lv: Variant = term.get("_hint_label")
+			if hint_lv is Label3D:
+				(hint_lv as Label3D).position = Vector3(0.0, 2.05, -0.55)
 
 
 func _build_spawn_points() -> void:
@@ -452,6 +704,10 @@ func _build_spawn_points() -> void:
 			spawn_points.append(Transform3D(Basis.looking_at(dir, Vector3.UP), pos))
 
 
+# ---------------------------------------------------------------------------
+# Status text + hatch state colouring
+# ---------------------------------------------------------------------------
+
 func _update_status_label() -> void:
 	if _status_label == null:
 		return
@@ -464,16 +720,16 @@ func _update_status_label() -> void:
 	var override_used := bool(status.get("override", false))
 	var all_ready := bool(status.get("all_ready", false))
 	var line2 := ""
-	var color := Color(0.75, 0.95, 1.0, 1.0)
+	var color := Color(0.74, 0.86, 0.78, 1.0)
 	if countdown > 0.0:
-		line2 = "DEPARTING IN %.1f s  ·  STAND CLEAR OF THE BLAST DOOR" % countdown
-		color = Color(0.45, 1.0, 0.6, 1.0)
+		line2 = "DEPARTING IN %.1f s  ·  STAND CLEAR OF THE HATCH" % countdown
+		color = Color(0.56, 0.86, 0.56, 1.0)
 	elif override_used:
 		line2 = "HOST OVERRIDE ENGAGED  ·  DESCENDING"
-		color = Color(1.0, 0.72, 0.32, 1.0)
+		color = Color(0.92, 0.72, 0.40, 1.0)
 	elif total > 0 and all_ready:
 		line2 = "ALL SURVIVORS READY"
-		color = Color(0.45, 1.0, 0.6, 1.0)
+		color = Color(0.56, 0.86, 0.56, 1.0)
 	else:
 		line2 = "READY-CHECK  %d / %d  ·  WAITING FOR CREW" % [ready_count, total]
 	var text := "AIRLOCK  ·  FLOOR %d\n%s" % [maxi(1, GameSession.floor_depth), line2]
@@ -481,6 +737,42 @@ func _update_status_label() -> void:
 		_last_status_text = text
 		_status_label.text = text
 		_status_label.modulate = color
+
+
+func _refresh_door_state() -> void:
+	# Hatch state colour: waiting (red) / ready or departing (moss green) / overridden (amber).
+	if not GameSession.has_method("get_airlock_status"):
+		return
+	var status: Dictionary = GameSession.get_airlock_status()
+	var countdown := float(status.get("countdown", 0.0))
+	var override_used := bool(status.get("override", false))
+	var all_ready := bool(status.get("all_ready", false))
+	var state := "waiting"
+	if countdown > 0.0 or all_ready:
+		state = "ready"
+	elif override_used:
+		state = "override"
+	if state == _last_door_state:
+		return
+	_last_door_state = state
+	var col := COL_WAITING
+	_state_light_base = 0.42
+	if state == "ready":
+		col = COL_READY
+		_state_light_base = 0.52
+	elif state == "override":
+		col = COL_OVERRIDE
+		_state_light_base = 0.5
+	_ring_mat.albedo_color = col.darkened(0.72)
+	_ring_mat.emission = col
+	_beacon_mat.albedo_color = col.darkened(0.72)
+	_beacon_mat.emission = col
+	if _state_light != null:
+		_state_light.light_color = col
+		_state_light.light_energy = _state_light_base
+	for bl in _beacons:
+		if is_instance_valid(bl):
+			bl.light_color = col
 
 
 func get_spawn_points() -> Array[Transform3D]:

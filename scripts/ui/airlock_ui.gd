@@ -9,23 +9,47 @@ extends CanvasLayer
 
 const TERMINAL_TYPES: Array[String] = ["vending", "ready_check", "host_override"]
 
-const COL_PANEL_BG := Color(0.045, 0.058, 0.072, 0.985)
-const COL_BORDER := Color(0.24, 0.34, 0.40, 0.95)
-const COL_ACCENT := Color(0.45, 0.9, 1.0, 1.0)
-const COL_TEXT := Color(0.88, 0.93, 0.96, 1.0)
-const COL_MUTED := Color(0.56, 0.65, 0.72, 1.0)
-const COL_DIM := Color(0.42, 0.50, 0.57, 1.0)
-const COL_OK := Color(0.45, 0.95, 0.6, 1.0)
-const COL_WARN := Color(1.0, 0.78, 0.35, 1.0)
-const COL_DANGER := Color(1.0, 0.35, 0.3, 1.0)
-const COL_GOLD := Color(1.0, 0.82, 0.45, 1.0)
-const COL_CARD := Color(0.062, 0.078, 0.096, 0.94)
-const COL_SUBPANEL := Color(0.04, 0.052, 0.066, 0.94)
+# Bunker palette (ART_DIRECTION §2.4 via UIArt / ArtTheme): graphite-green plates,
+# worn steel borders, bone text, muted amber primary, rust danger, moss success, CRT teal info.
+const COL_PANEL_BG := UIArt.BG_PANEL
+const COL_BORDER := UIArt.BORDER
+const COL_ACCENT := UIArt.AMBER
+const COL_TEAL := UIArt.TEAL
+const COL_TEXT := UIArt.TEXT
+const COL_MUTED := UIArt.TEXT_DIM
+const COL_DIM := UIArt.TEXT_FAINT
+const COL_OK := UIArt.MOSS
+const COL_WARN := UIArt.WARNING
+const COL_DANGER := UIArt.RUST
+const COL_GOLD := UIArt.AMBER
+const COL_CARD := Color(0.070, 0.084, 0.071, 0.96)
+const COL_SUBPANEL := Color(0.055, 0.063, 0.055, 0.94)
+const COL_CARD_BORDER := Color(0.290, 0.306, 0.267, 0.80)
 
 const TERMINAL_META := {
 	"vending": {"kicker": "AIRLOCK TERMINAL  ·  VENDING", "title": "VENDING TERMINAL", "width": 960.0, "note": "RUN-WIDE UPGRADES"},
 	"ready_check": {"kicker": "AIRLOCK TERMINAL  ·  READY-CHECK", "title": "READY-CHECK", "width": 900.0, "note": "SEALED UNTIL ALL READY"},
 	"host_override": {"kicker": "AIRLOCK TERMINAL  ·  HOST OVERRIDE", "title": "HOST OVERRIDE", "width": 840.0, "note": "HOST ONLY"},
+}
+## Header icon for each terminal type (ART_DIRECTION §11.4).
+const TERMINAL_ICONS := {
+	"vending": "vending",
+	"ready_check": "ready",
+	"host_override": "override",
+}
+## Tiny OSD channel tag shown in the modal header ("● CH 06  ·  PLAY").
+const TERMINAL_OSD := {
+	"vending": "CH 06",
+	"ready_check": "CH 07",
+	"host_override": "CH 08",
+}
+## Vending offer id -> SVG icon.
+const OFFER_ICONS := {
+	"med_gel": "health",
+	"convert_scrap": "scrap",
+	"suit_plating": "health",
+	"flashlight_overcharge": "battery",
+	"runner_serum": "stamina",
 }
 
 # --- Modal scaffolding ---
@@ -38,11 +62,14 @@ var _busy: bool = false
 var _root: Control = null
 var _modal_layer: Control = null
 var _frame: PanelContainer = null
+var _header_icon: TextureRect = null
 var _kicker_label: Label = null
 var _title_label: Label = null
 var _header_note_label: Label = null
+var _osd_label: Label = null
 var _close_button: Button = null
 var _content: VBoxContainer = null
+var _crt_rect: ColorRect = null
 
 # --- Vending widgets ---
 var _vend_research_label: Label = null
@@ -66,12 +93,12 @@ var _override_info_label: Label = null
 
 # --- Persistent state across modal rebuilds ---
 var _vend_feedback_text: String = ""
-var _vend_feedback_color: Color = Color(0.56, 0.65, 0.72, 1.0)
+var _vend_feedback_color: Color = COL_MUTED
 var _vend_pending_offer: String = ""
 var _vend_refresh_queued: bool = false
 var _ready_refresh_queued: bool = false
 var _override_feedback_text: String = ""
-var _override_feedback_color: Color = Color(0.56, 0.65, 0.72, 1.0)
+var _override_feedback_color: Color = COL_MUTED
 
 
 # ===========================================================================
@@ -202,6 +229,8 @@ func _ensure_built() -> void:
 	_root.visible = false
 	add_child(_root)
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Bunker terminal theme: applied to the modal root, inherited by every Control below.
+	UIArt.apply_theme(self)
 
 	_modal_layer = Control.new()
 	_modal_layer.name = "ModalLayer"
@@ -212,7 +241,7 @@ func _ensure_built() -> void:
 
 	var scrim := ColorRect.new()
 	scrim.name = "Scrim"
-	scrim.color = Color(0.008, 0.012, 0.018, 0.80)
+	scrim.color = Color(0.016, 0.020, 0.017, 0.86)
 	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal_layer.add_child(scrim)
 	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -228,7 +257,8 @@ func _ensure_built() -> void:
 	_frame.name = "ModalFrame"
 	_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 	_frame.custom_minimum_size = Vector2(940, 0)
-	_frame.add_theme_stylebox_override("panel", _sb(COL_PANEL_BG, COL_BORDER, 1, 10, 24, 16))
+	# CRT tube bezel: slightly rounder corners + faint scanline glass behind the content.
+	UIArt.style_crt_screen(_frame, "dialog", 0.08, 5)
 	center.add_child(_frame)
 
 	var v := VBoxContainer.new()
@@ -239,25 +269,34 @@ func _ensure_built() -> void:
 
 	var header := HBoxContainer.new()
 	header.name = "ModalHeader"
-	header.add_theme_constant_override("separation", 10)
+	header.add_theme_constant_override("separation", 12)
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(header)
+	_header_icon = UIArt.icon_rect("vending", 34.0, COL_ACCENT)
+	_header_icon.name = "ModalIcon"
+	_header_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(_header_icon)
 	var titles := VBoxContainer.new()
-	titles.add_theme_constant_override("separation", 0)
+	titles.add_theme_constant_override("separation", -2)
 	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	titles.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.add_child(titles)
-	_kicker_label = _label("AIRLOCK TERMINAL", 11, COL_ACCENT)
+	_kicker_label = _label("AIRLOCK TERMINAL", 11, COL_TEAL, false, "mono")
 	_kicker_label.name = "ModalKicker"
 	titles.add_child(_kicker_label)
-	_title_label = _label("", 27, Color(0.94, 0.98, 1.0, 1.0))
+	_title_label = _label("", 26, COL_ACCENT, false, "display_bold")
 	_title_label.name = "ModalTitle"
 	titles.add_child(_title_label)
-	_header_note_label = _label("", 11, COL_MUTED)
+	# Tiny old-TV OSD tag next to the header notes (e.g. "● CH 06  ·  PLAY").
+	_osd_label = _label("● CH 00  ·  PLAY", 9, Color(0.50, 0.62, 0.55, 0.55), false, "mono")
+	_osd_label.name = "ModalOsd"
+	_osd_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(_osd_label)
+	_header_note_label = _label("", 11, COL_DIM, false, "mono")
 	_header_note_label.name = "ModalHeaderNote"
 	_header_note_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(_header_note_label)
-	_close_button = _make_button("CLOSE  ·  ESC", "secondary", 12)
+	_close_button = _make_button("CLOSE  ·  ESC", "ghost", 12)
 	_close_button.name = "ModalCloseButton"
 	_close_button.custom_minimum_size = Vector2(126, 34)
 	_close_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -266,7 +305,7 @@ func _ensure_built() -> void:
 	header.add_child(_close_button)
 
 	var rule := ColorRect.new()
-	rule.color = Color(0.30, 0.42, 0.50, 0.5)
+	rule.color = Color(0.290, 0.306, 0.267, 0.65)
 	rule.custom_minimum_size = Vector2(0, 1)
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(rule)
@@ -277,6 +316,13 @@ func _ensure_built() -> void:
 	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(_content)
+
+	# Full-screen restrained CRT overlay above the modal (scanlines / grain / vignette).
+	_crt_rect = UIArt.crt_overlay_rect(0.36, "CrtOverlay", "modal")
+	if _crt_rect != null:
+		_root.add_child(_crt_rect)
+		_crt_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_crt_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
 func _on_scrim_gui_input(event: InputEvent) -> void:
@@ -296,6 +342,12 @@ func _build_modal(t: String) -> void:
 	_title_label.text = str(meta.get("title", t.capitalize()))
 	_header_note_label.text = "%s  ·  FLOOR %d" % [str(meta.get("note", "")), int(GameSession.floor_depth)]
 	_frame.custom_minimum_size = Vector2(float(meta.get("width", 920.0)), 0.0)
+	if _header_icon != null:
+		var head_tex: Texture2D = UIArt.icon(str(TERMINAL_ICONS.get(t, "vending")))
+		_header_icon.texture = head_tex
+		_header_icon.visible = head_tex != null
+	if _osd_label != null:
+		_osd_label.text = "● %s  ·  PLAY" % str(TERMINAL_OSD.get(t, "CH 00"))
 	match t:
 		"vending":
 			_vend_feedback_text = ""
@@ -403,16 +455,16 @@ func _ready_refresh_deferred() -> void:
 # ===========================================================================
 
 func _build_vending() -> void:
-	# --- Balance header ---
-	var header_panel := _panel(Color(0.05, 0.066, 0.084, 0.95), Color(0.24, 0.34, 0.40, 0.9), 16, 10)
+	# --- Balance header (dim bunker balance plate) ---
+	var header_panel := _panel(Color(0.055, 0.067, 0.055, 0.94), COL_CARD_BORDER, 16, 10)
 	_content.add_child(header_panel)
 	var hrow := HBoxContainer.new()
 	hrow.add_theme_constant_override("separation", 28)
 	hrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header_panel.add_child(hrow)
-	_vend_research_label = _add_balance_stat(hrow, "RESEARCH DATA", COL_ACCENT, "VendingResearchLabel")
-	_vend_scrap_label = _add_balance_stat(hrow, "SCRAP", COL_GOLD, "VendingScrapLabel")
-	_vend_core_label = _add_balance_stat(hrow, "CORE DATA", Color(0.55, 0.95, 0.66, 1.0), "VendingCoreLabel")
+	_vend_research_label = _add_balance_stat(hrow, "RESEARCH DATA", COL_TEAL, "VendingResearchLabel", "research")
+	_vend_scrap_label = _add_balance_stat(hrow, "SCRAP", COL_GOLD, "VendingScrapLabel", "scrap")
+	_vend_core_label = _add_balance_stat(hrow, "CORE DATA", Color(0.72, 0.79, 0.50, 1.0), "VendingCoreLabel", "core")
 	var hspacer := Control.new()
 	hspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hspacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -422,10 +474,10 @@ func _build_vending() -> void:
 	hv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	hv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hrow.add_child(hv)
-	var note1 := _label("RUN-WIDE  ·  SHARED BY THE SQUAD", 10, COL_DIM)
+	var note1 := _label("RUN-WIDE  ·  SHARED BY THE SQUAD", 10, COL_DIM, false, "mono")
 	note1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hv.add_child(note1)
-	var note2 := _label("CORE DATA IS PROFILE CURRENCY  ·  NOT SPENT HERE", 10, COL_DIM)
+	var note2 := _label("CORE DATA IS PROFILE CURRENCY  ·  NOT SPENT HERE", 10, COL_DIM, false, "mono")
 	note2.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hv.add_child(note2)
 
@@ -461,13 +513,18 @@ func _build_vending() -> void:
 		_vend_feedback_label.add_theme_color_override("font_color", COL_MUTED)
 
 
-func _add_balance_stat(parent: HBoxContainer, caption: String, color: Color, node_name: String) -> Label:
+func _add_balance_stat(parent: HBoxContainer, caption: String, color: Color, node_name: String, icon_name: String) -> Label:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(box)
-	box.add_child(_label(caption, 10, COL_MUTED))
-	var val := _label("0", 24, color)
+	var cap_row := HBoxContainer.new()
+	cap_row.add_theme_constant_override("separation", 5)
+	cap_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(cap_row)
+	cap_row.add_child(UIArt.icon_rect(icon_name, 13.0, Color(color.r, color.g, color.b, 0.95)))
+	cap_row.add_child(_label(caption, 10, COL_MUTED, false, "mono"))
+	var val := _label("0", 24, color, false, "mono")
 	val.name = node_name
 	box.add_child(val)
 	return val
@@ -487,7 +544,7 @@ func _make_offer_card(offer: Dictionary) -> Control:
 	var available: bool = bool(offer.get("available", false))
 	var accent: Color = COL_ACCENT
 	if is_heal:
-		accent = Color(0.55, 0.95, 0.66, 1.0)
+		accent = COL_OK
 	elif is_convert:
 		accent = COL_GOLD
 	elif maxed:
@@ -512,7 +569,10 @@ func _make_offer_card(offer: Dictionary) -> Control:
 	top.add_theme_constant_override("separation", 10)
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left.add_child(top)
-	top.add_child(_label(name_s, 17, COL_GOLD if maxed else accent))
+	var offer_icon: TextureRect = UIArt.icon_rect(str(OFFER_ICONS.get(id, "vending")), 18.0, Color(accent.r, accent.g, accent.b, 0.95))
+	offer_icon.name = "OfferIcon"
+	top.add_child(offer_icon)
+	top.add_child(_label(name_s, 17, COL_GOLD if maxed else accent, false, "display_bold"))
 	if max_level > 0:
 		var pips := HBoxContainer.new()
 		pips.add_theme_constant_override("separation", 3)
@@ -521,15 +581,15 @@ func _make_offer_card(offer: Dictionary) -> Control:
 		for i in range(max_level):
 			var pip := ColorRect.new()
 			pip.custom_minimum_size = Vector2(22, 6)
-			pip.color = accent if i < level else Color(0.18, 0.23, 0.27, 0.95)
+			pip.color = accent if i < level else Color(0.18, 0.19, 0.16, 0.95)
 			pip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			pips.add_child(pip)
 		top.add_child(pips)
-		var lvl := _label("LEVEL %d / %d" % [level, max_level], 11, COL_MUTED)
+		var lvl := _label("LEVEL %d / %d" % [level, max_level], 11, COL_MUTED, false, "mono")
 		lvl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		top.add_child(lvl)
 	elif is_heal:
-		var badge_h := _badge("REPEATABLE  ·  HEALS THE WHOLE SQUAD", Color(0.55, 0.95, 0.66, 1.0))
+		var badge_h := _badge("REPEATABLE  ·  HEALS THE WHOLE SQUAD", COL_OK)
 		badge_h.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		top.add_child(badge_h)
 	elif is_convert:
@@ -545,7 +605,7 @@ func _make_offer_card(offer: Dictionary) -> Control:
 	right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	h.add_child(right)
 	var unit: String = "Scrap" if cost_kind == "scrap" else "Research"
-	var cost_label := _label("", 13, COL_MUTED)
+	var cost_label := _label("", 13, COL_MUTED, false, "mono")
 	cost_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	var btn := _make_button("", "primary" if available else "secondary", 13)
 	btn.name = "Buy_" + id
@@ -562,23 +622,27 @@ func _make_offer_card(offer: Dictionary) -> Control:
 		btn.tooltip_text = "%s is already at maximum level." % name_s
 	elif is_heal:
 		cost_label.text = ("%d %s" % [cost, unit]) if available else ("%d %s  ·  have %d" % [cost, unit, bal])
-		cost_label.add_theme_color_override("font_color", COL_ACCENT if available else Color(0.88, 0.62, 0.54, 1.0))
+		cost_label.add_theme_color_override("font_color", COL_ACCENT if available else Color(0.86, 0.58, 0.46, 1.0))
 		btn.text = "HEAL TEAM"
 		btn.disabled = not available
 		btn.tooltip_text = ("Spend %d Research Data to heal every survivor to full health." % cost) if available else ("Needs %d Research Data — the squad has %d." % [cost, bal])
 	elif is_convert:
 		cost_label.text = ("%d %s" % [cost, unit]) if available else ("%d %s  ·  have %d" % [cost, unit, bal])
-		cost_label.add_theme_color_override("font_color", COL_GOLD if available else Color(0.88, 0.62, 0.54, 1.0))
+		cost_label.add_theme_color_override("font_color", COL_GOLD if available else Color(0.86, 0.58, 0.46, 1.0))
 		btn.text = "RECYCLE 5 SCRAP"
 		btn.disabled = not available
 		btn.tooltip_text = "Convert 5 Scrap into 12 Research Data for the squad." if available else ("Needs 5 Scrap — the squad has %d." % bal)
 	else:
 		cost_label.text = ("%d %s" % [cost, unit]) if available else ("%d %s  ·  have %d" % [cost, unit, bal])
-		cost_label.add_theme_color_override("font_color", COL_ACCENT if available else Color(0.88, 0.62, 0.54, 1.0))
+		cost_label.add_theme_color_override("font_color", COL_ACCENT if available else Color(0.86, 0.58, 0.46, 1.0))
 		btn.text = "BUY  ·  %d" % cost
 		btn.disabled = not available
 		btn.tooltip_text = ("Spend %d Research Data on %s (level %d → %d)." % [cost, name_s, level, level + 1]) if available else ("Needs %d Research Data — the squad has %d." % [cost, bal])
 	right.add_child(cost_label)
+	if not maxed:
+		# Primary amber plate when affordable; neutral steel (disabled) when not.
+		UIArt.style_icon_button(btn, str(OFFER_ICONS.get(id, "vending")), btn.text, "primary" if available else "default")
+		UIArt.set_button_font_size(btn, 13)
 	if not btn.disabled:
 		btn.pressed.connect(_on_vending_buy_pressed.bind(id))
 	right.add_child(btn)
@@ -660,13 +724,13 @@ func _build_ready_check() -> void:
 	var local_ready: bool = _ready_for(ready_map, my_id)
 
 	# --- Status banner ---
-	_ready_banner = _panel(Color(0.05, 0.08, 0.10, 0.95), Color(0.45, 0.9, 1.0, 0.5), 16, 12)
+	_ready_banner = _panel(Color(0.055, 0.067, 0.055, 0.94), Color(COL_TEAL.r, COL_TEAL.g, COL_TEAL.b, 0.65), 16, 12)
 	_content.add_child(_ready_banner)
 	var bbox := VBoxContainer.new()
 	bbox.add_theme_constant_override("separation", 4)
 	bbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ready_banner.add_child(bbox)
-	_ready_banner_label = _label("", 20, COL_ACCENT)
+	_ready_banner_label = _label("", 20, COL_ACCENT, false, "display_bold")
 	_ready_banner_label.name = "ReadyBannerLabel"
 	_ready_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	bbox.add_child(_ready_banner_label)
@@ -677,49 +741,51 @@ func _build_ready_check() -> void:
 	if countdown > 0.0:
 		_ready_banner_label.text = "ALL SURVIVORS READY  ·  DESCENDING IN %d…" % int(ceil(countdown))
 		_ready_banner_label.add_theme_color_override("font_color", COL_OK)
-		_ready_banner.add_theme_stylebox_override("panel", _sb(Color(0.035, 0.10, 0.075, 0.96), Color(0.45, 0.95, 0.6, 0.75), 1, 8, 16, 12))
+		_ready_banner.add_theme_stylebox_override("panel", _sb(Color(0.173, 0.200, 0.125, 0.96), Color(COL_OK.r, COL_OK.g, COL_OK.b, 0.75), 1, 2, 16, 12, true))
 		_ready_banner_sub.text = "The doors are cycling. Stand clear of the airlock frame — next stop, Floor %d." % (int(GameSession.floor_depth) + 1)
 	elif all_ready:
 		_ready_banner_label.text = "ALL SURVIVORS READY  ·  DOORS CYCLING"
 		_ready_banner_label.add_theme_color_override("font_color", COL_OK)
-		_ready_banner.add_theme_stylebox_override("panel", _sb(Color(0.035, 0.10, 0.075, 0.96), Color(0.45, 0.95, 0.6, 0.75), 1, 8, 16, 12))
+		_ready_banner.add_theme_stylebox_override("panel", _sb(Color(0.173, 0.200, 0.125, 0.96), Color(COL_OK.r, COL_OK.g, COL_OK.b, 0.75), 1, 2, 16, 12, true))
 		_ready_banner_sub.text = "Waiting for the countdown to begin…"
 	elif override_used:
 		_ready_banner_label.text = "HOST OVERRIDE USED  ·  DOORS CYCLING"
 		_ready_banner_label.add_theme_color_override("font_color", COL_WARN)
-		_ready_banner.add_theme_stylebox_override("panel", _sb(Color(0.10, 0.075, 0.035, 0.96), Color(1.0, 0.78, 0.35, 0.7), 1, 8, 16, 12))
+		_ready_banner.add_theme_stylebox_override("panel", _sb(Color(0.200, 0.153, 0.071, 0.96), Color(COL_WARN.r, COL_WARN.g, COL_WARN.b, 0.70), 1, 2, 16, 12, true))
 		_ready_banner_sub.text = "The host forced the airlock. Descending immediately."
 	else:
 		var waiting: int = maxi(0, total - ready_count)
 		_ready_banner_label.text = "READY CHECK  ·  %d / %d READY  ·  WAITING ON %d" % [ready_count, total, waiting]
 		_ready_banner_sub.text = "Doors stay sealed until every survivor is ready. Host override is available."
 
-	# --- Local toggle button ---
+	# --- Local toggle button (moss call-to-action, amber cancel plate) ---
 	_ready_toggle_button = _make_button("", "primary", 18)
 	_ready_toggle_button.name = "ReadyToggleButton"
 	_ready_toggle_button.custom_minimum_size = Vector2(0, 56)
 	_ready_toggle_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if local_ready:
 		_ready_toggle_button.text = "CANCEL READY  ·  STAY IN THE AIRLOCK"
-		_apply_button_kind(_ready_toggle_button, "warn")
+		UIArt.style_icon_button(_ready_toggle_button, "ready", _ready_toggle_button.text, "warn")
 		_ready_toggle_button.tooltip_text = "Withdraw your ready vote. The countdown stops until every survivor is ready again."
 	else:
 		_ready_toggle_button.text = "I'M READY  ·  OPEN THE DOORS"
-		_apply_button_kind(_ready_toggle_button, "primary")
+		UIArt.style_icon_button(_ready_toggle_button, "ready", _ready_toggle_button.text, "success")
 		_ready_toggle_button.tooltip_text = "Vote ready. When every living survivor is ready, the airlock descends after a 3-second countdown."
+	UIArt.set_button_font_size(_ready_toggle_button, 18)
+	_ready_toggle_button.add_theme_constant_override("icon_max_width", 30)
 	_ready_toggle_button.disabled = not NetworkManager.is_online()
 	if not _ready_toggle_button.disabled:
 		_ready_toggle_button.pressed.connect(_on_ready_toggle_pressed)
 	_content.add_child(_ready_toggle_button)
 
 	# --- Survivor list ---
-	var list_panel := _panel(COL_SUBPANEL, Color(0.22, 0.30, 0.36, 0.9), 14, 10)
+	var list_panel := _panel(COL_SUBPANEL, COL_CARD_BORDER, 14, 10)
 	_content.add_child(list_panel)
 	var lv := VBoxContainer.new()
 	lv.add_theme_constant_override("separation", 5)
 	lv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	list_panel.add_child(lv)
-	lv.add_child(_label("SURVIVORS  ·  %d / %d READY" % [ready_count, total], 11, COL_MUTED))
+	lv.add_child(_label("SURVIVORS  ·  %d / %d READY" % [ready_count, total], 11, COL_MUTED, false, "mono"))
 	_ready_rows_box = VBoxContainer.new()
 	_ready_rows_box.name = "ReadyList"
 	_ready_rows_box.add_theme_constant_override("separation", 4)
@@ -737,12 +803,12 @@ func _build_ready_check() -> void:
 		var is_ready: bool = _ready_for(ready_map, pid)
 		var alive_v: Variant = info.get("alive", true)
 		var alive: bool = bool(alive_v) if typeof(alive_v) == TYPE_BOOL else true
-		var col: Color = Color(0.74, 0.84, 0.90, 1.0)
+		var col: Color = Color(0.80, 0.78, 0.70, 1.0)
 		var cv: Variant = info.get("suit_color", null)
 		if typeof(cv) == TYPE_COLOR:
 			col = cv as Color
 		if not alive:
-			col = Color(0.52, 0.56, 0.60, 1.0)
+			col = Color(0.45, 0.44, 0.39, 1.0)
 		var row := HBoxContainer.new()
 		row.name = "ReadyRow_%d" % pid
 		row.add_theme_constant_override("separation", 8)
@@ -753,6 +819,8 @@ func _build_ready_check() -> void:
 		sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(sw)
+		if not alive:
+			row.add_child(UIArt.icon_rect("skull", 13.0, COL_DANGER))
 		var name_s: String = str(info.get("name", "Operator")).strip_edges()
 		if name_s == "":
 			name_s = "Operator"
@@ -760,7 +828,7 @@ func _build_ready_check() -> void:
 			name_s += "  (you)"
 		row.add_child(_label(name_s, 14, col))
 		if pid == 1:
-			var host_badge := _badge("HOST", Color(0.62, 0.80, 0.90, 1.0))
+			var host_badge := _badge("HOST", Color(0.62, 0.78, 0.70, 1.0))
 			host_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			row.add_child(host_badge)
 		var rsp := Control.new()
@@ -768,11 +836,11 @@ func _build_ready_check() -> void:
 		rsp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(rsp)
 		if is_ready:
-			row.add_child(_label("READY ✓", 13, COL_OK))
+			row.add_child(_label("READY ✓", 13, COL_OK, false, "mono"))
 		elif not alive:
-			row.add_child(_label("DOWN", 13, COL_DANGER))
+			row.add_child(_label("DOWN", 13, COL_DANGER, false, "mono"))
 		else:
-			row.add_child(_label("WAITING…", 13, COL_MUTED))
+			row.add_child(_label("WAITING…", 13, COL_MUTED, false, "mono"))
 		_ready_rows_box.add_child(row)
 
 	_content.add_child(_label("Doors stay sealed until every survivor is ready. Host override is available. The host can also force the doors from the Host Override terminal — you will descend automatically once the countdown reaches zero.", 11, COL_DIM, true))
@@ -793,13 +861,18 @@ func _on_ready_toggle_pressed() -> void:
 
 func _build_host_override() -> void:
 	if not NetworkManager.is_host():
-		var lock_panel := _panel(Color(0.07, 0.065, 0.05, 0.92), Color(0.48, 0.38, 0.2, 0.85), 18, 16)
+		var lock_panel := _panel(Color(0.129, 0.102, 0.051, 0.94), Color(COL_ACCENT.r, COL_ACCENT.g, COL_ACCENT.b, 0.70), 18, 16)
 		_content.add_child(lock_panel)
 		var lb := VBoxContainer.new()
 		lb.add_theme_constant_override("separation", 8)
 		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		lock_panel.add_child(lb)
-		lb.add_child(_label("HOST ONLY", 22, COL_WARN))
+		var lrow := HBoxContainer.new()
+		lrow.add_theme_constant_override("separation", 10)
+		lrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.add_child(lrow)
+		lrow.add_child(UIArt.icon_rect("warning", 24.0, COL_WARN))
+		lrow.add_child(_label("HOST ONLY", 22, COL_WARN, false, "display_bold"))
 		lb.add_child(_label("Only the Host can override the Airlock doors.", 15, COL_TEXT, true))
 		lb.add_child(_label("If the squad is stuck, ask the host to use the Host Override terminal beside the airlock. The Ready-Check still opens the doors automatically once every survivor is ready.", 13, COL_MUTED, true))
 		return
@@ -809,14 +882,20 @@ func _build_host_override() -> void:
 	var total: int = int(st.get("total", 0))
 	var countdown: float = float(st.get("countdown", 0.0))
 
-	var panel := _panel(Color(0.11, 0.05, 0.045, 0.94), Color(0.60, 0.25, 0.22, 0.9), 18, 16)
+	# Rust-lit hazard plate: forcing the airlock is a destructive action.
+	var panel := _panel(Color(0.180, 0.086, 0.071, 0.94), Color(COL_DANGER.r, COL_DANGER.g, COL_DANGER.b, 0.85), 18, 16)
 	_content.add_child(panel)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 8)
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(vb)
-	vb.add_child(_label("FORCE THE AIRLOCK OPEN", 20, COL_DANGER))
-	var q := _label("Force the Airlock doors open and descend now?", 16, Color(0.95, 0.97, 0.99, 1.0), true)
+	var hrow := HBoxContainer.new()
+	hrow.add_theme_constant_override("separation", 10)
+	hrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(hrow)
+	hrow.add_child(UIArt.icon_rect("warning", 24.0, COL_DANGER))
+	hrow.add_child(_label("FORCE THE AIRLOCK OPEN", 20, COL_DANGER, false, "display_bold"))
+	var q := _label("Force the Airlock doors open and descend now?", 16, Color(0.93, 0.91, 0.83, 1.0), true, "display_semibold")
 	q.name = "OverrideQuestion"
 	vb.add_child(q)
 	_override_info_label = _label("", 13, COL_MUTED, true)
@@ -834,11 +913,13 @@ func _build_host_override() -> void:
 	vb.add_child(btn_row)
 	_override_confirm_button = _make_button("CONFIRM OVERRIDE  ·  DESCEND NOW", "danger", 14)
 	_override_confirm_button.name = "OverrideConfirmButton"
-	_override_confirm_button.custom_minimum_size = Vector2(320, 42)
+	_override_confirm_button.custom_minimum_size = Vector2(344, 42)
+	UIArt.style_icon_button(_override_confirm_button, "warning", "CONFIRM OVERRIDE  ·  DESCEND NOW", "danger")
+	UIArt.set_button_font_size(_override_confirm_button, 14)
 	_override_confirm_button.tooltip_text = "Force the doors open and descend immediately."
 	_override_confirm_button.pressed.connect(_on_override_confirm_pressed)
 	btn_row.add_child(_override_confirm_button)
-	_override_cancel_button = _make_button("CANCEL", "secondary", 14)
+	_override_cancel_button = _make_button("CANCEL", "ghost", 14)
 	_override_cancel_button.name = "OverrideCancelButton"
 	_override_cancel_button.custom_minimum_size = Vector2(150, 42)
 	_override_cancel_button.tooltip_text = "Back out without overriding (Esc)."
@@ -969,8 +1050,8 @@ func _badge(text: String, color: Color) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	p.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	p.add_theme_stylebox_override("panel", _sb(Color(color.r, color.g, color.b, 0.13), Color(color.r, color.g, color.b, 0.85), 1, 3, 7, 1))
-	p.add_child(_label(text, 10, color))
+	p.add_theme_stylebox_override("panel", _sb(Color(color.r, color.g, color.b, 0.13), Color(color.r, color.g, color.b, 0.85), 1, 2, 7, 1))
+	p.add_child(_label(text, 10, color, false, "mono"))
 	return p
 
 
@@ -979,7 +1060,7 @@ func _make_button(text: String, kind: String, font_size: int = 13) -> Button:
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(150, 36)
-	b.add_theme_font_size_override("font_size", font_size)
+	UIArt.set_button_font_size(b, font_size)
 	_apply_button_kind(b, kind)
 	return b
 
@@ -987,45 +1068,17 @@ func _make_button(text: String, kind: String, font_size: int = 13) -> Button:
 func _apply_button_kind(b: Button, kind: String) -> void:
 	if b == null:
 		return
-	var bg: Color = Color(0.09, 0.12, 0.145, 0.96)
-	var hover: Color = Color(0.14, 0.19, 0.22, 0.98)
-	var press: Color = Color(0.06, 0.09, 0.11, 1.0)
-	var border: Color = Color(0.30, 0.38, 0.44, 0.95)
-	var fg: Color = COL_TEXT
-	if kind == "primary":
-		bg = Color(0.10, 0.34, 0.42, 0.98)
-		hover = Color(0.13, 0.44, 0.54, 1.0)
-		press = Color(0.07, 0.26, 0.33, 1.0)
-		border = COL_ACCENT
-		fg = Color(0.93, 0.99, 1.0, 1.0)
-	elif kind == "warn":
-		bg = Color(0.36, 0.26, 0.08, 0.98)
-		hover = Color(0.48, 0.35, 0.12, 1.0)
-		press = Color(0.27, 0.19, 0.06, 1.0)
-		border = COL_WARN
-		fg = Color(1.0, 0.96, 0.86, 1.0)
-	elif kind == "danger":
-		bg = Color(0.36, 0.10, 0.09, 0.98)
-		hover = Color(0.50, 0.15, 0.12, 1.0)
-		press = Color(0.28, 0.07, 0.06, 1.0)
-		border = COL_DANGER
-		fg = Color(1.0, 0.92, 0.9, 1.0)
-	b.add_theme_stylebox_override("normal", _sb(bg, border, 1, 5, 14, 8))
-	b.add_theme_stylebox_override("hover", _sb(hover, border.lightened(0.15), 1, 5, 14, 8))
-	b.add_theme_stylebox_override("pressed", _sb(press, border, 1, 5, 14, 8))
-	b.add_theme_stylebox_override("focus", _sb(bg, border, 1, 5, 14, 8))
-	b.add_theme_stylebox_override("disabled", _sb(Color(0.07, 0.085, 0.10, 0.72), Color(0.20, 0.25, 0.29, 0.7), 1, 5, 14, 8))
-	b.add_theme_color_override("font_color", fg)
-	b.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_pressed_color", fg)
-	b.add_theme_color_override("font_focus_color", fg)
-	b.add_theme_color_override("font_hover_pressed_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_disabled_color", Color(0.45, 0.52, 0.58, 0.85))
+	if not b.has_meta("uiart_font_size"):
+		UIArt.set_button_font_size(b, 13)
+	# kind: "primary" (amber lamp), "warn" (amber cancel plate), "success" (moss), "danger" (rust),
+	# "ghost" / "secondary" (steel) — mapped onto the ArtTheme button variants.
+	UIArt.style_button(b, kind)
 
 
-func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> Label:
+func _label(text: String, font_size: int, color: Color, wrap: bool = false, font_kind: String = "display_regular") -> Label:
 	var l := Label.new()
 	l.text = text
+	l.add_theme_font_override("font", UIArt.font(font_kind))
 	l.add_theme_font_size_override("font_size", font_size)
 	l.add_theme_color_override("font_color", color)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1035,14 +1088,6 @@ func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> L
 	return l
 
 
-func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(border_w)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = float(pad_x)
-	sb.content_margin_right = float(pad_x)
-	sb.content_margin_top = float(pad_y)
-	sb.content_margin_bottom = float(pad_y)
-	return sb
+func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8, heavy: bool = false) -> StyleBoxFlat:
+	# Boxy stamped-steel plate via UIArt (2 px corners, optional heavy top/left bevel).
+	return UIArt.box(bg, border, border_w, mini(radius, 3), pad_x, pad_y, heavy)

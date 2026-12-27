@@ -35,6 +35,7 @@ func _run_all() -> void:
 	_test_audio_splicer()
 	_test_facility_generator()
 	_test_bestiary()
+	_test_art_pack()
 	_test_save_manager()
 	_test_autoload_contracts()
 	_test_domain_helpers()
@@ -245,6 +246,23 @@ func _test_bestiary() -> void:
 	_check("Bestiary contains Mimic/Listener/Lurker/Tripwire/Vent/Blast", joined.find("Mimic") != -1 and joined.find("Listener") != -1 and joined.find("Lurker") != -1 and joined.find("Laser") != -1 and joined.find("Gas") != -1 and joined.find("Blast") != -1, joined)
 
 
+func _test_art_pack() -> void:
+	_section("Blender art pack (tests/test_art.gd)")
+	if not ResourceLoader.exists("res://tests/test_art.gd"):
+		_check("tests/test_art.gd exists", false)
+		return
+	var helper = load("res://tests/test_art.gd")
+	var result: Dictionary = helper.run_all()
+	var art_passed: int = int(result.get("passed", 0))
+	var art_failed: int = int(result.get("failed", 0))
+	_check("Art pack test suite executed", art_passed > 0, "passed=%d failed=%d" % [art_passed, art_failed])
+	_check("Art pack test suite has zero failures", art_failed == 0, "passed=%d failed=%d" % [art_passed, art_failed])
+	if art_failed > 0:
+		var fails: Array = helper.run_all_failures()
+		for i in range(mini(fails.size(), 12)):
+			print("    art failure: %s" % str(fails[i]))
+
+
 func _test_save_manager() -> void:
 	_section("SaveManager")
 	var path: String = SaveManager.slot_path(3)
@@ -328,6 +346,6 @@ func _test_autoload_contracts() -> void:
 
 func _test_domain_helpers() -> void:
 	_section("Domain helper tests (tests/test_*.gd)")
-	var helper_paths := ["res://tests/test_net.gd", "res://tests/test_gameplay.gd", "res://tests/test_level.gd", "res://tests/test_enemies.gd", "res://tests/test_voice.gd", "res://tests/test_ui_save.gd"]
+	var helper_paths := ["res://tests/test_net.gd", "res://tests/test_gameplay.gd", "res://tests/test_level.gd", "res://tests/test_enemies.gd", "res://tests/test_voice.gd", "res://tests/test_ui_save.gd", "res://tests/test_art.gd"]
 	for path in helper_paths:
 		_check("Domain helper exists: %s" % path.get_file(), FileAccess.file_exists(path))

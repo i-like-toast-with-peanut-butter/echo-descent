@@ -211,6 +211,7 @@ func host_start_descent(seed_override: int = 0) -> bool:
 	pending_player_states = {}
 	_pending_players_by_peer.clear()
 	_queued_notifications.clear()
+	peer_states.clear()
 	_init_host_peer_states()
 	_emit_economy()
 	_emit_upgrades()
@@ -675,7 +676,37 @@ func _default_peer_state() -> Dictionary:
 		"health": 100.0,
 		"battery": 100.0,
 		"alive": true,
+		"walkie_on": false,
+		"walkie_charge": 100.0,
 	}
+
+
+func report_walkie_state(walkie_on: bool, walkie_charge: float) -> void:
+	if not NetworkManager.is_online():
+		return
+	var powered: bool = bool(walkie_on)
+	var charge: float = clampf(walkie_charge, 0.0, 100.0)
+	if NetworkManager.is_host():
+		var my_id := NetworkManager.get_local_peer_id()
+		var state: Dictionary = peer_states.get(my_id, _default_peer_state())
+		state["walkie_on"] = powered
+		state["walkie_charge"] = charge
+		peer_states[my_id] = state
+	else:
+		rpc_id(1, "_rpc_report_walkie_state", powered, charge)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_report_walkie_state(walkie_on: bool, walkie_charge: float) -> void:
+	if not NetworkManager.is_host():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if not NetworkManager.get_players().has(sender):
+		return
+	var state: Dictionary = peer_states.get(sender, _default_peer_state())
+	state["walkie_on"] = bool(walkie_on)
+	state["walkie_charge"] = clampf(walkie_charge, 0.0, 100.0)
+	peer_states[sender] = state
 
 
 func _init_host_peer_states() -> void:
@@ -797,6 +828,8 @@ func _build_run_state_json() -> Dictionary:
 			"inventory": _json_safe(inv),
 			"health": health,
 			"battery": battery,
+			"walkie_on": bool(st.get("walkie_on", false)),
+			"walkie_charge": clampf(float(st.get("walkie_charge", 100.0)), 0.0, 100.0),
 		}
 	return {
 		"version": 1,
@@ -1127,6 +1160,8 @@ func _apply_restore_to_memory(restore: Dictionary) -> void:
 					"health": float(st2.get("health", 100.0)),
 					"battery": clampf(float(st2.get("battery", 100.0)), 0.0, 1000.0),
 					"alive": true,
+					"walkie_on": bool(st2.get("walkie_on", false)) and clampf(float(st2.get("walkie_charge", 100.0)), 0.0, 100.0) > 0.0,
+					"walkie_charge": clampf(float(st2.get("walkie_charge", 100.0)), 0.0, 100.0),
 				}
 	_emit_economy()
 	_emit_upgrades()

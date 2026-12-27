@@ -8,8 +8,12 @@ extends BaseTrap
 
 const TRIGGER_HALF_WIDTH := 0.4
 const COOLDOWN_TIME := 6.0
-const BEAM_THICKNESS := 0.035
+const BEAM_THICKNESS := 0.028
 const BEAM_HEIGHT := 1.0
+const ART_LENS_HEIGHT := 1.02
+const ART_LENS_FORWARD := 0.27
+const BEAM_ARMED_ALPHA := 0.55
+const BEAM_CHARGING_ALPHA := 0.16
 const CAPSULE_CENTER_HEIGHT := 0.9
 const VERTICAL_TOLERANCE := 1.1
 const BASE_DAMAGE := 25.0
@@ -37,6 +41,9 @@ var _lens_mat: StandardMaterial3D = null
 var _beam_light: OmniLight3D = null
 var _beep_player: AudioStreamPlayer3D = null
 var _beep_stream: AudioStreamWAV = null
+# Art pack (Blender GLB tripwire_emitter) state; 0 -> primitive posts are used.
+var _art_emitters: int = 0
+var _lens_energy_armed: float = 3.5
 
 
 func _init() -> void:
@@ -83,17 +90,43 @@ func _default_damage_for_floor() -> float:
 # Build
 # ===========================================================================
 
+func _localize_art_material(root: Node, mat_name: String) -> StandardMaterial3D:
+	## Duplicates the imported GLB material for this trap instance only (GLB materials are
+	## shared across every instance of a model) and binds the copy to all matching surfaces.
+	if root == null or not is_instance_valid(root):
+		return null
+	var dup: StandardMaterial3D = null
+	for mi in ArtMaterials.mesh_instances(root):
+		if mi == null or mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_active_material(i)
+			if mat is StandardMaterial3D and ArtMaterials.base_material_name(mat) == mat_name:
+				if dup == null:
+					dup = (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				mi.set_surface_override_material(i, dup)
+	return dup
+
+
 func _build() -> void:
 	var mat_dark: StandardMaterial3D = _make_material(Color(0.1, 0.11, 0.13), Color(0.0, 0.0, 0.0), 0.0, 0.5, 0.7)
 	var mat_steel: StandardMaterial3D = _make_material(Color(0.3, 0.32, 0.35), Color(0.0, 0.0, 0.0), 0.0, 0.4, 0.8)
 	_lens_mat = _make_material(Color(0.5, 0.05, 0.05), Color(1.0, 0.12, 0.08), 3.5, 0.3, 0.0)
 	_lens_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_beam_mat = _make_material(Color(0.9, 0.1, 0.08), Color(1.0, 0.1, 0.07), 3.2, 0.3, 0.0)
+	# Thin, semi-transparent "dying red line" beam (the LaserLens material carries the post glow).
+	_beam_mat = _make_material(Color(0.75, 0.12, 0.08, BEAM_ARMED_ALPHA), Color(0.85, 0.1, 0.06), 1.6, 0.3, 0.0)
 	_beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
-	_build_emitter_post(_beam_a, _beam_b, mat_dark, mat_steel)
-	_build_emitter_post(_beam_b, _beam_a, mat_dark, mat_steel)
+	# Emitter posts: Blender art pack tripwire_emitter at both endpoints (origin on the floor,
+	# lens at local (0, 1.02, -0.27) facing -Z). Falls back to primitive posts if missing.
+	_art_emitters = 0
+	_build_emitter_art(_beam_a, _beam_b)
+	_build_emitter_art(_beam_b, _beam_a)
+	if _art_emitters == 0:
+		_build_emitter_post(_beam_a, _beam_b, mat_dark, mat_steel)
+		_build_emitter_post(_beam_b, _beam_a, mat_dark, mat_steel)
 
 	var mid_world: Vector3 = _beam_mid_world()
 	var diff: Vector3 = _beam_b - _beam_a
@@ -110,15 +143,48 @@ func _build() -> void:
 			_beam_light = OmniLight3D.new()
 			_beam_light.name = "BeamGlow"
 			_beam_light.light_color = Color(1.0, 0.16, 0.1)
-			_beam_light.light_energy = 0.7
-			_beam_light.omni_range = 3.2
-			_beam_light.omni_attenuation = 1.4
+			_beam_light.light_energy = 0.45
+			_beam_light.omni_range = 2.6
+			_beam_light.omni_attenuation = 1.5
 			_beam_light.shadow_enabled = false
 			_beam_root.add_child(_beam_light)
 
 	# Procedural alarm beep (headless-safe streams / player).
 	_beep_stream = _make_tone_stream(0.42, 920.0, 620.0, 0.42, 0.12)
 	_beep_player = _create_audio_player(_world_to_local(mid_world), 28.0, 4.0)
+
+
+func _build_emitter_art(top_world: Vector3, other_world: Vector3) -> void:
+	## Places one art emitter at the endpoint (on the floor), lens aimed along the beam.
+	var model: Node3D = ArtLibrary.model("tripwire_emitter")
+	if model == null:
+		return
+	var d: Vector3 = other_world - top_world
+	d.y = 0.0
+	if d.length() < 0.001:
+		d = Vector3.RIGHT
+	d = d.normalized()
+	var base_world := Vector3(top_world.x, _floor_y, top_world.z)
+	var holder := Node3D.new()
+	holder.name = "EmitterArt%d" % _art_emitters
+	holder.position = _world_to_local(base_world)
+	# Emitter local -Z (lens direction) points at the other endpoint, so the lens sits on the beam.
+	holder.rotation.y = atan2(-d.x, -d.z)
+	var beam_h: float = maxf(0.3, top_world.y - _floor_y)
+	var sy: float = clampf(beam_h / ART_LENS_HEIGHT, 0.75, 1.3)
+	holder.scale = Vector3(1.0, sy, 1.0)
+	add_child(holder)
+	holder.add_child(model)
+	if _art_emitters == 0:
+		# First emitter: localize LaserLens for this trap only (GLB materials are shared).
+		var lens: StandardMaterial3D = _localize_art_material(model, "LaserLens")
+		if lens != null:
+			_lens_mat = lens
+			_lens_energy_armed = 2.15
+	else:
+		# Second emitter: share the same localized lens material so both flicker together.
+		ArtMaterials.replace_material(model, "LaserLens", _lens_mat)
+	_art_emitters += 1
 
 
 func _build_emitter_post(top_world: Vector3, other_world: Vector3, mat_dark: StandardMaterial3D, mat_steel: StandardMaterial3D) -> void:
@@ -149,19 +215,37 @@ func _refresh_visuals() -> void:
 
 func _update_beam_visual() -> void:
 	var charging: bool = _visual_cooldown > 0.0
-	if _beam_mat != null:
-		if charging:
-			var frac: float = clampf(_visual_cooldown / COOLDOWN_TIME, 0.0, 1.0)
-			var pulse: float = 0.5 + 0.5 * sin(_visual_cooldown * 11.0)
-			_beam_mat.emission_energy_multiplier = 0.12 + 0.14 * pulse * (1.0 - frac * 0.4)
-			_beam_mat.albedo_color = Color(0.3, 0.05, 0.04)
+	if charging:
+		var elapsed: float = COOLDOWN_TIME - _visual_cooldown
+		if elapsed < 0.35:
+			# Trigger flicker: the beam/lens stutter before dying down for the recharge.
+			var fl: float = 0.5 + 0.5 * sin(elapsed * 72.0)
+			if _beam_mat != null:
+				_beam_mat.albedo_color = Color(0.8, 0.1, 0.07, 0.5)
+				_beam_mat.emission_energy_multiplier = 0.5 + 1.0 * fl
+			if _lens_mat != null:
+				_lens_mat.emission_energy_multiplier = 0.3 + 1.9 * fl
+			if _beam_light != null and is_instance_valid(_beam_light):
+				_beam_light.light_energy = 0.15 + 0.3 * fl
 		else:
-			_beam_mat.emission_energy_multiplier = 3.2
-			_beam_mat.albedo_color = Color(0.9, 0.1, 0.08)
-	if _lens_mat != null:
-		_lens_mat.emission_energy_multiplier = 0.4 if charging else 3.5
-	if _beam_light != null and is_instance_valid(_beam_light):
-		_beam_light.light_energy = (0.06 + 0.04 * sin(_visual_cooldown * 11.0)) if charging else 0.7
+			# Recharging: beam almost off, dim slow pulse on the lens.
+			var frac: float = clampf(_visual_cooldown / COOLDOWN_TIME, 0.0, 1.0)
+			var pulse: float = 0.5 + 0.5 * sin(_visual_cooldown * 6.0)
+			if _beam_mat != null:
+				_beam_mat.albedo_color = Color(0.3, 0.05, 0.04, BEAM_CHARGING_ALPHA)
+				_beam_mat.emission_energy_multiplier = 0.05 + 0.08 * pulse * (1.0 - frac * 0.4)
+			if _lens_mat != null:
+				_lens_mat.emission_energy_multiplier = 0.1 + 0.08 * pulse
+			if _beam_light != null and is_instance_valid(_beam_light):
+				_beam_light.light_energy = 0.02 + 0.025 * pulse
+	else:
+		if _beam_mat != null:
+			_beam_mat.albedo_color = Color(0.75, 0.12, 0.08, BEAM_ARMED_ALPHA)
+			_beam_mat.emission_energy_multiplier = 1.6
+		if _lens_mat != null:
+			_lens_mat.emission_energy_multiplier = _lens_energy_armed
+		if _beam_light != null and is_instance_valid(_beam_light):
+			_beam_light.light_energy = 0.45
 
 
 func _process(delta: float) -> void:
@@ -298,6 +382,7 @@ func get_state_info() -> Dictionary:
 	info["trigger_count"] = _trigger_count
 	info["visual_cooldown"] = _visual_cooldown
 	info["has_beam"] = _beam_mesh != null and is_instance_valid(_beam_mesh)
+	info["art_emitters"] = _art_emitters
 	return info
 
 

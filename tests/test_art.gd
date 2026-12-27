@@ -23,12 +23,14 @@ const EXPECTED_ICONS: Array[String] = [
 const OPERATOR_PARTS: Array[String] = [
 	"operator_torso", "operator_pelvis", "operator_leg_l", "operator_leg_r", "operator_arm_l", "operator_arm_r",
 	"operator_helmet", "operator_backpack", "operator_visor_standard", "operator_visor_split",
-	"operator_visor_halo", "operator_visor_veteran", "operator_shoulder_lamp",
+	"operator_visor_halo", "operator_visor_veteran", "operator_chest_lamp",
 ]
 
 # id -> [min_size(Vector3), max_size(Vector3)] in Godot metres (X width, Y height, Z depth incl. dressing/puddles)
 const SIZE_RANGES := {
-	"operator_body": [Vector3(0.85, 1.8, 0.5), Vector3(1.2, 2.2, 0.85)],
+	"operator_body": [Vector3(0.85, 1.8, 0.5), Vector3(1.2, 2.2, 1.0)],
+	"fp_hand_r": [Vector3(0.2, 0.3, 0.45), Vector3(0.34, 0.48, 0.66)],
+	"fp_hand_l": [Vector3(0.2, 0.3, 0.45), Vector3(0.34, 0.5, 0.66)],
 	"enemy_listener": [Vector3(0.85, 1.9, 0.6), Vector3(1.4, 2.3, 1.1)],
 	"enemy_lurker": [Vector3(1.0, 1.0, 1.6), Vector3(1.6, 1.4, 2.1)],
 	"mimic_tell_eye": [Vector3(0.35, 0.2, 0.08), Vector3(0.65, 0.45, 0.25)],
@@ -72,11 +74,14 @@ static func run_all() -> Dictionary:
 	test_models_load_and_budget()
 	test_dimensions()
 	test_operator_parts_and_tinting()
+	test_material_instance_isolation()
+	test_fp_hand_viewmodels()
 	test_named_enemy_and_kit_nodes()
 	test_elevator_doorway_and_pivots()
 	test_materials_and_textures()
 	test_icons_fonts_and_theme()
 	test_shaders()
+	test_atmosphere_helpers()
 	test_repo_hygiene_and_sizes()
 	var failures_copy: Array[String] = []
 	for f in _failures:
@@ -94,8 +99,9 @@ static func run_all_failures() -> Array[String]:
 
 static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
-		"test_named_enemy_and_kit_nodes", "test_elevator_doorway_and_pivots", "test_materials_and_textures",
-		"test_icons_fonts_and_theme", "test_shaders", "test_repo_hygiene_and_sizes"]
+		"test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
+		"test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_icons_fonts_and_theme",
+		"test_shaders", "test_atmosphere_helpers", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -190,10 +196,11 @@ static func _read_u32_be(bytes: PackedByteArray, off: int) -> int:
 
 static func test_library_api() -> void:
 	var ids := ArtLibrary.model_ids()
-	_check("ArtLibrary.model_ids has 40 assets", ids.size() == 40)
+	_check("ArtLibrary.model_ids has 42 assets", ids.size() == 42)
 	for required in ["operator_body", "enemy_listener", "enemy_lurker", "terminal_hub", "terminal_vending",
 			"console_coop", "supply_cache", "elevator_arch", "blast_door", "override_panel", "lab_tank",
-			"hub_signal_dish", "hub_generator", "hub_console_bank", "item_flashlight", "item_power_cell",
+			"hub_signal_dish", "hub_generator", "hub_console_bank", "hero_reactor_turbine",
+			"hero_culture_tank_broken", "fp_hand_r", "fp_hand_l", "item_flashlight", "item_power_cell",
 			"item_research_data", "tripwire_emitter", "ceiling_light", "vent_grate"]:
 		_check("model id listed: %s" % required, ids.has(required))
 	# missing assets fail soft (return null, never crash)
@@ -262,7 +269,7 @@ static func test_dimensions() -> void:
 		_check("%s height %.2f in [%.2f, %.2f]" % [id, aabb.size.y, lo.y, hi.y], _near(aabb.size.y, lo.y, hi.y))
 		_check("%s depth %.2f in [%.2f, %.2f]" % [id, aabb.size.z, lo.z, hi.z], _near(aabb.size.z, lo.z, hi.z))
 		# floor-based assets should stand on y ~= 0 (small negative padding allowed for puddles/moss)
-		if id != "blast_door" and id != "ceiling_light" and id != "wall_pipe_set" and id != "override_panel" and id != "vent_grate" and id != "mimic_tell_eye":
+		if id != "blast_door" and id != "ceiling_light" and id != "wall_pipe_set" and id != "override_panel" and id != "vent_grate" and id != "mimic_tell_eye" and not id.begins_with("fp_hand"):
 			_check("%s feet near y=0 (%.3f)" % [id, aabb.position.y], aabb.position.y > -0.06 and aabb.position.y < 0.08)
 		node.free()
 	# item pickups: all roughly 0.1-0.65 m, every pickup has at least one emissive accent material
@@ -332,6 +339,34 @@ static func test_operator_parts_and_tinting() -> void:
 		_check("visor pivot at face socket", (parts["operator_visor_standard"] as Node3D).position.distance_to(Vector3(0.0, 1.683, -0.152)) < 0.02)
 	if parts.has("operator_backpack"):
 		_check("backpack pivot on back", (parts["operator_backpack"] as Node3D).position.distance_to(Vector3(0.0, 1.33, 0.15)) < 0.02)
+	# --- primary lamp is the chest-mounted flashlight `operator_chest_lamp` (legacy shoulder lamp removed) ---
+	_check("operator_chest_lamp present", parts.has("operator_chest_lamp"))
+	_check("legacy operator_shoulder_lamp node removed", ArtLibrary.find_part(av, "operator_shoulder_lamp") == null)
+	if parts.has("operator_chest_lamp"):
+		var lamp := parts["operator_chest_lamp"] as Node3D
+		_check("chest lamp pivot at centre chest mount", lamp.position.distance_to(Vector3(0.0, 1.37, -0.19)) < 0.02)
+		var lb := _bounds(lamp)
+		_check("chest lamp sits on front chest at y 1.30-1.45 (min y=%.2f max y=%.2f)" % [lb.position.y, lb.end.y], lb.position.y < 1.32 and lb.end.y > 1.42 and lb.end.y < 1.55)
+		_check("chest lamp lens protrudes forward past torso front (lens plane z=-0.44, brow to -0.458)", lb.position.z <= -0.42 and lb.position.z >= -0.47 and lb.end.z > -0.12)
+		_check("chest lamp geometry centred on x=0 (x %.3f..%.3f)" % [lb.position.x, lb.end.x], lb.position.x > -0.11 and lb.end.x < 0.14 and lb.position.x < -0.06 and lb.end.x > 0.09)
+		_check("ArtLibrary.chest_lamp_node returns chest lamp", ArtLibrary.chest_lamp_node(av) == lamp)
+		_check("ArtLibrary.chest_lamp_lens_local == (0,0,-0.25)", ArtLibrary.chest_lamp_lens_local(av).distance_to(Vector3(0.0, 0.0, -0.25)) < 0.0001)
+		var lens_world := lamp.transform * ArtLibrary.chest_lamp_lens_local(av)
+		_check("chest lamp lens rest-pose world == (0, 1.37, -0.44) (got %s)" % str(lens_world), lens_world.distance_to(Vector3(0.0, 1.37, -0.44)) < 0.005)
+		_check("ArtLibrary.CHEST_LAMP_LENS_LOCAL constant", ArtLibrary.CHEST_LAMP_LENS_LOCAL.is_equal_approx(Vector3(0.0, 0.0, -0.25)))
+		_check("ArtLibrary.CHEST_LAMP_LENS_REST_LOCAL constant", ArtLibrary.CHEST_LAMP_LENS_REST_LOCAL.is_equal_approx(Vector3(0.0, 1.37, -0.44)))
+		_check("chest lamp node material set has LampLens + E_Warm + M_Steel_Dark + M_Rubber", _material_base_names(lamp).has("LampLens") and _material_base_names(lamp).has("E_Warm") and _material_base_names(lamp).has("M_Steel_Dark") and _material_base_names(lamp).has("M_Rubber"))
+		# attach a SpotLight3D through the helper
+		var spot := SpotLight3D.new()
+		spot.spot_range = 12.0
+		spot.spot_angle = 28.0
+		var attached := ArtLibrary.attach_chest_flashlight(av, spot)
+		_check("attach_chest_flashlight parents light to the chest lamp at the lens", attached and spot.get_parent() == lamp and spot.position.distance_to(Vector3(0.0, 0.0, -0.25)) < 0.001 and spot.rotation.is_zero_approx())
+		# moving/rotating the lamp carries the light (follows torso lean/turn)
+		lamp.rotation.x = 0.2
+		_check("attached light follows chest lamp transform", (lamp.transform * spot.position).distance_to(Vector3(0.0, 1.37, -0.44)) > 0.01)
+		lamp.rotation.x = 0.0
+		spot.free()
 
 	# suit materials exist and carry the neutral olive-grey default
 	var suit := ArtMaterials.find_material(av, "Suit_Base")
@@ -355,15 +390,176 @@ static func test_operator_parts_and_tinting() -> void:
 				visible_count += 1
 				expected_visible = visor_name
 		_check("visor style '%s' shows exactly one visor" % style, visible_count == 1 and expected_visible == "operator_visor_" + style)
-	if suit is StandardMaterial3D:
-		_check("Suit_Base tinted by configure_operator", (suit as StandardMaterial3D).albedo_color.is_equal_approx(col))
-	if suit_d is StandardMaterial3D:
-		_check("Suit_Dark tinted darker", (suit_d as StandardMaterial3D).albedo_color.is_equal_approx(col.darkened(0.42)))
+	# restyle is instance-local: the configured avatar's own (overridden) materials change, the shared source does not
+	var suit_a := ArtMaterials.find_material(av, "Suit_Base") as StandardMaterial3D
+	var suit_da := ArtMaterials.find_material(av, "Suit_Dark") as StandardMaterial3D
+	_check("Suit_Base tinted by configure_operator (instance override)", suit_a != null and suit_a.albedo_color.is_equal_approx(col))
+	_check("Suit_Dark tinted darker", suit_da != null and suit_da.albedo_color.is_equal_approx(col.darkened(0.42)))
+	_check("shared source Suit_Base left untouched by avatar tint", suit is StandardMaterial3D and not (suit as StandardMaterial3D).albedo_color.is_equal_approx(col))
 	# split visor glow materials recoloured (amber / teal)
 	ArtLibrary.set_operator_visor(av, "split", 1.2)
 	var va := ArtMaterials.find_material(av, "VisorGlow_A")
 	_check("split visor A uses amber glow", va is StandardMaterial3D and (va as StandardMaterial3D).emission_enabled and (va as StandardMaterial3D).emission.r > (va as StandardMaterial3D).emission.b)
 	av.free()
+
+
+# ---------------------------------------------------------------------------
+# 4b. Instance isolation of runtime material edits (glTF materials are shared across instances)
+# ---------------------------------------------------------------------------
+
+static func test_material_instance_isolation() -> void:
+	var a := ArtLibrary.model("operator_body")
+	var b := ArtLibrary.model("operator_body")
+	_check("pristine operator instances share source Suit_Base", a != null and b != null and ArtMaterials.find_material(a, "Suit_Base") == ArtMaterials.find_material(b, "Suit_Base"))
+	ArtLibrary.tint_operator(a, Color(0.8, 0.2, 0.1))
+	var ba := ArtMaterials.find_material(a, "Suit_Base") as StandardMaterial3D
+	var bb := ArtMaterials.find_material(b, "Suit_Base") as StandardMaterial3D
+	_check("tint on avatar A changes A", ba != null and ba.albedo_color.is_equal_approx(Color(0.8, 0.2, 0.1)))
+	_check("tint on avatar A does not bleed into avatar B", ba != null and bb != null and ba != bb and not bb.albedo_color.is_equal_approx(Color(0.8, 0.2, 0.1)))
+	var b_col_before := bb.albedo_color if bb != null else Color.BLACK
+	# re-tint A: reuses its local override, B unchanged
+	ArtLibrary.tint_operator(a, Color(0.1, 0.6, 0.2))
+	var ba2 := ArtMaterials.find_material(a, "Suit_Base") as StandardMaterial3D
+	var bb2 := ArtMaterials.find_material(b, "Suit_Base") as StandardMaterial3D
+	_check("re-tint updates A's local override only", ba2 != null and bb2 != null and ba2.albedo_color.is_equal_approx(Color(0.1, 0.6, 0.2)) and bb2.albedo_color.is_equal_approx(b_col_before))
+	var da := ArtMaterials.find_material(a, "Suit_Dark") as StandardMaterial3D
+	var db := ArtMaterials.find_material(b, "Suit_Dark") as StandardMaterial3D
+	_check("Suit_Dark also isolated per avatar", da != null and db != null and da != db and da.albedo_color.is_equal_approx(Color(0.1, 0.6, 0.2).darkened(0.42)) and not db.albedo_color.is_equal_approx(Color(0.1, 0.6, 0.2).darkened(0.42)))
+	# visor glow edits isolated
+	ArtLibrary.set_operator_visor(a, "split", 1.2)
+	var va := ArtMaterials.find_material(a, "VisorGlow_A") as StandardMaterial3D
+	var vb := ArtMaterials.find_material(b, "VisorGlow_A") as StandardMaterial3D
+	_check("split visor glow on A isolated from B", va != null and vb != null and va != vb and va.emission.is_equal_approx(ArtLibrary.VISOR_GLOW["split_a"]) and not vb.emission.is_equal_approx(ArtLibrary.VISOR_GLOW["split_a"]))
+	# a later instance is not polluted by earlier local edits
+	var c := ArtLibrary.model("operator_body")
+	var vc := ArtMaterials.find_material(c, "VisorGlow_A") as StandardMaterial3D
+	var sc := ArtMaterials.find_material(c, "Suit_Base") as StandardMaterial3D
+	_check("fresh avatar C keeps embedded defaults", vc != null and sc != null and not vc.emission.is_equal_approx(ArtLibrary.VISOR_GLOW["split_a"]) and not sc.albedo_color.is_equal_approx(Color(0.1, 0.6, 0.2)))
+	# per-terminal screen tint isolation (important for coloured hub terminals)
+	var t1 := ArtLibrary.model("terminal_hub")
+	var t2 := ArtLibrary.model("terminal_hub")
+	ArtMaterials.restyle(t1, "Screen", Color(0.9, 0.4, 0.1), 1.2, "both")
+	var s1 := ArtMaterials.find_material(t1, "Screen") as StandardMaterial3D
+	var s2 := ArtMaterials.find_material(t2, "Screen") as StandardMaterial3D
+	_check("terminal screen tint isolated per instance", s1 != null and s2 != null and s1 != s2 and s1.albedo_color.is_equal_approx(Color(0.9, 0.4, 0.1)) and not s2.albedo_color.is_equal_approx(Color(0.9, 0.4, 0.1)) and is_equal_approx(s1.emission_energy_multiplier, 1.2) and is_equal_approx(s2.emission_energy_multiplier, 1.0))
+	# explicit shared = true edits the shared source material (opt-in, affects future instances)
+	ArtMaterials.restyle(t2, "Screen", Color(0.2, 0.3, 0.8), 0.9, "both", true)
+	var t3 := ArtLibrary.model("terminal_hub")
+	var s3 := ArtMaterials.find_material(t3, "Screen") as StandardMaterial3D
+	_check("shared=true restyle affects the shared source", s3 != null and s3.albedo_color.is_equal_approx(Color(0.2, 0.3, 0.8)) and is_equal_approx(s3.emission_energy_multiplier, 0.9))
+	# restore the shared Screen material to its pack default (albedo 0.02,0.05,0.04 / emission 0.18,0.62,0.44 @ 1.0)
+	ArtMaterials.restyle(t2, "Screen", Color(0.02, 0.05, 0.04), 1.0, "albedo", true)
+	if s3 != null:
+		s3.emission = Color(0.18, 0.62, 0.44)
+		s3.emission_energy_multiplier = 1.0
+	for n in [a, b, c, t1, t2, t3]:
+		if n != null:
+			n.free()
+
+
+# ---------------------------------------------------------------------------
+# 4c. First-person viewmodel hands (fp_hand_r required, fp_hand_l optional companion)
+# ---------------------------------------------------------------------------
+
+static func test_fp_hand_viewmodels() -> void:
+	_check("FP_HAND_R_ID == fp_hand_r", ArtLibrary.FP_HAND_R_ID == "fp_hand_r")
+	_check("FP_HAND_R_CAMERA_POS suggestion (0.24, -0.24, -0.38)", ArtLibrary.FP_HAND_R_CAMERA_POS.is_equal_approx(Vector3(0.24, -0.24, -0.38)))
+	_check("FP_HAND_R_CAMERA_YAW positive inward", ArtLibrary.FP_HAND_R_CAMERA_YAW > 0.0 and ArtLibrary.FP_HAND_R_CAMERA_YAW < 0.4)
+	for side_v in ["r", "l"]:
+		var side: String = str(side_v)
+		var id: String = "fp_hand_" + side
+		var hand_node_name: String = "FP_Hand" + side.to_upper()
+		var w := ArtLibrary.model(id)
+		_check("%s loads" % id, w != null)
+		if w == null:
+			continue
+		var parts := ArtLibrary.extract_parts(w, [hand_node_name, "FP_Cuff", "FP_Sleeve", "GlovePalm", "Thumb"])
+		_check("%s nodes %s/FP_Cuff/FP_Sleeve" % [id, hand_node_name], parts.has(hand_node_name) and parts.has("FP_Cuff") and parts.has("FP_Sleeve"))
+		_check("%s hand mesh merged into %s (GlovePalm/Thumb joined)" % [id, hand_node_name], not parts.has("GlovePalm") and parts.has(hand_node_name))
+		if parts.has(hand_node_name):
+			var hn := parts[hand_node_name] as Node3D
+			_check("%s origin at palm/grip centre (pivot zero)" % id, hn.position.length() < 0.0001)
+			_check("%s hand node is a MeshInstance3D" % id, hn is MeshInstance3D)
+		var exp_wrist := Vector3(0.058, -0.035, 0.082) if side == "r" else Vector3(-0.060, -0.060, 0.082)
+		if parts.has("FP_Cuff"):
+			_check("%s FP_Cuff pivot at wrist" % id, (parts["FP_Cuff"] as Node3D).position.distance_to(exp_wrist) < 0.01)
+		if parts.has("FP_Sleeve"):
+			_check("%s FP_Sleeve pivot at wrist" % id, (parts["FP_Sleeve"] as Node3D).position.distance_to(exp_wrist) < 0.01)
+		var tris := ArtLibrary.count_triangles(w)
+		_check("%s triangle budget 1800..5200 (got %d)" % [id, tris], tris >= 1800 and tris <= 5200)
+		_check("%s mesh instance count >= 3" % id, _mesh_instances(w).size() >= 3)
+		var mats := _material_base_names(w)
+		for req_m in ["Suit_Base", "M_Rubber", "M_Steel_Dark", "M_Steel_Light", "M_Amber", "M_Khaki"]:
+			_check("%s material %s" % [id, req_m], mats.has(req_m))
+		var any_emissive := false
+		for mi_v in _mesh_instances(w):
+			var mi := mi_v as MeshInstance3D
+			if mi.mesh == null:
+				continue
+			for s in mi.mesh.get_surface_count():
+				var mat := mi.get_active_material(s)
+				if mat is StandardMaterial3D and (mat as StandardMaterial3D).emission_enabled:
+					any_emissive = true
+		_check("%s has no emissive materials (dim/no glow viewmodel)" % id, not any_emissive)
+		# forearm runs back toward +Z (towards camera) and down; hand parts sit in front/around origin
+		var aabb := _bounds(w)
+		_check("%s forearm extends toward +Z >= 0.42 (%.3f)" % [id, aabb.end.z], aabb.end.z >= 0.42 and aabb.end.z <= 0.60)
+		_check("%s forearm dips below the grip (min y %.3f <= -0.25)" % [id, aabb.position.y], aabb.position.y <= -0.25 and aabb.position.y >= -0.36)
+		_check("%s hand rises above the grip (max y %.3f)" % [id, aabb.end.y], aabb.end.y >= 0.07 and aabb.end.y <= 0.14)
+		_check("%s forearm exits right/left and behind (min z %.3f >= -0.10)" % [id, aabb.position.z], aabb.position.z >= -0.10 and aabb.position.z <= -0.05)
+		# grip bore stays clear around the Z axis in the finger wrap zone, and fingers/thumb really wrap around it
+		var hand_n := ArtLibrary.find_part(w, hand_node_name)
+		if hand_n != null and hand_n is MeshInstance3D:
+			var verts: PackedVector3Array = _mesh_local_vertices(hand_n as MeshInstance3D)
+			var min_r := 99.0
+			var wrap_min_x := 99.0
+			var wrap_max_x := -99.0
+			var wrap_min_y := 99.0
+			for v in verts:
+				var r2 := sqrt(v.x * v.x + v.y * v.y)
+				if absf(v.z) <= 0.055:
+					min_r = minf(min_r, r2)
+				wrap_min_x = minf(wrap_min_x, v.x)
+				wrap_max_x = maxf(wrap_max_x, v.x)
+				wrap_min_y = minf(wrap_min_y, v.y)
+			_check("%s grip bore clear around Z axis (min radial %.3f >= 0.020)" % [id, min_r], min_r >= 0.020 and min_r <= 0.060)
+			if side == "r":
+				_check("right hand wraps around grip (x spans %.3f..%.3f, min y %.3f)" % [wrap_min_x, wrap_max_x, wrap_min_y], wrap_min_x < -0.04 and wrap_max_x > 0.09 and wrap_min_y < -0.06)
+			else:
+				_check("left hand wraps around grip (x spans %.3f..%.3f, min y %.3f)" % [wrap_min_x, wrap_max_x, wrap_min_y], wrap_max_x > 0.04 and wrap_min_x < -0.10 and wrap_min_y < -0.06)
+		w.free()
+	# helper + constants + preview
+	var hr := ArtLibrary.fp_hand("r")
+	var hl := ArtLibrary.fp_hand("left")
+	_check("ArtLibrary.fp_hand('r') returns fp_hand_r", hr != null and hr.name == "fp_hand_r")
+	_check("ArtLibrary.fp_hand('left') returns fp_hand_l", hl != null and hl.name == "fp_hand_l")
+	var hdef := ArtLibrary.fp_hand("anything")
+	_check("ArtLibrary.fp_hand(unknown) falls back to right hand", hdef != null and hdef.name == "fp_hand_r")
+	for n in [hr, hl, hdef]:
+		if n != null:
+			n.free()
+	var fp_prev := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_fp_view.png")
+	_check("first-person preview exists: assets/previews/preview_fp_view.png", FileAccess.file_exists(fp_prev))
+	if FileAccess.file_exists(fp_prev):
+		var pb := FileAccess.get_file_as_bytes(fp_prev)
+		var pw := _read_u32_be(pb, 16)
+		var ph := _read_u32_be(pb, 20)
+		_check("preview_fp_view resolution sane (%dx%d, <=1600 wide)" % [pw, ph], pw >= 800 and pw <= 1600 and ph >= 450 and ph <= 1000)
+		_check("preview_fp_view size sane (%.2f MB)" % (pb.size() / 1048576.0), pb.size() > 50000 and pb.size() < 1.8 * 1048576.0)
+
+
+static func _mesh_local_vertices(mi: MeshInstance3D) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	if mi == null or mi.mesh == null:
+		return out
+	for s in mi.mesh.get_surface_count():
+		var arrays: Array = mi.mesh.surface_get_arrays(s)
+		if arrays.size() == 0:
+			continue
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		for v in verts:
+			out.append(v)
+	return out
 
 
 # ---------------------------------------------------------------------------
@@ -609,6 +805,152 @@ static func test_shaders() -> void:
 
 
 # ---------------------------------------------------------------------------
+# 9b. Atmosphere helpers (ArtAtmosphere: environment presets, overlays, flicker, practical lights)
+# ---------------------------------------------------------------------------
+
+static func test_atmosphere_helpers() -> void:
+	# --- environment presets ---
+	var kinds := ArtAtmosphere.preset_names()
+	for required in ["facility", "hub", "airlock", "hero"]:
+		_check("ArtAtmosphere preset listed: %s" % required, kinds.has(required))
+	for kind in ["facility", "hub", "airlock", "hero", "corridor"]:
+		var we := ArtAtmosphere.make_environment(kind)
+		_check("make_environment('%s') returns WorldEnvironment" % kind, we is WorldEnvironment and we.environment != null)
+		if we == null or we.environment == null:
+			continue
+		var env := we.environment
+		_check("env['%s'] is near-black BG_COLOR (v=%.3f)" % [kind, env.background_color.v],
+			env.background_mode == Environment.BG_COLOR and env.background_color.v < 0.02)
+		_check("env['%s'] ambient energy in dying-bunker range (%.3f)" % [kind, env.ambient_light_energy],
+			env.ambient_light_source == Environment.AMBIENT_SOURCE_COLOR and env.ambient_light_energy >= 0.03 and env.ambient_light_energy <= 0.07)
+		_check("env['%s'] depth fog enabled, density %.3f in 0.015-0.055" % [kind, env.fog_density],
+			env.fog_enabled and env.fog_density >= 0.015 and env.fog_density <= 0.055)
+		_check("env['%s'] fog does not lift the sky (sky_affect=0)" % kind, is_zero_approx(env.fog_sky_affect))
+		_check("env['%s'] filmic/aces tonemap + exposure ~1" % kind,
+			(env.tonemap_mode == Environment.TONE_MAPPER_FILMIC or env.tonemap_mode == Environment.TONE_MAPPER_ACES) and env.tonemap_exposure >= 0.9 and env.tonemap_exposure <= 1.15)
+		_check("env['%s'] volumetric fog left off (Compatibility-safe)" % kind, not env.volumetric_fog_enabled)
+		_check("env['%s'] glow kept restrained (intensity %.2f)" % [kind, env.glow_intensity], env.glow_intensity >= 0.2 and env.glow_intensity <= 0.8)
+		we.free()
+	# unknown kind falls back to facility; two calls are independent nodes/resources
+	var a := ArtAtmosphere.make_environment("definitely_unknown_kind")
+	var b := ArtAtmosphere.make_environment("facility")
+	_check("unknown environment kind falls back to facility", a != null and str(a.get_meta("art_atmosphere_kind", "")) == "facility")
+	_check("make_environment returns independent instances", a != b and a.environment != b.environment)
+	a.free()
+	b.free()
+	# apply_to_environment configures an existing Environment resource in place
+	var existing := Environment.new()
+	ArtAtmosphere.apply_to_environment(existing, "hub")
+	_check("apply_to_environment('hub') sets ambient + fog", existing.ambient_light_energy >= 0.05 and existing.fog_enabled and existing.fog_density <= 0.03)
+	ArtAtmosphere.apply_to_environment(existing, "corridor")
+	_check("apply_to_environment('corridor') denser fog", existing.fog_density >= 0.04)
+	ArtAtmosphere.apply_to_environment(null, "facility")  # must not crash
+
+	# --- CRT overlay ---
+	var crt := ArtAtmosphere.make_crt_overlay(0.5, 0.25)
+	_check("make_crt_overlay returns ColorRect", crt is ColorRect)
+	if crt != null:
+		_check("CRT overlay ignores mouse", crt.mouse_filter == Control.MOUSE_FILTER_IGNORE)
+		_check("CRT overlay is full-rect anchored", is_equal_approx(crt.anchor_right, 1.0) and is_equal_approx(crt.anchor_bottom, 1.0) and is_zero_approx(crt.offset_left) and is_zero_approx(crt.offset_bottom))
+		_check("CRT overlay has ShaderMaterial (shader present)", crt.material is ShaderMaterial)
+		if crt.material is ShaderMaterial:
+			_check("CRT overlay_shader strength applied", is_equal_approx(float((crt.material as ShaderMaterial).get_shader_parameter("overlay_strength")), 0.5))
+			_check("CRT scanline strength applied", is_equal_approx(float((crt.material as ShaderMaterial).get_shader_parameter("scanline_strength")), 0.25))
+		ArtAtmosphere.set_overlay_strength(crt, 0.0)
+		_check("set_overlay_strength(0) hides CRT overlay", not crt.visible)
+		ArtAtmosphere.set_overlay_strength(crt, 0.7)
+		_check("set_overlay_strength(0.7) re-enables CRT overlay", crt.visible)
+		if crt.material is ShaderMaterial:
+			_check("set_overlay_strength updates shader parameter", is_equal_approx(float((crt.material as ShaderMaterial).get_shader_parameter("overlay_strength")), 0.7))
+		crt.free()
+	ArtAtmosphere.set_overlay_strength(null, 0.5)  # null-safe
+
+	# --- hallucination overlay ---
+	var hal := ArtAtmosphere.make_hallucination_overlay()
+	_check("make_hallucination_overlay returns ColorRect", hal is ColorRect)
+	if hal != null:
+		_check("hallucination overlay ignores mouse + full-rect", hal.mouse_filter == Control.MOUSE_FILTER_IGNORE and is_equal_approx(hal.anchor_right, 1.0) and is_equal_approx(hal.anchor_bottom, 1.0))
+		_check("hallucination overlay starts hidden", not hal.visible)
+		_check("hallucination overlay has ShaderMaterial", hal.material is ShaderMaterial)
+		ArtAtmosphere.set_overlay_intensity(hal, 0.75)
+		_check("set_overlay_intensity(0.75) shows + sets shader param", hal.visible and hal.material is ShaderMaterial and is_equal_approx(float((hal.material as ShaderMaterial).get_shader_parameter("intensity")), 0.75))
+		_check("overlay_intensity() reads back value", is_equal_approx(ArtAtmosphere.overlay_intensity(hal), 0.75))
+		ArtAtmosphere.set_overlay_intensity(hal, 0.0)
+		_check("set_overlay_intensity(0) hides overlay", not hal.visible)
+		ArtAtmosphere.set_overlay_intensity(hal, 5.0)
+		_check("set_overlay_intensity clamps to 1.0", is_equal_approx(ArtAtmosphere.overlay_intensity(hal), 1.0))
+		hal.free()
+	ArtAtmosphere.set_overlay_intensity(null, 0.5)  # null-safe
+	_check("overlay_intensity(null) = 0", is_equal_approx(ArtAtmosphere.overlay_intensity(null), 0.0))
+
+	# --- attach helpers on a CanvasLayer (HUD root style) ---
+	var layer := CanvasLayer.new()
+	var crt2 := ArtAtmosphere.attach_crt_overlay(layer, 0.4, 0.2)
+	var hal2 := ArtAtmosphere.attach_hallucination_overlay(layer)
+	_check("attach_crt_overlay adds overlay as child", crt2 != null and crt2.get_parent() == layer)
+	_check("attach_hallucination_overlay adds overlay as last child", hal2 != null and hal2.get_parent() == layer and layer.get_child(layer.get_child_count() - 1) == hal2)
+	_check("attached overlays stay hidden/ignore-mouse by config", crt2.visible and crt2.mouse_filter == Control.MOUSE_FILTER_IGNORE and not hal2.visible and hal2.mouse_filter == Control.MOUSE_FILTER_IGNORE)
+	layer.free()
+
+	# --- deterministic flicker ---
+	_check("flicker intensity 0 => steady 1.0", is_equal_approx(ArtAtmosphere.flicker_multiplier(12.345, 99, 0.0), 1.0))
+	var f1 := ArtAtmosphere.flicker_multiplier(37.2, 42, 0.7)
+	var f2 := ArtAtmosphere.flicker_multiplier(37.2, 42, 0.7)
+	_check("flicker_multiplier deterministic for same inputs", is_equal_approx(f1, f2))
+	var in_range := true
+	var sum := 0.0
+	var samples := 0
+	var min_seen := 2.0
+	var max_seen := -1.0
+	var dropout_seen := false
+	for seed_i in [1, 2, 3, 7, 42, 1234]:
+		for step in 600:
+			var t := float(step) * 0.05
+			var v := ArtAtmosphere.flicker_multiplier(t, int(seed_i), 1.0)
+			if v < 0.0 or v > 1.06 or is_nan(v):
+				in_range = false
+			sum += v
+			samples += 1
+			min_seen = minf(min_seen, v)
+			max_seen = maxf(max_seen, v)
+			if v < 0.6:
+				dropout_seen = true
+	var mean_v := sum / float(maxi(samples, 1))
+	_check("flicker values stay in 0..1.06", in_range)
+	_check("flicker mostly-on average (mean=%.3f in 0.70..1.00)" % mean_v, mean_v >= 0.70 and mean_v <= 1.00)
+	_check("flicker produces real brown-outs (min=%.2f, max=%.2f)" % [min_seen, max_seen], dropout_seen and min_seen < 0.5 and max_seen <= 1.06 and max_seen > 0.9)
+	var neg := ArtAtmosphere.flicker_multiplier(-13.7, 5, 0.8)
+	_check("flicker handles negative time safely", not is_nan(neg) and neg >= 0.0 and neg <= 1.06)
+	# stateful helper matches stateless formula
+	var st := ArtAtmosphere.make_flicker_state(77, 0.6)
+	_check("make_flicker_state returns seed/time/intensity", int(st.get("seed", -1)) == 77 and is_zero_approx(float(st.get("time", -1.0))))
+	var t_acc := 0.0
+	var st_ok := true
+	for i in 50:
+		var dt := 0.1
+		t_acc += dt
+		var m_state := ArtAtmosphere.update_flicker_state(st, dt)
+		if not is_equal_approx(m_state, ArtAtmosphere.flicker_multiplier(t_acc, 77, 0.6)):
+			st_ok = false
+	_check("update_flicker_state advances time and matches flicker_multiplier", st_ok and is_equal_approx(float(st.get("time", 0.0)), 5.0))
+	_check("update_flicker_state empty dict safe", is_equal_approx(ArtAtmosphere.update_flicker_state({}, 0.1), 1.0))
+
+	# --- practical light presets ---
+	for lk in ["amber", "teal", "red", "cold", "warm", "bio", "crt"]:
+		var pr := ArtAtmosphere.get_light_preset(lk)
+		var lamp := ArtAtmosphere.make_practical_light(lk)
+		_check("practical light '%s' built dim + local" % lk, lamp is OmniLight3D and pr.size() == 3 and lamp.light_energy >= 0.25 and lamp.light_energy <= 0.8 and lamp.omni_range >= 2.0 and lamp.omni_range <= 4.5 and lamp.light_color.is_equal_approx(pr["color"]))
+		_check("practical light '%s' no shadows, kind metadata" % lk, not lamp.shadow_enabled and str(lamp.get_meta("art_light_kind", "")) == lk and not bool(lamp.get_meta("flicker", true)))
+		lamp.free()
+	var custom := ArtAtmosphere.make_practical_light("amber", 0.9, 5.0, true)
+	_check("practical light custom energy/range + flicker meta", is_equal_approx(custom.light_energy, 0.9) and is_equal_approx(custom.omni_range, 5.0) and bool(custom.get_meta("flicker", false)) and custom.has_meta("flicker_seed"))
+	custom.free()
+	var unknown := ArtAtmosphere.make_practical_light("plasma_cannon")
+	_check("unknown practical kind falls back to amber", str(unknown.get_meta("art_light_kind", "")) == "amber" and unknown.light_energy >= 0.25)
+	unknown.free()
+
+
+# ---------------------------------------------------------------------------
 # 10. Repo hygiene: manifest, sizes, previews, no binaries
 # ---------------------------------------------------------------------------
 
@@ -654,22 +996,30 @@ static func test_repo_hygiene_and_sizes() -> void:
 			var h := _read_u32_be(b, 20)
 			_check("%s is square power-of-two <= 1024 (%dx%d)" % [tf, w, h], w == h and w >= 128 and w <= 1024 and (w & (w - 1)) == 0)
 	_check("textures total compact (%.2f MB < 2.2 MB)" % (tex_bytes / 1048576.0), tex_bytes > 500000 and tex_bytes < 2.2 * 1048576.0)
-	# previews: 6-10 PNGs, <= 1600 px wide, each <= 1.6 MB
+	# previews: 8-11 studio renders + 6-8 in-engine integration review shots (1280x720, compact),
+	# all <= 1600 px wide. Studio previews may be up to 1.7 MB; integration shots stay <= 0.62 MB.
 	var dir := DirAccess.open(ProjectSettings.globalize_path(PREVIEWS_DIR)) if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(PREVIEWS_DIR)) else null
 	var preview_count := 0
+	var integration_count := 0
 	if dir != null:
 		dir.list_dir_begin()
 		var fn := dir.get_next()
 		while fn != "":
 			if fn.ends_with(".png"):
-				preview_count += 1
 				var pb := FileAccess.get_file_as_bytes(ProjectSettings.globalize_path(PREVIEWS_DIR + fn))
 				var pw := _read_u32_be(pb, 16)
-				_check("preview %s <= 1600 px wide (%d)" % [fn, pw], pw >= 800 and pw <= 1600)
-				_check("preview %s size sane (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 1.7 * 1048576.0)
+				if fn.begins_with("integration_"):
+					integration_count += 1
+					_check("integration preview %s is 1280 px wide (%d)" % [fn, pw], pw == 1280)
+					_check("integration preview %s compact (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 0.62 * 1048576.0)
+				else:
+					preview_count += 1
+					_check("preview %s <= 1600 px wide (%d)" % [fn, pw], pw >= 800 and pw <= 1600)
+					_check("preview %s size sane (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 1.7 * 1048576.0)
 			fn = dir.get_next()
 		dir.list_dir_end()
-	_check("has %d preview images (6-10 expected)" % preview_count, preview_count >= 6 and preview_count <= 10)
+	_check("has %d studio preview images (8-11 expected)" % preview_count, preview_count >= 8 and preview_count <= 11)
+	_check("has %d integration review images (6-8 expected)" % integration_count, integration_count >= 6 and integration_count <= 8)
 	# no blender binaries / caches / zips committed inside the repo art folders
 	var bad := _find_forbidden_files("res://tools/art", [".blend", ".blend1", ".zip", ".exe", ".pyc", ".blend@"])
 	bad.append_array(_find_forbidden_files("res://assets", [".blend", ".blend1", ".zip", ".exe", ".pyc"]))
@@ -682,6 +1032,8 @@ static func test_repo_hygiene_and_sizes() -> void:
 		_check("ART_DIRECTION.md documents corridor dimensions", doc.find("2.2") >= 0 and doc.find("2.4") >= 0)
 		_check("ART_DIRECTION.md documents hero rooms", doc.find("hero") >= 0)
 		_check("ART_DIRECTION.md lists ArtLibrary API", doc.find("ArtLibrary.model") >= 0 and doc.find("ArtMaterials") >= 0 and doc.find("ArtTheme") >= 0)
+		_check("ART_DIRECTION.md documents ArtAtmosphere helper", doc.find("ArtAtmosphere") >= 0 and doc.find("flicker_multiplier") >= 0 and doc.find("make_hallucination_overlay") >= 0)
+		_check("ART_DIRECTION.md documents chest lamp + FP viewmodel hands", doc.find("operator_chest_lamp") >= 0 and doc.find("fp_hand_r") >= 0 and doc.find("FP_HAND_R_CAMERA_POS") >= 0 and doc.find("CHEST_LAMP_LENS_LOCAL") >= 0)
 
 
 static func _file_size(abs_path: String) -> int:

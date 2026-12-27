@@ -1184,7 +1184,7 @@ static func run_voice_tests(vs: Node) -> Array[String]:
 	for method_name in [
 		"refresh_input_devices", "set_input_device", "is_radio_transmitting",
 		"set_local_player_context", "get_local_player_context", "start_calibration",
-		"cancel_calibration", "report_calibration_finished", "report_noise",
+		"cancel_calibration", "report_calibration_finished", "report_noise", "set_walkie_state", "get_walkie_state", "_radio_receive_allowed",
 		"request_radio_transmit", "set_radio_transmit", "play_radio_clip",
 		"play_spatial_clip_from_node", "play_phantom_whisper", "_host_dispatch_alarm",
 		"_rpc_voice_chunk", "_rpc_voice_delivery", "_rpc_report_noise",
@@ -1369,6 +1369,7 @@ static func run_voice_pipeline_tests() -> Array[String]:
 	_test_gate_classification(real_vs, root, errors)
 	_test_voice_simulation(root, errors)
 	_test_resampler_streaming(root, errors)
+	_test_walkie_gating(root, errors)
 	return errors
 
 
@@ -1867,6 +1868,184 @@ static func _test_resampler_streaming(root: Window, errors: Array[String]) -> vo
 	nm.free()
 	vp.free()
 	gs.free()
+
+## Walkie-Talkie ON/OFF/equipped gating (VoiceService walkie rules):
+##   hear radio  = alive AND has_walkie AND walkie ON (any hotbar slot)
+##   transmit    = PTT requested AND alive AND has_walkie AND walkie ON AND walkie equipped
+## Also covers the no-context compatibility default (walkie ON + equipped, receive allowed).
+static func _test_walkie_gating(root: Window, errors: Array[String]) -> void:
+	var nm := FakeNetworkManager.new()
+	nm.online = false
+	nm.host = false
+	nm.local_id = 7
+	nm.profile = {"uuid": "walkie-test-uuid", "name": "WalkieTester"}
+	var vp := FakeVoicePool.new()
+	var gs := FakeGameSession.new()
+	root.add_child(nm)
+	root.add_child(vp)
+	root.add_child(gs)
+	var svc: Node = _make_test_voice_service(root, nm, vp, gs)
+	if svc == null:
+		errors.append("walkie: could not instantiate %s" % VOICE_SERVICE_SCRIPT)
+		root.remove_child(nm); nm.free()
+		root.remove_child(vp); vp.free()
+		root.remove_child(gs); gs.free()
+		return
+	for m in ["set_walkie_state", "get_walkie_state", "_radio_receive_allowed"]:
+		_check(svc.has_method(m), "walkie: VoiceService missing method %s" % m, errors)
+
+	# --- No-context compatibility: receive allowed, walkie defaults ON + equipped ------
+	_check(bool(svc.call("_radio_receive_allowed")), "walkie: receive should be allowed before any context is set (compat)", errors)
+	var ws0: Dictionary = svc.call("get_walkie_state")
+	_check(bool(ws0.get("walkie_on", false)) and bool(ws0.get("walkie_equipped", false)) and not bool(ws0.get("context_set", true)), "walkie: defaults should be ON+equipped with context_set=false before context", errors)
+	svc.call("set_walkie_state", false, false)
+	_check(bool(svc.call("_radio_receive_allowed")), "walkie: receive compat stays true without a local context", errors)
+	svc.call("set_walkie_state", true, true)
+
+	var events: Array[bool] = []
+	var on_radio: Callable = func(is_tx: bool) -> void:
+		events.append(is_tx)
+	svc.connect("radio_state_changed", on_radio)
+	var chunk: PackedByteArray = WavUtils.float_to_s16(_make_sine(FRAME_SAMPLES_TEST, 300.0, 16000, 0.4))
+	var clip: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_sine(160, 440.0, 16000, 0.3), 16000)
+	var scene_root := Node3D.new()
+	scene_root.name = "WalkieFakeSceneRoot"
+	gs.add_child(scene_root)
+	gs.set("current_scene_root", scene_root)
+	var p1 := Node3D.new()
+	p1.name = "Player_1"
+	gs.add_child(p1)
+	var p2_w := Node3D.new()
+	p2_w.name = "Player_2"
+	gs.add_child(p2_w)
+	gs.set("player_nodes", {1: p1, 2: p2_w})
+	svc.call("reset_voip_stats")
+	svc.call("set_local_player_context", 7, Vector3.ZERO, true, true)
+	svc.call("set_walkie_state", true, true)
+	svc.call("request_radio_transmit", false)
+	events.clear()
+	_check(bool(svc.call("_radio_receive_allowed")), "walkie: ON + walkie + alive should allow receive", errors)
+	var st0: Dictionary = svc.call("get_voip_stats")
+	_check(bool(st0.get("walkie_on", false)) and bool(st0.get("walkie_equipped", false)) and bool(st0.get("radio_receive_allowed", false)), "walkie: stats should expose walkie_on/walkie_equipped/radio_receive_allowed", errors)
+
+	# --- OFF + unequipped: hear nothing, transmit nothing, proximity unaffected --------
+	svc.call("set_walkie_state", false, false)
+	_check(not bool(svc.call("_radio_receive_allowed")), "walkie: OFF should disallow receive", errors)
+	svc.call("_handle_voice_delivery_from", 1, 1, chunk)
+	svc.call("_handle_voice_delivery_from", 2, 1, chunk)
+	svc.call("play_radio_clip", clip, 900)
+	svc.call("_handle_voice_delivery_from", 2, 0, chunk)   # proximity unaffected
+	var st1: Dictionary = svc.call("get_voip_stats")
+	_check(int(st1.get("chunks_received", 0)) - int(st0.get("chunks_received", 0)) == 3, "walkie: OFF should still count received radio frames (got +%d)" % (int(st1.get("chunks_received", 0)) - int(st0.get("chunks_received", 0))), errors)
+	_check(int(st1.get("chunks_played_radio", -1)) == int(st0.get("chunks_played_radio", 0)), "walkie: OFF must not play radio frames (%d -> %d)" % [int(st0.get("chunks_played_radio", 0)), int(st1.get("chunks_played_radio", -1))], errors)
+	_check(int(st1.get("radio_unheard", 0)) - int(st0.get("radio_unheard", 0)) == 2, "walkie: OFF should count 2 radio_unheard frames (got +%d)" % (int(st1.get("radio_unheard", 0)) - int(st0.get("radio_unheard", 0))), errors)
+	_check(int(st1.get("chunks_dropped", 0)) - int(st0.get("chunks_dropped", 0)) == 2, "walkie: OFF radio frames should also count in chunks_dropped (got +%d)" % (int(st1.get("chunks_dropped", 0)) - int(st0.get("chunks_dropped", 0))), errors)
+	_check(int(st1.get("radio_clips_gated", 0)) - int(st0.get("radio_clips_gated", 0)) == 1, "walkie: OFF play_radio_clip should be gated once (got +%d)" % (int(st1.get("radio_clips_gated", 0)) - int(st0.get("radio_clips_gated", 0))), errors)
+	_check(int(st1.get("chunks_played_prox", 0)) - int(st0.get("chunks_played_prox", 0)) == 1, "walkie: OFF proximity playback should be unaffected (got +%d)" % (int(st1.get("chunks_played_prox", 0)) - int(st0.get("chunks_played_prox", 0))), errors)
+	_check(int(st1.get("chunks_audio_pushed", -1)) == 0 and svc.get_node_or_null("RadioClip") == null, "walkie: OFF must not create a RadioClip player or push audio", errors)
+	svc.call("request_radio_transmit", true)
+	_check(not bool(svc.call("is_radio_transmitting")) and events.is_empty(), "walkie: OFF + PTT requested must not transmit or emit radio_state_changed (events %s)" % str(events), errors)
+	svc.call("simulate_capture_16k", _silence_frames(10), false)
+	var st2: Dictionary = svc.call("get_voip_stats")
+	_check(int(st2.get("radio_chunks_sent", 0)) == 0 and int(st2.get("chunks_sent", 0)) == 0, "walkie: OFF + PTT requested must not queue chunks (radio %d, sent %d)" % [int(st2.get("radio_chunks_sent", -1)), int(st2.get("chunks_sent", -1))], errors)
+	_check(bool(st2.get("radio_requested", false)) and not bool(st2.get("radio_transmitting", true)), "walkie: stats should show radio_requested=true, radio_transmitting=false when OFF", errors)
+	# Proximity still works while the walkie is OFF: VAD speech goes out on channel 0.
+	svc.call("request_radio_transmit", false)
+	svc.call("_reset_segmenter")
+	svc.call("simulate_capture_16k", _tone_frames(10), false)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	var st3: Dictionary = svc.call("get_voip_stats")
+	_check(int(st3.get("prox_chunks_sent", 0)) - int(st2.get("prox_chunks_sent", 0)) == 18 and int(st3.get("radio_chunks_sent", 0)) == 0, "walkie: OFF proximity speech should send 18 prox chunks and 0 radio chunks (got prox +%d radio +%d)" % [int(st3.get("prox_chunks_sent", 0)) - int(st2.get("prox_chunks_sent", 0)), int(st3.get("radio_chunks_sent", 0)) - int(st2.get("radio_chunks_sent", 0))], errors)
+
+	# --- ON + unequipped: hears radio, still cannot transmit --------------------------
+	events.clear()
+	svc.call("request_radio_transmit", true)   # PTT held while unequipped
+	svc.call("set_walkie_state", true, false)
+	_check(bool(svc.call("_radio_receive_allowed")), "walkie: ON + unequipped should allow receive", errors)
+	_check(not bool(svc.call("is_radio_transmitting")) and events.is_empty(), "walkie: ON + unequipped + PTT must not transmit or emit state (events %s)" % str(events), errors)
+	var st4: Dictionary = svc.call("get_voip_stats")
+	svc.call("_handle_voice_delivery_from", 1, 1, chunk)
+	svc.call("play_radio_clip", clip, 900)
+	svc.call("simulate_capture_16k", _silence_frames(10), false)
+	var st5: Dictionary = svc.call("get_voip_stats")
+	_check(int(st5.get("chunks_played_radio", 0)) - int(st4.get("chunks_played_radio", 0)) == 1 and int(st5.get("radio_unheard", 0)) == int(st4.get("radio_unheard", 0)), "walkie: ON + unequipped should play radio deliveries without unheard (played +%d)" % (int(st5.get("chunks_played_radio", 0)) - int(st4.get("chunks_played_radio", 0))), errors)
+	_check(int(st5.get("radio_clips_gated", 0)) == int(st4.get("radio_clips_gated", 0)), "walkie: ON + unequipped play_radio_clip should not be gated", errors)
+	_check(int(st5.get("radio_chunks_sent", 0)) == int(st4.get("radio_chunks_sent", 0)) and int(st5.get("chunks_sent", 0)) == int(st4.get("chunks_sent", 0)), "walkie: ON + unequipped + PTT must not send chunks", errors)
+
+	# --- ON + equipped with PTT held: resumes; OFF / unequip stops at once ------------
+	svc.call("set_walkie_state", true, true)
+	_check(bool(svc.call("is_radio_transmitting")), "walkie: ON + equipped with PTT held should resume transmitting", errors)
+	_check(events == [true], "walkie: enabling walkie while PTT held should emit radio_state_changed(true) once (events %s)" % str(events), errors)
+	svc.call("request_radio_transmit", true)
+	svc.call("set_walkie_state", true, true)
+	_check(events == [true], "walkie: repeated request/set_walkie_state must not re-emit radio_state_changed (events %s)" % str(events), errors)
+	var st6: Dictionary = svc.call("get_voip_stats")
+	svc.call("simulate_capture_16k", _silence_frames(10), false)   # radio is continuous: silence still goes out
+	var st7: Dictionary = svc.call("get_voip_stats")
+	_check(int(st7.get("radio_chunks_sent", 0)) - int(st6.get("radio_chunks_sent", 0)) == 10 and int(st7.get("chunks_sent", 0)) - int(st6.get("chunks_sent", 0)) == 10, "walkie: transmitting radio should send 10 silence chunks continuously (got radio +%d)" % (int(st7.get("radio_chunks_sent", 0)) - int(st6.get("radio_chunks_sent", 0))), errors)
+	svc.call("set_walkie_state", false, true)
+	_check(not bool(svc.call("is_radio_transmitting")) and events == [true, false], "walkie: turning OFF while transmitting should stop and emit radio_state_changed(false) once (events %s)" % str(events), errors)
+	svc.call("simulate_capture_16k", _silence_frames(10), false)
+	var st8: Dictionary = svc.call("get_voip_stats")
+	_check(int(st8.get("radio_chunks_sent", 0)) == int(st7.get("radio_chunks_sent", 0)) and int(st8.get("chunks_sent", 0)) == int(st7.get("chunks_sent", 0)), "walkie: OFF while PTT held must stop sending chunks immediately", errors)
+	svc.call("set_walkie_state", true, true)
+	_check(bool(svc.call("is_radio_transmitting")) and events == [true, false, true], "walkie: turning back ON while PTT held should resume and emit radio_state_changed(true) (events %s)" % str(events), errors)
+	svc.call("simulate_capture_16k", _silence_frames(5), false)
+	var st9: Dictionary = svc.call("get_voip_stats")
+	_check(int(st9.get("radio_chunks_sent", 0)) - int(st8.get("radio_chunks_sent", 0)) == 5, "walkie: resumed PTT should send 5 more radio chunks (got +%d)" % (int(st9.get("radio_chunks_sent", 0)) - int(st8.get("radio_chunks_sent", 0))), errors)
+	svc.call("set_walkie_state", true, false)
+	_check(not bool(svc.call("is_radio_transmitting")) and events == [true, false, true, false], "walkie: unequipping while transmitting should stop and emit radio_state_changed(false) (events %s)" % str(events), errors)
+	svc.call("simulate_capture_16k", _silence_frames(5), false)
+	svc.call("set_walkie_state", true, false)
+	svc.call("request_radio_transmit", true)
+	var st10: Dictionary = svc.call("get_voip_stats")
+	_check(int(st10.get("radio_chunks_sent", 0)) == int(st9.get("radio_chunks_sent", 0)) and events == [true, false, true, false], "walkie: unequipped PTT must not send chunks or re-emit state (events %s)" % str(events), errors)
+	svc.call("set_walkie_state", true, true)
+	_check(bool(svc.call("is_radio_transmitting")) and events == [true, false, true, false, true], "walkie: re-equipping with PTT held should resume transmission (events %s)" % str(events), errors)
+	svc.call("request_radio_transmit", false)
+	svc.call("request_radio_transmit", false)
+	_check(not bool(svc.call("is_radio_transmitting")) and events == [true, false, true, false, true, false], "walkie: releasing PTT should stop and emit once (events %s)" % str(events), errors)
+	var st_rel: Dictionary = svc.call("get_voip_stats")
+	_check(not bool(st_rel.get("radio_transmitting", true)), "walkie: stats radio_transmitting should be false after releasing PTT", errors)
+
+	# --- Dead local player: no receive even with walkie ON + equipped ------------------
+	events.clear()
+	svc.call("set_local_player_context", 7, Vector3.ZERO, false, true)
+	_check(not bool(svc.call("_radio_receive_allowed")), "walkie: dead local context should disallow receive", errors)
+	var st11: Dictionary = svc.call("get_voip_stats")
+	svc.call("_handle_voice_delivery_from", 1, 1, chunk)
+	svc.call("play_radio_clip", clip, 900)
+	svc.call("request_radio_transmit", true)
+	svc.call("simulate_capture_16k", _silence_frames(5), false)
+	var st12: Dictionary = svc.call("get_voip_stats")
+	_check(int(st12.get("radio_unheard", 0)) - int(st11.get("radio_unheard", 0)) == 1 and int(st12.get("radio_clips_gated", 0)) - int(st11.get("radio_clips_gated", 0)) == 1, "walkie: dead context should gate radio delivery + play_radio_clip", errors)
+	_check(not bool(st12.get("radio_transmitting", true)) and int(st12.get("radio_chunks_sent", 0)) == int(st11.get("radio_chunks_sent", 0)) and events.is_empty(), "walkie: dead context must not transmit or emit radio_state_changed", errors)
+
+	# --- Final tallies -----------------------------------------------------------------
+	var stf: Dictionary = svc.call("get_voip_stats")
+	_check(int(stf.get("radio_unheard", -1)) == 3, "walkie: total radio_unheard should be 3 (got %d)" % int(stf.get("radio_unheard", -1)), errors)
+	_check(int(stf.get("radio_clips_gated", -1)) == 2, "walkie: total radio_clips_gated should be 2 (got %d)" % int(stf.get("radio_clips_gated", -1)), errors)
+	_check(int(stf.get("chunks_played_radio", -1)) == 1, "walkie: total chunks_played_radio should be 1 (got %d)" % int(stf.get("chunks_played_radio", -1)), errors)
+	_check(int(stf.get("chunks_played_prox", -1)) == 1, "walkie: total chunks_played_prox should be 1 (got %d)" % int(stf.get("chunks_played_prox", -1)), errors)
+	_check(int(stf.get("chunks_audio_pushed", -1)) == 0, "walkie: headless run must not push audio frames", errors)
+	_check(int(stf.get("radio_chunks_sent", -1)) == 15 and int(stf.get("prox_chunks_sent", -1)) == 18, "walkie: total radio/prox chunks sent should be 15/18 (got %d/%d)" % [int(stf.get("radio_chunks_sent", -1)), int(stf.get("prox_chunks_sent", -1))], errors)
+
+	# Restore a live ON+equipped context and confirm gating lifts again.
+	svc.call("request_radio_transmit", false)
+	svc.call("set_walkie_state", true, true)
+	svc.call("set_local_player_context", 7, Vector3.ZERO, true, true)
+	var ws_end: Dictionary = svc.call("get_walkie_state")
+	_check(bool(svc.call("_radio_receive_allowed")) and bool(ws_end.get("receive_allowed", false)), "walkie: restored ON + alive context should allow receive again", errors)
+
+	if svc.is_connected("radio_state_changed", on_radio):
+		svc.disconnect("radio_state_changed", on_radio)
+	_free_test_node(svc)
+	_free_test_node(p1)
+	_free_test_node(p2_w)
+	_free_test_node(scene_root)
+	_free_test_node(gs)
+	_free_test_node(vp)
+	_free_test_node(nm)
 
 # --- Fake nodes injected through VoiceService's override hooks (unit tests only) ---
 

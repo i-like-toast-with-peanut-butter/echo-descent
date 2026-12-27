@@ -53,8 +53,7 @@ ICONS["icon_mic"] = wrap(
 
 # 3 locker: suit & visor locker
 ICONS["icon_locker"] = wrap(
-    g(f'<rect x="16" y="1" width="32" height="1" rx="0" stroke="none"/>'  # keep structure simple
-      f'<rect x="17" y="6" width="30" height="52" rx="2" fill="{DARK}"/>'
+    g(f'<rect x="17" y="6" width="30" height="52" rx="2" fill="{DARK}"/>'
       f'<path d="M32 6v52M44 8v48"/>'
       f'<path d="M21 13h7M21 17h7M21 21h7M36 13h4M36 17h4M36 21h4" stroke="{STEEL}" stroke-width="1.8"/>'
       f'<path d="M27 32v8M37 32v8" stroke="{AMBER}"/>'

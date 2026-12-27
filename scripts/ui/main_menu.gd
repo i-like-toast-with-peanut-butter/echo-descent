@@ -3,16 +3,20 @@ extends Control
 ## Callsign/profile, host (GameSession.host_fresh_lobby), join (NetworkManager.join_game),
 ## Host Settings modal (HostSettingsUI), controls summary. Built entirely in code.
 
-const COL_PANEL := Color(0.045, 0.058, 0.072, 0.92)
-const COL_BORDER := Color(0.24, 0.34, 0.40, 0.9)
-const COL_ACCENT := Color(0.45, 0.9, 1.0, 1.0)
-const COL_TEXT := Color(0.88, 0.93, 0.96, 1.0)
-const COL_MUTED := Color(0.56, 0.65, 0.72, 1.0)
-const COL_DIM := Color(0.42, 0.50, 0.57, 1.0)
-const COL_OK := Color(0.45, 0.95, 0.6, 1.0)
-const COL_WARN := Color(1.0, 0.78, 0.35, 1.0)
-const COL_DANGER := Color(1.0, 0.35, 0.3, 1.0)
-const COL_GOLD := Color(1.0, 0.82, 0.45, 1.0)
+# Bunker palette (ART_DIRECTION §2.4 via UIArt / ArtTheme): graphite-green plates,
+# worn steel borders, bone text, muted amber primary, rust danger, moss success, CRT teal accents.
+const COL_PANEL := Color(0.094, 0.106, 0.090, 0.94)
+const COL_BORDER := UIArt.BORDER
+const COL_ACCENT := UIArt.AMBER
+const COL_TEAL := UIArt.TEAL
+const COL_TEXT := UIArt.TEXT
+const COL_MUTED := UIArt.TEXT_DIM
+const COL_DIM := UIArt.TEXT_FAINT
+const COL_OK := UIArt.MOSS
+const COL_WARN := UIArt.WARNING
+const COL_DANGER := UIArt.RUST
+const COL_GOLD := UIArt.AMBER
+const COL_STATUS_IDLE := Color(0.78, 0.76, 0.68, 1.0)
 
 const ROW_LABEL_WIDTH := 78.0
 const CONTROLS: Array = [
@@ -52,6 +56,8 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	# Analog bunker terminal theme (ArtTheme when present, inherited by every child below).
+	UIArt.apply_theme(self)
 	_build_ui()
 	_connect_network_signals()
 	_refresh_profile()
@@ -61,7 +67,7 @@ func _ready() -> void:
 	if lost != "":
 		_set_status("Disconnected — %s" % lost, COL_WARN)
 	else:
-		_set_status("Ready. Choose a callsign, then host or join a descent.", Color(0.72, 0.82, 0.88))
+		_set_status("Ready. Choose a callsign, then host or join a descent.", COL_STATUS_IDLE)
 
 
 ## NetworkManager keeps the last host/join/disconnect reason in get_last_error().
@@ -329,7 +335,7 @@ func _set_busy(mode: String) -> void:
 		else:
 			_join_button.text = "JOIN GAME"
 			_join_button.tooltip_text = "Connect to the host. You will enter when the host starts or syncs the scene."
-			_apply_button_kind(_join_button, "secondary")
+			_apply_button_kind(_join_button, "success")
 	if _settings_button != null:
 		_settings_button.disabled = not free
 	if _host_port != null:
@@ -413,29 +419,35 @@ func _build_ui() -> void:
 	page.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(page)
 
-	# --- Title block ---
+	# --- Title block: stencilled bunker-crest logo + industrial heading ---
 	var title_row := HBoxContainer.new()
 	title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_row.add_theme_constant_override("separation", 14)
 	page.add_child(title_row)
+	var logo: TextureRect = UIArt.icon_rect("footer_logo", 62.0, Color(0.86, 0.83, 0.74, 1.0))
+	logo.name = "TitleLogo"
+	logo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	title_row.add_child(logo)
 	var title_col := VBoxContainer.new()
-	title_col.add_theme_constant_override("separation", -2)
+	title_col.add_theme_constant_override("separation", -4)
 	title_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_row.add_child(title_col)
-	var title := _label("ECHO DESCENT", 62, Color(0.9, 0.98, 1.0, 1.0))
+	var title := _label("ECHO DESCENT", 60, Color(0.870, 0.846, 0.760, 1.0), false, "display_bold")
 	title.name = "Title"
-	title.add_theme_color_override("font_shadow_color", Color(0.3, 0.85, 1.0, 0.42))
+	# Worn amber underglow instead of neon: soft dark outline + faint lamp bleed.
+	title.add_theme_color_override("font_shadow_color", Color(0.42, 0.26, 0.08, 0.55))
 	title.add_theme_constant_override("shadow_offset_x", 0)
-	title.add_theme_constant_override("shadow_offset_y", 0)
-	title.add_theme_constant_override("shadow_outline_size", 18)
+	title.add_theme_constant_override("shadow_offset_y", 3)
+	title.add_theme_constant_override("shadow_outline_size", 14)
 	title_col.add_child(title)
-	var subtitle := _label("8-PLAYER CO-OP HORROR ROGUELITE", 16, Color(0.62, 0.80, 0.88, 1.0))
+	var subtitle := _label("8-PLAYER CO-OP HORROR ROGUELITE", 15, COL_TEAL, false, "mono")
 	subtitle.name = "Subtitle"
 	title_col.add_child(subtitle)
 	var title_spacer := Control.new()
 	title_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_row.add_child(title_spacer)
-	var version_label := _label("v%s  ·  GODOT 4.3  ·  HOST-AUTHORITATIVE CO-OP" % GameConfig.VERSION, 11, COL_DIM)
+	var version_label := _label("v%s  ·  BUNKER TERMINAL 07  ·  HOST-AUTHORITATIVE CO-OP" % GameConfig.VERSION, 11, COL_DIM, false, "mono")
 	version_label.name = "VersionLabel"
 	version_label.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	title_row.add_child(version_label)
@@ -473,8 +485,11 @@ func _build_ui() -> void:
 	controls_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right_col.add_child(controls_panel)
 
-	_settings_button = _make_button("HOST SETTINGS  ·  AI DIRECTOR / WHISPER / TTS", "secondary", 13)
+	_settings_button = _make_button("HOST SETTINGS  ·  AI DIRECTOR / WHISPER / TTS", "ghost", 13)
 	_settings_button.name = "HostSettingsButton"
+	_settings_button.icon = UIArt.icon("terminal")
+	if _settings_button.icon != null:
+		_settings_button.add_theme_constant_override("icon_max_width", 20)
 	_settings_button.custom_minimum_size = Vector2(0, 42)
 	_settings_button.tooltip_text = "Configure the host-only AI stack. Keys are stored locally on this machine."
 	_settings_button.pressed.connect(_on_host_settings_pressed)
@@ -484,19 +499,32 @@ func _build_ui() -> void:
 	tip.name = "FooterTip"
 	right_col.add_child(tip)
 
-	# --- Status footer ---
+	# --- Status footer (terminal read-out line on a thin CRT glass strip) ---
 	var footer := PanelContainer.new()
 	footer.name = "StatusFooter"
 	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	footer.add_theme_stylebox_override("panel", _sb(Color(0.03, 0.04, 0.052, 0.88), COL_BORDER, 1, 6, 14, 7))
+	UIArt.style_crt_screen(footer, "hud", 0.06, 3)
 	page.add_child(footer)
-	_status_label = _label("", 13, COL_TEXT, true)
+	_status_label = _label("", 13, COL_TEXT, true, "mono")
 	_status_label.name = "StatusLabel"
 	footer.add_child(_status_label)
 
+	# --- CRT scanline / grain / vignette overlay (pure ambience, ignores the mouse) ---
+	_add_crt_overlay()
+
+
+func _add_crt_overlay() -> void:
+	# Tuned "menu" CRT preset: visible but soft scanlines over the backdrop, never murky.
+	var crt: ColorRect = UIArt.crt_overlay_rect(0.46, "CrtOverlay", "menu")
+	if crt == null:
+		return
+	add_child(crt)
+	crt.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	crt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
 
 func _build_operator_panel() -> PanelContainer:
-	var panel := _make_panel("OperatorPanel")
+	var panel := _make_panel("OperatorPanel", "terminal")
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -504,13 +532,15 @@ func _build_operator_panel() -> PanelContainer:
 
 	var head := HBoxContainer.new()
 	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_theme_constant_override("separation", 8)
 	box.add_child(head)
-	head.add_child(_label("OPERATOR", 15, COL_ACCENT))
+	head.add_child(UIArt.icon_rect("locker", 16.0, COL_ACCENT))
+	head.add_child(_label("OPERATOR", 15, COL_ACCENT, false, "display_bold"))
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
-	_id_label = _label("ID  --------", 11, COL_MUTED)
+	_id_label = _label("ID  --------", 11, COL_DIM, false, "mono")
 	_id_label.name = "IdLabel"
 	head.add_child(_id_label)
 
@@ -518,7 +548,7 @@ func _build_operator_panel() -> PanelContainer:
 	row.add_theme_constant_override("separation", 10)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(row)
-	var cs_label := _label("CALLSIGN", 11, COL_MUTED)
+	var cs_label := _label("CALLSIGN", 11, COL_MUTED, false, "mono")
 	cs_label.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, 0)
 	cs_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(cs_label)
@@ -547,7 +577,7 @@ func _build_operator_panel() -> PanelContainer:
 	_swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	meta_row.add_child(_swatch)
-	_suit_label = _label("SUIT  #4D9ED9  ·  VISOR  STANDARD", 11, COL_MUTED)
+	_suit_label = _label("SUIT  #4D9ED9  ·  VISOR  STANDARD", 11, COL_MUTED, false, "mono")
 	_suit_label.name = "SuitLabel"
 	_suit_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	meta_row.add_child(_suit_label)
@@ -555,7 +585,7 @@ func _build_operator_panel() -> PanelContainer:
 	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	meta_row.add_child(sp2)
-	_core_label = _label("CORE DATA  0", 12, COL_GOLD)
+	_core_label = _label("CORE DATA  0", 12, COL_GOLD, false, "mono")
 	_core_label.name = "CoreDataLabel"
 	_core_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	meta_row.add_child(_core_label)
@@ -566,7 +596,7 @@ func _build_operator_panel() -> PanelContainer:
 
 
 func _build_host_panel() -> PanelContainer:
-	var panel := _make_panel("HostPanel")
+	var panel := _make_panel("HostPanel", "panel")
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -574,19 +604,21 @@ func _build_host_panel() -> PanelContainer:
 
 	var head := HBoxContainer.new()
 	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_theme_constant_override("separation", 8)
 	box.add_child(head)
-	head.add_child(_label("HOST DESCENT", 15, COL_ACCENT))
+	head.add_child(UIArt.icon_rect("host", 16.0, COL_ACCENT))
+	head.add_child(_label("HOST DESCENT", 15, COL_ACCENT, false, "display_bold"))
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
-	head.add_child(_label("UP TO 8 OPERATORS", 10, COL_DIM))
+	head.add_child(_label("UP TO 8 OPERATORS", 10, COL_DIM, false, "mono"))
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(row)
-	var port_label := _label("UDP PORT", 11, COL_MUTED)
+	var port_label := _label("UDP PORT", 11, COL_MUTED, false, "mono")
 	port_label.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, 0)
 	port_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(port_label)
@@ -603,6 +635,9 @@ func _build_host_panel() -> PanelContainer:
 	row.add_child(_host_port)
 	_host_button = _make_button("HOST GAME", "primary", 14)
 	_host_button.name = "HostButton"
+	_host_button.icon = UIArt.icon("host")
+	if _host_button.icon != null:
+		_host_button.add_theme_constant_override("icon_max_width", 20)
 	_host_button.custom_minimum_size = Vector2(0, 38)
 	_host_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_host_button.tooltip_text = "Open a lobby as host and enter the Surface Command Hub."
@@ -615,7 +650,7 @@ func _build_host_panel() -> PanelContainer:
 
 
 func _build_join_panel() -> PanelContainer:
-	var panel := _make_panel("JoinPanel")
+	var panel := _make_panel("JoinPanel", "panel")
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -623,19 +658,21 @@ func _build_join_panel() -> PanelContainer:
 
 	var head := HBoxContainer.new()
 	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_theme_constant_override("separation", 8)
 	box.add_child(head)
-	head.add_child(_label("JOIN DESCENT", 15, COL_ACCENT))
+	head.add_child(UIArt.icon_rect("radio", 16.0, COL_ACCENT))
+	head.add_child(_label("JOIN DESCENT", 15, COL_ACCENT, false, "display_bold"))
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
-	head.add_child(_label("CLIENT", 10, COL_DIM))
+	head.add_child(_label("CLIENT", 10, COL_DIM, false, "mono"))
 
 	var row1 := HBoxContainer.new()
 	row1.add_theme_constant_override("separation", 10)
 	row1.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(row1)
-	var ip_label := _label("HOST IP", 11, COL_MUTED)
+	var ip_label := _label("HOST IP", 11, COL_MUTED, false, "mono")
 	ip_label.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, 0)
 	ip_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row1.add_child(ip_label)
@@ -656,7 +693,7 @@ func _build_join_panel() -> PanelContainer:
 	row2.add_theme_constant_override("separation", 10)
 	row2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(row2)
-	var port_label := _label("PORT", 11, COL_MUTED)
+	var port_label := _label("PORT", 11, COL_MUTED, false, "mono")
 	port_label.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, 0)
 	port_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row2.add_child(port_label)
@@ -674,8 +711,11 @@ func _build_join_panel() -> PanelContainer:
 	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row2.add_child(sp2)
-	_join_button = _make_button("JOIN GAME", "secondary", 14)
+	_join_button = _make_button("JOIN GAME", "success", 14)
 	_join_button.name = "JoinButton"
+	_join_button.icon = UIArt.icon("radio")
+	if _join_button.icon != null:
+		_join_button.add_theme_constant_override("icon_max_width", 20)
 	_join_button.custom_minimum_size = Vector2(168, 38)
 	_join_button.tooltip_text = "Connect to the host. You will enter when the host starts or syncs the scene."
 	_join_button.pressed.connect(_on_join_pressed)
@@ -687,7 +727,7 @@ func _build_join_panel() -> PanelContainer:
 
 
 func _build_controls_panel() -> PanelContainer:
-	var panel := _make_panel("ControlsPanel")
+	var panel := _make_panel("ControlsPanel", "panel")
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 8)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -695,13 +735,15 @@ func _build_controls_panel() -> PanelContainer:
 
 	var head := HBoxContainer.new()
 	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_theme_constant_override("separation", 8)
 	box.add_child(head)
-	head.add_child(_label("CONTROLS", 15, COL_ACCENT))
+	head.add_child(UIArt.icon_rect("manual", 16.0, COL_ACCENT))
+	head.add_child(_label("CONTROLS", 15, COL_ACCENT, false, "display_bold"))
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
-	head.add_child(_label("KEYBOARD + MOUSE", 10, COL_DIM))
+	head.add_child(_label("KEYBOARD + MOUSE", 10, COL_DIM, false, "mono"))
 
 	var grid := GridContainer.new()
 	grid.columns = 2
@@ -711,10 +753,11 @@ func _build_controls_panel() -> PanelContainer:
 	box.add_child(grid)
 	for pair in CONTROLS:
 		var entry: Array = pair as Array
-		var key_label := _label(str(entry[0]), 12, Color(0.62, 0.93, 1.0, 1.0))
+		# Key caps read like stamped amber key legends; actions in bone body copy.
+		var key_label := _label(str(entry[0]), 12, UIArt.AMBER, false, "mono")
 		key_label.custom_minimum_size = Vector2(96, 0)
 		grid.add_child(key_label)
-		var action_label := _label(str(entry[1]), 12, Color(0.80, 0.86, 0.90, 1.0), true)
+		var action_label := _label(str(entry[1]), 12, Color(0.80, 0.78, 0.70, 1.0), true)
 		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(action_label)
 
@@ -723,8 +766,12 @@ func _build_controls_panel() -> PanelContainer:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(spacer)
 
-	var notes_title := _label("FIELD NOTES", 11, COL_ACCENT)
-	box.add_child(notes_title)
+	var rule_notes := ColorRect.new()
+	rule_notes.color = Color(0.290, 0.306, 0.267, 0.55)
+	rule_notes.custom_minimum_size = Vector2(0, 1)
+	rule_notes.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(rule_notes)
+	box.add_child(_label("FIELD NOTES", 11, COL_TEAL, false, "mono"))
 	var notes: Array[String] = [
 		"Sprinting makes noise. Listeners are blind — not deaf.",
 		"Crouch under laser tripwires. Never sprint through a dark doorway.",
@@ -734,18 +781,18 @@ func _build_controls_panel() -> PanelContainer:
 		var note_row := HBoxContainer.new()
 		note_row.add_theme_constant_override("separation", 8)
 		note_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var bullet := _label("•", 11, Color(0.56, 0.65, 0.72, 1.0))
+		var bullet := _label("•", 12, COL_ACCENT)
 		bullet.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 		note_row.add_child(bullet)
 		note_row.add_child(_label(note, 11, COL_MUTED, true))
 		box.add_child(note_row)
 
 	var rule := ColorRect.new()
-	rule.color = Color(0.24, 0.34, 0.40, 0.45)
+	rule.color = Color(0.290, 0.306, 0.267, 0.55)
 	rule.custom_minimum_size = Vector2(0, 1)
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(rule)
-	var tagline := _label("Trust the flashlight. Doubt the voice on the radio.", 12, Color(0.72, 0.62, 0.86, 1.0), true)
+	var tagline := _label("Trust the flashlight. Doubt the voice on the radio.", 12, Color(0.66, 0.72, 0.56, 1.0), true)
 	box.add_child(tagline)
 	return panel
 
@@ -754,21 +801,24 @@ func _build_controls_panel() -> PanelContainer:
 # Widget helpers
 # ===========================================================================
 
-func _make_panel(panel_name: String) -> PanelContainer:
+## Bunker plates: "terminal" (operator plate), "panel" (host / join / controls), etc. — ArtTheme variants.
+func _make_panel(panel_name: String, variant: String = "panel") -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = panel_name
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel.add_theme_stylebox_override("panel", _sb(COL_PANEL, COL_BORDER, 1, 7, 16, 12))
+	# CRT tube bezel: slightly rounder corners + faint scanline glass behind the content.
+	UIArt.style_crt_screen(panel, variant, 0.055, 4)
 	return panel
 
 
-## kind: "primary" (cyan call-to-action), "secondary" (neutral) or "danger" (abort / destructive).
+## kind: "primary" (amber call-to-action), "success" (moss join), "ghost" (quiet), "secondary"/"default"
+## or "danger" (rust abort / destructive). Icons are attached by callers and survive restyling.
 func _make_button(text: String, kind: String, font_size: int = 13) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", font_size)
+	UIArt.set_button_font_size(b, font_size)
 	_apply_button_kind(b, kind)
 	return b
 
@@ -776,46 +826,14 @@ func _make_button(text: String, kind: String, font_size: int = 13) -> Button:
 func _apply_button_kind(b: Button, kind: String) -> void:
 	if b == null:
 		return
-	var bg: Color = Color(0.09, 0.12, 0.145, 0.96)
-	var hover: Color = Color(0.14, 0.19, 0.22, 0.98)
-	var press: Color = Color(0.06, 0.09, 0.11, 1.0)
-	var border: Color = Color(0.30, 0.38, 0.44, 0.95)
-	var hover_border: Color = COL_ACCENT
-	var fg: Color = COL_TEXT
-	if kind == "primary":
-		bg = Color(0.10, 0.34, 0.42, 0.98)
-		hover = Color(0.13, 0.44, 0.54, 1.0)
-		press = Color(0.07, 0.26, 0.33, 1.0)
-		border = COL_ACCENT
-		fg = Color(0.93, 0.99, 1.0, 1.0)
-	elif kind == "danger":
-		bg = Color(0.36, 0.10, 0.09, 0.98)
-		hover = Color(0.50, 0.15, 0.12, 1.0)
-		press = Color(0.28, 0.07, 0.06, 1.0)
-		border = COL_DANGER
-		hover_border = Color(1.0, 0.55, 0.5, 1.0)
-		fg = Color(1.0, 0.92, 0.9, 1.0)
-	b.add_theme_stylebox_override("normal", _sb(bg, border, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("hover", _sb(hover, hover_border, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("pressed", _sb(press, hover_border, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("focus", _sb(bg, border, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("disabled", _sb(Color(0.07, 0.085, 0.10, 0.72), Color(0.20, 0.25, 0.29, 0.7), 1, 5, 16, 8))
-	b.add_theme_color_override("font_color", fg)
-	b.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_pressed_color", fg)
-	b.add_theme_color_override("font_focus_color", fg)
-	b.add_theme_color_override("font_hover_pressed_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_disabled_color", Color(0.45, 0.52, 0.58, 0.85))
+	if not b.has_meta("uiart_font_size"):
+		UIArt.set_button_font_size(b, 13)
+	UIArt.style_button(b, kind)
 
 
 func _style_line_edit(edit: LineEdit) -> void:
-	edit.add_theme_stylebox_override("normal", _sb(Color(0.03, 0.04, 0.052, 0.98), Color(0.24, 0.32, 0.38, 0.95), 1, 4, 10, 6))
-	edit.add_theme_stylebox_override("focus", _sb(Color(0.04, 0.055, 0.07, 1.0), COL_ACCENT, 1, 4, 10, 6))
-	edit.add_theme_stylebox_override("read_only", _sb(Color(0.03, 0.04, 0.052, 0.65), Color(0.18, 0.24, 0.28, 0.8), 1, 4, 10, 6))
-	edit.add_theme_color_override("font_color", COL_TEXT)
-	edit.add_theme_color_override("font_placeholder_color", Color(0.42, 0.50, 0.57, 0.8))
-	edit.add_theme_color_override("caret_color", COL_ACCENT)
-	edit.add_theme_color_override("selection_color", Color(0.2, 0.55, 0.7, 0.55))
+	# Dark CRT mono input field (ArtTheme style_input / built-in fallback).
+	UIArt.style_input(edit)
 	edit.add_theme_font_size_override("font_size", 14)
 
 
@@ -827,9 +845,10 @@ func _style_spinbox(spin: SpinBox) -> void:
 		le.alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 
-func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> Label:
+func _label(text: String, font_size: int, color: Color, wrap: bool = false, font_kind: String = "display_regular") -> Label:
 	var l := Label.new()
 	l.text = text
+	l.add_theme_font_override("font", UIArt.font(font_kind))
 	l.add_theme_font_size_override("font_size", font_size)
 	l.add_theme_color_override("font_color", color)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -840,16 +859,7 @@ func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> L
 
 
 func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(border_w)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = float(pad_x)
-	sb.content_margin_right = float(pad_x)
-	sb.content_margin_top = float(pad_y)
-	sb.content_margin_bottom = float(pad_y)
-	return sb
+	return UIArt.box(bg, border, border_w, mini(radius, 3), pad_x, pad_y, false)
 
 
 # ===========================================================================
@@ -857,6 +867,9 @@ func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: in
 # ===========================================================================
 
 class MenuBackdrop extends Control:
+	## Derelict bunker wall behind the terminal: sooty concrete-black gradient, faint block
+	## seams, a dying sonar/CRT scope bloom in the gap between columns (dim teal + a weak
+	## amber filament), rusted conduit hints and heavy vignette. No bright sci-fi cyan.
 	var _time: float = 0.0
 
 	func _ready() -> void:
@@ -872,53 +885,135 @@ class MenuBackdrop extends Control:
 		var h: float = size.y
 		if w < 8.0 or h < 8.0:
 			return
-		# Base vertical gradient.
-		var top := Color(0.030, 0.052, 0.075, 1.0)
-		var bottom := Color(0.010, 0.014, 0.020, 1.0)
+		# Sooty grey-green gradient: dirty concrete top, near-black floor.
+		var top := Color(0.058, 0.066, 0.056, 1.0)
+		var bottom := Color(0.014, 0.017, 0.014, 1.0)
 		draw_polygon(
 			PackedVector2Array([Vector2(0, 0), Vector2(w, 0), Vector2(w, h), Vector2(0, h)]),
 			PackedColorArray([top, top, bottom, bottom])
 		)
-		# Focal glow: the echo source (sonar / elevator shaft), centered in the open gap.
-		var c := Vector2(w * 0.52, h * 0.47)
-		var pulse: float = 0.5 + 0.5 * sin(_time * 0.9)
-		for i in range(16):
-			var t: float = float(i) / 15.0
-			var r: float = lerpf(440.0, 26.0, t)
-			var a: float = 0.016 + 0.020 * t + 0.010 * pulse * t
-			draw_circle(c, r, Color(0.10, 0.38, 0.50, a))
-		draw_circle(c, 24.0, Color(0.02, 0.05, 0.07, 0.85))
-		draw_circle(c, 8.0 + 1.5 * pulse, Color(0.45, 0.9, 1.0, 0.42 + 0.22 * pulse))
-		# Static guide rings.
-		var guide_rings: Array[float] = [110.0, 205.0, 310.0, 420.0]
-		for rr in guide_rings:
-			draw_arc(c, rr, 0.0, TAU, 96, Color(0.45, 0.9, 1.0, 0.055), 1.0, true)
-		# Expanding echo pulses.
-		for k in range(6):
-			var phase: float = fposmod(_time * 0.085 + float(k) / 6.0, 1.0)
-			var radius: float = 34.0 + phase * 540.0
-			var alpha: float = pow(1.0 - phase, 1.7) * 0.30
-			draw_arc(c, radius, 0.0, TAU, 128, Color(0.45, 0.9, 1.0, alpha), 1.6, true)
-		# Bearing ticks orbiting the source.
-		for k in range(24):
-			var ang: float = TAU * float(k) / 24.0 + _time * 0.03
+		# Faint poured-concrete panel seams every 64 px (blueprint graticule, almost subliminal).
+		var seam_col := Color(0.30, 0.34, 0.29, 0.065)
+		var cell: float = 64.0
+		var gx: float = 0.0
+		while gx < w:
+			draw_line(Vector2(gx, 0.0), Vector2(gx, h), seam_col, 1.0)
+			gx += cell
+		var gy: float = 0.0
+		while gy < h:
+			draw_line(Vector2(0.0, gy), Vector2(w, gy), seam_col, 1.0)
+			gy += cell
+		# Stencilled sector marks in the corners of the wall (worn paint, barely visible).
+		draw_line(Vector2(w * 0.60, 26.0), Vector2(w * 0.60 + 150.0, 26.0), Color(0.50, 0.44, 0.30, 0.10), 2.0)
+		draw_line(Vector2(w * 0.60, 34.0), Vector2(w * 0.60 + 86.0, 34.0), Color(0.50, 0.44, 0.30, 0.07), 1.0)
+
+		# Focal point: the old sonar / shaft scope, sunk between the columns.
+		var c := Vector2(w * 0.52, h * 0.48)
+		var pulse: float = 0.5 + 0.5 * sin(_time * 0.8)
+		# Dim, murky lamp bloom (teal-grey drifting toward sickly ochre) - no neon.
+		var bloom: Color = Color(0.28, 0.40, 0.33, 1.0).lerp(Color(0.52, 0.38, 0.18, 1.0), 0.34 + 0.26 * sin(_time * 0.21))
+		for i in range(14):
+			var t: float = float(i) / 13.0
+			var r: float = lerpf(430.0, 30.0, t)
+			var a: float = 0.016 + 0.020 * t + 0.008 * pulse * t
+			draw_circle(c, r, Color(bloom.r, bloom.g, bloom.b, a))
+		# Scope housing: dark hatch, worn steel rim, weak amber filament that flickers.
+		draw_circle(c, 31.0, Color(0.022, 0.027, 0.023, 0.94))
+		draw_arc(c, 31.0, 0.0, TAU, 48, Color(0.30, 0.31, 0.27, 0.9), 2.0, true)
+		draw_arc(c, 35.0, 0.0, TAU, 48, Color(0.10, 0.11, 0.10, 0.9), 1.0, true)
+		var flick: float = 0.82 + 0.18 * sin(_time * 11.0) * sin(_time * 3.7)
+		draw_circle(c, 5.0 + 1.3 * pulse, Color(0.85, 0.60, 0.26, (0.38 + 0.24 * pulse) * flick))
+		draw_circle(c, 13.0, Color(0.85, 0.60, 0.26, 0.05 * flick))
+
+		# Weathered range rings (old scope graticule).
+		var rings: Array[float] = [96.0, 188.0, 286.0, 392.0]
+		for rr in rings:
+			draw_arc(c, rr, 0.0, TAU, 96, Color(0.50, 0.62, 0.54, 0.085), 1.0, true)
+		# Crosshair ticks around the scope.
+		for k in range(4):
+			var ang: float = TAU * float(k) / 4.0
 			var dir := Vector2(cos(ang), sin(ang))
-			draw_line(c + dir * 62.0, c + dir * 74.0, Color(0.45, 0.9, 1.0, 0.15), 1.0, true)
-		# Subtle scanlines.
+			draw_line(c + dir * 38.0, c + dir * 48.0, Color(0.50, 0.62, 0.54, 0.22), 1.0, true)
+		# Slow echo sweeps: dim CRT-teal rings creeping outward and fading.
+		for k in range(5):
+			var phase: float = fposmod(_time * 0.075 + float(k) / 5.0, 1.0)
+			var radius: float = 42.0 + phase * 500.0
+			var alpha: float = pow(1.0 - phase, 1.8) * 0.20
+			draw_arc(c, radius, 0.0, TAU, 128, Color(0.54, 0.68, 0.60, alpha), 1.4, true)
+		# Dying radar sweep arm.
+		var sweep_ang: float = _time * 0.35
+		draw_arc(c, 188.0, sweep_ang - 0.55, sweep_ang, 16, Color(0.62, 0.74, 0.62, 0.20), 2.0, true)
+
+		# Rusted conduit / support-beam silhouettes on the right half.
+		var rx: float = w * 0.80
+		draw_line(Vector2(rx, 0.0), Vector2(rx, h), Color(0.0, 0.0, 0.0, 0.30), 6.0)
+		draw_line(Vector2(rx + 6.0, 0.0), Vector2(rx + 6.0, h), Color(0.42, 0.30, 0.18, 0.11), 1.0)
+		draw_line(Vector2(w * 0.905, 0.0), Vector2(w * 0.905, h), Color(0.0, 0.0, 0.0, 0.24), 10.0)
+		# Rust weep streaks under the beam joints.
+		draw_line(Vector2(rx - 2.0, h * 0.58), Vector2(rx - 3.0, h * 0.84), Color(0.45, 0.22, 0.10, 0.16), 3.0)
+		draw_line(Vector2(w * 0.905 + 3.0, h * 0.30), Vector2(w * 0.905 + 2.0, h * 0.52), Color(0.45, 0.22, 0.10, 0.13), 3.0)
+
+		# Glass highlight arc on the black scope ring (old tube reflection, top-left).
+		draw_arc(c, 28.0, deg_to_rad(-152.0), deg_to_rad(-78.0), 14, Color(0.90, 0.88, 0.78, 0.30), 2.0, true)
+		draw_arc(c, 24.5, deg_to_rad(-140.0), deg_to_rad(-108.0), 8, Color(0.92, 0.90, 0.80, 0.16), 1.0, true)
+
+		# Coarse CRT scanlines (the shader overlay adds fine grain + vignette in windowed mode).
 		var y: float = 0.0
 		while y < h:
-			draw_line(Vector2(0.0, y), Vector2(w, y), Color(0.0, 0.0, 0.0, 0.05), 1.0)
+			draw_line(Vector2(0.0, y), Vector2(w, y), Color(0.0, 0.0, 0.0, 0.065), 1.0)
 			y += 4.0
-		# Left-side readability gradient.
-		var shade := Color(0.008, 0.012, 0.018, 0.78)
-		var clear := Color(0.008, 0.012, 0.018, 0.0)
+		# Left-side readability gradient + bottom vignette.
+		var shade := Color(0.010, 0.013, 0.011, 0.80)
+		var clear := Color(0.010, 0.013, 0.011, 0.0)
 		draw_polygon(
 			PackedVector2Array([Vector2(0, 0), Vector2(w * 0.56, 0), Vector2(w * 0.56, h), Vector2(0, h)]),
 			PackedColorArray([shade, clear, clear, shade])
 		)
-		# Bottom vignette.
-		var bottom_shade := Color(0.0, 0.0, 0.0, 0.42)
+		var bottom_shade := Color(0.0, 0.0, 0.0, 0.45)
 		draw_polygon(
 			PackedVector2Array([Vector2(0, h * 0.82), Vector2(w, h * 0.82), Vector2(w, h), Vector2(0, h)]),
 			PackedColorArray([clear, clear, bottom_shade, bottom_shade])
 		)
+
+		# --- Old camera / TV viewfinder OSD layer (subtle; every panel sits above this backdrop) ---
+		# Faint warm CRT-glass bloom behind the bunker crest (top-left title block).
+		var logo_c := Vector2(72.0, 65.0)
+		draw_circle(logo_c, 52.0, Color(0.82, 0.60, 0.26, 0.026))
+		draw_circle(logo_c, 38.0, Color(0.82, 0.60, 0.26, 0.034))
+		draw_circle(logo_c, 26.0, Color(0.88, 0.72, 0.40, 0.040))
+		# Viewfinder corner brackets.
+		var m: float = 19.0
+		var arm: float = 24.0
+		var br_col := Color(0.74, 0.72, 0.62, 0.30)
+		draw_line(Vector2(m, m), Vector2(m + arm, m), br_col, 1.5, true)
+		draw_line(Vector2(m, m), Vector2(m, m + arm), br_col, 1.5, true)
+		draw_line(Vector2(w - m, m), Vector2(w - m - arm, m), br_col, 1.5, true)
+		draw_line(Vector2(w - m, m), Vector2(w - m, m + arm), br_col, 1.5, true)
+		draw_line(Vector2(m, h - m), Vector2(m + arm, h - m), br_col, 1.5, true)
+		draw_line(Vector2(m, h - m), Vector2(m, h - m - arm), br_col, 1.5, true)
+		draw_line(Vector2(w - m, h - m), Vector2(w - m - arm, h - m), br_col, 1.5, true)
+		draw_line(Vector2(w - m, h - m), Vector2(w - m, h - m - arm), br_col, 1.5, true)
+		# Top lens-scale tick ruler (very faint).
+		var tick_col := Color(0.62, 0.68, 0.58, 0.20)
+		var tx: float = w * 0.52 - 84.0
+		var ti: int = 0
+		while tx <= w * 0.52 + 84.0:
+			var th: float = 6.0 if ti % 4 == 0 else 3.0
+			draw_line(Vector2(tx, 9.0), Vector2(tx, 9.0 + th), tick_col, 1.0)
+			tx += 8.0
+			ti += 1
+		# OSD microcopy: blinking REC dot + "REC   BUNKER CAM 07   SIG 03".
+		var osd_font: Font = UIArt.font("mono")
+		if osd_font != null:
+			var osd_txt: String = "REC   BUNKER CAM 07   SIG 03"
+			var osd_size: int = 11
+			var tw: float = osd_font.get_string_size(osd_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, osd_size).x
+			var ox: float = w * 0.52 - (tw + 14.0) * 0.5
+			var oy: float = 34.0
+			var blink: float = 0.35 + 0.65 * (0.5 + 0.5 * sin(_time * 2.6))
+			draw_circle(Vector2(ox + 3.0, oy - 4.0), 3.0, Color(0.86, 0.40, 0.28, 0.30 + 0.55 * blink))
+			draw_string(osd_font, Vector2(ox + 14.0, oy), osd_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, osd_size, Color(0.72, 0.76, 0.66, 0.56))
+		# Faint horizontal tracking band drifting down the "tape" (slow, low opacity).
+		var ty: float = fposmod(_time * 13.0, h + 120.0) - 60.0
+		draw_line(Vector2(0.0, ty), Vector2(w, ty), Color(0.82, 0.86, 0.78, 0.045), 1.0)
+		draw_line(Vector2(0.0, ty + 2.0), Vector2(w, ty + 2.0), Color(0.0, 0.0, 0.0, 0.10), 2.0)

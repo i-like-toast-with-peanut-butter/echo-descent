@@ -27,14 +27,20 @@ const DEFAULT_SETTINGS := {
 	"director_interval_sec": 11.0,
 }
 
-const COL_PANEL := Color(0.045, 0.058, 0.072, 0.985)
-const COL_BORDER := Color(0.24, 0.34, 0.40, 0.95)
-const COL_ACCENT := Color(0.45, 0.9, 1.0, 1.0)
-const COL_TEXT := Color(0.88, 0.93, 0.96, 1.0)
-const COL_MUTED := Color(0.56, 0.65, 0.72, 1.0)
-const COL_OK := Color(0.45, 0.95, 0.6, 1.0)
-const COL_WARN := Color(1.0, 0.78, 0.35, 1.0)
-const COL_DANGER := Color(1.0, 0.35, 0.3, 1.0)
+# Bunker palette (ART_DIRECTION §2.4 via UIArt / ArtTheme).
+const COL_PANEL := UIArt.BG_RAISED
+const COL_BORDER := UIArt.BORDER
+const COL_ACCENT := UIArt.AMBER
+const COL_TEAL := UIArt.TEAL
+const COL_TEXT := UIArt.TEXT
+const COL_MUTED := UIArt.TEXT_DIM
+const COL_FAINT := UIArt.TEXT_FAINT
+const COL_OK := UIArt.MOSS
+const COL_WARN := UIArt.WARNING
+const COL_DANGER := UIArt.RUST
+const COL_WHISPER := UIArt.AMBER
+const COL_LLM := UIArt.TEAL
+const COL_TTS := UIArt.MOSS
 
 var _built: bool = false
 var _open: bool = false
@@ -147,6 +153,8 @@ func _ensure_built() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Control root: the bunker theme (fonts, buttons, inputs, scrollbars...) is inherited.
+	UIArt.apply_theme(self)
 
 	# Dim backdrop (blocks all clicks to whatever is underneath).
 	var dim := ColorRect.new()
@@ -166,7 +174,8 @@ func _ensure_built() -> void:
 	_frame.name = "SettingsFrame"
 	_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 	_frame.custom_minimum_size = Vector2(840, 0)
-	_frame.add_theme_stylebox_override("panel", _sb(COL_PANEL, COL_BORDER, 1, 10, 22, 16))
+	# CRT tube bezel: slightly rounder corners + faint scanline glass behind the content.
+	UIArt.style_crt_screen(_frame, "dialog", 0.08, 5)
 	center.add_child(_frame)
 
 	var root := VBoxContainer.new()
@@ -180,24 +189,32 @@ func _ensure_built() -> void:
 	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.add_theme_constant_override("separation", 12)
 	root.add_child(header)
-	header.add_child(_label("HOST SETTINGS", 24, COL_ACCENT))
-	var sub := _label("AI DIRECTOR  ·  WHISPER  ·  TTS VOICE CLONE", 11, COL_MUTED)
+	var head_icon: TextureRect = UIArt.icon_rect("host", 26.0, COL_ACCENT)
+	head_icon.name = "HostSettingsIcon"
+	header.add_child(head_icon)
+	header.add_child(_label("HOST SETTINGS", 24, COL_ACCENT, false, "display_bold"))
+	var sub := _label("AI DIRECTOR  ·  WHISPER  ·  TTS VOICE CLONE", 11, COL_FAINT, false, "mono")
 	sub.size_flags_vertical = Control.SIZE_SHRINK_END
 	header.add_child(sub)
+	# Tiny old-TV OSD tag.
+	var hs_osd := _label("● CH 09  ·  CONFIG", 9, Color(0.50, 0.62, 0.55, 0.55), false, "mono")
+	hs_osd.name = "HostSettingsOsd"
+	hs_osd.size_flags_vertical = Control.SIZE_SHRINK_END
+	header.add_child(hs_osd)
 	var h_spacer := Control.new()
 	h_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.add_child(h_spacer)
-	var path_label := _label(SETTINGS_PATH, 11, Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.85))
+	var path_label := _label(SETTINGS_PATH, 11, COL_FAINT, false, "mono")
 	path_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(path_label)
 
-	# Info banner
+	# Info banner (dim CRT-teal plate: host-only / keys stay local)
 	var info_panel := PanelContainer.new()
 	info_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	info_panel.add_theme_stylebox_override("panel", _sb(Color(0.08, 0.16, 0.20, 0.85), Color(0.30, 0.52, 0.60, 0.8), 1, 5, 12, 7))
+	info_panel.add_theme_stylebox_override("panel", UIArt.box(Color(0.058, 0.082, 0.070, 0.94), Color(COL_TEAL.r, COL_TEAL.g, COL_TEAL.b, 0.75), 1, 2, 12, 7, true))
 	root.add_child(info_panel)
-	var info_label := _label(INFO_TEXT, 12, Color(0.78, 0.93, 0.98, 1.0), true)
+	var info_label := _label(INFO_TEXT, 12, Color(0.76, 0.84, 0.79, 1.0), true)
 	info_label.name = "InfoBanner"
 	info_panel.add_child(info_label)
 
@@ -220,7 +237,7 @@ func _ensure_built() -> void:
 	status_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	status_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_row.add_child(status_spacer)
-	var status_note := _label("SAVED CONFIGURATION", 10, Color(0.42, 0.50, 0.57, 1.0))
+	var status_note := _label("SAVED CONFIGURATION", 10, COL_FAINT, false, "mono")
 	status_note.name = "StatusNote"
 	status_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	status_row.add_child(status_note)
@@ -248,7 +265,7 @@ func _ensure_built() -> void:
 	_build_tts_section()
 
 	# Status line
-	_status_label = _label("", 12, COL_MUTED)
+	_status_label = _label("", 12, COL_MUTED, false, "mono")
 	_status_label.name = "StatusLabel"
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_label.custom_minimum_size = Vector2(0, 18)
@@ -259,7 +276,7 @@ func _ensure_built() -> void:
 	buttons.add_theme_constant_override("separation", 10)
 	buttons.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(buttons)
-	_reset_button = _make_button("RESET TO DEFAULTS", false)
+	_reset_button = _make_button("RESET TO DEFAULTS", "ghost")
 	_reset_button.tooltip_text = "Restore every host setting to its built-in default."
 	_reset_button.pressed.connect(_on_reset_pressed)
 	buttons.add_child(_reset_button)
@@ -267,11 +284,13 @@ func _ensure_built() -> void:
 	b_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	buttons.add_child(b_spacer)
-	_close_button = _make_button("CLOSE", false)
+	_close_button = _make_button("CLOSE", "default")
 	_close_button.tooltip_text = "Close without saving (Esc)."
 	_close_button.pressed.connect(close_panel)
 	buttons.add_child(_close_button)
-	_save_button = _make_button("SAVE SETTINGS", true)
+	_save_button = _make_button("SAVE SETTINGS", "primary")
+	_save_button.icon = UIArt.icon("host")
+	_save_button.add_theme_constant_override("icon_max_width", 20)
 	_save_button.tooltip_text = "Write these values to user://host_settings.cfg."
 	_save_button.pressed.connect(_on_save_pressed)
 	buttons.add_child(_save_button)
@@ -293,13 +312,20 @@ func _ensure_built() -> void:
 	_save_button.name = "SaveButton"
 	_update_status_badges()
 
+	# Restrained full-screen CRT overlay (ignores the mouse; hidden with this panel).
+	var crt: ColorRect = UIArt.crt_overlay_rect(0.36, "CrtOverlay", "modal")
+	if crt != null:
+		add_child(crt)
+		crt.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		crt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
 
 func _build_whisper_section() -> void:
 	var grid := _build_section(
 		_form_box,
 		"CLOUDFLARE WHISPER — SPEECH TO TEXT",
 		"Transcribes gated speech segments so the Director can hear what your squad says. Leave the token blank to disable transcription (subtitles still work).",
-		Color(1.0, 0.72, 0.35, 1.0)
+		COL_WHISPER
 	)
 	_acc_id_edit = _make_line_edit("Cloudflare account ID")
 	_add_row(grid, "Cloudflare Account ID", _acc_id_edit)
@@ -314,7 +340,7 @@ func _build_llm_section() -> void:
 		_form_box,
 		"LLM DIRECTOR — MIMIC REASONING",
 		"Any OpenAI-compatible chat completions endpoint. The Director decides when Mimics lure, ambush or hijack the radio. Without a key the built-in heuristic takes over.",
-		Color(0.42, 0.82, 1.0, 1.0)
+		COL_LLM
 	)
 	_llm_url_edit = _make_line_edit("https://your-endpoint/v1")
 	_add_row(grid, "LLM Endpoint URL", _llm_url_edit)
@@ -337,6 +363,10 @@ func _build_llm_section() -> void:
 	_interval_spin.allow_lesser = false
 	_interval_spin.custom_minimum_size = Vector2(120, 32)
 	_interval_spin.tooltip_text = "How often the Director considers a new action while a Mimic is active."
+	var spin_edit: LineEdit = _interval_spin.get_line_edit()
+	if spin_edit != null:
+		UIArt.style_input(spin_edit)
+		spin_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_add_row(grid, "Director interval", _interval_spin)
 	_interval_spin.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 
@@ -346,7 +376,7 @@ func _build_tts_section() -> void:
 		_form_box,
 		"TTS VOICE CLONE — MIMIC SPEECH",
 		"Optional. When spliced clips cannot cover a line, the host asks this provider to synthesize it. Without one, Mimics speak through subtitles only.",
-		Color(0.74, 0.6, 1.0, 1.0)
+		COL_TTS
 	)
 	_tts_provider_opt = OptionButton.new()
 	_tts_provider_opt.name = "TtsProviderOption"
@@ -368,13 +398,13 @@ func _build_section(parent: VBoxContainer, title: String, caption: String, accen
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel.add_theme_stylebox_override("panel", _sb(Color(0.07, 0.088, 0.108, 0.94), Color(0.20, 0.28, 0.34, 0.9), 1, 6, 14, 10))
+	UIArt.style_panel(panel, "panel")
 	parent.add_child(panel)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(v)
-	v.add_child(_label(title, 14, accent))
+	v.add_child(_label(title, 14, accent, false, "display_bold"))
 	if caption != "":
 		var cap := _label(caption, 11, COL_MUTED, true)
 		v.add_child(cap)
@@ -408,6 +438,8 @@ func _make_line_edit(placeholder: String, secret: bool = false) -> LineEdit:
 	e.custom_minimum_size = Vector2(0, 32)
 	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	e.caret_blink = true
+	# CRT-style mono input field (ArtTheme style_input, or built-in fallback).
+	UIArt.style_input(e)
 	return e
 
 
@@ -415,30 +447,23 @@ func _make_check(text: String) -> CheckButton:
 	var c := CheckButton.new()
 	c.text = text
 	c.tooltip_text = text
-	c.add_theme_font_size_override("font_size", 12)
+	UIArt.apply_font(c, "display_semibold", 12)
 	c.add_theme_color_override("font_color", COL_TEXT)
 	c.add_theme_color_override("font_hover_color", COL_ACCENT)
-	c.add_theme_color_override("font_pressed_color", COL_TEXT)
+	c.add_theme_color_override("font_pressed_color", COL_ACCENT)
 	c.add_theme_color_override("font_focus_color", COL_TEXT)
+	c.add_theme_color_override("font_hover_pressed_color", COL_ACCENT)
+	c.add_theme_color_override("font_disabled_color", COL_FAINT)
 	return c
 
 
-func _make_button(text: String, primary: bool) -> Button:
+func _make_button(text: String, kind: String) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(150, 36)
-	b.add_theme_font_size_override("font_size", 13)
-	var bg: Color = Color(0.10, 0.34, 0.42, 0.98) if primary else Color(0.09, 0.11, 0.13, 0.96)
-	var hover: Color = Color(0.13, 0.42, 0.52, 1.0) if primary else Color(0.14, 0.18, 0.21, 0.98)
-	var fg: Color = Color(0.92, 0.99, 1.0, 1.0) if primary else COL_TEXT
-	b.add_theme_stylebox_override("normal", _sb(bg, COL_ACCENT if primary else Color(0.28, 0.36, 0.42, 0.95), 1, 5, 16, 8))
-	b.add_theme_stylebox_override("hover", _sb(hover, COL_ACCENT, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("pressed", _sb(bg.darkened(0.15), COL_ACCENT, 1, 5, 16, 8))
-	b.add_theme_stylebox_override("focus", _sb(hover, COL_ACCENT, 1, 5, 16, 8))
-	b.add_theme_color_override("font_color", fg)
-	b.add_theme_color_override("font_hover_color", Color(1, 1, 1, 1))
-	b.add_theme_color_override("font_pressed_color", fg)
+	UIArt.set_button_font_size(b, 13)
+	UIArt.style_button(b, kind)
 	return b
 
 
@@ -533,9 +558,9 @@ func _load_fields(settings: Dictionary) -> void:
 func _outline_field(edit: LineEdit, invalid: bool) -> void:
 	if edit == null:
 		return
-	var border: Color = COL_DANGER if invalid else Color(0.24, 0.32, 0.38, 0.95)
-	edit.add_theme_stylebox_override("normal", _sb(Color(0.035, 0.045, 0.058, 0.98), border, 1, 4, 10, 6))
-	edit.add_theme_stylebox_override("focus", _sb(Color(0.045, 0.058, 0.072, 1.0), COL_ACCENT, 1, 4, 10, 6))
+	var border: Color = COL_DANGER if invalid else Color(0.227, 0.239, 0.204, 1.0)
+	edit.add_theme_stylebox_override("normal", UIArt.box(UIArt.BG_INSET, border, 1, 2, 10, 7, false))
+	edit.add_theme_stylebox_override("focus", UIArt.box(UIArt.BG_INSET, UIArt.AMBER_DIM, 1, 2, 10, 7, true))
 
 
 ## Reads the current values of every field as a patch dictionary.
@@ -619,10 +644,10 @@ func _add_status_badge(parent: HBoxContainer, badge_name: String, label_name: St
 	badge.mouse_filter = Control.MOUSE_FILTER_PASS
 	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	parent.add_child(badge)
-	var l := _label("", 11, COL_MUTED)
+	var l := _label("", 11, COL_MUTED, false, "mono")
 	l.name = label_name
 	badge.add_child(l)
-	badge.add_theme_stylebox_override("panel", _sb(Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.10), Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.55), 1, 3, 8, 2))
+	badge.add_theme_stylebox_override("panel", UIArt.box(Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.10), Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.55), 1, 2, 8, 2, false))
 	return {"badge": badge, "label": l}
 
 
@@ -631,7 +656,7 @@ func _paint_badge(badge: PanelContainer, label: Label, text: String, color: Colo
 		return
 	label.text = text
 	label.add_theme_color_override("font_color", color)
-	badge.add_theme_stylebox_override("panel", _sb(Color(color.r, color.g, color.b, 0.12), Color(color.r, color.g, color.b, 0.70), 1, 3, 8, 2))
+	badge.add_theme_stylebox_override("panel", UIArt.box(Color(color.r, color.g, color.b, 0.12), Color(color.r, color.g, color.b, 0.70), 1, 2, 8, 2, false))
 	badge.tooltip_text = tip
 	label.tooltip_text = tip
 
@@ -708,9 +733,10 @@ func _update_status_badges() -> void:
 # Small helpers
 # ---------------------------------------------------------------------------
 
-func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> Label:
+func _label(text: String, font_size: int, color: Color, wrap: bool = false, font_kind: String = "display_regular") -> Label:
 	var l := Label.new()
 	l.text = text
+	l.add_theme_font_override("font", UIArt.font(font_kind))
 	l.add_theme_font_size_override("font_size", font_size)
 	l.add_theme_color_override("font_color", color)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -721,13 +747,4 @@ func _label(text: String, font_size: int, color: Color, wrap: bool = false) -> L
 
 
 func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: int = 12, pad_y: int = 8) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(border_w)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = float(pad_x)
-	sb.content_margin_right = float(pad_x)
-	sb.content_margin_top = float(pad_y)
-	sb.content_margin_bottom = float(pad_y)
-	return sb
+	return UIArt.box(bg, border, border_w, mini(radius, 3), pad_x, pad_y, false)
