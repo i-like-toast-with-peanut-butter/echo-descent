@@ -740,21 +740,21 @@ func from_array(data: Array) -> void
 ### Milestone 4 â€” Host-Only AI Director, Transcription & Hybrid Voice Engine
 **Goal:** contextual gating, Cloudflare Whisper, LLM director, splicing, TTS cloning, Mimic directives work end-to-end when configured and degrade gracefully offline.
 - **Lead**
-  - [ ] Wire AIDirector/Mimic/GameSession subtitles, verify clients never access host settings or external HTTP; integration debug output.
+  - [x] Wire AIDirector/Mimic/GameSession subtitles, verify clients never access host settings or external HTTP; integration debug output.
 - **NetworkAndVOIPAgent**
-  - [ ] Finalize earshot/radio gating using live Mimic nodes, VAD noise events, radio playback hooks for Mimic clips, calibration manifest sync; tuning docs.
+  - [x] Finalize earshot/radio gating using live Mimic nodes, VAD noise events, radio playback hooks for Mimic clips, calibration manifest sync; tuning docs.
 - **GameplayAndInventoryAgent**
-  - [ ] Stun/motion sensor/hallucination polish, full heal RPC handling, stat refresh on upgrade changes, avatar flashlight/crouch/dead visual sync.
+  - [x] Stun/motion sensor/hallucination polish, full heal RPC handling, stat refresh on upgrade changes, avatar flashlight/crouch/dead visual sync.
 - **LevelAndHubAgent**
-  - [ ] Hiding spot quality, lighting darkness balance, hazard scaling verified across floors 1â€“10, generator stress test.
+  - [x] Hiding spot quality, lighting darkness balance, hazard scaling verified across floors 1â€“10, generator stress test.
 - **EnemiesAndTrapsAgent**
-  - [ ] Complete Mimic `receive_director_action`, radio hijack window, voice playback via VoicePool clips, proximity/radio selection, targeting; Traps feel/fairness and telegraphs.
+  - [x] Complete Mimic `receive_director_action`, radio hijack window, voice playback via VoicePool clips, proximity/radio selection, targeting; Traps feel/fairness and telegraphs.
 - **VoicePoolAndDirectorAgent**
-  - [ ] Complete AIDirector: gating recheck, Whisper queue/parsing, LLM prompt/validation, heuristic fallback, hybrid spliceâ†’TTS pipeline, generated clip persistence/distribution, host-only guards; tests with mocked responses.
+  - [x] Complete AIDirector: gating recheck, Whisper queue/parsing, LLM prompt/validation, heuristic fallback, hybrid spliceâ†’TTS pipeline, generated clip persistence/distribution, host-only guards; tests with mocked responses.
 - **UIAndSaveSystemAgent**
-  - [ ] Subtitles, bestiary entries, host settings test/status helpers, no-key degraded mode messaging, radio/HUD cues.
+  - [x] Subtitles, bestiary entries, host settings test/status helpers, no-key degraded mode messaging, radio/HUD cues.
 - **Verification**
-  - [ ] Check suite passes; mocked director/whisper/splice unit tests pass; commit.
+  - [x] Check suite passes; mocked director/whisper/splice unit tests pass; commit.
 
 ### Milestone 4.5 — Recon Robot Story, Chassis Customization, Recovery Intro & CRT Message Stream
 **Goal:** deliver the user's robot story and customization requests in the same derelict-bunker / old-TV theme: players are autonomous recon robots left sealed in Bunker 07 and woken by Surface Command; instructions appear on their screen; first launch plays a Recovery Uplink cutscene; players customize chassis, optic face and paint; all transient messages are borderless green CRT letters typing one-by-one.
