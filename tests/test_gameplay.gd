@@ -4414,3 +4414,548 @@ func _test_network_sync_helpers() -> void:
 	await get_tree().process_frame
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	await get_tree().process_frame
+
+
+# ===========================================================================
+# Milestone 6.5 gameplay audio: local cues, footsteps, items, walkie, lamp, stun, sensor,
+# keycard / power cell, robot feedback, rate limits, remote silence, servo loop cleanup.
+# ===========================================================================
+
+func _test_gameplay_audio() -> void:
+	_section("Gameplay audio (M6.5): local cues, footsteps, items, robot feedback, cleanup")
+	# --- 0) Registry: every gameplay-owned cue id exists in the ArtAudio pack ---
+	var used_ids: Array[String] = []
+	for k in PLAYER_AUDIO_LIB.CUE_VOLUME_DB.keys():
+		used_ids.append(str(k))
+	for surf in PLAYER_AUDIO_LIB.STEP_BASE.keys():
+		for mode in (PLAYER_AUDIO_LIB.STEP_BASE[surf] as Dictionary).keys():
+			var base: String = str((PLAYER_AUDIO_LIB.STEP_BASE[surf] as Dictionary)[mode])
+			for n in range(1, int(PLAYER_AUDIO_LIB.STEP_VARIANTS) + 1):
+				used_ids.append(str(AUDIO_LIB.variation_id(base, n, int(PLAYER_AUDIO_LIB.STEP_VARIANTS))))
+	used_ids.append("player_servo_loop")
+	var missing_ids: Array[String] = []
+	for id in used_ids:
+		if not bool(AUDIO_LIB.has_sound(id)):
+			missing_ids.append(id)
+	_check("all gameplay audio ids exist via ArtAudio.has_sound (cues + 4 variants x footstep bases + servo loop)", missing_ids.is_empty() and used_ids.size() >= 40, "used=%d missing=%s" % [used_ids.size(), str(missing_ids)])
+	_check("loop-safe servo id + bus routing sanity (footsteps/player/items/walkie -> SFX bus)", bool(AUDIO_LIB.is_loop_safe("player_servo_loop")) and str(AUDIO_LIB.bus_for("footstep_walk_1")) == "SFX" and str(AUDIO_LIB.bus_for("robot_hurt")) == "SFX" and str(AUDIO_LIB.bus_for("chest_lamp_on")) == "SFX" and str(AUDIO_LIB.bus_for("walkie_on")) == "SFX")
+
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	var helper: Node = p.get_audio_helper()
+	_check("local player owns a PlayerAudio helper (child of the controller, in tree, diagnostics present)", helper != null and is_instance_valid(helper) and helper.get_parent() == p and helper.name == "PlayerAudio" and bool(p.get_audio_state().get("present", false)))
+	var remote_for_audio := _make_remote_proxy(2)
+	_check("remote proxy has no PlayerAudio helper; play_audio_cue is a no-op there", remote_for_audio.get_audio_helper() == null and remote_for_audio.play_audio_cue("item_pickup") == null and not bool(remote_for_audio.get_audio_state().get("present", true)) and remote_for_audio.get_node_or_null("PlayerAudio") == null)
+	remote_for_audio.free()
+	helper.clear_history()
+	var bad_player: AudioStreamPlayer = helper.play_cue("not_a_real_id")
+	_check("unknown cue id is harmless: null player, no crash, recorded in missed diagnostics", bad_player == null and (helper.get_missed() as Array).has("not_a_real_id"))
+	helper.clear_history()
+
+	# --- 1) Footstep selection: deterministic rotation, pitch jitter, surface/mode mapping ---
+	helper.reset_step_sequence()
+	helper.clear_history()
+	var walk_ids: Array = []
+	for i in 5:
+		walk_ids.append(helper.play_footstep("walk", "concrete"))
+	var walk_cues: Array = helper.get_cues()
+	var walk_pitch_ok := true
+	var walk_vol_ok := true
+	for c in walk_cues:
+		var cc: Dictionary = c
+		var pt: float = float(cc.get("pitch", 0.0))
+		if absf(pt - 1.0) > float(PLAYER_AUDIO_LIB.STEP_PITCH_JITTER) + 1e-6:
+			walk_pitch_ok = false
+		if not is_equal_approx(float(cc.get("volume_db", 0.0)), -8.0):
+			walk_vol_ok = false
+	_check("walk concrete: variations rotate footstep_walk_1..4 then wrap to _1", walk_ids.size() == 5 and str(walk_ids[0]).ends_with("_1") and str(walk_ids[1]).ends_with("_2") and str(walk_ids[2]).ends_with("_3") and str(walk_ids[3]).ends_with("_4") and str(walk_ids[4]) == str(walk_ids[0]), str(walk_ids))
+	_check("walk concrete: every step has walk trim -8 dB with seeded pitch jitter within +/-3.5% around 1.0", walk_pitch_ok and walk_vol_ok and walk_cues.size() == 5)
+	var first_seq: Array = []
+	var first_pitch: Array = []
+	helper.reset_step_sequence()
+	helper.clear_history()
+	for i in 4:
+		first_seq.append(helper.play_footstep("walk", "concrete"))
+	for c in helper.get_cues():
+		first_pitch.append(float((c as Dictionary).get("pitch", 0.0)))
+	var second_seq: Array = []
+	var second_pitch: Array = []
+	helper.reset_step_sequence()
+	helper.clear_history()
+	for i in 4:
+		second_seq.append(helper.play_footstep("walk", "concrete"))
+	for c in helper.get_cues():
+		second_pitch.append(float((c as Dictionary).get("pitch", 0.0)))
+	_check("footstep variation + pitch jitter are deterministic (same sequence after reset_step_sequence)", first_seq == second_seq and first_pitch == second_pitch and first_seq.size() == 4, "%s %s" % [str(first_pitch), str(second_pitch)])
+	helper.clear_history()
+	var sprint_step: String = str(helper.play_footstep("sprint", "concrete"))
+	var crouch_step: String = str(helper.play_footstep("crouch", "concrete"))
+	var metal_walk: String = str(helper.play_footstep("walk", "metal"))
+	var metal_sprint: String = str(helper.play_footstep("sprint", "metal"))
+	var metal_crouch: String = str(helper.play_footstep("crouch", "metal"))
+	var mode_cues: Array = helper.get_cues()
+	_check("mode base ids: sprint -> footstep_sprint_*, crouch -> footstep_crouch_*, metal walk/sprint -> footstep_metal_*, metal crouch -> footstep_crouch_*", sprint_step.begins_with("footstep_sprint_") and crouch_step.begins_with("footstep_crouch_") and metal_walk.begins_with("footstep_metal_") and metal_sprint.begins_with("footstep_metal_") and metal_crouch.begins_with("footstep_crouch_"), "%s %s %s %s %s" % [sprint_step, crouch_step, metal_walk, metal_sprint, metal_crouch])
+	var c_vols: Array = []
+	for c in mode_cues:
+		c_vols.append(snappedf(float((c as Dictionary).get("volume_db", 0.0)), 0.01))
+	_check("footstep trims: sprint -5.5, crouch -15, metal walk -6.5, metal sprint -5, metal crouch -14 (crouch clearly quiet)", c_vols == [-5.5, -15.0, -6.5, -5.0, -14.0], str(c_vols))
+	var last_c: Dictionary = helper.get_last_cue()
+	_check("ArtAudio playback node created under the helper (ArtSfx_<id>, SFX bus, matching volume/pitch)", str(last_c.get("node_name", "")) == "ArtSfx_" + metal_crouch and str(last_c.get("bus", "")) == "SFX" and is_equal_approx(float(last_c.get("volume_db", 0.0)), -14.0))
+
+	# --- 2) Local controller: one footstep per avatar gait foot-plant event (walk / crouch / sprint / metal) ---
+	p.sprinting = false
+	p._set_crouched(false)
+	p.avatar.reset_locomotion(false)
+	helper.clear_history()
+	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 20:
+		p.avatar.advance_locomotion(0.05)   # 4.0 m at walk stride 1.25 -> 3.2 strides
+	var ev_walk: int = p.avatar.get_step_events()
+	var ev_walk_expected: int = int(p.avatar.get_locomotion_state()["step_events"])
+	p._update_local_audio(0.016)
+	var walk_foot_cues: Array = helper.get_cue_ids()
+	var all_walk_steps := true
+	for cid in walk_foot_cues:
+		if not str(cid).begins_with("footstep_walk_"):
+			all_walk_steps = false
+	_check("local walk: one footstep_walk_* cue per foot-plant event (6 plants for 4.0 m), events drained afterwards", ev_walk == 6 and ev_walk == ev_walk_expected and walk_foot_cues.size() == 6 and all_walk_steps and p.avatar.get_step_events() == 0, "events=%d cues=%s" % [ev_walk, str(walk_foot_cues)])
+	_check("servo loop engages while the local gait moves (ArtLoop_player_servo_loop under the helper, walk ratio 4.0/6.4)", helper.is_servo_active() and (helper.get_servo_node() as AudioStreamPlayer).name == "ArtLoop_player_servo_loop" and is_equal_approx(float(helper.get_state().get("servo_ratio", 0.0)), 0.625))
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_local_audio(0.016)
+	_check("servo loop stops and is freed when the local gait goes idle", not helper.is_servo_active() and helper.get_servo_node() == null)
+	# Crouch-walk: smaller stride, quiet crouch steps.
+	p._set_crouched(true)
+	p.avatar.set_locomotion_override(2.2, false, true, 0.0)
+	for i in 25:
+		p.avatar.advance_locomotion(0.05)   # settle crouch blend + stride
+	p.avatar.get_and_clear_step_events()
+	helper.clear_history()
+	for i in 22:
+		p.avatar.advance_locomotion(0.0392562)   # 1.9 m = 2 crouch strides (0.95 m)
+	var ev_crouch: int = p.avatar.get_step_events()
+	p._update_local_audio(0.016)
+	var crouch_ids: Array = helper.get_cue_ids()
+	var crouch_all_ok: bool = crouch_ids.size() == ev_crouch and ev_crouch >= 4
+	for cid in crouch_ids:
+		if not str(cid).begins_with("footstep_crouch_"):
+			crouch_all_ok = false
+	var crouch_vols_ok := true
+	for c in helper.get_cues():
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -15.0):
+			crouch_vols_ok = false
+	_check("crouch-walk: quiet footstep_crouch_* cues at -15 dB, one per plant event (2 strides of 0.95 m), crouch gait engaged", crouch_all_ok and crouch_vols_ok and bool(p.avatar.get_locomotion_state()["crouched"]) and ev_crouch >= 4, "ev=%d ids=%s" % [ev_crouch, str(crouch_ids)])
+	p._set_crouched(false)
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_local_audio(0.016)
+	# Sprint.
+	helper.clear_history()
+	p.avatar.set_locomotion_override(6.4, true, false, 0.0)
+	for i in 30:
+		p.avatar.advance_locomotion(0.05)   # 9.6 m sprinting
+	var ev_sprint: int = p.avatar.get_step_events()
+	p._update_local_audio(0.016)
+	var sprint_ids: Array = helper.get_cue_ids()
+	var sprint_all_ok: bool = sprint_ids.size() == ev_sprint and ev_sprint >= 8
+	for cid in sprint_ids:
+		if not str(cid).begins_with("footstep_sprint_"):
+			sprint_all_ok = false
+	var sprint_vol_ok := true
+	for c in helper.get_cues():
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -5.5):
+			sprint_vol_ok = false
+	_check("sprint: footstep_sprint_* cues at -5.5 dB, one per plant event, more plants than walk for the same distance; avatar gait fallback detects sprint", sprint_all_ok and sprint_vol_ok and ev_sprint > ev_walk and p.sprinting == false, "ev=%d ids=%s" % [ev_sprint, str(sprint_ids)])
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_local_audio(0.016)
+	# Metal surface via Hub / Airlock scene detection + override.
+	var gs_audio: Node = get_node_or_null("/root/GameSession")
+	var saved_scene_id: String = str(gs_audio.get("scene_id")) if gs_audio != null else ""
+	if gs_audio != null:
+		gs_audio.set("scene_id", "hub")
+		var hub_surf: String = p._footstep_surface()
+		gs_audio.set("scene_id", "airlock")
+		var air_surf: String = p._footstep_surface()
+		gs_audio.set("scene_id", "facility")
+		var fac_surf: String = p._footstep_surface()
+		gs_audio.set("scene_id", saved_scene_id)
+		_check("footstep surface auto-detect: hub + airlock -> metal, facility -> concrete", hub_surf == "metal" and air_surf == "metal" and fac_surf == "concrete", "%s/%s/%s" % [hub_surf, air_surf, fac_surf])
+	p.set_audio_surface_override("metal")
+	helper.clear_history()
+	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 20:
+		p.avatar.advance_locomotion(0.05)
+	var ev_metal: int = p.avatar.get_step_events()
+	p._update_local_audio(0.016)
+	var metal_ids: Array = helper.get_cue_ids()
+	var metal_ok: bool = metal_ids.size() == ev_metal and ev_metal >= 6 and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -6.5)
+	for cid in metal_ids:
+		if not str(cid).begins_with("footstep_metal_"):
+			metal_ok = false
+	_check("hub/airlock metal deck: local walk plays footstep_metal_* (one per plant event, -6.5 dB)", metal_ok, str(metal_ids))
+	p.set_audio_surface_override("")
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_local_audio(0.016)
+	# Idle: no steps.
+	helper.clear_history()
+	for i in 10:
+		p._update_local_audio(0.016)
+	_check("idle: no footstep cues while the gait is stationary (step events 0, no servo)", helper.count_cues("footstep_", true) == 0 and p.avatar.get_step_events() == 0 and not helper.is_servo_active())
+	# Teleport: no lunge / no footsteps.
+	helper.clear_history()
+	p.avatar.reset_locomotion(false)
+	p.avatar.advance_locomotion(0.05)   # anchor in auto mode
+	p.avatar.global_position += Vector3(12.0, 0.0, 0.0)
+	p.avatar.advance_locomotion(0.05)   # single-step displacement > 1.5 m -> teleport reset, no lunge
+	p._update_local_audio(0.016)
+	_check("teleport (> 1.5 m in one step): gait resets to idle, no footstep or servo cue", helper.count_cues("footstep_", true) == 0 and not helper.is_servo_active() and p.avatar.get_step_events() == 0 and bool(p.avatar.get_locomotion_state()["teleport"]))
+	p.avatar.position = Vector3.ZERO
+	p.avatar.reset_locomotion(false)
+	# Dead: pending step events discarded, no servo, no footsteps after death.
+	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	p.avatar.advance_locomotion(0.2)
+	p._update_local_audio(0.016)          # servo on (moving)
+	helper.clear_history()                # forget earlier footsteps
+	for i in 12:
+		p.avatar.advance_locomotion(0.05) # accumulate undrained step events
+	var ev_before_death: int = p.avatar.get_step_events()
+	p._apply_damage_local(9999.0, "Audio Test")
+	p._update_local_audio(0.016)
+	_check("death: no footsteps after dying (pending events drained/discarded), servo stopped, robot_death_powerdown once", ev_before_death > 0 and helper.count_cues("footstep_", true) == 0 and not helper.is_servo_active() and helper.count_cues("robot_death_powerdown") == 1 and not p.alive, "ev_before=%d cues=%s" % [ev_before_death, str(helper.get_cue_ids())])
+	# Revive / respawn via apply_restore_state plays robot_reboot once; restore while alive is silent.
+	helper.clear_history()
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "motion_sensor", "count": 1}, {"id": "stun_baton", "count": 1}], "health": 100.0, "battery": 100.0})
+	_check("in-run revive/respawn via apply_restore_state: robot_reboot once (alive again, servo stopped)", p.alive and helper.count_cues("robot_reboot") == 1 and helper.count_cues("robot_death_powerdown") == 0 and not helper.is_servo_active(), str(helper.get_cue_ids()))
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "motion_sensor", "count": 1}, {"id": "stun_baton", "count": 1}], "health": 100.0, "battery": 100.0})
+	_check("restore while already alive is silent (no extra robot_reboot / item cues)", helper.count_cues("robot_reboot") == 1 and helper.get_cue_ids().size() == 1, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p.begin_boot_standup(0.5)
+	p.end_boot_standup()
+	_check("intro boot stand-up finish plays no robot_reboot (boot cutscene owns its own boot_* sound bed)", helper.count_cues("robot_reboot") == 0 and not p.boot_active and p.alive)
+	helper.clear_history()
+
+	# --- 3) Hotbar selection: item_equip / item_swap / empty rules + drop ---
+	p.inventory.from_array([{"id": "keycard", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "motion_sensor", "count": 1}, {"id": "stun_baton", "count": 1}])
+	p.selected_slot = 0
+	p.flashlight_battery = 100.0
+	p.flashlight_on = false
+	p.walkie_charge = 100.0
+	helper.clear_history()
+	var sel_swap: bool = p.select_hotbar_slot(1)
+	_check("hotbar: switching between two non-empty different items plays item_swap exactly once (not item_equip)", sel_swap and p.selected_slot == 1 and helper.count_cues("item_swap") == 1 and helper.count_cues("item_equip") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	var sel_same: bool = p.select_hotbar_slot(1)
+	_check("hotbar: selecting the already-selected slot is a no-op (no cue)", not sel_same and helper.count_cues("item_swap") == 0 and helper.count_cues("item_equip") == 0)
+	p.inventory.remove_from_slot(3, -1)   # empty slot 3 (stun_baton)
+	helper.clear_history()
+	var sel_empty: bool = p.select_hotbar_slot(3)
+	_check("hotbar: switching to an empty slot plays no cue", sel_empty and p.selected_slot == 3 and helper.get_cue_ids().is_empty(), str(helper.get_cue_ids()))
+	helper.clear_history()
+	var sel_equip: bool = p.select_hotbar_slot(0)
+	_check("hotbar: switching from an empty slot to a non-empty item plays item_equip exactly once (not item_swap)", sel_equip and p.selected_slot == 0 and helper.count_cues("item_equip") == 1 and helper.count_cues("item_swap") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	var kc_before_drop: int = p.inventory.count_item("keycard")
+	p.selected_slot = 0
+	p.request_drop_selected()
+	_check("drop selected keycard: item_drop once, no keycard_swipe / power_cell_insert leak from slot tracking", kc_before_drop == 1 and not p.inventory.has_item("keycard") and helper.count_cues("item_drop") == 1 and helper.count_cues("keycard_swipe") == 0 and helper.count_cues("power_cell_insert") == 0, str(helper.get_cue_ids()))
+	p.selected_slot = 1
+	helper.clear_history()
+	p.request_drop_selected()
+	_check("drop selected battery pack stack: item_drop once (stack removed)", not p.inventory.has_item("battery_pack") and helper.count_cues("item_drop") == 1, str(helper.get_cue_ids()))
+	p.selected_slot = 3
+	helper.clear_history()
+	p.request_drop_selected()
+	_check("drop on an empty slot: no item_drop cue", helper.count_cues("item_drop") == 0)
+
+	# --- 4) Pickup confirmation once (WorldItem call_local _rpc_remove hook) ---
+	helper.clear_history()
+	var item_a := WorldItem.new()
+	item_a.name = "AudioPickupA"
+	item_a.setup("battery_pack", 1)
+	host_add(item_a)
+	await get_tree().process_frame
+	item_a._rpc_remove(1)   # offline local peer id is 1 == p.peer_id
+	item_a._rpc_remove(1)   # echo / second call is a harmless no-op
+	_check("WorldItem pickup confirmation: item_pickup plays exactly once for the picking local peer (idempotent _rpc_remove)", helper.count_cues("item_pickup") == 1 and item_a.is_picked(), str(helper.get_cue_ids()))
+	helper.clear_history()
+	var item_b := WorldItem.new()
+	item_b.name = "AudioPickupB"
+	item_b.setup("scrap", 4)
+	host_add(item_b)
+	await get_tree().process_frame
+	item_b._rpc_remove(2)   # another peer's pickup: the local player stays silent
+	_check("WorldItem pickup by another peer (_rpc_remove(picked_by=2)): no local item_pickup cue", helper.count_cues("item_pickup") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p._grant_item_local("battery_pack", 1)
+	_check("item grants (_grant_item_local) do not double the pickup cue (pickup cue lives only on the WorldItem confirmation hook)", p.inventory.has_item("battery_pack") and helper.count_cues("item_pickup") == 0, str(helper.get_cue_ids()))
+
+	# --- 5) Walkie-Talkie power cues (toggle / blocked / auto-off) ---
+	p.inventory.from_array([{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "motion_sensor", "count": 1}, {"id": "stun_baton", "count": 1}])
+	p.selected_slot = 0
+	p.walkie_on = false
+	p.walkie_charge = 100.0
+	helper.clear_history()
+	p.set_walkie_power(true)
+	p.set_walkie_power(true)   # no-op repeat
+	_check("walkie ON: walkie_on exactly once on the actual state change (repeat no-op is silent)", p.walkie_on and helper.count_cues("walkie_on") == 1 and helper.count_cues("walkie_off") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p.toggle_walkie_power()
+	p.set_walkie_power(false)  # no-op repeat
+	_check("walkie OFF: walkie_off exactly once (toggle + repeated set OFF silent)", not p.walkie_on and helper.count_cues("walkie_off") == 1 and helper.count_cues("walkie_on") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p.toggle_walkie_power()    # ON again via the LMB/toggle path
+	_check("walkie LMB/toggle ON path: one walkie_on cue", p.walkie_on and helper.count_cues("walkie_on") == 1 and helper.count_cues("walkie_off") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p.walkie_charge = 0.6
+	p._update_walkie(3.0)      # drains to 0 -> auto-off
+	_check("walkie auto-off at 0% battery: walkie_off once + state off", not p.walkie_on and is_equal_approx(p.walkie_charge, 0.0) and helper.count_cues("walkie_off") == 1 and helper.count_cues("walkie_on") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p._update_walkie(1.0)      # already off: no extra cue
+	p.set_walkie_power(true)   # blocked (dead battery): no cue
+	p.use_selected_item()      # LMB walkie at 0 charge: blocked path, no cue
+	_check("walkie blocked/refused toggles (dead battery via set_walkie_power + LMB) play neither walkie_on nor walkie_off", not p.walkie_on and helper.count_cues("walkie_on") == 0 and helper.count_cues("walkie_off") == 0, str(helper.get_cue_ids()))
+
+	# --- 6) Chest lamp F toggle cues + low-battery flicker ---
+	p.flashlight_on = false
+	p.flashlight_battery = 100.0
+	helper.clear_history()
+	p._toggle_flashlight()
+	_check("chest lamp F ON: chest_lamp_on exactly once", p.flashlight_on and helper.count_cues("chest_lamp_on") == 1 and helper.count_cues("chest_lamp_off") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p._toggle_flashlight()
+	_check("chest lamp F OFF: chest_lamp_off exactly once", not p.flashlight_on and helper.count_cues("chest_lamp_off") == 1 and helper.count_cues("chest_lamp_on") == 0, str(helper.get_cue_ids()))
+	p.flashlight_battery = 0.0
+	p.flashlight_on = false
+	helper.tick(float(PLAYER_AUDIO_LIB.LAMP_FLICKER_RATE_LIMIT) + 0.5)
+	helper.clear_history()
+	p._toggle_flashlight()
+	p._toggle_flashlight()
+	_check("chest lamp failed toggle at 0 battery: chest_lamp_flicker once (rate-limited, no on/off cue)", not p.flashlight_on and helper.count_cues("chest_lamp_flicker") == 1 and helper.count_cues("chest_lamp_on") == 0 and helper.count_cues("chest_lamp_off") == 0, str(helper.get_cue_ids()))
+	helper.tick(float(PLAYER_AUDIO_LIB.LAMP_FLICKER_RATE_LIMIT) + 0.5)
+	p._toggle_flashlight()
+	_check("chest lamp failed toggle after the rate-limit window: flicker again", helper.count_cues("chest_lamp_flicker") == 2, str(helper.get_cue_ids()))
+	p.flashlight_battery = 10.0   # 10% <= 12%
+	p.flashlight_on = true
+	helper.tick(float(PLAYER_AUDIO_LIB.LAMP_FLICKER_RATE_LIMIT) + 0.5)
+	helper.clear_history()
+	p._update_flashlight_battery(0.1)
+	p._update_flashlight_battery(0.1)
+	_check("low-battery lamp ON (<=12%): chest_lamp_flicker plays once, then rate-limited (not every frame)", p.flashlight_on and helper.count_cues("chest_lamp_flicker") == 1, str(helper.get_cue_ids()))
+	helper.tick(float(PLAYER_AUDIO_LIB.LAMP_FLICKER_RATE_LIMIT) + 0.5)
+	p._update_flashlight_battery(0.1)
+	_check("low-battery flicker resumes after the sparse interval (~4.5 s)", helper.count_cues("chest_lamp_flicker") == 2, str(helper.get_cue_ids()))
+	p.flashlight_battery = 0.02
+	p.flashlight_on = true
+	helper.tick(10.0)
+	helper.clear_history()
+	p._update_flashlight_battery(1.0)
+	_check("chest lamp drains to 0: auto-off plays chest_lamp_off once (state off, battery 0)", not p.flashlight_on and is_equal_approx(p.flashlight_battery, 0.0) and helper.count_cues("chest_lamp_off") == 1, str(helper.get_cue_ids()))
+	p.flashlight_battery = 100.0
+	helper.clear_history()
+
+	# --- 7) Battery pack: cue on successful consume only (refused full is silent) ---
+	p.inventory.from_array([{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "motion_sensor", "count": 1}, {"id": "stun_baton", "count": 1}])
+	p.selected_slot = 1
+	p.flashlight_battery = 40.0
+	p.walkie_charge = 100.0
+	helper.clear_history()
+	p.use_selected_item()
+	_check("battery pack use: battery_pack_use once, pack consumed, battery +60%", helper.count_cues("battery_pack_use") == 1 and p.inventory.count_item("battery_pack") == 1 and is_equal_approx(p.flashlight_battery, 100.0), str(helper.get_cue_ids()))
+	helper.clear_history()
+	p.use_selected_item()   # flashlight + walkie full -> refused
+	_check("battery pack refused when flashlight + walkie are full: no battery_pack_use cue, pack kept", helper.count_cues("battery_pack_use") == 0 and p.inventory.count_item("battery_pack") == 1, str(helper.get_cue_ids()))
+
+	# --- 8) Stun baton: swing on every valid swing; zap only on hit after ~0.14 s ---
+	p.inventory.from_array([{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 1}, {"id": "motion_sensor", "count": 1}, {"id": "stun_baton", "count": 1}])
+	p.selected_slot = 3
+	p._stun_cooldown = 0.0
+	p._stun_lockout.clear()
+	helper.clear_history()
+	p.use_selected_item()   # miss: no enemy in range
+	_check("stun baton valid swing (miss): stun_swing once, no stun_zap; cooldown unchanged (1.4 s)", helper.count_cues("stun_swing") == 1 and helper.count_cues("stun_zap") == 0 and not helper.has_pending_zap() and is_equal_approx(p._stun_cooldown, 1.4), str(helper.get_cue_ids()))
+	helper.tick(1.0)
+	p.use_selected_item()   # blocked by cooldown: no new swing cue
+	_check("stun baton on cooldown: repeated click plays no new stun_swing", helper.count_cues("stun_swing") == 1 and helper.count_cues("stun_zap") == 0, str(helper.get_cue_ids()))
+	var target := FakeEnemy.new()
+	host_add(target)
+	target.add_to_group("enemies")
+	target.global_position = p.global_position + Vector3(0.0, 0.0, -1.2)
+	p._stun_cooldown = 0.0
+	helper.clear_history()
+	p.use_selected_item()   # hit
+	var swing_now: int = helper.count_cues("stun_swing")
+	var zap_now: int = helper.count_cues("stun_zap")
+	var pending_zap: bool = helper.has_pending_zap()
+	helper.tick(0.1)
+	var zap_early: int = helper.count_cues("stun_zap")
+	helper.tick(0.05)
+	var zap_late: int = helper.count_cues("stun_zap")
+	helper.tick(1.0)
+	_check("stun baton hit: stun_swing at swing start, stun_zap ~0.14 s later exactly once (not at 0.1 s, fired at 0.15 s), target stunned once", swing_now == 1 and zap_now == 0 and pending_zap and zap_early == 0 and zap_late == 1 and helper.count_cues("stun_zap") == 1 and target.stun_calls.size() == 1 and not helper.has_pending_zap(), "%s calls=%d" % [str(helper.get_cue_ids()), target.stun_calls.size()])
+	p._stun_cooldown = 0.0
+	helper.clear_history()
+	p.request_stun_attack()
+	var pending2: bool = helper.has_pending_zap()
+	helper.clear_history()
+	p._apply_damage_local(9999.0, "Audio Stun Death")
+	helper.tick(1.0)
+	_check("pending stun_zap is cancelled by local death (no zap after powerdown), robot_death_powerdown plays once", pending2 and helper.count_cues("stun_zap") == 0 and helper.count_cues("robot_death_powerdown") == 1, str(helper.get_cue_ids()))
+	target.remove_from_group("enemies")
+	target.queue_free()
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 1}, {"id": "motion_sensor", "count": 1}, {"id": "stun_baton", "count": 1}], "health": 100.0, "battery": 100.0})
+	p._stun_cooldown = 0.0
+	p._stun_lockout.clear()
+	helper.clear_history()
+
+	# --- 9) Motion sensor: arm on consume + sparse ping cadence ---
+	p.selected_slot = 2
+	p.motion_sensor_time = 0.0
+	helper.clear_history()
+	p.use_selected_item()   # slot 2 = motion_sensor
+	_check("motion sensor use: motion_sensor_arm once, sensor active 25 s, item consumed", helper.count_cues("motion_sensor_arm") == 1 and is_equal_approx(p.motion_sensor_time, 25.0) and not p.inventory.has_item("motion_sensor"), str(helper.get_cue_ids()))
+	helper.clear_history()
+	p.motion_sensor_time = 5.0
+	for i in 10:
+		p._update_local_audio(0.5)   # 5.0 s active -> pings at 2.0 s and 4.0 s
+	_check("motion sensor pings at a sparse 2 s cadence while active (2 pings in 5 s, not every frame)", helper.count_cues("motion_sensor_ping") == 2, "%d %s" % [helper.count_cues("motion_sensor_ping"), str(helper.get_cue_ids())])
+	p.motion_sensor_time = 0.0
+	p._update_local_audio(3.0)
+	_check("motion sensor inactive: no further pings", helper.count_cues("motion_sensor_ping") == 2)
+	helper.clear_history()
+	p.use_selected_item()   # slot 2 now empty -> no cue
+	_check("using an empty hotbar slot: no motion sensor / item cue", helper.get_cue_ids().is_empty(), str(helper.get_cue_ids()))
+
+	# --- 10) Keycard swipe/denied + power cell insert (facility consumes from the hotbar) ---
+	var cache := AudioFakeCache.new()
+	cache.cache_id = 0
+	host_add(cache)
+	p.inventory.from_array([{"id": "battery_pack", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null])
+	p.selected_slot = 0
+	helper.clear_history()
+	cache.consume_keycard = false
+	p.interact_with(cache)
+	_check("keycard denied (no keycard, cache interaction consumes nothing): keycard_denied once, no swipe", cache.interact_calls == 1 and helper.count_cues("keycard_denied") == 1 and helper.count_cues("keycard_swipe") == 0, str(helper.get_cue_ids()))
+	p.inventory.from_array([{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null])
+	helper.clear_history()
+	p.interact_with(cache)
+	_check("cache interaction with keycard but no consumption (already opened): keycard_denied once, keycard kept, no swipe", cache.interact_calls == 2 and p.inventory.has_item("keycard") and helper.count_cues("keycard_denied") == 1 and helper.count_cues("keycard_swipe") == 0, str(helper.get_cue_ids()))
+	cache.consume_keycard = true
+	helper.clear_history()
+	p.interact_with(cache)
+	_check("cache interaction consuming the keycard: keycard_swipe once, no denied, keycard gone", cache.interact_calls == 3 and not p.inventory.has_item("keycard") and helper.count_cues("keycard_swipe") == 1 and helper.count_cues("keycard_denied") == 0, str(helper.get_cue_ids()))
+	p.inventory.from_array([{"id": "power_cell", "count": 2}, {"id": "walkie_talkie", "count": 1}, null, null])
+	helper.clear_history()
+	p.inventory.remove_item("power_cell", 1)
+	p.inventory.remove_item("power_cell", 1)
+	_check("power cell consumption: power_cell_insert once per cell inserted (2 -> 2 cues), no pickup/other cues", helper.count_cues("power_cell_insert") == 2 and helper.count_cues("item_drop") == 0 and helper.count_cues("item_pickup") == 0, str(helper.get_cue_ids()))
+	p.inventory.from_array([{"id": "power_cell", "count": 1}, {"id": "keycard", "count": 1}, null, null])
+	p.selected_slot = 0
+	helper.clear_history()
+	p.request_drop_selected()
+	p.selected_slot = 1
+	p.request_drop_selected()
+	_check("dropping power cell + keycard: item_drop twice, no power_cell_insert / keycard_swipe leak", helper.count_cues("item_drop") == 2 and helper.count_cues("power_cell_insert") == 0 and helper.count_cues("keycard_swipe") == 0, str(helper.get_cue_ids()))
+	cache.queue_free()
+
+	# --- 11) Robot feedback: hurt / stun / death / revive cues + rate limits + remote silence ---
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 1}, null, null], "health": 100.0, "battery": 100.0})
+	p.health = 100.0
+	helper.clear_history()
+	p._apply_damage_local(0.5, "DoT")
+	_check("robot_hurt ignores tiny damage ticks (< 1.0)", helper.count_cues("robot_hurt") == 0 and is_equal_approx(p.health, 99.5))
+	p._apply_damage_local(12.0, "Enemy")
+	p._apply_damage_local(8.0, "Enemy")
+	_check("robot_hurt plays once for real damage and is rate-limited on immediate multi-hits", helper.count_cues("robot_hurt") == 1 and is_equal_approx(p.health, 79.5), str(helper.get_cue_ids()))
+	helper.tick(float(PLAYER_AUDIO_LIB.HURT_RATE_LIMIT) + 0.05)
+	p._apply_damage_local(4.0, "Enemy")
+	_check("robot_hurt plays again after the rate-limit window", helper.count_cues("robot_hurt") == 2, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p.apply_hallucination_local(1.5)
+	p.apply_hallucination_local(1.5)
+	_check("robot_stun on local hallucination/stun state, rate-limited", helper.count_cues("robot_stun") == 1, str(helper.get_cue_ids()))
+	helper.tick(float(PLAYER_AUDIO_LIB.STUN_RATE_LIMIT) + 0.05)
+	p.apply_hallucination_local(1.5)
+	_check("robot_stun plays again after the stun rate-limit window", helper.count_cues("robot_stun") == 2, str(helper.get_cue_ids()))
+	p.hallucination_time = 0.0
+	p._reset_camera_effects()
+	helper.clear_history()
+	p._rpc_dismembered("Listener", 8.0)
+	p._rpc_dismembered("Listener", 8.0)   # duplicate ignored
+	_check("Listener grab/dismember on the live local victim: robot_stun once (duplicate RPC silent)", p._dismembered and helper.count_cues("robot_stun") == 1, str(helper.get_cue_ids()))
+	p._clear_dismember()
+	helper.clear_history()
+	p._apply_damage_local(9999.0, "Enemy")
+	_check("local death: robot_death_powerdown exactly once, no robot_hurt on the lethal hit", not p.alive and helper.count_cues("robot_death_powerdown") == 1 and helper.count_cues("robot_hurt") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	p._rpc_dismembered("Listener", 8.0)   # dead victim: no stun cue after powerdown
+	_check("dead local victim (dismember RPC after death): no robot_stun cue", helper.count_cues("robot_stun") == 0, str(helper.get_cue_ids()))
+	p._clear_dismember()
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 1}, null, null], "health": 100.0, "battery": 100.0})
+	_check("revive after death: robot_reboot once, alive again", p.alive and helper.count_cues("robot_reboot") == 1 and helper.count_cues("robot_death_powerdown") == 0, str(helper.get_cue_ids()))
+	helper.clear_history()
+	var remote_audio: PlayerController = _make_remote_proxy(3)
+	host_add(remote_audio)
+	await get_tree().process_frame
+	var remote_has_audio_child := false
+	for c in remote_audio.get_children():
+		if c.name == "PlayerAudio" or str(c.name).begins_with("ArtSfx_") or str(c.name).begins_with("ArtLoop_"):
+			remote_has_audio_child = true
+	remote_audio._apply_damage_local(30.0, "Enemy")
+	remote_audio._rpc_dismembered("Listener", 8.0)
+	remote_audio._die_local("Enemy")
+	_check("remote proxy: no PlayerAudio / ArtSfx children and no local cues from damage / dismember / death paths", remote_audio.get_audio_helper() == null and not remote_has_audio_child and helper.get_cue_ids().is_empty(), str(helper.get_cue_ids()))
+	remote_audio.queue_free()
+	await get_tree().process_frame
+
+	# --- 12) Servo loop lifecycle + scene-exit cleanup + voice cap ---
+	p.avatar.reset_locomotion(false)
+	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	helper.clear_history()
+	p._update_local_audio(0.016)
+	var servo_node: AudioStreamPlayer = helper.get_servo_node()
+	var servo_ratio_walk: float = float(helper.get_state().get("servo_ratio", 0.0))
+	p._update_local_audio(0.016)
+	var servo_same: bool = helper.get_servo_node() == servo_node
+	p.avatar.set_locomotion_override(6.4, true, false, 0.0)
+	p._update_local_audio(0.016)
+	var servo_ratio_sprint: float = float(helper.get_state().get("servo_ratio", 0.0))
+	_check("servo loop: created once while moving (no duplicate node on repeated updates), ratio 0.625 walk -> 1.0 sprint, same node updated", helper.is_servo_active() and servo_node != null and servo_same and is_equal_approx(servo_ratio_walk, 0.625) and is_equal_approx(servo_ratio_sprint, 1.0) and helper.get_servo_node() == servo_node, "ratio %.3f -> %.3f" % [servo_ratio_walk, servo_ratio_sprint])
+	helper.clear_history()
+	for i in 16:
+		p.avatar.advance_locomotion(0.05)
+	p._update_local_audio(0.016)
+	var voices_ok := true
+	var voice_count := 0
+	for c in helper.get_children():
+		if str(c.name).begins_with("ArtSfx_"):
+			voice_count += 1
+		elif str(c.name).begins_with("ArtLoop_"):
+			pass
+		else:
+			voices_ok = false
+	_check("one-shot voices are ArtSfx_* children under the helper (<= MAX_VOICES cap)", voices_ok and voice_count <= int(PLAYER_AUDIO_LIB.MAX_VOICES), "voices=%d" % voice_count)
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_local_audio(0.016)
+	_check("servo loop stops cleanly when the gait returns to idle", not helper.is_servo_active() and helper.get_servo_node() == null)
+	var p2: PlayerController = _make_local_player(5, Vector3(8.0, 0.0, 4.0))
+	await get_tree().process_frame
+	var h2: Node = p2.get_audio_helper()
+	p2.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	p2._update_local_audio(0.016)
+	_check("second local player: helper + servo loop active before teardown", h2 != null and is_instance_valid(h2) and h2.is_servo_active())
+	p2.queue_free()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var leftovers := 0
+	for n in get_tree().root.find_children("ArtLoop_player_servo_loop", "", true, false):
+		leftovers += 1
+	_check("scene exit: PlayerAudio + servo loop stop and are freed with the player (no ArtLoop leftovers, helper freed)", not is_instance_valid(p2) and not is_instance_valid(h2) and leftovers == 0, "leftovers=%d" % leftovers)
+	_check("every cue played during the audio tests resolved to a real sound id (no missed ids)", (helper.get_missed() as Array).is_empty(), str(helper.get_missed()))
+	p.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
