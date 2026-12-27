@@ -100,6 +100,19 @@ var _art_glow_mat: StandardMaterial3D = null
 var _art_time: float = 0.0
 var _claws_rest_pos: Vector3 = Vector3.ZERO
 var _claws_rest_rot: Vector3 = Vector3.ZERO
+## Animated rig parts of the Tympanum (cached rest transforms live in BaseEnemy._rig_rest).
+var _art_body: Node3D = null
+var _rig_hind_l: Node3D = null
+var _rig_hind_r: Node3D = null
+var _rig_shin_l: Node3D = null
+var _rig_shin_r: Node3D = null
+var _rig_tail: Node3D = null
+var _rig_forelimbs: Array = []
+var _rig_forearms: Array = []
+## Smoothed wind-up coil weight (0 = normal, 1 = full telegraph coil).
+var _windup_pose: float = 0.0
+## Client-side wind-up timer fed by the reliable "windup" event (host uses `_windup_remaining`).
+var _fx_windup: float = 0.0
 
 
 func _init() -> void:
@@ -110,6 +123,7 @@ func _init() -> void:
 	attack_range = 1.9
 	attack_cooldown = ATTACK_COOLDOWN
 	stun_duration = 5.0
+	gait_stride_length = 1.3
 
 
 # ===========================================================================
@@ -135,6 +149,7 @@ func _setup_enemy() -> void:
 	_feed_target_peer = 0
 	_feed_anim_time = 0.0
 	_feed_pose_active = false
+	_windup_pose = 0.0
 	var listening: bool = _is_host_mode()
 	if listening and state_id == STATE_IDLE:
 		_set_state(STATE_PATROL)
@@ -166,6 +181,21 @@ func _build_visuals(root: Node3D) -> void:
 		if _art_claws != null:
 			_claws_rest_pos = _art_claws.position
 			_claws_rest_rot = _art_claws.rotation
+		# Phase A articulated rig nodes (cached rest transforms): torso hub + hind legs + tail +
+		# the 4 folded mantis forelimbs (upper) and their forearms, plus the shared ear/sonar dish.
+		_art_body = _rig_cache("Listener_Body", art)
+		_rig_hind_l = _rig_cache("Listener_Hind_L", art)
+		_rig_hind_r = _rig_cache("Listener_Hind_R", art)
+		_rig_shin_l = _rig_cache("Listener_Shin_L", art)
+		_rig_shin_r = _rig_cache("Listener_Shin_R", art)
+		_rig_tail = _rig_cache("Listener_Tail", art)
+		_rig_forelimbs.clear()
+		_rig_forearms.clear()
+		for _limb_name in ["UL", "UR", "LL", "LR"]:
+			_rig_forelimbs.append(_rig_cache("Listener_Forelimb_" + _limb_name, art))
+			_rig_forearms.append(_rig_cache("Listener_Forearm_" + _limb_name, art))
+		_rig_cache("Listener_Ears", art)
+		_rig_cache("Listener_SonarGlow", art)
 		# Localize the glow material for this instance (GLB materials are shared across instances).
 		_art_glow_mat = _localize_art_material(_art_sonar_glow, "E_Bio_Green")
 		if _art_glow_mat != null:
@@ -233,29 +263,103 @@ func _build_primitive_visuals(root: Node3D) -> void:
 
 
 func _process(delta: float) -> void:
-	# Visual-only attack lunge (host and clients).
+	# Visual-only animation (host and clients): gait, state poses, attack lunge, feeding, glow.
 	if _fx_swing > 0.0:
 		_fx_swing = maxf(0.0, _fx_swing - delta)
+	if _fx_windup > 0.0:
+		_fx_windup = maxf(0.0, _fx_windup - delta)
+	var blend: float = _tick_anim_clock(delta)
+	var windup_target: float = 1.0 if ((_windup_remaining >= 0.0 or _fx_windup > 0.0) and alive and _stun_time <= 0.0 and not _is_feeding_visual()) else 0.0
+	_windup_pose = RigAnimator.damp(_windup_pose, windup_target, 16.0, delta)
 	if _is_feeding_visual():
 		# Tearing animation: deterministic procedural offsets driven by the local feed clock.
 		_feed_anim_time += delta
-		_apply_feed_pose()
+		_apply_feed_pose(blend)
 		_update_art_life(delta)
 		return
 	if _feed_pose_active:
 		_reset_feed_pose()
-	# Attack lunge + claw slash (visual-only, host and clients): `_fx_swing` snaps to ART_LUNGE_TIME
-	# on "attack" and decays to 0, so both poses start at full strength and settle back to rest.
+	_apply_listener_pose(delta, blend)
+	_update_art_life(delta)
+
+
+func _apply_listener_pose(delta: float, blend: float) -> void:
+	## Procedural Tympanum pose (all peers): distance-driven hind-leg gait (alternating hips + knee
+	## lifts), body bob/lean/roll, tail sway, folded forelimb counter-sway, ear-dish quiver, plus
+	## state poses: wind-up coil, attack lash (root lunge + forelimb unfurl), stun droop/shake,
+	## death collapse and idle breathing/twitch. Every rig node is driven from its cached rest
+	## transform each frame, so poses always reset cleanly.
+	var t: float = _anim_time
+	var phase: float = _gait_phase
 	var k_swing: float = clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
+	var stunned: bool = (_stun_time > 0.0 or state_id == STATE_STUNNED) and alive
+	var dead: bool = not alive
+	var chasing: bool = state_id == STATE_CHASE or state_id == STATE_ATTACK
+	# ---- root: attack lunge only (forward pitch around the feet origin) ----
 	if _visual_root != null and is_instance_valid(_visual_root):
-		# Negative rotation.x pitches the Tympanum body FORWARD (toward -Z, its facing / the victim).
 		var target_rot: float = -0.38 * k_swing
 		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+		_visual_root.rotation.z = 0.0
+		_visual_root.position = Vector3.ZERO
+	# ---- body (torso hub carrying legs/tail/forelimbs): bob, forward lean, roll ----
+	var move_amt: float = blend
+	var idle_amt: float = clampf(1.0 - blend, 0.0, 1.0)
+	var bob_y: float = RigAnimator.bob(phase, 0.035 * move_amt)
+	var pitch: float = -0.05 * move_amt - (0.055 * move_amt if chasing else 0.0) - 0.10 * k_swing
+	pitch -= 0.16 * _windup_pose
+	bob_y -= 0.07 * _windup_pose
+	var roll: float = RigAnimator.weight_shift(phase, 0.045) * move_amt
+	pitch += RigAnimator.idle_breath(t, 0.02, 1.3) * idle_amt
+	bob_y += RigAnimator.idle_breath(t, 0.008, 1.3) * idle_amt
+	if stunned:
+		bob_y -= 0.10
+		pitch += 0.20
+		roll += 0.035 * sin(t * 30.0)
+	if dead:
+		bob_y -= 0.34
+		pitch -= 0.55
+		roll += 0.18
+	_rig_apply(_art_body, Vector3(pitch, 0.0, roll), Vector3(0.0, bob_y, 0.0))
+	# ---- hind legs: alternating hip swing + knee lift while moving; tuck when coiled/stunned/dead ----
+	var hip_amp: float = 0.52 * move_amt
+	var knee_amp: float = 0.75 * move_amt
+	var tuck: float = 0.24 * _windup_pose + (0.34 if stunned else 0.0) + (0.50 if dead else 0.0)
+	_rig_apply(_rig_hind_l, Vector3(RigAnimator.step_swing(phase, 0, hip_amp) + tuck, 0.0, 0.03 * move_amt))
+	_rig_apply(_rig_hind_r, Vector3(RigAnimator.step_swing(phase, 1, hip_amp) + tuck, 0.0, -0.03 * move_amt))
+	_rig_apply(_rig_shin_l, Vector3(-RigAnimator.step_lift(phase, 0, knee_amp) - tuck * 1.4, 0.0, 0.0))
+	_rig_apply(_rig_shin_r, Vector3(-RigAnimator.step_lift(phase, 1, knee_amp) - tuck * 1.4, 0.0, 0.0))
+	# ---- tail: sways with the stride, slow idle drift, lashes when stunned/dead ----
+	var tail_yaw: float = 0.20 * sin(phase + 0.5) * move_amt + 0.08 * sin(t * 1.6 + 0.3) * idle_amt
+	var tail_pitch: float = 0.06 * cos(phase * 2.0) * move_amt + RigAnimator.idle_breath(t, 0.035, 1.3) * idle_amt
+	if stunned:
+		tail_yaw += 0.14 * sin(t * 21.0)
+	if dead:
+		tail_pitch -= 0.35
+	_rig_apply(_rig_tail, Vector3(tail_pitch, tail_yaw, 0.04 * sin(t * 19.0) * move_amt + 0.10 * roll))
+	# ---- 4 folded mantis forelimbs (upper + forearm): counter-sway, coil, lash, droop ----
+	for i in _rig_forelimbs.size():
+		var side_f: float = 1.0 if (i % 2) == 0 else -1.0
+		var ph: float = phase + (0.0 if (i < 2) else 0.6) + (0.0 if side_f > 0.0 else PI)
+		var u_x: float = 0.05 * sin(ph) * move_amt + RigAnimator.idle_breath(t + float(i) * 0.4, 0.03, 1.5) * idle_amt
+		var l_x: float = 0.04 * sin(ph + 0.8) * move_amt + RigAnimator.idle_breath(t + float(i) * 0.3, 0.025, 1.5) * idle_amt
+		# wind-up: raise/cock the limbs (telepgraph); attack: lash forward/out; stun/dead: droop.
+		u_x += 0.30 * _windup_pose + 0.58 * k_swing * (1.0 + 0.1 * side_f)
+		l_x += -0.45 * _windup_pose + 0.30 * k_swing
+		u_x += 0.14 * (1.0 if stunned else 0.0) + 0.30 * (1.0 if dead else 0.0)
+		l_x += 0.20 * (1.0 if stunned else 0.0) + 0.35 * (1.0 if dead else 0.0)
+		_rig_apply(_rig_forelimbs[i] as Node3D, Vector3(u_x, 0.0, 0.03 * side_f * move_amt + 0.08 * side_f * _windup_pose))
+		if i < _rig_forearms.size():
+			_rig_apply(_rig_forearms[i] as Node3D, Vector3(l_x, 0.0, 0.0))
+	# ---- claws group (holds the 4 limbs): group-level attack lash + wind-up tuck (feed pose owns it) ----
 	if _art_claws != null and is_instance_valid(_art_claws):
-		# The four folded mantis forelimbs dart forward and dip with the lunge, then return to rest.
 		_art_claws.position = _claws_rest_pos + Vector3(0.0, 0.035 * k_swing, -ART_CLAW_SLASH_Z * k_swing)
-		_art_claws.rotation = _claws_rest_rot + Vector3(-ART_CLAW_SLASH_DIP * k_swing, 0.0, 0.0)
-	_update_art_life(delta)
+		_art_claws.rotation = _claws_rest_rot + Vector3(-ART_CLAW_SLASH_DIP * k_swing - 0.08 * _windup_pose, 0.0, 0.0)
+	# ---- ear dish + sonar core (shared chest pivot): follow the body bob + quiver / twitch ----
+	var ear_pos_off := Vector3(0.0, bob_y * 0.85, 0.0)
+	var ear_quiver: float = 0.035 * sin(t * 11.0) * idle_amt + 0.02 * sin(t * 23.0) * _windup_pose + 0.03 * sin(t * 27.0) * (1.0 if stunned else 0.0)
+	var ear_rot := Vector3(pitch * 0.6 + ear_quiver, 0.04 * sin(t * 2.3) * idle_amt, 0.05 * sin(t * 7.3) * idle_amt + 0.04 * roll)
+	_rig_apply(_art_ears, ear_rot, ear_pos_off)
+	_rig_apply(_art_sonar_glow, ear_rot, ear_pos_off)
 
 
 # ---- Feeding visuals (tearing the victim's chassis apart) -----------------------------------
@@ -268,7 +372,7 @@ func _is_feeding_visual() -> bool:
 	return state_id == STATE_FEEDING and alive and _feed_left > 0.0
 
 
-func _apply_feed_pose() -> void:
+func _apply_feed_pose(blend: float = 0.0) -> void:
 	## Tympanum tearing pose: body hunched FORWARD (negative rotation.x around the feet origin,
 	## toward the victim at -Z) with a lunge bob, the 4 mantis forelimbs ripping forward/down with
 	## alternating swipes, the ear/sonar dish (shared chest-height pivot) twitching/pulsing and
@@ -278,6 +382,9 @@ func _apply_feed_pose() -> void:
 	var jitter := Vector3(sin(t * 57.0), sin(t * 71.0), sin(t * 63.0)) * (0.03 * burst)
 	var rip: float = sin(t * 10.4)
 	var rip_abs: float = 0.5 + 0.5 * sin(t * 20.8)
+	_feed_pose_active = true
+	# The feeding pose fully owns the root, claws group, forelimbs, legs, tail and dish.
+	_rig_apply(_art_body, Vector3(0.10 * rip_abs, 0.0, 0.04 * rip), Vector3(0.0, -0.05 + 0.03 * sin(t * 7.0), 0.0))
 	if _visual_root != null and is_instance_valid(_visual_root):
 		_visual_root.position = Vector3(0.0, -0.14 + FEED_BOB_AMP * sin(t * 7.0) + jitter.y, -FEED_LUNGE_Z + 0.07 * sin(t * 6.5) + jitter.z)
 		_visual_root.rotation.x = FEED_HUNCH + 0.14 * sin(t * 8.6) + 0.05 * burst * sin(t * 44.0)
@@ -287,6 +394,22 @@ func _apply_feed_pose() -> void:
 		# victim; the alternating rip offsets/jitter keep the four limbs swiping asynchronously.
 		_art_claws.position = _claws_rest_pos + Vector3(0.11 * rip, 0.10 * rip_abs + 0.04 * burst, -0.09 * absf(cos(t * 10.4))) + jitter
 		_art_claws.rotation = _claws_rest_rot + Vector3(-0.18 * rip_abs, 0.10 * rip, 0.20 * rip)
+	# Hind legs squat/tuck around the victim, tail lashes, the 4 forelimbs rip asynchronously.
+	var f_tuck: float = 0.30 + 0.06 * sin(t * 7.0)
+	_rig_apply(_rig_hind_l, Vector3(f_tuck + 0.05 * rip, 0.0, 0.04))
+	_rig_apply(_rig_hind_r, Vector3(f_tuck - 0.05 * rip, 0.0, -0.04))
+	_rig_apply(_rig_shin_l, Vector3(-f_tuck * 1.5, 0.0, 0.0))
+	_rig_apply(_rig_shin_r, Vector3(-f_tuck * 1.5, 0.0, 0.0))
+	_rig_apply(_rig_tail, Vector3(0.10 * sin(t * 9.0), 0.30 * sin(t * 8.2 + 0.4), 0.12 * rip))
+	for i in _rig_forelimbs.size():
+		var ph: float = 0.0 if (i % 4) < 2 else 0.5
+		if i == 1 or i == 3:
+			ph += PI
+		var rip_i: float = sin(t * 10.4 + ph)
+		var lift_i: float = maxf(0.0, sin(t * 10.4 + ph + 0.7))
+		_rig_apply(_rig_forelimbs[i] as Node3D, Vector3(0.22 + 0.34 * rip_i + 0.04 * burst, 0.10 * rip_i, 0.06 * jitter.x))
+		if i < _rig_forearms.size():
+			_rig_apply(_rig_forearms[i] as Node3D, Vector3(-0.28 - 0.36 * lift_i, 0.0, 0.0))
 	var ear_twitch: float = 0.94 + 0.06 * sin(t * 16.0) + 0.05 * absf(sin(t * 23.0)) + 0.08 * burst
 	# Ear dish + sonar glow share the same pivot, so they scale together around it (keeps the glow
 	# concentric inside the dish: dish spans y ~0.57..2.03 m around ART_EAR_PIVOT, never hits floor).
@@ -295,9 +418,10 @@ func _apply_feed_pose() -> void:
 		_art_ears.scale = ear_vec
 	if _art_sonar_glow != null and is_instance_valid(_art_sonar_glow):
 		_art_sonar_glow.scale = ear_vec
+	_rig_apply(_art_ears, Vector3(0.06 * sin(t * 9.0), 0.0, 0.05 * rip), Vector3(0.0, -0.16, 0.0))
+	_rig_apply(_art_sonar_glow, Vector3(0.06 * sin(t * 9.0), 0.0, 0.05 * rip), Vector3(0.0, -0.16, 0.0))
 	if _art_glow_mat != null:
 		_art_glow_mat.emission_energy_multiplier = maxf(0.0, FEED_GLOW_BASE + 0.35 * sin(t * 14.0) + 1.25 * burst)
-	_feed_pose_active = true
 
 
 func _reset_feed_pose() -> void:
@@ -316,6 +440,18 @@ func _reset_feed_pose() -> void:
 		_art_ears.scale = Vector3.ONE
 	if _art_sonar_glow != null and is_instance_valid(_art_sonar_glow):
 		_art_sonar_glow.scale = Vector3.ONE
+	for part in _rig_forelimbs:
+		_rig_reset(part as Node3D)
+	for part2 in _rig_forearms:
+		_rig_reset(part2 as Node3D)
+	_rig_reset(_art_body)
+	_rig_reset(_rig_hind_l)
+	_rig_reset(_rig_hind_r)
+	_rig_reset(_rig_shin_l)
+	_rig_reset(_rig_shin_r)
+	_rig_reset(_rig_tail)
+	_rig_reset(_art_ears)
+	_rig_reset(_art_sonar_glow)
 
 
 func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMaterial3D:
@@ -800,8 +936,14 @@ func _on_net_state_changed(new_state: int) -> void:
 
 func _on_enemy_event(kind: String, data: Dictionary) -> void:
 	match kind:
+		"windup":
+			_fx_windup = maxf(0.05, _as_float(data.get("duration", ENGAGE_WINDUP_TIME), ENGAGE_WINDUP_TIME))
 		"attack":
+			_fx_windup = 0.0
 			_fx_swing = 0.28
+		"stunned":
+			_fx_windup = 0.0
+			_fx_swing = 0.0
 		"listener_feed":
 			# Reliable feed start (runs on clients; the host's local handler runs too and keeps the
 			# same timers in step). Clients orient + animate from this event.
@@ -854,6 +996,8 @@ func get_state_info() -> Dictionary:
 	info["feed_events_recv"] = _feed_events_recv
 	info["feed_anim_time"] = _feed_anim_time
 	info["feed_pose_active"] = _feed_pose_active
+	info["windup_pose"] = _windup_pose
+	info["art_rig"] = _art_body != null and _rig_hind_l != null and _rig_forelimbs.size() == 4
 	return info
 
 

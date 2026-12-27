@@ -391,23 +391,46 @@ def scene_enemies():
     setup_scene(world_color=(0.001, 0.0014, 0.0012), exposure=0.05, glare_mix=-0.5)
     scatter_floor_dressing(
         puddles=[(-0.6, 1.1, 1.0, 0.5), (1.4, 0.9, 0.8, 0.45)],
-        mosses=[(-2.2, 0.6, 0.8, 0.6, 0.18), (2.3, 1.0, 0.7, 0.5, 0.16), (0.4, 2.0, 0.6, 0.4, 0.12), (-0.4, -0.4, 0.5, 0.4, 0.1)])
-    # Expansion M1 lineup (screen left -> right): The Tympanum blind acoustic Listener (blooming
-    # ear-drum dish + tuning forks + mantis forelimbs), sighted Watcher, Mimic tell prop, Lurker crawler
-    import_glb("enemy_listener", loc=(1.98, 0.38, 0.0), rot_z=0.24)
-    import_glb("enemy_watcher", loc=(-0.22, 0.40, 0.0), rot_z=-0.20)
-    import_glb("enemy_lurker", loc=(-1.42, 0.60, 0.0), rot_z=-0.42, dim={"Eye_Violet": 0.95})
-    import_glb("mimic_tell_eye", loc=(0.30, 1.78, 1.08), rot_z=-0.10, scale=1.02, rot=(0.06, 0.0, 0.0),
+        mosses=[(-2.6, 0.6, 0.8, 0.6, 0.18), (2.5, 1.0, 0.7, 0.5, 0.16), (0.4, 2.0, 0.6, 0.4, 0.12), (-0.4, -0.4, 0.5, 0.4, 0.1)])
+    # Roster lineup (screen left -> right, i.e. Blender +X -> -X): The Tympanum blind acoustic
+    # Listener (blooming ear-drum dish + tuning forks + mantis forelimbs), the Mimic tell prop
+    # floating between the front pair, the sighted Watcher, the Gloam (gaunt darkness stalker, eyes
+    # lit as if caught by the chest lamp) and the Lurker crawler.
+    import_glb("enemy_listener", loc=(2.22, 0.36, 0.0), rot_z=0.20)
+    import_glb("enemy_watcher", loc=(0.90, 0.46, 0.0), rot_z=-0.10)
+    import_glb("enemy_gloam", loc=(-0.38, 0.34, 0.0), rot_z=0.10,
+               emissive={"E_Gloam": ((0.80, 0.90, 0.82), 2.4)})
+    import_glb("enemy_lurker", loc=(-1.95, 0.58, 0.0), rot_z=-0.50, dim={"Eye_Violet": 0.95})
+    import_glb("mimic_tell_eye", loc=(1.56, 1.62, 1.30), rot_z=-0.08, scale=0.98, rot=(0.06, 0.0, 0.0),
                dim={"VisorGlow": 0.4, "M_Glass": 1.0, "E_Amber": 0.6})
     # near-black keep: one weak cold pool from high front-left, a little warm bounce, sickly rims
-    add_spot("WeakTorch", (1.35, 4.9, 2.9), (0.05, 0.4, 0.85), (0.82, 0.84, 0.74), 400.0, 46.0, 0.85, 0.22)
+    add_spot("WeakTorch", (1.45, 4.9, 2.9), (0.05, 0.4, 0.85), (0.82, 0.84, 0.74), 430.0, 48.0, 0.85, 0.22)
     add_area("BounceWarm", (0.9, 3.8, 1.2), (0.1, 0.3, 0.7), (0.95, 0.76, 0.56), 60.0, 2.0)
-    add_area("RimTeal", (-2.9, -2.0, 2.3), (-0.6, 0.2, 1.2), (0.24, 0.62, 0.58), 170.0, 1.0)
+    add_area("RimTeal", (-3.2, -2.0, 2.3), (-0.7, 0.2, 1.2), (0.24, 0.62, 0.58), 190.0, 1.0)
     add_area("RimBile", (0.4, -2.2, 1.1), (0.0, 0.3, 0.9), (0.34, 0.68, 0.30), 60.0, 1.0)
-    add_area("RimViolet", (2.9, -1.4, 1.4), (0.6, 0.5, 1.0), (0.50, 0.24, 0.68), 130.0, 1.0)
-    add_point("MimicGlint", (0.02, 2.4, 0.98), (0.62, 0.30, 0.74), 5.0, 0.06)
-    add_camera((0.0, 7.05, 1.02), (0.0, 0.25, 0.92), lens=40.0)
+    add_area("RimViolet", (3.2, -1.4, 1.4), (0.6, 0.5, 1.0), (0.50, 0.24, 0.68), 140.0, 1.0)
+    add_point("MimicGlint", (1.30, 2.2, 1.20), (0.62, 0.30, 0.74), 5.0, 0.06)
+    add_camera((0.0, 7.25, 1.04), (0.0, 0.25, 0.94), lens=40.0)
     render("preview_enemies", samples=72)
+
+
+def scene_gloam():
+    """Hero preview: The Gloam revealed under a tight warm chest-lamp beam (1440 x 810)."""
+    setup_scene(world_color=(0.0012, 0.0016, 0.0018), exposure=0.10, glare_mix=-0.55)
+    scatter_floor_dressing(
+        puddles=[(-0.7, 1.35, 0.85, 0.42), (1.1, 0.9, 0.55, 0.3)],
+        mosses=[(-1.7, 0.8, 0.6, 0.5, 0.15), (1.5, 0.6, 0.5, 0.45, 0.13), (0.2, 2.2, 0.55, 0.4, 0.11)])
+    # eyes raised to the in-game reveal level (~2.8) so the pale cluster glints under the beam
+    import_glb("enemy_gloam", loc=(0.0, 0.28, 0.0), rot_z=0.10,
+               emissive={"E_Gloam": ((0.80, 0.90, 0.82), 2.8)})
+    # tight 24-degree warm beam from chest height in front-right (the player's lamp)
+    add_spot("ChestLampBeam", (1.35, 5.1, 1.62), (-0.05, 0.35, 1.28), (1.0, 0.86, 0.64), 1250.0, 24.0, 0.55, 0.07)
+    # cold rim carves the hunched silhouette out of the dark; faint amber kicker on the far side
+    add_area("RimCold", (-2.9, -1.5, 2.4), (0.0, 0.22, 1.45), (0.36, 0.60, 0.68), 300.0, 1.4)
+    add_area("RimAmber", (2.9, -1.3, 1.3), (0.0, 0.20, 1.05), (0.72, 0.38, 0.18), 95.0, 1.0)
+    add_point("EyeGlint", (0.0, 0.95, 1.95), (0.62, 0.80, 0.72), 1.2, 0.04)
+    add_camera((1.25, 5.35, 1.48), (0.0, 0.30, 1.12), lens=42.0)
+    render("preview_gloam", samples=80)
 
 
 def scene_terminals():
@@ -846,6 +869,7 @@ SCENES = {
     "chassis_variants": scene_chassis_variants,
     "fp_view": scene_fp_view,
     "enemies": scene_enemies,
+    "gloam": scene_gloam,
     "terminals": scene_terminals,
     "airlock": scene_airlock,
     "props": scene_props,

@@ -60,6 +60,7 @@ const NOTIFICATION_HOLD_COMMAND := 5.4  # Surface Command directive hold after t
 const MESSAGE_FADE := 0.3             # fade-out time for borderless messages
 const COMMAND_PREFIX := "SURFACE COMMAND:"
 const MESSAGE_CURSOR := "_"           # blinking text cursor while typing
+const TYPE_TICK_EVERY_CHARS := 4      # ui_typing_tick cadence: one quiet tick per ~4 revealed chars
 
 # --- UI nodes ---
 var _root: Control = null
@@ -171,6 +172,27 @@ var _bat_low_state: bool = false
 var _item_db_script: Script = null
 var _item_db_checked: bool = false
 
+# --- Motion micro-feedback (Milestone 6.5: deterministic timers, no Tweens) ---
+var _slot_pulse: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _slot_pulse_dur: float = UIArt.SLOT_PULSE_DURATION
+var _hotbar_prev_ids: Array[String] = ["", "", "", ""]
+var _hotbar_prev_counts: Array[int] = [0, 0, 0, 0]
+var _hotbar_prev_selected: int = -1
+var _hotbar_primed: bool = false
+var _battery_flash: float = 0.0
+var _battery_flash_prev_ratio: float = -1.0
+var _radio_flash: float = 0.0
+var _radio_flash_prev_on: bool = false
+var _radio_flash_prev_charge: int = -1
+var _radio_flash_primed: bool = false
+var _sub_blink: float = 0.0
+# --- Typewriter tick cadence (ui_typing_tick; ticks only for newly revealed characters) ---
+var _sub_tick_spoken: int = 0
+var _sub_tick_accum: int = 0
+var _notif_tick_spoken: int = 0
+var _notif_tick_accum: int = 0
+var _type_tick_serial: int = 0
+
 # --- Radio indicator state (M3 + walkie power/equip/charge) ---
 # _radio_state: "" (hidden) | "dead" | "off" | "tx" | "hint_equip" | "rx" | "low" | "ready" | "monitoring"
 # See _refresh_radio_chip() for the priority order and exact chip texts.
@@ -213,6 +235,7 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	# Never leak a UI block if torn down while the pause overlay is open.
+	_reset_motion_fx()
 	if _pause_open:
 		_pause_open = false
 		_pop_ui_block()
@@ -221,12 +244,21 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	_anim_clock += delta
 	_update_overlays(delta)
-	_update_subtitles(delta)
-	_update_notifications(delta)
+	if not _is_motion_paused():
+		_update_subtitles(delta)
+		_update_notifications(delta)
+		_update_motion_fx(delta)
 	_poll_accum += delta
 	if _poll_accum >= 0.1:
 		_poll_accum = 0.0
 		_poll_state()
+
+
+## True while the pause overlay / pause menu owns the screen: typewriter timers, cursor
+## blink and HUD pulses freeze (and were reset on open) so nothing animates or expires
+## underneath the pause plate.
+func _is_motion_paused() -> bool:
+	return _pause_open or _pause_menu_active()
 
 
 # ===========================================================================
@@ -271,14 +303,15 @@ func get_subtitle_state() -> Dictionary:
 		"queued": _sub_queue.size(),
 		"visible": _subtitle_panel != null and _subtitle_panel.visible,
 		"cursor": _subtitle_cursor_visible(),
+		"cursor_clock": _sub_blink,
 		"visible_text": full.substr(0, typed),
 	}
 
 
 func _subtitle_cursor_visible() -> bool:
-	if _sub_phase != "typing":
+	if _sub_phase != "typing" or _is_motion_paused():
 		return false
-	return fmod(_anim_clock, 0.9) < 0.55
+	return UIArt.cursor_blink_on(_sub_blink)
 
 
 func _trim_subtitle_text(raw: String) -> String:
@@ -300,6 +333,9 @@ func _clear_all_subtitles() -> void:
 	_sub_typed = 0.0
 	_sub_fade = 0.0
 	_sub_phase = "idle"
+	_sub_blink = 0.0
+	_sub_tick_spoken = 0
+	_sub_tick_accum = 0
 	_reset_subtitle_alpha()
 	if _subtitle_panel != null:
 		_subtitle_panel.visible = false
@@ -359,7 +395,8 @@ func get_notification_state() -> Dictionary:
 		return {
 			"active": false, "text": "", "body": "", "is_command": false, "prefix": "",
 			"typed": 0, "total": 0, "phase": "idle", "remaining": 0.0,
-			"queued": _notif_queue.size(), "cursor": false, "visible_text": "",
+			"queued": _notif_queue.size(), "cursor": false, "cursor_clock": 0.0,
+			"visible_text": "",
 		}
 	var full: String = str(_notif_active.get("text", ""))
 	var body: String = str(_notif_active.get("body", ""))
@@ -376,14 +413,53 @@ func get_notification_state() -> Dictionary:
 		"remaining": maxf(0.0, _notif_timer),
 		"queued": _notif_queue.size(),
 		"cursor": _notif_cursor_visible(),
+		"cursor_clock": _notif_clock,
 		"visible_text": body.substr(0, typed),
 	}
 
 
 func _notif_cursor_visible() -> bool:
-	if _notif_phase != "typing":
+	if _notif_phase != "typing" or _is_motion_paused():
 		return false
-	return fmod(_notif_clock, 0.9) < 0.55
+	return UIArt.cursor_blink_on(_notif_clock)
+
+
+## Quiet typewriter tick: fired only for newly revealed characters, at most once per
+## TYPE_TICK_EVERY_CHARS (a large jump / fast-forward still ticks only once). Never fires
+## while paused or for cursor blink alone. Deterministic pitch cycle.
+func _accumulate_typing_tick(typed_i: int, subtitle: bool) -> void:
+	var spoken: int = _sub_tick_spoken if subtitle else _notif_tick_spoken
+	var accum: int = _sub_tick_accum if subtitle else _notif_tick_accum
+	var newly: int = typed_i - spoken
+	if newly <= 0:
+		return
+	accum += newly
+	spoken = typed_i
+	if accum >= TYPE_TICK_EVERY_CHARS:
+		accum = 0
+		_play_type_tick()
+	if subtitle:
+		_sub_tick_spoken = spoken
+		_sub_tick_accum = accum
+	else:
+		_notif_tick_spoken = spoken
+		_notif_tick_accum = accum
+
+
+func _play_type_tick() -> void:
+	if _is_motion_paused():
+		return
+	var pitches: Array[float] = [0.97, 1.0, 1.03, 0.99]
+	var pitch: float = pitches[_type_tick_serial % pitches.size()]
+	_type_tick_serial += 1
+	UIArt.play_ui_typing_tick(self, pitch)
+
+
+func _reset_typing_tick_state() -> void:
+	_sub_tick_spoken = 0
+	_sub_tick_accum = 0
+	_notif_tick_spoken = 0
+	_notif_tick_accum = 0
 
 
 func _start_next_notification() -> void:
@@ -392,6 +468,8 @@ func _start_next_notification() -> void:
 		_notif_active = {}
 		_notif_typed = 0.0
 		_notif_timer = 0.0
+		_notif_tick_spoken = 0
+		_notif_tick_accum = 0
 		if _notif_prefix_label != null:
 			_notif_prefix_label.visible = false
 		if _notif_body_label != null:
@@ -410,6 +488,8 @@ func _start_next_notification() -> void:
 	_notif_typed = 0.0
 	_notif_timer = 0.0
 	_notif_clock = 0.0
+	_notif_tick_spoken = 0
+	_notif_tick_accum = 0
 	_notif_phase = "typing"
 	if _notif_prefix_label != null:
 		_notif_prefix_label.text = prefix
@@ -426,6 +506,8 @@ func _render_notification_text() -> void:
 	if _notif_phase == "idle" or _notif_active.is_empty():
 		return
 	var body: String = str(_notif_active.get("body", ""))
+	if _notif_body_label == null:
+		return
 	var typed: int = clampi(int(floor(_notif_typed)), 0, body.length())
 	var txt: String = body.substr(0, typed)
 	if _notif_phase == "typing" and _notif_cursor_visible():
@@ -443,6 +525,8 @@ func _clear_all_notifications() -> void:
 	_notif_active = {}
 	_notif_typed = 0.0
 	_notif_timer = 0.0
+	_notif_tick_spoken = 0
+	_notif_tick_accum = 0
 	_notif_phase = "idle"
 	if _notif_prefix_label != null:
 		_notif_prefix_label.text = ""
@@ -594,6 +678,16 @@ func _bind_player(player: Node) -> void:
 	if _bound_player != null and is_instance_valid(_bound_player) and _bound_player != player:
 		_disconnect_player(_bound_player)
 	_bound_player = null
+	# Fresh bind = fresh motion trackers (first hotbar/battery/radio update only primes).
+	_reset_motion_fx()
+	_hotbar_sig = ""
+	_hotbar_primed = false
+	_hotbar_prev_selected = -1
+	_hotbar_prev_ids = ["", "", "", ""]
+	_hotbar_prev_counts = [0, 0, 0, 0]
+	_battery_flash_prev_ratio = -1.0
+	_radio_flash_primed = false
+	_radio_flash_prev_charge = -1
 	if player == null or not is_instance_valid(player):
 		return
 	_bound_player = player
@@ -1231,7 +1325,7 @@ func _build_bottom_left() -> void:
 	_val_stamina.add_theme_color_override("font_color", COL_STAMINA_TEXT)
 	_val_battery.add_theme_color_override("font_color", COL_BATTERY_TEXT)
 
-	var hint := _label("WASD move · Shift sprint · Ctrl crouch · F lamp · E interact · LMB use · G drop · 1–4 slots · V radio · Esc menu", 10, Color(0.56, 0.57, 0.50, 0.95), true, "mono")
+	var hint := _label("WASD move · Shift sprint · Ctrl crouch · F chest lamp · E interact · LMB use · G drop · 1–4 slots · V radio · Esc menu", 10, Color(0.56, 0.57, 0.50, 0.95), true, "mono")
 	hint.name = "ControlsHint"
 	box.add_child(hint)
 	_add_panel_trim(panel)
@@ -1638,9 +1732,11 @@ func _handle_pause_pressed() -> void:
 		return
 	# 4) Preferred path: the dedicated PauseMenu (CanvasLayer 30, child of HUD).
 	if _ensure_pause_menu():
+		_on_pause_motion_pause()
 		_pause_menu_open()
 		return
 	# 5) Last-resort inline fallback.
+	_on_pause_motion_pause()
 	_pause_open = true
 	if _pause_overlay != null:
 		_pause_overlay.visible = true
@@ -1770,6 +1866,11 @@ func _update_overlays(delta: float) -> void:
 		_crosshair.visible = show_cross
 
 	# Radio / walkie chip animation: PTT pulses strongly, traffic pulses softly, low/hint glow.
+	# Chip-change flash decays here too (skipped while paused so it resumes cleanly).
+	var radio_flash_k: float = 0.0
+	if _radio_flash > 0.0 and not _is_motion_paused():
+		_radio_flash = maxf(0.0, _radio_flash - delta)
+		radio_flash_k = UIArt.pulse_bell(_radio_flash, UIArt.RADIO_FLASH_DURATION)
 	if _radio_panel != null and _radio_panel.visible:
 		var bars_active: bool = _radio_state == "tx" or _radio_state == "rx"
 		match _radio_state:
@@ -1788,12 +1889,15 @@ func _update_overlays(delta: float) -> void:
 			_:
 				_radio_label.modulate.a = 1.0
 				_radio_panel.modulate.a = 1.0
+		_apply_radio_flash(radio_flash_k)
 		if _radio_bars != null:
 			_radio_bars.active = bars_active
 			_radio_bars.traffic = _radio_state == "rx"
 			_radio_bars.color = _radio_color_for_state(_radio_state)
 			_radio_bars.phase = _anim_clock
 			_radio_bars.queue_redraw()
+	elif _radio_panel != null:
+		_apply_radio_flash(radio_flash_k)
 
 
 func _update_subtitles(delta: float) -> void:
@@ -1801,8 +1905,10 @@ func _update_subtitles(delta: float) -> void:
 		"typing":
 			var full: String = str(_sub_current.get("text", ""))
 			_sub_typed += SUBTITLE_TYPE_CPS * delta
+			_sub_blink += delta
 			var total: int = full.length()
 			var typed_i: int = clampi(int(floor(_sub_typed)), 0, total)
+			_accumulate_typing_tick(typed_i, true)
 			var shown: String = full.substr(0, typed_i)
 			if _subtitle_cursor_visible():
 				shown += MESSAGE_CURSOR
@@ -1848,6 +1954,9 @@ func _show_next_subtitle() -> void:
 		_sub_typed = 0.0
 		_sub_fade = 0.0
 		_sub_phase = "idle"
+		_sub_blink = 0.0
+		_sub_tick_spoken = 0
+		_sub_tick_accum = 0
 		_reset_subtitle_alpha()
 		_subtitle_panel.visible = false
 		return
@@ -1857,6 +1966,9 @@ func _show_next_subtitle() -> void:
 	_sub_typed = 0.0
 	_sub_fade = 0.0
 	_sub_phase = "typing"
+	_sub_blink = 0.0
+	_sub_tick_spoken = 0
+	_sub_tick_accum = 0
 	_reset_subtitle_alpha()
 	var speaker: String = str(item.get("speaker", "")).strip_edges()
 	if _subtitle_speaker != null:
@@ -1897,6 +2009,8 @@ func _update_notifications(delta: float) -> void:
 			var body: String = str(_notif_active.get("body", ""))
 			_notif_typed += NOTIFICATION_TYPE_CPS * delta
 			var total: int = body.length()
+			var typed_now: int = clampi(int(floor(_notif_typed)), 0, total)
+			_accumulate_typing_tick(typed_now, false)
 			if _notif_typed >= float(total):
 				_notif_typed = float(total)
 				_notif_phase = "holding"
@@ -1929,6 +2043,12 @@ func _poll_state() -> void:
 	if player != _bound_player:
 		_bind_player(player)
 	var scene_id: String = str(GameSession.scene_id)
+	# Keep the motion trackers valid if the bound player was freed underneath us.
+	if _bound_player != null and not is_instance_valid(_bound_player):
+		_bound_player = null
+		_hotbar_primed = false
+		_battery_flash_prev_ratio = -1.0
+		_radio_flash_primed = false
 	# Scene transition: captions belong to the scene that raised them.
 	if scene_id != _last_scene_id:
 		if _last_scene_id != "":
@@ -2025,6 +2145,8 @@ func _read_walkie_state(player: Node) -> void:
 		_radio_walkie_on = false
 		_radio_walkie_equipped = false
 		_radio_walkie_charge = RADIO_CHARGE_MAX
+		_radio_flash_primed = false
+		_radio_flash_prev_charge = -1
 		return
 	var on_v: Variant = player.get("walkie_on")
 	if typeof(on_v) == TYPE_BOOL:
@@ -2054,6 +2176,15 @@ func _read_walkie_state(player: Node) -> void:
 			_radio_walkie_charge = RADIO_CHARGE_MAX
 	else:
 		_radio_walkie_charge = RADIO_CHARGE_MAX
+	# Subtle chip flash when the walkie powers on/off or its charge percentage changes
+	# (primed on the first read so spawning the HUD never flashes).
+	var charge_i: int = int(round(_radio_walkie_charge))
+	if _radio_flash_primed:
+		if _radio_walkie_on != _radio_flash_prev_on or charge_i != _radio_flash_prev_charge:
+			_radio_flash = UIArt.RADIO_FLASH_DURATION
+	_radio_flash_primed = true
+	_radio_flash_prev_on = _radio_walkie_on
+	_radio_flash_prev_charge = charge_i
 
 
 ## True when the player's currently selected hotbar slot holds `item_id` (guarded reads).
@@ -2091,6 +2222,7 @@ func _update_player_state(player: Node) -> void:
 		_set_bar(_bar_health, _val_health, 0.0, 100.0, "0 / 100")
 		_set_bar(_bar_stamina, _val_stamina, 0.0, 100.0, "0 / 100")
 		_set_bar(_bar_battery, _val_battery, 0.0, 100.0, "0%")
+		_battery_flash_prev_ratio = -1.0
 		_last_health = -1.0
 		_player_halluc = 0.0
 		_set_prompt(false, "")
@@ -2135,6 +2267,10 @@ func _update_player_state(player: Node) -> void:
 	if bat_ratio < 0.0:
 		bat_ratio = clampf(bat / maxf(max_bat, 0.001), 0.0, 1.0)
 	var bat_pct: int = clampi(int(round(bat_ratio * 100.0)), 0, 100)
+	# Subtle battery-bar flash when the charge ratio actually changes (drain / recharge / upgrade).
+	if _battery_flash_prev_ratio >= 0.0 and absf(bat_ratio - _battery_flash_prev_ratio) > 0.0005:
+		_battery_flash = UIArt.BATTERY_FLASH_DURATION
+	_battery_flash_prev_ratio = bat_ratio
 
 	_set_bar(_bar_health, _val_health, hp, max_hp, "%d / %d" % [int(ceil(hp)), int(round(max_hp))])
 	_set_bar(_bar_stamina, _val_stamina, st, max_st, "%d / %d" % [int(ceil(st)), int(round(max_st))])
@@ -2275,6 +2411,8 @@ func _update_hotbar(player: Node) -> void:
 	sig_parts.append(str(selected))
 	# Include the walkie read-out so power toggles, draining charge and equip changes repaint.
 	sig_parts.append("W%d:%d:%d" % [1 if _radio_walkie_on else 0, int(round(_radio_walkie_charge)), 1 if _radio_walkie_equipped else 0])
+	var new_ids: Array[String] = ["", "", "", ""]
+	var new_counts: Array[int] = [0, 0, 0, 0]
 	for i in range(4):
 		var id_s: String = ""
 		var count_s: int = 0
@@ -2284,11 +2422,27 @@ func _update_hotbar(player: Node) -> void:
 			var cv: Variant = sd.get("count", 0)
 			if typeof(cv) == TYPE_INT or typeof(cv) == TYPE_FLOAT:
 				count_s = int(cv)
+		new_ids[i] = id_s
+		new_counts[i] = count_s
 		sig_parts.append("%s:%d" % [id_s, count_s])
 	var sig: String = "|".join(sig_parts)
 	if sig == _hotbar_sig:
 		return
 	_hotbar_sig = sig
+	# Motion: equip/select pulses the newly selected slot; pickup / use / drop pulses every
+	# slot whose item id or count changed. The first update after binding only primes the
+	# trackers, so spawning the HUD never flashes every slot.
+	if _hotbar_primed:
+		if selected >= 0 and selected < 4 and selected != _hotbar_prev_selected:
+			_trigger_slot_pulse(selected)
+		for i in range(4):
+			if new_ids[i] != _hotbar_prev_ids[i] or new_counts[i] != _hotbar_prev_counts[i]:
+				_trigger_slot_pulse(i)
+	else:
+		_hotbar_primed = true
+	_hotbar_prev_ids = new_ids
+	_hotbar_prev_counts = new_counts
+	_hotbar_prev_selected = selected
 
 	for i in range(4):
 		var item_id: String = ""
@@ -2650,6 +2804,126 @@ func get_autosave_status() -> Dictionary:
 		"text": _autosave_label.text if _autosave_label != null else "",
 		"saved_at": _autosave_time_str,
 		"label_visible": _autosave_label != null and _autosave_label.visible,
+	}
+
+
+# ===========================================================================
+# Motion micro-feedback (Milestone 6.5: deterministic timers, no Tween nodes)
+# ===========================================================================
+
+func _trigger_slot_pulse(index: int) -> void:
+	if index < 0 or index >= _slot_pulse.size():
+		return
+	_slot_pulse[index] = _slot_pulse_dur
+
+
+func _reset_slot_panel_fx(panel: Control) -> void:
+	if panel == null or not is_instance_valid(panel):
+		return
+	panel.scale = Vector2.ONE
+	panel.modulate = Color.WHITE
+
+
+## Applies the bright tint of the walkie-chip change flash while preserving the per-state
+## alpha computed in _update_overlays (0 = exact white).
+func _apply_radio_flash(flash_k: float) -> void:
+	if _radio_panel == null or not is_instance_valid(_radio_panel):
+		return
+	var f: float = clampf(flash_k, 0.0, 1.0)
+	var pa: float = _radio_panel.modulate.a
+	var la: float = _radio_label.modulate.a if _radio_label != null and is_instance_valid(_radio_label) else 1.0
+	var r: float = 1.0 + 0.35 * f
+	var g: float = 1.0 + 0.35 * f
+	var b: float = 1.0 + 0.22 * f
+	_radio_panel.modulate = Color(r, g, b, pa)
+	if _radio_label != null and is_instance_valid(_radio_label):
+		_radio_label.modulate = Color(r, g, b, la)
+
+
+## Clears every transient HUD micro-animation back to its exact idle state (no drift).
+func _reset_motion_fx() -> void:
+	for i in range(_slot_pulse.size()):
+		_slot_pulse[i] = 0.0
+	for i in range(_slot_panels.size()):
+		_reset_slot_panel_fx(_slot_panels[i] as Control)
+	_battery_flash = 0.0
+	if _bar_battery != null and is_instance_valid(_bar_battery):
+		_bar_battery.modulate = Color.WHITE
+	_radio_flash = 0.0
+	_apply_radio_flash(0.0)
+
+
+## Opening the pause overlay: clear transient motion and restart the typewriter cursors
+## cleanly (typewriter timers freeze while paused — see _is_motion_paused()).
+func _on_pause_motion_pause() -> void:
+	_reset_motion_fx()
+	_sub_blink = 0.0
+	_notif_clock = 0.0
+
+
+func _update_motion_fx(delta: float) -> void:
+	# Hotbar slot pulses: short bright scale bell around the centre (0.22 s).
+	for i in range(_slot_pulse.size()):
+		var rem: float = _slot_pulse[i]
+		var panel: Control = null
+		if i < _slot_panels.size():
+			panel = _slot_panels[i] as Control
+		if rem > 0.0:
+			rem = maxf(0.0, rem - delta)
+			_slot_pulse[i] = rem
+			if panel != null and is_instance_valid(panel):
+				if rem <= 0.0:
+					_reset_slot_panel_fx(panel)
+				else:
+					var bell: float = UIArt.pulse_bell(rem, _slot_pulse_dur)
+					if panel.size.x > 1.0 and panel.size.y > 1.0:
+						panel.pivot_offset = panel.size * 0.5
+					panel.scale = Vector2.ONE * (1.0 + 0.045 * bell)
+					panel.modulate = Color(1.0 + 0.40 * bell, 1.0 + 0.40 * bell, 1.0 + 0.26 * bell, 1.0)
+		elif panel != null and is_instance_valid(panel) and (panel.scale != Vector2.ONE or panel.modulate != Color.WHITE):
+			_reset_slot_panel_fx(panel)
+	# Battery bar flash on ratio change (0.18 s).
+	if _battery_flash > 0.0:
+		if _bar_battery == null or not is_instance_valid(_bar_battery):
+			_battery_flash = 0.0
+		else:
+			_battery_flash = maxf(0.0, _battery_flash - delta)
+			if _battery_flash <= 0.0:
+				_bar_battery.modulate = Color.WHITE
+			else:
+				var bb: float = UIArt.pulse_bell(_battery_flash, UIArt.BATTERY_FLASH_DURATION)
+				_bar_battery.modulate = Color(1.0 + 0.40 * bb, 1.0 + 0.40 * bb, 1.0 + 0.24 * bb, 1.0)
+
+
+## Motion snapshot for tests / automation: pulse timers + transforms, battery/radio flash
+## timers, typewriter blink clocks and the pause freeze flag.
+func get_motion_state() -> Dictionary:
+	var pulses: Array = []
+	for i in range(_slot_pulse.size()):
+		pulses.append(_slot_pulse[i])
+	var scales: Array = []
+	var mods: Array = []
+	for i in range(_slot_panels.size()):
+		var p: Control = _slot_panels[i] as Control
+		scales.append(p.scale if p != null and is_instance_valid(p) else Vector2.ONE)
+		mods.append(p.modulate if p != null and is_instance_valid(p) else Color.WHITE)
+	return {
+		"slot_pulse": pulses,
+		"slot_pulse_duration": _slot_pulse_dur,
+		"slot_scales": scales,
+		"slot_modulates": mods,
+		"battery_flash": _battery_flash,
+		"battery_modulate": _bar_battery.modulate if _bar_battery != null and is_instance_valid(_bar_battery) else Color.WHITE,
+		"radio_flash": _radio_flash,
+		"radio_panel_modulate": _radio_panel.modulate if _radio_panel != null and is_instance_valid(_radio_panel) else Color.WHITE,
+		"radio_label_modulate": _radio_label.modulate if _radio_label != null and is_instance_valid(_radio_label) else Color.WHITE,
+		"sub_blink": _sub_blink,
+		"notif_blink": _notif_clock,
+		"paused": _is_motion_paused(),
+		"hotbar_primed": _hotbar_primed,
+		"type_tick_serial": _type_tick_serial,
+		"sub_tick_accum": _sub_tick_accum,
+		"notif_tick_accum": _notif_tick_accum,
 	}
 
 

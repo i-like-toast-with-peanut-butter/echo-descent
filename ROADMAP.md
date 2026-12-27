@@ -109,6 +109,7 @@ This roadmap is the contract between the Lead Orchestrator, six parallel subagen
 ### 3.1 Directory layout
 ```
 project.godot                     (Lead)
+default_bus_layout.tres           (Lead) Master limiter -> Music/Ambience/SFX/UI, Voice -> VOIP/Radio buses
 icon.svg                          (Lead)
 ROADMAP.md  README.md  .gitignore
 scenes/

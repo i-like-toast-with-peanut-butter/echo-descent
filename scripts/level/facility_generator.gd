@@ -2740,8 +2740,10 @@ func _build_plan_light(lights_root: Node3D, decor: Node3D, light: Dictionary, id
 		sp.shadow_enabled = false
 		sp.set_meta("bunker_base_energy", energy)
 		sp.set_meta("bunker_flicker", flick_k)
-		sp.set_meta("bunker_pulse", pulse)
-		sp.set_meta("bunker_pulse_speed", 1.5)
+		# Hero shaft pools: if the plan gave no flicker, add a very gentle deterministic breathing
+		# pulse (<= 6 % of base energy, ~0.7 Hz) so the reveal light is never dead-static.
+		sp.set_meta("bunker_pulse", pulse if pulse > 0.0 else 0.06)
+		sp.set_meta("bunker_pulse_speed", 1.5 if pulse > 0.0 else 0.7)
 		sp.set_meta("bunker_phase", phase)
 		sp.set_meta("bunker_seed", seed_v)
 		lights_root.add_child(sp)

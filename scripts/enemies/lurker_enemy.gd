@@ -90,6 +90,26 @@ var _art_time: float = 0.0
 const ART_LUNGE_TIME := 0.22
 const ART_EYE_BASE_ENERGY := 1.33
 
+# Phase A articulated rig (cached rest transforms in BaseEnemy._rig_rest): body hub, 4 legs +
+# shins (diagonal skitter gait), mandibles + pedipalps (chomp/twitch) and the eye cluster (lead).
+var _art_body: Node3D = null
+var _rig_leg_fl: Node3D = null
+var _rig_leg_fr: Node3D = null
+var _rig_leg_rl: Node3D = null
+var _rig_leg_rr: Node3D = null
+var _rig_shin_fl: Node3D = null
+var _rig_shin_fr: Node3D = null
+var _rig_shin_rl: Node3D = null
+var _rig_shin_rr: Node3D = null
+var _rig_mandible_l: Node3D = null
+var _rig_mandible_r: Node3D = null
+var _rig_pedipalp_l: Node3D = null
+var _rig_pedipalp_r: Node3D = null
+## Smoothed pose weights: wind-up coil, ambush tuck (hidden = 1, unfolds after emerge), stun/death.
+var _windup_pose: float = 0.0
+var _tuck_pose: float = 0.0
+var _fx_windup: float = 0.0
+
 
 func _init() -> void:
 	display_name = "Lurker"
@@ -101,6 +121,7 @@ func _init() -> void:
 	attack_range = 1.9
 	attack_cooldown = ATTACK_COOLDOWN
 	stun_duration = 5.0
+	gait_stride_length = 1.05
 
 
 # ===========================================================================
@@ -130,6 +151,9 @@ func _setup_enemy() -> void:
 	_has_patrol_target = false
 	_patrol_wait = 0.8
 	_observe_timer = 0.0
+	_windup_pose = 0.0
+	_tuck_pose = 0.0
+	_fx_windup = 0.0
 	if _is_host_mode():
 		_set_state(STATE_IDLE)
 
@@ -158,6 +182,21 @@ func _build_visuals(root: Node3D) -> void:
 		if _art_eye_mat != null:
 			_art_eye_mat.emission_enabled = true
 			_art_eye_mat.emission_energy_multiplier = ART_EYE_BASE_ENERGY
+		# Phase A articulated rig: body hub, 4 legs + shins, mandibles, pedipalps, eye cluster.
+		_art_body = _rig_cache("Lurker_Body", art)
+		_rig_leg_fl = _rig_cache("Lurker_Leg_FL", art)
+		_rig_leg_fr = _rig_cache("Lurker_Leg_FR", art)
+		_rig_leg_rl = _rig_cache("Lurker_Leg_RL", art)
+		_rig_leg_rr = _rig_cache("Lurker_Leg_RR", art)
+		_rig_shin_fl = _rig_cache("Lurker_Shin_FL", art)
+		_rig_shin_fr = _rig_cache("Lurker_Shin_FR", art)
+		_rig_shin_rl = _rig_cache("Lurker_Shin_RL", art)
+		_rig_shin_rr = _rig_cache("Lurker_Shin_RR", art)
+		_rig_mandible_l = _rig_cache("Lurker_Mandible_L", art)
+		_rig_mandible_r = _rig_cache("Lurker_Mandible_R", art)
+		_rig_pedipalp_l = _rig_cache("Lurker_Pedipalp_L", art)
+		_rig_pedipalp_r = _rig_cache("Lurker_Pedipalp_R", art)
+		_rig_cache("Lurker_EyeCluster", art)
 		return
 	_build_primitive_visuals(root)
 
@@ -197,13 +236,92 @@ func _build_primitive_visuals(root: Node3D) -> void:
 
 
 func _process(delta: float) -> void:
-	# Visual-only attack lunge (host and clients).
+	# Visual-only animation (host and clients): skitter gait, state poses, lunge, glow.
 	if _fx_swing > 0.0:
 		_fx_swing = maxf(0.0, _fx_swing - delta)
-	if _visual_root != null and is_instance_valid(_visual_root):
-		var target_rot: float = -0.3 * clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
-		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+	if _fx_windup > 0.0:
+		_fx_windup = maxf(0.0, _fx_windup - delta)
+	var blend: float = _tick_anim_clock(delta)
+	var windup_target: float = 1.0 if ((_windup_remaining >= 0.0 or _fx_windup > 0.0) and alive and _stun_time <= 0.0) else 0.0
+	_windup_pose = RigAnimator.damp(_windup_pose, windup_target, 18.0, delta)
+	var tucked_now: bool = _hidden or (state_id == STATE_SPECIAL and alive)
+	_tuck_pose = RigAnimator.damp(_tuck_pose, 1.0 if tucked_now else 0.0, 9.0, delta)
+	if not tucked_now and _tuck_pose < 0.01:
+		_tuck_pose = 0.0
+	_apply_lurker_pose(delta, blend)
 	_update_art_life(delta)
+
+
+func _apply_lurker_pose(delta: float, blend: float) -> void:
+	## Procedural Lurker pose (all peers): 4-leg DIAGONAL skitter (FL+RR vs FR+RL) with fast,
+	## distance-driven phase, shin lifts, body bob/yaw wobble, eye-cluster lead, mandible/pedipalp
+	## chomp; pose states: hidden tuck -> unfold on emerge, ambush wind-up coil/raise, lethal
+	## lunge, flee scurry (lower/faster), stun shake/tuck, death curl, idle micro-motion.
+	var t: float = _anim_time
+	var phase: float = _gait_phase
+	var k_swing: float = clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
+	var stunned: bool = (_stun_time > 0.0 or state_id == STATE_STUNNED) and alive
+	var dead: bool = not alive
+	var fleeing: bool = state_id == STATE_FLEE
+	var aggressive: bool = state_id == STATE_CHASE or state_id == STATE_ATTACK or _has_flag(FLAG_AGGRESSIVE)
+	var idle_amt: float = clampf(1.0 - blend, 0.0, 1.0) * clampf(1.0 - _tuck_pose, 0.0, 1.0)
+	# ---- root: attack lunge only ----
+	if _visual_root != null and is_instance_valid(_visual_root):
+		var target_rot: float = -0.3 * k_swing
+		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+		_visual_root.rotation.z = 0.0
+		_visual_root.position = Vector3.ZERO
+	# Tuck weight: hidden/emerge unfold + wind-up crouch + stun + death curl.
+	var tuck: float = clampf(_tuck_pose + 0.30 * _windup_pose + (0.70 if stunned else 0.0) + (1.0 if dead else 0.0), 0.0, 1.4)
+	# ---- body hub: bob, low scurry lean, roll, yaw wobble, coil/raise, droop ----
+	var bob_y: float = RigAnimator.bob(phase, 0.042 * blend)
+	var pitch: float = -0.035 * blend - (0.065 * blend if fleeing else 0.0) - 0.06 * k_swing
+	if fleeing or aggressive:
+		bob_y -= 0.045 * blend
+	bob_y += 0.075 * _windup_pose            # ambush coil rises before the pounce
+	pitch += 0.10 * _windup_pose
+	var roll: float = RigAnimator.weight_shift(phase, 0.06) * blend
+	var yaw_wobble: float = 0.075 * sin(phase) * blend
+	pitch += RigAnimator.idle_breath(t, 0.02, 1.6) * idle_amt
+	bob_y += RigAnimator.idle_breath(t, 0.010, 1.6) * idle_amt
+	bob_y -= 0.15 * tuck
+	pitch += 0.10 * _tuck_pose
+	if stunned:
+		roll += 0.035 * sin(t * 32.0)
+		yaw_wobble += 0.03 * sin(t * 25.0)
+	if dead:
+		roll += 0.28
+		pitch += 0.16
+	_rig_apply(_art_body, Vector3(pitch, yaw_wobble, roll), Vector3(0.0, bob_y, 0.0))
+	# ---- 4 legs: diagonal pairs (FL+RR vs FR+RL), knee lifts, fold/tuck ----
+	var hip_amp: float = 0.46 * blend
+	var knee_amp: float = 0.72 * blend
+	var fold: float = 0.60 * tuck
+	_rig_apply(_rig_leg_fl, Vector3(RigAnimator.step_swing(phase, 0, hip_amp) + fold, 0.0, 0.05 * blend + 0.22 * tuck))
+	_rig_apply(_rig_leg_rr, Vector3(RigAnimator.step_swing(phase + 0.28, 0, hip_amp) + fold, 0.0, -0.05 * blend - 0.22 * tuck))
+	_rig_apply(_rig_leg_fr, Vector3(RigAnimator.step_swing(phase, 1, hip_amp) + fold, 0.0, -0.05 * blend - 0.22 * tuck))
+	_rig_apply(_rig_leg_rl, Vector3(RigAnimator.step_swing(phase + 0.28, 1, hip_amp) + fold, 0.0, 0.05 * blend + 0.22 * tuck))
+	_rig_apply(_rig_shin_fl, Vector3(-RigAnimator.step_lift(phase, 0, knee_amp) - fold * 1.35, 0.0, 0.0))
+	_rig_apply(_rig_shin_rr, Vector3(-RigAnimator.step_lift(phase + 0.28, 0, knee_amp) - fold * 1.35, 0.0, 0.0))
+	_rig_apply(_rig_shin_fr, Vector3(-RigAnimator.step_lift(phase, 1, knee_amp) - fold * 1.35, 0.0, 0.0))
+	_rig_apply(_rig_shin_rl, Vector3(-RigAnimator.step_lift(phase + 0.28, 1, knee_amp) - fold * 1.35, 0.0, 0.0))
+	# ---- eye cluster: leads the body, bobs/tracks; lunge thrust; coil raise ----
+	var eye_pos := Vector3(0.0, bob_y * 0.7 + 0.015 * sin(phase * 2.0) * blend + 0.04 * _windup_pose, -0.05 * blend - 0.10 * k_swing)
+	var eye_x: float = 0.03 * sin(phase + 0.5) * blend
+	var eye_rot := Vector3(-0.08 * blend - 0.22 * _windup_pose + 0.12 * k_swing + 0.05 * sin(t * 2.1) * idle_amt, 0.10 * sin(phase) * blend + 0.08 * sin(t * 0.9) * idle_amt, 0.08 * roll)
+	_rig_apply(_art_eye_cluster, eye_rot, eye_pos + Vector3(eye_x, 0.0, 0.0))
+	# ---- mandibles + pedipalps: chomp / twitch (faster when hunting), wide when coiled, snap on lunge ----
+	var chomp_rate: float = 10.0 + 8.0 * (1.0 if aggressive else 0.0)
+	var chomp_open: float = (0.5 + 0.5 * sin(t * chomp_rate)) * (1.0 - 0.75 * k_swing) * (1.0 - 0.5 * tuck)
+	var mand_amp: float = 0.10 + 0.24 * ((1.0 if aggressive else 0.0) + 0.6 * _windup_pose + 0.4 * k_swing)
+	var mand_twitch: float = 0.04 * sin(t * 2.3) * idle_amt
+	_rig_apply(_rig_mandible_l, Vector3(0.0, mand_amp * chomp_open + mand_twitch + 0.20 * _windup_pose, 0.0))
+	_rig_apply(_rig_mandible_r, Vector3(0.0, -mand_amp * chomp_open - mand_twitch - 0.20 * _windup_pose, 0.0))
+	var palp_wave_l: float = 0.5 + 0.5 * sin(t * chomp_rate + 1.1)
+	var palp_wave_r: float = 0.5 + 0.5 * sin(t * chomp_rate + 2.4)
+	var palp_amp: float = 0.10 + 0.20 * (1.0 if aggressive else 0.0) + 0.12 * _windup_pose
+	_rig_apply(_rig_pedipalp_l, Vector3(0.06 * sin(t * 2.1) * idle_amt - 0.26 * _windup_pose + 0.34 * k_swing + palp_amp * palp_wave_l, 0.0, 0.08 * palp_wave_l))
+	_rig_apply(_rig_pedipalp_r, Vector3(0.06 * sin(t * 2.1 + 1.0) * idle_amt - 0.26 * _windup_pose + 0.34 * k_swing + palp_amp * palp_wave_r, 0.0, -0.08 * palp_wave_r))
 
 
 func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMaterial3D:
@@ -883,8 +1001,17 @@ func _on_stun_ended() -> void:
 
 func _on_enemy_event(kind: String, data: Dictionary) -> void:
 	match kind:
+		"windup":
+			_fx_windup = maxf(0.05, _as_float(data.get("duration", WINDUP_TIME), WINDUP_TIME))
 		"attack":
+			_fx_windup = 0.0
 			_fx_swing = 0.22
+		"stunned":
+			_fx_windup = 0.0
+			_fx_swing = 0.0
+		"death":
+			_fx_windup = 0.0
+			_fx_swing = 0.0
 		"hidden":
 			_net_target_pos = _as_vec3(data.get("pos", _net_target_pos), _net_target_pos)
 		"emerge":
@@ -918,6 +1045,9 @@ func get_state_info() -> Dictionary:
 	info["windup_lethal"] = _windup_lethal and _windup_remaining >= 0.0
 	info["ambush_strike_ready"] = _ambush_strike_ready
 	info["stuck_time"] = _stuck_time
+	info["windup_pose"] = _windup_pose
+	info["tuck_pose"] = _tuck_pose
+	info["art_rig"] = _art_body != null and _rig_leg_fl != null and _rig_leg_rr != null and _rig_mandible_l != null
 	return info
 
 

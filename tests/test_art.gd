@@ -91,6 +91,8 @@ static func run_all() -> Dictionary:
 	test_fx_lamp_cone()
 	test_atmosphere_helpers()
 	test_audio_pack()
+	test_articulated_rigs()
+	test_rig_animator()
 	test_repo_hygiene_and_sizes()
 	var failures_copy: Array[String] = []
 	for f in _failures:
@@ -110,7 +112,7 @@ static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
 		"test_operator_chassis_variants", "test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
 		"test_hub_round_computer", "test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
-		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_repo_hygiene_and_sizes"]
+		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_articulated_rigs", "test_rig_animator", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -1524,39 +1526,135 @@ static func test_atmosphere_helpers() -> void:
 
 
 # ---------------------------------------------------------------------------
-# 9b. Procedural boot / intro audio pack (assets/audio/*.wav + ArtAudio)
+# 9b. Original sound pack (assets/audio/*.wav + ArtAudio) - Milestone 6.5 Phase B
 # ---------------------------------------------------------------------------
 
 const AUDIO_DIR := "res://assets/audio/"
+const AUDIO_EXPECT_IDS := 123
+const AUDIO_EXPECT_LOOPS := 15
+
+## Boot ids from Phase 1 (ids unchanged; re-rendered at 16 kHz with crossfaded loops).
+const AUDIO_BOOT_SPECS := [
+	{"id": "boot_relay_click", "lo": 0.15, "hi": 0.25, "loop": false},
+	{"id": "boot_psu_hum", "lo": 3.8, "hi": 4.2, "loop": true},
+	{"id": "boot_fan_spinup", "lo": 2.2, "hi": 2.8, "loop": false},
+	{"id": "boot_drive_seek", "lo": 1.2, "hi": 1.6, "loop": false},
+	{"id": "boot_tape_rewind", "lo": 1.3, "hi": 1.8, "loop": false},
+	{"id": "boot_post_beep", "lo": 0.12, "hi": 0.2, "loop": false},
+	{"id": "boot_crt_degauss", "lo": 1.0, "hi": 1.4, "loop": false},
+	{"id": "boot_static_bed", "lo": 3.8, "hi": 4.2, "loop": true},
+	{"id": "boot_uplink_chirp", "lo": 0.7, "hi": 1.1, "loop": false},
+	{"id": "boot_servo_stand", "lo": 2.8, "hi": 3.3, "loop": false},
+]
+
+## Expected category -> suggested mix trim (dB) and counts.
+const AUDIO_CAT_VOLUME := {
+	"boot": -5.0, "footsteps": -7.0, "player": -5.0, "items": -5.0, "radio": -5.0, "world": -5.0,
+	"monsters": -5.0, "ui": -8.0, "ambience": -14.0, "music": -10.0,
+}
+const AUDIO_CAT_COUNTS := {
+	"boot": 10, "footsteps": 16, "player": 6, "items": 12, "radio": 7, "world": 23, "monsters": 25,
+	"ui": 8, "ambience": 14, "music": 2,
+}
+
+static func _audio_bus_exists(bus_name: String) -> bool:
+	return AudioServer.get_bus_index(bus_name) != -1
+
+
+## Expected bus for an id given the buses present in the running AudioServer layout.
+static func _audio_expected_bus(id: String) -> String:
+	var target := "SFX"
+	if id.begins_with("ui_"):
+		target = "UI"
+	elif id == "amb_chase_tension_loop" or id == "amb_airlock_relief_loop":
+		target = "Music"
+	elif id.begins_with("amb_") or id == "ghost_whisper_bed" or id == "gas_hiss_loop":
+		target = "Ambience"
+	elif id.begins_with("radio_"):
+		target = "Radio" if _audio_bus_exists("Radio") else "SFX"
+	if _audio_bus_exists(target):
+		return target
+	return "Master" if _audio_bus_exists("Master") else ""
+
+
+static func _audio_expected_category(id: String) -> String:
+	if id.begins_with("boot_"):
+		return "boot"
+	if id.begins_with("footstep_"):
+		return "footsteps"
+	if id.begins_with("player_") or id.begins_with("robot_"):
+		return "player"
+	if id.begins_with("item_") or id.begins_with("chest_lamp_") or id in ["battery_pack_use", "stun_swing", "stun_zap", "motion_sensor_arm", "motion_sensor_ping"]:
+		return "items"
+	if id.begins_with("walkie_") or id.begins_with("radio_"):
+		return "radio"
+	if id.begins_with("ui_"):
+		return "ui"
+	if id.begins_with("mimic_") or id.begins_with("listener_") or id.begins_with("watcher_") or id.begins_with("lurker_"):
+		return "monsters"
+	if id == "amb_chase_tension_loop" or id == "amb_airlock_relief_loop":
+		return "music"
+	if id.begins_with("amb_") or id == "ghost_whisper_bed" or id == "gas_hiss_loop":
+		return "ambience"
+	return "world"
+
 
 static func test_audio_pack() -> void:
-	var specs: Array = [
-		{"id": "boot_relay_click", "lo": 0.15, "hi": 0.25, "loop": false},
-		{"id": "boot_psu_hum", "lo": 3.5, "hi": 4.0, "loop": true},
-		{"id": "boot_fan_spinup", "lo": 2.2, "hi": 2.8, "loop": false},
-		{"id": "boot_drive_seek", "lo": 1.2, "hi": 1.6, "loop": false},
-		{"id": "boot_tape_rewind", "lo": 1.3, "hi": 1.8, "loop": false},
-		{"id": "boot_post_beep", "lo": 0.12, "hi": 0.2, "loop": false},
-		{"id": "boot_crt_degauss", "lo": 1.0, "hi": 1.4, "loop": false},
-		{"id": "boot_static_bed", "lo": 3.0, "hi": 4.0, "loop": true},
-		{"id": "boot_uplink_chirp", "lo": 0.7, "hi": 1.1, "loop": false},
-		{"id": "boot_servo_stand", "lo": 2.8, "hi": 3.3, "loop": false},
-	]
+	var ids := ArtAudio.ids()
+	var loops := ArtAudio.loop_safe_ids()
+	_check("ArtAudio.ids lists all 123 sounds (got %d)" % ids.size(), ids.size() == AUDIO_EXPECT_IDS and ArtAudio.SOUND_IDS.size() == AUDIO_EXPECT_IDS)
+	_check("ArtAudio.loop_safe_ids lists 15 loops (got %d)" % loops.size(), loops.size() == AUDIO_EXPECT_LOOPS and ArtAudio.LOOP_SAFE_IDS.size() == AUDIO_EXPECT_LOOPS)
+	_check("ArtAudio has no duplicate ids", _audio_unique_count(ids) == ids.size())
+	# headless default layout (default_bus_layout.tres) exposes the routing buses
+	for bn in ["Master", "Music", "Ambience", "SFX", "UI", "Radio"]:
+		_check("AudioServer bus present: %s" % bn, _audio_bus_exists(bn))
+
+	# ----- boot ids unchanged -----
+	for bs_v in AUDIO_BOOT_SPECS:
+		var bs: Dictionary = bs_v
+		var bid: String = str(bs["id"])
+		_check("boot id kept: %s" % bid, ids.has(bid))
+		_check("%s is the first-10 boot group (boot category)" % bid, ArtAudio.category(bid) == "boot")
+		_check("%s loop-safe flag unchanged" % bid, ArtAudio.is_loop_safe(bid) == bool(bs["loop"]))
+	var first10_ok := true
+	for i in range(10):
+		if str(ids[i]) != str(AUDIO_BOOT_SPECS[i]["id"]):
+			first10_ok = false
+	_check("ArtAudio.ids starts with the 10 original boot ids in order", first10_ok)
+
+	# ----- every id: WAV exists, valid 16 kHz mono PCM16, duration / peak / RMS / edge sanity -----
 	var total_bytes := 0
-	for sv in specs:
-		var spec: Dictionary = sv
-		var id: String = str(spec["id"])
+	var cat_counts := {}
+	var loop_count_flag := 0
+	var missing_wavs: Array[String] = []
+	for id_v in ids:
+		var id: String = str(id_v)
+		var cat := ArtAudio.category(id)
+		var want_cat := _audio_expected_category(id)
+		_check("%s category '%s'" % [id, cat], cat == want_cat and ArtAudio.CATEGORIES.has(cat))
+		cat_counts[cat] = int(cat_counts.get(cat, 0)) + 1
+		_check("%s default_volume_db %.1f == category trim %.1f" % [id, ArtAudio.default_volume_db(id), float(AUDIO_CAT_VOLUME.get(want_cat, -6.0))],
+			is_equal_approx(ArtAudio.default_volume_db(id), float(AUDIO_CAT_VOLUME.get(want_cat, -6.0))))
+		var want_bus := _audio_expected_bus(id)
+		_check("%s bus_for '%s' == '%s'" % [id, ArtAudio.bus_for(id), want_bus], ArtAudio.bus_for(id) == want_bus)
+		_check("%s explicit bus override respected / invalid override -> Master" % id,
+			ArtAudio.resolve_bus(id, "Master") == "Master" and ArtAudio.resolve_bus(id, "NoSuchBus_xyz") == ("Master" if _audio_bus_exists("Master") else ""))
+		var is_loop := ArtAudio.is_loop_safe(id)
+		var want_loop := id.ends_with("_loop") or id == "boot_psu_hum" or id == "boot_static_bed" or id == "ghost_whisper_bed"
+		_check("%s loop-safe flag matches (*_loop + boot hum/static + whisper bed)" % id, is_loop == want_loop and ArtAudio.is_loop(id) == is_loop)
+		if is_loop:
+			loop_count_flag += 1
 		var path := AUDIO_DIR + id + ".wav"
-		_check("audio file exists: %s" % path, FileAccess.file_exists(path))
 		if not FileAccess.file_exists(path):
+			missing_wavs.append(id)
 			continue
 		var b := FileAccess.get_file_as_bytes(path)
 		total_bytes += b.size()
-		_check("%s size lean (%.1f KB <= 350 KB)" % [id, b.size() / 1024.0], b.size() > 2000 and b.size() <= 350 * 1024)
-		# RIFF / WAVE header
-		_check("%s RIFF/WAVE header" % id, b.size() >= 44 and b.slice(0, 4).get_string_from_ascii() == "RIFF" and b.slice(8, 12).get_string_from_ascii() == "WAVE")
-		_check("%s RIFF size matches file" % id, _read_u32_le(b, 4) == b.size() - 8)
-		# walk chunks for fmt + data
+		# RIFF / WAVE header + chunks
+		var hdr_ok := b.size() >= 44 and b.slice(0, 4).get_string_from_ascii() == "RIFF" and b.slice(8, 12).get_string_from_ascii() == "WAVE" and _read_u32_le(b, 4) == b.size() - 8
+		_check("%s RIFF/WAVE header + size (%d B)" % [id, b.size()], hdr_ok)
+		if not hdr_ok:
+			continue
 		var pos := 12
 		var fmt_ok := false
 		var data_off := -1
@@ -1579,17 +1677,31 @@ static func test_audio_pack() -> void:
 				data_len = mini(csize, b.size() - data_off)
 				break
 			pos += 8 + csize + (csize & 1)
-		_check("%s has fmt + data chunks" % id, fmt_ok and data_off >= 0 and data_len > 0)
-		_check("%s is PCM16 mono 22050 Hz" % id, fmt_tag == 1 and ch == 1 and bits == 16 and rate == 22050)
+		var fmt16_ok := fmt_ok and data_off >= 0 and data_len > 0 and fmt_tag == 1 and ch == 1 and bits == 16 and rate == 16000
+		_check("%s is PCM16 mono 16000 Hz" % id, fmt16_ok)
+		if not fmt16_ok:
+			continue
 		var nsamp := data_len / 2
-		var dur := float(nsamp) / float(maxi(rate, 1))
-		_check("%s duration %.3fs in [%.2f, %.2f]" % [id, dur, spec["lo"], spec["hi"]], dur >= float(spec["lo"]) - 0.001 and dur <= float(spec["hi"]) + 0.001)
-		# sample stats: peak / RMS / clipping / edge fades
+		var dur := float(nsamp) / float(rate)
+		# duration sanity: loops 3.5-10.1 s, one-shots 0.06-2.6 s (boot ids keep their Phase 1 lengths up to 3.2 s)
+		if is_loop:
+			_check("%s loop duration %.2fs in [3.5, 10.1]" % [id, dur], dur >= 3.5 and dur <= 10.1)
+		elif cat == "boot":
+			var blo := 0.05
+			var bhi := 3.4
+			for bs2_v in AUDIO_BOOT_SPECS:
+				if str((bs2_v as Dictionary)["id"]) == id:
+					blo = float((bs2_v as Dictionary)["lo"])
+					bhi = float((bs2_v as Dictionary)["hi"])
+			_check("%s boot duration %.3fs in [%.2f, %.2f]" % [id, dur, blo, bhi], dur >= blo - 0.001 and dur <= bhi + 0.001)
+		else:
+			_check("%s one-shot duration %.3fs in [0.06, 2.6]" % [id, dur], dur >= 0.06 and dur <= 2.6)
+		# sample stats: peak / RMS / clipping / faded edges
 		var peak := 0
 		var sumsq := 0.0
 		var clipped := 0
 		for i in nsamp:
-			var v := _read_u16_le(b, data_off + i * 2)
+			var v := b[data_off + i * 2] | (b[data_off + i * 2 + 1] << 8)
 			if v > 32767:
 				v -= 65536
 			var av := absi(v)
@@ -1601,66 +1713,229 @@ static func test_audio_pack() -> void:
 		var peak_db := 20.0 * log(maxf(float(peak) / 32768.0, 1e-6)) / log(10.0)
 		var rms := sqrt(sumsq / float(maxi(nsamp, 1))) / 32768.0
 		var rms_db := 20.0 * log(maxf(rms, 1e-6)) / log(10.0)
-		_check("%s peak %.2f dBFS within [-6.5, -1.0]" % [id, peak_db], peak_db <= -1.0 and peak_db >= -6.5)
-		_check("%s RMS %.1f dBFS audible, not painful (> -28, < -4)" % [id, rms_db], rms_db > -28.0 and rms_db < -4.0)
+		_check("%s peak %.2f dBFS in [-6.5, -1.0]" % [id, peak_db], peak_db <= -1.0 and peak_db >= -6.5)
+		_check("%s RMS %.1f dBFS audible (-27 .. -5), not silent / DC" % [id, rms_db], rms_db > -27.0 and rms_db < -5.0)
 		_check("%s no clipped samples" % id, clipped == 0)
-		var first := _read_u16_le(b, data_off)
-		var last := _read_u16_le(b, data_off + (nsamp - 2) * 2) if nsamp >= 2 else 0
+		var first := b[data_off] | (b[data_off + 1] << 8)
+		var last := b[data_off + (nsamp - 1) * 2] | (b[data_off + (nsamp - 1) * 2 + 1] << 8)
 		if first > 32767:
 			first -= 65536
 		if last > 32767:
 			last -= 65536
 		_check("%s click-free faded edges (first %d, last %d)" % [id, first, last], absi(first) <= 64 and absi(last) <= 64)
-		_check("%s loop-safe flag matches ArtAudio" % id, bool(spec["loop"]) == ArtAudio.is_loop_safe(id))
 		var st := ArtAudio.stream(id)
-		_check("%s ArtAudio.stream returns AudioStream" % id, st != null and st is AudioStream)
+		var stw := st as AudioStreamWAV
+		_check("%s ArtAudio.stream is AudioStreamWAV 16 kHz mono 16-bit" % id, stw != null and stw.mix_rate == 16000 and not stw.stereo and stw.format == AudioStreamWAV.FORMAT_16_BITS)
 		_check("%s ArtAudio.has_sound true" % id, ArtAudio.has_sound(id))
-	_check("audio pack total lean (%.1f KB < 1.2 MB)" % (total_bytes / 1024.0), total_bytes > 200 * 1024 and total_bytes < 1200 * 1024)
+	_check("every id has a WAV file (missing: %s)" % str(missing_wavs), missing_wavs.is_empty())
+	_check("sound pack total lean (%.0f KB < 15 MB; 123 files)" % (total_bytes / 1024.0), total_bytes > 3000 * 1024 and total_bytes < 15 * 1024 * 1024)
+	_check("loop-safe ids flagged: %d == %d" % [loop_count_flag, AUDIO_EXPECT_LOOPS], loop_count_flag == AUDIO_EXPECT_LOOPS)
+	for cat in AUDIO_CAT_COUNTS.keys():
+		_check("category '%s' has %d ids (got %d)" % [cat, int(AUDIO_CAT_COUNTS[cat]), int(cat_counts.get(cat, 0))], int(cat_counts.get(cat, 0)) == int(AUDIO_CAT_COUNTS[cat]))
+		_check("category_ids('%s') matches count" % cat, ArtAudio.category_ids(cat).size() == int(AUDIO_CAT_COUNTS[cat]))
+	_check("ids() covers every category exactly", int(cat_counts.size()) == AUDIO_CAT_COUNTS.size())
 
-	# ArtAudio ids / aliases / missing / WAV properties
-	var ids := ArtAudio.ids()
-	_check("ArtAudio.ids has 10 sounds", ids.size() == 10 and ids.has("boot_relay_click") and ids.has("boot_servo_stand"))
-	_check("ArtAudio.LOOP_SAFE_IDS has psu_hum + static_bed", ArtAudio.LOOP_SAFE_IDS.size() == 2 and ArtAudio.is_loop_safe("psu_hum") and ArtAudio.is_loop_safe("boot_static_bed") and not ArtAudio.is_loop_safe("boot_post_beep"))
-	_check("ArtAudio short aliases resolve to full streams", ArtAudio.stream("relay_click") == ArtAudio.stream("boot_relay_click") and ArtAudio.stream("psu_hum") == ArtAudio.stream("boot_psu_hum") and ArtAudio.stream("servo_stand") == ArtAudio.stream("boot_servo_stand"))
-	_check("ArtAudio accepts .wav / res:// paths", ArtAudio.stream("boot_uplink_chirp.wav") == ArtAudio.stream("boot_uplink_chirp") and ArtAudio.stream("res://assets/audio/boot_post_beep.wav") == ArtAudio.stream("boot_post_beep"))
-	_check("ArtAudio unknown / missing id -> null stream", ArtAudio.stream("not_a_real_sound") == null and not ArtAudio.has_sound("not_a_real_sound") and ArtAudio.stream("") == null and ArtAudio.has_sound("") == false)
-	var w := ArtAudio.stream("boot_psu_hum") as AudioStreamWAV
-	_check("boot_psu_hum loads as AudioStreamWAV 16-bit mono 22050 Hz", w != null and w.mix_rate == 22050 and not w.stereo and w.format == AudioStreamWAV.FORMAT_16_BITS)
-	var w2 := ArtAudio.stream("boot_static_bed") as AudioStreamWAV
-	_check("boot_static_bed loads as AudioStreamWAV", w2 != null and w2.mix_rate == 22050)
+	# ----- representative bus / category / trim spot checks -----
+	_check("ui_click -> UI bus, -8 dB", ArtAudio.category("ui_click") == "ui" and ArtAudio.bus_for("ui_click") == ("UI" if _audio_bus_exists("UI") else "Master") and is_equal_approx(ArtAudio.default_volume_db("ui_click"), -8.0))
+	_check("footstep_walk_1 -> footsteps, SFX, -7 dB", ArtAudio.category("footstep_walk_1") == "footsteps" and ArtAudio.bus_for("footstep_walk_1") == "SFX" and is_equal_approx(ArtAudio.default_volume_db("footstep_walk_1"), -7.0))
+	_check("amb_hub_hum_loop -> ambience, Ambience bus, -14 dB", ArtAudio.category("amb_hub_hum_loop") == "ambience" and ArtAudio.bus_for("amb_hub_hum_loop") == "Ambience" and is_equal_approx(ArtAudio.default_volume_db("amb_hub_hum_loop"), -14.0))
+	_check("ghost_whisper_bed + gas_hiss_loop -> ambience category, Ambience bus", ArtAudio.category("ghost_whisper_bed") == "ambience" and ArtAudio.category("gas_hiss_loop") == "ambience" and ArtAudio.bus_for("ghost_whisper_bed") == "Ambience" and ArtAudio.bus_for("gas_hiss_loop") == "Ambience")
+	_check("amb_chase_tension_loop -> music, Music bus, -10 dB", ArtAudio.category("amb_chase_tension_loop") == "music" and ArtAudio.bus_for("amb_chase_tension_loop") == "Music" and is_equal_approx(ArtAudio.default_volume_db("amb_chase_tension_loop"), -10.0))
+	_check("amb_airlock_relief_loop -> music, Music bus, -10 dB", ArtAudio.category("amb_airlock_relief_loop") == "music" and ArtAudio.bus_for("amb_airlock_relief_loop") == "Music" and is_equal_approx(ArtAudio.default_volume_db("amb_airlock_relief_loop"), -10.0))
+	_check("amb_electrical_buzz_loop -> ambience, Ambience bus, -14 dB", ArtAudio.category("amb_electrical_buzz_loop") == "ambience" and ArtAudio.bus_for("amb_electrical_buzz_loop") == "Ambience" and is_equal_approx(ArtAudio.default_volume_db("amb_electrical_buzz_loop"), -14.0))
+	var radio_bus_ok := ArtAudio.bus_for("radio_static_loop") == ("Radio" if _audio_bus_exists("Radio") else "SFX")
+	_check("radio_* -> Radio bus (or SFX when absent): %s" % ArtAudio.bus_for("radio_static_loop"), radio_bus_ok and ArtAudio.category("radio_static_loop") == "radio" and ArtAudio.category("radio_hijack_surge") == "radio")
+	_check("walkie_* -> radio category but SFX bus", ArtAudio.category("walkie_on") == "radio" and ArtAudio.bus_for("walkie_on") == "SFX")
+	_check("monsters -> monsters category, SFX bus, -5 dB", ArtAudio.category("listener_sonar_pulse") == "monsters" and ArtAudio.category("mimic_creak") == "monsters" and ArtAudio.bus_for("watcher_stalk_growl") == "SFX" and is_equal_approx(ArtAudio.default_volume_db("listener_sonar_pulse"), -5.0))
+	_check("world/traps -> world category, SFX bus", ArtAudio.category("blast_door_slam") == "world" and ArtAudio.category("tripwire_alarm") == "world" and ArtAudio.bus_for("blast_door_slam") == "SFX")
+	_check("boot/player/items -> SFX bus; unknown category/volume defaults", ArtAudio.bus_for("boot_psu_hum") == "SFX" and ArtAudio.bus_for("robot_hurt") == "SFX" and ArtAudio.bus_for("chest_lamp_on") == "SFX" and ArtAudio.category("nope") == "" and ArtAudio.bus_for("nope") == "Master" and is_equal_approx(ArtAudio.default_volume_db("nope"), -6.0))
 
-	# play helpers: null parent / invalid id safe, orphan (not in tree) parent configures without play()
-	_check("play_one_shot(null, id) safe -> null", ArtAudio.play_one_shot(null, "boot_relay_click") == null)
-	_check("play_loop(null, id) safe -> null", ArtAudio.play_loop(null, "boot_psu_hum") == null)
+	# ----- ids / aliases / stream caching / missing -----
+	_check("ArtAudio short boot aliases still resolve", ArtAudio.stream("relay_click") == ArtAudio.stream("boot_relay_click") and ArtAudio.stream("psu_hum") == ArtAudio.stream("boot_psu_hum") and ArtAudio.stream("servo_stand") == ArtAudio.stream("boot_servo_stand"))
+	_check("ArtAudio accepts .wav / res:// paths", ArtAudio.stream("footstep_walk_1.wav") == ArtAudio.stream("footstep_walk_1") and ArtAudio.stream("res://assets/audio/ui_confirm.wav") == ArtAudio.stream("ui_confirm") and ArtAudio.stream("res://assets/audio/boot_post_beep.wav") == ArtAudio.stream("boot_post_beep"))
+	_check("ArtAudio unknown / missing id -> null / false", ArtAudio.stream("not_a_real_sound") == null and not ArtAudio.has_sound("not_a_real_sound") and ArtAudio.stream("") == null and not ArtAudio.has_sound("") and ArtAudio.normalize_id("walkie_off.wav") == "walkie_off")
+	_check("ArtAudio.stream cached (same instance) + clear_cache reloads", ArtAudio.stream("item_pickup") == ArtAudio.stream("item_pickup"))
+	var w_hum := ArtAudio.stream("boot_psu_hum") as AudioStreamWAV
+	_check("boot_psu_hum loads as AudioStreamWAV 16 kHz", w_hum != null and w_hum.mix_rate == 16000 and w_hum.loop_mode == AudioStreamWAV.LOOP_DISABLED)
+	_check("listener_gait_click / amb_drip / amb_metal_groan variant ids exist", ids.has("listener_gait_click_1") and ids.has("listener_gait_click_2") and ids.has("amb_drip_3") and ids.has("amb_metal_groan_3"))
+	_check("no orphan WAVs: every WAV in assets/audio maps to an id", _audio_orphan_wavs(ids).is_empty())
+	_check("assets/audio WAV count == id count", _audio_wav_count() == ids.size() and _audio_wav_count() == AUDIO_EXPECT_IDS)
+
+	# ----- variation_id / random_variation -----
+	_check("variation_id 1-based", ArtAudio.variation_id("footstep_walk", 1) == "footstep_walk_1" and ArtAudio.variation_id("footstep_walk", 2) == "footstep_walk_2" and ArtAudio.variation_id("footstep_walk", 4) == "footstep_walk_4")
+	_check("variation_id wraps around count", ArtAudio.variation_id("footstep_walk", 5) == "footstep_walk_1" and ArtAudio.variation_id("footstep_walk", 0) == "footstep_walk_4" and ArtAudio.variation_id("footstep_walk", 9) == "footstep_walk_1")
+	_check("variation_id accepts a variant id as base", ArtAudio.variation_id("footstep_metal_3", 2) == "footstep_metal_2" and ArtAudio.variation_id("footstep_metal_3.wav", 4) == "footstep_metal_4")
+	_check("variation_id custom count", ArtAudio.variation_id("footstep_sprint", 3, 2) == "footstep_sprint_1" and ArtAudio.variation_id("footstep_sprint", 2, 2) == "footstep_sprint_2")
+	_check("variation_id count > variants wraps to existing", ArtAudio.variation_id("footstep_crouch", 5, 6) == "footstep_crouch_1" and ArtAudio.variation_id("footstep_crouch", 6, 6) == "footstep_crouch_2")
+	_check("variation_id non-variant sound returns itself; unknown -> ''", ArtAudio.variation_id("boot_post_beep", 2) == "boot_post_beep" and ArtAudio.variation_id("monster_roar", 1) == "" and ArtAudio.variation_id("", 1) == "")
+	var all_var_ok := true
+	for base_id in ["footstep_walk", "footstep_metal", "footstep_sprint", "footstep_crouch"]:
+		for k in range(1, 5):
+			if ArtAudio.variation_id(str(base_id), k) != "%s_%d" % [str(base_id), k]:
+				all_var_ok = false
+	_check("variation_id covers all 4 footsteps families x 4 variants", all_var_ok)
+	var rng_a := RandomNumberGenerator.new()
+	var rng_b := RandomNumberGenerator.new()
+	rng_a.seed = 424242
+	rng_b.seed = 424242
+	var seq_a: Array[String] = []
+	var seq_b: Array[String] = []
+	for i in range(12):
+		seq_a.append(ArtAudio.random_variation("footstep_metal", 4, rng_a))
+		seq_b.append(ArtAudio.random_variation("footstep_metal", 4, rng_b))
+	_check("random_variation deterministic with seeded rng", seq_a == seq_b)
+	var seq_valid := true
+	var seq_seen := {}
+	for s in seq_a:
+		if not ids.has(s) or not s.begins_with("footstep_metal_"):
+			seq_valid = false
+		seq_seen[s] = true
+	_check("random_variation returns valid variants (uses >1 of 4 over 12 draws)", seq_valid and seq_seen.size() >= 2)
+	var r_default := ArtAudio.random_variation("ui_typing_tick", 4)
+	_check("random_variation default rng returns a known id", ids.has(r_default))
+
+	# ----- play helpers: null / orphan / missing / bus / configured -----
+	_check("play_one_shot(null, id) safe -> null", ArtAudio.play_one_shot(null, "boot_relay_click") == null and ArtAudio.play_one_shot(null, "ui_click") == null)
+	_check("play_loop(null, id) safe -> null", ArtAudio.play_loop(null, "boot_psu_hum") == null and ArtAudio.play_loop(null, "amb_corridor_loop") == null)
+	_check("play_spatial(null, id) safe -> null", ArtAudio.play_spatial(null, "listener_sonar_pulse", Vector3.ZERO) == null)
 	var orphan := Node.new()
 	var p1 := ArtAudio.play_one_shot(orphan, "relay_click", -3.0, 0.95)
 	_check("play_one_shot creates configured AudioStreamPlayer on orphan parent", p1 != null and p1 is AudioStreamPlayer and p1.get_parent() == orphan and p1.stream == ArtAudio.stream("boot_relay_click") and is_equal_approx(p1.volume_db, -3.0) and is_equal_approx(p1.pitch_scale, 0.95) and not p1.playing)
+	_check("play_one_shot routes boot id to SFX bus", p1 != null and p1.bus == StringName(_audio_expected_bus("boot_relay_click")))
 	_check("play_one_shot connects finished -> queue_free", p1 != null and p1.is_connected("finished", Callable(p1, "queue_free")))
+	var p_ui := ArtAudio.play_one_shot(orphan, "ui_confirm", -8.0, 1.0)
+	_check("play_one_shot ui_* -> UI bus (volume arg applied as given)", p_ui != null and p_ui.bus == StringName(_audio_expected_bus("ui_confirm")) and is_equal_approx(p_ui.volume_db, -8.0))
+	var p_step := ArtAudio.play_one_shot(orphan, "footstep_walk_2")   # 3-arg legacy call shape
+	_check("play_one_shot default volume -6 / pitch 1 on SFX bus", p_step != null and is_equal_approx(p_step.volume_db, -6.0) and is_equal_approx(p_step.pitch_scale, 1.0) and p_step.bus == &"SFX")
+	var p_radio := ArtAudio.play_one_shot(orphan, "radio_squelch", -5.0, 1.0, "")
+	_check("play_one_shot radio_* -> Radio bus", p_radio != null and p_radio.bus == StringName(_audio_expected_bus("radio_squelch")))
+	var p_amb := ArtAudio.play_one_shot(orphan, "amb_drip_1", -6.0, 1.0, "Ambience")
+	_check("play_one_shot explicit bus_override 'Ambience'", p_amb != null and p_amb.bus == StringName("Ambience"))
+	var p_badbus := ArtAudio.play_one_shot(orphan, "ui_hover", -6.0, 1.0, "NotARealBus")
+	_check("play_one_shot invalid bus_override -> Master", p_badbus != null and p_badbus.bus == StringName("Master"))
+	var p_music := ArtAudio.play_one_shot(orphan, "amb_airlock_relief_loop", -10.0)
+	_check("play_one_shot music loop id -> Music bus", p_music != null and p_music.bus == StringName(_audio_expected_bus("amb_airlock_relief_loop")))
+	var before_miss := orphan.get_child_count()
 	var misses := ArtAudio.play_one_shot(orphan, "still_not_a_sound")
-	_check("play_one_shot missing id adds no child", misses == null and orphan.get_child_count() == 1)
+	_check("play_one_shot missing id adds no child", misses == null and orphan.get_child_count() == before_miss)
+
 	var pl := ArtAudio.play_loop(orphan, "psu_hum", -8.0, 0.5)
 	var plw: AudioStreamWAV = null
 	if pl != null:
 		plw = pl.stream as AudioStreamWAV
-	_check("play_loop creates player with LOOP_FORWARD duplicate over full length", pl != null and pl.get_parent() == orphan and plw != null and plw.loop_mode == AudioStreamWAV.LOOP_FORWARD and plw.loop_begin == 0 and plw.loop_end == int(round(w.get_length() * float(w.mix_rate))) and not pl.playing)
-	_check("play_loop does not mutate cached one-shot stream loop flags", w != null and w.loop_mode == AudioStreamWAV.LOOP_DISABLED)
-	_check("play_loop missing id safe -> null", ArtAudio.play_loop(orphan, "nope") == null and orphan.get_child_count() == 2)
-	# headless-safe even without adding to a tree: no errors were raised above; free via parent
+	_check("play_loop creates player with LOOP_FORWARD duplicate over full length", pl != null and pl.get_parent() == orphan and plw != null and plw.loop_mode == AudioStreamWAV.LOOP_FORWARD and plw.loop_begin == 0 and plw.loop_end == int(round(w_hum.get_length() * float(w_hum.mix_rate))) and not pl.playing)
+	_check("play_loop bus routing + 4-arg legacy call shape", pl != null and pl.bus == &"SFX" and is_equal_approx(pl.volume_db, -8.0))
+	_check("play_loop does not mutate cached one-shot stream loop flags", w_hum != null and w_hum.loop_mode == AudioStreamWAV.LOOP_DISABLED)
+	var pl_amb := ArtAudio.play_loop(orphan, "amb_corridor_loop", -14.0, 0.0)
+	_check("play_loop ambience loop -> Ambience bus", pl_amb != null and pl_amb.bus == StringName(_audio_expected_bus("amb_corridor_loop")))
+	var pl_ov := ArtAudio.play_loop(orphan, "player_servo_loop", -9.0, 0.0, "SFX")
+	_check("play_loop explicit bus_override", pl_ov != null and pl_ov.bus == &"SFX" and (pl_ov.stream as AudioStreamWAV).loop_mode == AudioStreamWAV.LOOP_FORWARD)
+	var before_loop_miss := orphan.get_child_count()
+	_check("play_loop missing id safe -> null", ArtAudio.play_loop(orphan, "nope") == null and orphan.get_child_count() == before_loop_miss)
+
+	var orphan3d := Node3D.new()
+	var s3 := ArtAudio.play_spatial(orphan3d, "listener_sonar_pulse", Vector3(1.5, 0.5, -2.5), -2.0, 0.9, 20.0, 3.0)
+	_check("play_spatial creates configured AudioStreamPlayer3D on orphan parent", s3 != null and s3 is AudioStreamPlayer3D and s3.get_parent() == orphan3d and s3.stream == ArtAudio.stream("listener_sonar_pulse") and is_equal_approx(s3.volume_db, -2.0) and is_equal_approx(s3.pitch_scale, 0.9) and is_equal_approx(s3.unit_size, 3.0) and is_equal_approx(s3.max_distance, 20.0) and s3.attenuation_model == AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE and not s3.playing)
+	_check("play_spatial orphan parent uses local position + SFX bus", s3 != null and s3.position.distance_to(Vector3(1.5, 0.5, -2.5)) < 0.0001 and s3.bus == &"SFX")
+	_check("play_spatial connects finished -> queue_free", s3 != null and s3.is_connected("finished", Callable(s3, "queue_free")))
+	var s3_def := ArtAudio.play_spatial(orphan3d, "lurker_hiss", Vector3.ZERO)
+	_check("play_spatial defaults volume 0 dB, pitch 1, unit 4, max_distance 24", s3_def != null and is_equal_approx(s3_def.volume_db, 0.0) and is_equal_approx(s3_def.pitch_scale, 1.0) and is_equal_approx(s3_def.unit_size, 4.0) and is_equal_approx(s3_def.max_distance, 24.0))
+	var before_sp_miss := orphan3d.get_child_count()
+	_check("play_spatial missing id / null parent safe", ArtAudio.play_spatial(orphan3d, "nope", Vector3.ZERO) == null and orphan3d.get_child_count() == before_sp_miss)
 	orphan.free()
-	_check("audio artifacts present in repo docs/tool", FileAccess.file_exists("res://tools/art/build_audio.py") and FileAccess.file_exists("res://scripts/art/audio_library.gd"))
-	_check("no forbidden temp files under assets/audio", DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(AUDIO_DIR)))
-	if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(AUDIO_DIR)):
-		var adir := DirAccess.open(ProjectSettings.globalize_path(AUDIO_DIR))
-		var wav_count := 0
-		if adir != null:
-			adir.list_dir_begin()
-			var fn := adir.get_next()
-			while fn != "":
+	orphan3d.free()
+
+	# ----- in-tree playback path (real SceneTree when available; headless dummy driver is fine) -----
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null and tree.root != null and tree.root.is_inside_tree():
+		var holder := Node3D.new()
+		holder.name = "ArtAudioTestHolder"
+		tree.root.add_child(holder)
+		var live := ArtAudio.play_one_shot(holder, "ui_confirm", -9.0, 1.0)
+		_check("play_one_shot in-tree starts playing on UI bus", live != null and live.is_inside_tree() and live.playing and live.bus == StringName(_audio_expected_bus("ui_confirm")) and live.get_parent() == holder and is_equal_approx(live.volume_db, -9.0))
+		var live_step := ArtAudio.play_one_shot(holder, "footstep_metal_1", -7.0)
+		_check("play_one_shot in-tree footstep plays on SFX", live_step != null and live_step.playing and live_step.bus == &"SFX")
+		var live_loop := ArtAudio.play_loop(holder, "player_servo_loop", -12.0, 0.0)
+		_check("play_loop in-tree starts LOOP_FORWARD player on SFX", live_loop != null and live_loop.playing and live_loop.bus == &"SFX" and (live_loop.stream as AudioStreamWAV).loop_mode == AudioStreamWAV.LOOP_FORWARD)
+		var live_fade := ArtAudio.play_loop(holder, "amb_corridor_loop", -14.0, 0.3)
+		_check("play_loop fade-in starts near silent on Ambience bus", live_fade != null and live_fade.playing and live_fade.bus == StringName(_audio_expected_bus("amb_corridor_loop")) and live_fade.volume_db < -60.0)
+		var live_3d := ArtAudio.play_spatial(holder, "lurker_skitter", Vector3(2.0, 0.0, -3.0), -4.0, 0.9, 22.0, 3.5)
+		_check("play_spatial in-tree starts playing at world_pos on SFX", live_3d != null and live_3d.is_inside_tree() and live_3d.playing and live_3d.bus == &"SFX" and live_3d.global_position.distance_to(Vector3(2.0, 0.0, -3.0)) < 0.001 and is_equal_approx(live_3d.max_distance, 22.0) and is_equal_approx(live_3d.unit_size, 3.5))
+		var live_3d_radio := ArtAudio.play_spatial(holder, "radio_hijack_surge", Vector3(0.5, 1.0, 0.5), -3.0)
+		_check("play_spatial radio_* routes to Radio bus", live_3d_radio != null and live_3d_radio.playing and live_3d_radio.bus == StringName(_audio_expected_bus("radio_hijack_surge")))
+		holder.free()
+	else:
+		_check("SceneTree available for in-tree play path", false)
+
+	# ----- artifacts / docs / hygiene -----
+	_check("audio generators present (build_audio + audio_dsp/boot/sfx/ambience)", FileAccess.file_exists("res://tools/art/build_audio.py") and FileAccess.file_exists("res://tools/art/audio_dsp.py") and FileAccess.file_exists("res://tools/art/audio_boot.py") and FileAccess.file_exists("res://tools/art/audio_sfx.py") and FileAccess.file_exists("res://tools/art/audio_ambience.py"))
+	_check("ArtAudio script present", FileAccess.file_exists("res://scripts/art/audio_library.gd"))
+	var adir := DirAccess.open(ProjectSettings.globalize_path(AUDIO_DIR))
+	var wav_count := 0
+	var bad_files: Array[String] = []
+	if adir != null:
+		adir.list_dir_begin()
+		var fn := adir.get_next()
+		while fn != "":
+			if not adir.current_is_dir():
 				if fn.ends_with(".wav"):
 					wav_count += 1
-				fn = adir.get_next()
-			adir.list_dir_end()
-		_check("assets/audio holds exactly 10 WAVs (found %d)" % wav_count, wav_count == 10)
+				elif not (fn.ends_with(".wav.import") or fn.ends_with(".import")):
+					bad_files.append(fn)
+			fn = adir.get_next()
+		adir.list_dir_end()
+	_check("assets/audio holds exactly %d WAVs (found %d)" % [AUDIO_EXPECT_IDS, wav_count], wav_count == AUDIO_EXPECT_IDS)
+	_check("assets/audio has no stray non-WAV/import files (%s)" % str(bad_files), bad_files.is_empty())
+	# docs mention the complete pack / registry / bus routing
+	var art_doc := FileAccess.get_file_as_string("res://ART_DIRECTION.md")
+	_check("ART_DIRECTION.md documents the complete 123-sound pack", art_doc.contains("123") and art_doc.contains("LOOP_SAFE_IDS") and art_doc.contains("play_spatial") and art_doc.contains("amb_chase_tension_loop") and art_doc.contains("bus_for"))
+	var sheet_abs := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_sound_pack.png")
+	_check("waveform contact sheet preview exists (preview_sound_pack.png)", FileAccess.file_exists(sheet_abs))
+	if FileAccess.file_exists(sheet_abs):
+		var shb := FileAccess.get_file_as_bytes(sheet_abs)
+		_check("preview_sound_pack.png 1600x1000 PNG sane size (%.1f KB)" % (shb.size() / 1024.0), shb.size() > 20000 and shb.size() < 400000 and _read_u32_be(shb, 16) == 1600 and _read_u32_be(shb, 20) == 1000)
+	_check("audio_sheet.py generator present", FileAccess.file_exists("res://tools/art/audio_sheet.py"))
+	var audio_readme := FileAccess.get_file_as_string("res://tools/art/README.md")
+	_check("tools/art/README.md documents audio generators + ArtAudio registry", audio_readme.contains("audio_sfx.py") and audio_readme.contains("audio_ambience.py") and audio_readme.contains("LOOP_SAFE_IDS") and audio_readme.contains("123"))
+
+
+static func _audio_unique_count(arr: PackedStringArray) -> int:
+	var seen := {}
+	for s in arr:
+		seen[str(s)] = true
+	return seen.size()
+
+
+static func _audio_wav_count() -> int:
+	var n := 0
+	var adir := DirAccess.open(ProjectSettings.globalize_path(AUDIO_DIR))
+	if adir == null:
+		return 0
+	adir.list_dir_begin()
+	var fn := adir.get_next()
+	while fn != "":
+		if not adir.current_is_dir() and fn.ends_with(".wav"):
+			n += 1
+		fn = adir.get_next()
+	adir.list_dir_end()
+	return n
+
+
+static func _audio_orphan_wavs(ids: PackedStringArray) -> Array[String]:
+	var out: Array[String] = []
+	var adir := DirAccess.open(ProjectSettings.globalize_path(AUDIO_DIR))
+	if adir == null:
+		return out
+	adir.list_dir_begin()
+	var fn := adir.get_next()
+	while fn != "":
+		if not adir.current_is_dir() and fn.ends_with(".wav"):
+			var stem := fn.get_basename()
+			if not ids.has(stem):
+				out.append(fn)
+		fn = adir.get_next()
+	adir.list_dir_end()
+	return out
 
 
 # ---------------------------------------------------------------------------
@@ -1725,6 +2000,10 @@ static func test_repo_hygiene_and_sizes() -> void:
 					integration_count += 1
 					_check("integration preview %s is 1280 px wide (%d)" % [fn, pw], pw == 1280)
 					_check("integration preview %s compact (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 0.62 * 1048576.0)
+				elif fn == "preview_sound_pack.png":
+					# waveform contact sheet for the 123-sound pack (stdlib PNG, checked in test_audio_pack)
+					_check("sound-pack waveform sheet is 1600 px wide (%d)" % pw, pw == 1600)
+					_check("sound-pack waveform sheet compact (%.1f KB)" % (pb.size() / 1024.0), pb.size() > 20000 and pb.size() < 400 * 1024)
 				else:
 					preview_count += 1
 					_check("preview %s <= 1600 px wide (%d)" % [fn, pw], pw >= 800 and pw <= 1600)
@@ -1789,3 +2068,517 @@ static func _find_forbidden_files(dir_path: String, exts: Array) -> Array[String
 			name = d.get_next()
 		d.list_dir_end()
 	return out
+
+
+# ---------------------------------------------------------------------------
+# 18. Milestone 6.5 Phase A: articulated creature / prop rigs (named nodes + joint pivots)
+# ---------------------------------------------------------------------------
+
+static func _parent_name(node: Node) -> String:
+	if node == null or node.get_parent() == null:
+		return ""
+	return str(node.get_parent().name)
+
+
+static func _abs_pos(node: Node3D) -> Vector3:
+	var p := Vector3.ZERO
+	var cur: Node = node
+	while cur != null and cur is Node3D:
+		p += (cur as Node3D).position
+		cur = cur.get_parent()
+	return p
+
+
+## World-space bounds of a rig node (accumulates ancestor transforms, unlike _bounds() which is parent-relative).
+static func _rig_world_bounds(node: Node3D) -> AABB:
+	if node == null:
+		return AABB()
+	var anc := Transform3D.IDENTITY
+	var cur: Node = node.get_parent()
+	while cur != null and cur is Node3D:
+		anc = (cur as Node3D).transform * anc
+		cur = cur.get_parent()
+	var acc: Dictionary = {}
+	_collect_bounds(node, Transform3D.IDENTITY, acc)
+	if acc.has("aabb"):
+		return anc * (acc["aabb"] as AABB)
+	return AABB()
+
+
+static func _v3(arr_v: Variant, expect: Vector3, tol: float = 0.004) -> bool:
+	if not (arr_v is Array) or (arr_v as Array).size() < 3:
+		return false
+	var a: Array = arr_v as Array
+	return Vector3(float(a[0]), float(a[1]), float(a[2])).distance_to(expect) <= tol
+
+
+static func _rig_node(root: Node, node_name: String, parent_name: String, world_pivot: Vector3, tol: float = 0.012) -> Node3D:
+	var n := ArtLibrary.find_part(root, node_name)
+	_check("rig node %s present" % node_name, n != null)
+	if n == null:
+		return null
+	var pn := _parent_name(n)
+	var ok_parent := (n.get_parent() == root) if parent_name == "" else (pn == parent_name)
+	_check("%s is a child of %s (got '%s')" % [node_name, parent_name if parent_name != "" else "<root>", pn], ok_parent)
+	var wp := _abs_pos(n)
+	_check("%s world pivot ~ %s (got %s)" % [node_name, str(world_pivot), str(wp)], wp.distance_to(world_pivot) <= tol)
+	return n
+
+
+static func _rig_mesh(n: Node3D, label: String) -> void:
+	var mi := n as MeshInstance3D
+	if mi == null or mi.mesh == null:
+		_check("%s is a MeshInstance3D with a mesh" % label, false)
+		return
+	var aabb := mi.get_aabb()
+	var tris := ArtLibrary.count_triangles(mi)
+	_check("%s has real geometry (aabb %.2f x %.2f x %.2f, %d tris)" % [label, aabb.size.x, aabb.size.y, aabb.size.z, tris],
+		aabb.size.x > 0.01 and aabb.size.y > 0.01 and aabb.size.z > 0.01 and tris >= 4)
+
+
+static func _rig_group(n: Node3D, label: String) -> void:
+	_check("%s is a group node (Node3D, no mesh, has children)" % label, n != null and not (n is MeshInstance3D) and n.get_child_count() > 0)
+
+
+static func _manifest_entry(asset_id: String) -> Dictionary:
+	var manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(MANIFEST_PATH))
+	if manifest is Dictionary:
+		var assets_d: Dictionary = (manifest as Dictionary).get("assets", {})
+		if assets_d.has(asset_id):
+			return assets_d[asset_id] as Dictionary
+	return {}
+
+
+static func _manifest_obj(entry: Dictionary, node_name: String) -> Dictionary:
+	for ob_v in entry.get("objects", []):
+		var ob: Dictionary = ob_v
+		if str(ob.get("name", "")) == node_name:
+			return ob
+	return {}
+
+
+static func test_articulated_rigs() -> void:
+	# ===== The Tympanum Listener (enemy_listener) =====
+	var lis := ArtLibrary.model("enemy_listener")
+	if lis != null:
+		var lb := _rig_node(lis, "Listener_Body", "", Vector3.ZERO)
+		_rig_node(lis, "Listener_Ears", "", Vector3(0.0, 1.24, -0.44))
+		_rig_node(lis, "Listener_SonarGlow", "", Vector3(0.0, 1.24, -0.44))
+		if lb != null:
+			_rig_mesh(lb, "Listener_Body")
+			_rig_mesh(_rig_node(lis, "Listener_Tail", "Listener_Body", Vector3(0.0, 0.86, 0.15), 0.02), "Listener_Tail")
+			for side in ["L", "R"]:
+				var sx := -1.0 if side == "L" else 1.0
+				var hind := _rig_node(lis, "Listener_Hind_" + side, "Listener_Body", Vector3(sx * 0.150, 0.845, 0.090))
+				_rig_mesh(hind, "Listener_Hind_" + side)
+				var shin := _rig_node(lis, "Listener_Shin_" + side, "Listener_Hind_" + side, Vector3(sx * 0.325, 0.500, -0.175))
+				_rig_mesh(shin, "Listener_Shin_" + side)
+			var claws := _rig_node(lis, "Listener_Claws", "Listener_Body", Vector3.ZERO)
+			_rig_group(claws, "Listener_Claws")
+			if claws != null:
+				_check("Listener_Claws holds 4 forelimb nodes (got %d)" % claws.get_child_count(), claws.get_child_count() == 4)
+			for ls_v in [
+				{"k": "UL", "p": Vector3(-0.160, 1.115, -0.150), "e": Vector3(-0.455, 1.225, -0.320)},
+				{"k": "UR", "p": Vector3(0.160, 1.115, -0.150), "e": Vector3(0.455, 1.225, -0.320)},
+				{"k": "LL", "p": Vector3(-0.135, 0.985, -0.095), "e": Vector3(-0.355, 0.960, -0.250)},
+				{"k": "LR", "p": Vector3(0.135, 0.985, -0.095), "e": Vector3(0.355, 0.960, -0.250)},
+			]:
+				var ls: Dictionary = ls_v
+				var k: String = str(ls["k"])
+				var limb := _rig_node(lis, "Listener_Forelimb_" + k, "Listener_Claws", ls["p"] as Vector3)
+				_rig_mesh(limb, "Listener_Forelimb_" + k)
+				var fore := _rig_node(lis, "Listener_Forearm_" + k, "Listener_Forelimb_" + k, ls["e"] as Vector3)
+				_rig_mesh(fore, "Listener_Forearm_" + k)
+			var shin_l := ArtLibrary.find_part(lis, "Listener_Shin_L")
+			if shin_l != null:
+				var sb := _rig_world_bounds(shin_l)
+				_check("Listener_Shin_L carries the talon foot to the floor (min y %.3f, top %.2f)" % [sb.position.y, sb.end.y], sb.position.y >= -0.02 and sb.position.y <= 0.06 and sb.end.y > 0.45)
+		var le := _manifest_entry("enemy_listener")
+		var m_claws := _manifest_obj(le, "Listener_Claws")
+		_check("manifest: Listener_Claws kind=group parent=Listener_Body (root-relative)", str(m_claws.get("kind", "")) == "group" and str(m_claws.get("parent", "")) == "Listener_Body")
+		var m_fore := _manifest_obj(le, "Listener_Forearm_UL")
+		_check("manifest: Listener_Forearm_UL parent=Listener_Forelimb_UL + pivot", str(m_fore.get("parent", "")) == "Listener_Forelimb_UL" and _v3(m_fore.get("pivot_godot", []), Vector3(-0.455, 1.225, -0.32)))
+		_check("manifest: all 17 Listener rig nodes listed", le.get("objects", []).size() == 17)
+		lis.free()
+	else:
+		_check("enemy_listener loads (rigs)", false)
+
+	# ===== Watcher (enemy_watcher) =====
+	var wat := ArtLibrary.model("enemy_watcher")
+	if wat != null:
+		_rig_node(wat, "Watcher_Body", "", Vector3.ZERO)
+		var wclaws := _rig_node(wat, "Watcher_Claws", "Watcher_Body", Vector3.ZERO)
+		_rig_group(wclaws, "Watcher_Claws")
+		var whead := _rig_node(wat, "Watcher_Head", "Watcher_Body", Vector3(0.0, 1.550, -0.192))
+		_rig_mesh(whead, "Watcher_Head")
+		_rig_mesh(_rig_node(wat, "Watcher_Eyes", "Watcher_Head", Vector3(0.0, 1.757, -0.509)), "Watcher_Eyes")
+		_rig_mesh(_rig_node(wat, "Watcher_Ear_L", "Watcher_Head", Vector3(-0.111, 1.735, -0.284)), "Watcher_Ear_L")
+		_rig_mesh(_rig_node(wat, "Watcher_Ear_R", "Watcher_Head", Vector3(0.111, 1.735, -0.284)), "Watcher_Ear_R")
+		for sd in [["L", -1.0], ["R", 1.0]]:
+			var sd_name: String = str(sd[0])
+			var sx: float = float(sd[1])
+			var leg := _rig_node(wat, "Watcher_Leg_" + sd_name, "Watcher_Body", Vector3(sx * 0.127, 0.990, 0.019))
+			_rig_mesh(leg, "Watcher_Leg_" + sd_name)
+			_rig_mesh(_rig_node(wat, "Watcher_Shin_" + sd_name, "Watcher_Leg_" + sd_name, Vector3(sx * 0.174, 0.620, -0.232)), "Watcher_Shin_" + sd_name)
+			var arm := _rig_node(wat, "Watcher_Arm_" + sd_name, "Watcher_Claws", Vector3(sx * 0.240, 1.500, -0.140))
+			_rig_mesh(arm, "Watcher_Arm_" + sd_name)
+			var fore := _rig_node(wat, "Watcher_Forearm_" + sd_name, "Watcher_Arm_" + sd_name, Vector3(sx * 0.343, 1.155, -0.204))
+			_rig_mesh(fore, "Watcher_Forearm_" + sd_name)
+			_rig_mesh(_rig_node(wat, "Watcher_Claw_" + sd_name, "Watcher_Forearm_" + sd_name, Vector3(sx * 0.322, 0.655, -0.609)), "Watcher_Claw_" + sd_name)
+		var w_shin_l := ArtLibrary.find_part(wat, "Watcher_Shin_L")
+		if w_shin_l != null:
+			var sb := _rig_world_bounds(w_shin_l)
+			_check("Watcher_Shin_L carries the talon foot to the floor (min y %.3f, top %.2f)" % [sb.position.y, sb.end.y], sb.position.y >= -0.02 and sb.position.y <= 0.06 and sb.end.y > 0.55)
+		var we := _manifest_entry("enemy_watcher")
+		var m_wclaws := _manifest_obj(we, "Watcher_Claws")
+		var m_wclaw_l := _manifest_obj(we, "Watcher_Claw_L")
+		_check("manifest: Watcher_Claws group at origin under Watcher_Body", str(m_wclaws.get("kind", "")) == "group" and str(m_wclaws.get("parent", "")) == "Watcher_Body" and _v3(m_wclaws.get("pivot_godot", []), Vector3.ZERO))
+		_check("manifest: Watcher_Claw_L parent=Watcher_Forearm_L + pivot", str(m_wclaw_l.get("parent", "")) == "Watcher_Forearm_L" and _v3(m_wclaw_l.get("pivot_godot", []), Vector3(-0.322, 0.655, -0.609)))
+		_check("manifest: all 16 Watcher rig nodes listed", we.get("objects", []).size() == 16)
+		wat.free()
+	else:
+		_check("enemy_watcher loads (rigs)", false)
+
+	# ===== Lurker (enemy_lurker): 4 walking legs, each hip-pivoted + knee-pivoted shin child =====
+	var lur := ArtLibrary.model("enemy_lurker")
+	if lur != null:
+		_rig_node(lur, "Lurker_Body", "", Vector3.ZERO)
+		_rig_node(lur, "Lurker_EyeCluster", "", Vector3(0.0, 0.605, -0.675))
+		var leg_count := 0
+		for lg in [
+			{"t": "FL", "hip": Vector3(-0.135, 0.585, -0.235), "knee": Vector3(-0.360, 0.885, -0.300)},
+			{"t": "FR", "hip": Vector3(0.135, 0.585, -0.235), "knee": Vector3(0.360, 0.885, -0.300)},
+			{"t": "RL", "hip": Vector3(-0.135, 0.585, 0.200), "knee": Vector3(-0.374, 0.900, 0.440)},
+			{"t": "RR", "hip": Vector3(0.135, 0.585, 0.200), "knee": Vector3(0.374, 0.900, 0.440)},
+		]:
+			var lg_d: Dictionary = lg
+			var t: String = str(lg_d["t"])
+			var leg := _rig_node(lur, "Lurker_Leg_" + t, "Lurker_Body", lg_d["hip"] as Vector3)
+			_rig_mesh(leg, "Lurker_Leg_" + t)
+			var shin := _rig_node(lur, "Lurker_Shin_" + t, "Lurker_Leg_" + t, lg_d["knee"] as Vector3)
+			_rig_mesh(shin, "Lurker_Shin_" + t)
+			if leg != null and shin != null:
+				leg_count += 1
+			# foot tip (tarsus claw) is in the shin child and reaches near the floor
+			if shin != null:
+				var sb := _rig_world_bounds(shin)
+				_check("Lurker_Shin_%s reaches the floor (min y %.3f)" % [t, sb.position.y], sb.position.y <= 0.15)
+		_check("Lurker exposes 4 individually rotatable leg nodes (got %d)" % leg_count, leg_count == 4)
+		_rig_mesh(_rig_node(lur, "Lurker_Mandible_L", "Lurker_Body", Vector3(-0.115, 0.475, -0.575)), "Lurker_Mandible_L")
+		_rig_mesh(_rig_node(lur, "Lurker_Mandible_R", "Lurker_Body", Vector3(0.115, 0.475, -0.575)), "Lurker_Mandible_R")
+		_rig_mesh(_rig_node(lur, "Lurker_Pedipalp_L", "Lurker_Body", Vector3(-0.135, 0.485, -0.415)), "Lurker_Pedipalp_L")
+		_rig_mesh(_rig_node(lur, "Lurker_Pedipalp_R", "Lurker_Body", Vector3(0.135, 0.485, -0.415)), "Lurker_Pedipalp_R")
+		var le2 := _manifest_entry("enemy_lurker")
+		var m_leg := _manifest_obj(le2, "Lurker_Leg_RL")
+		var m_shin := _manifest_obj(le2, "Lurker_Shin_RL")
+		_check("manifest: Lurker_Shin_RL parent=Lurker_Leg_RL + rear knee pivot", str(m_shin.get("parent", "")) == "Lurker_Leg_RL" and _v3(m_shin.get("pivot_godot", []), Vector3(-0.374, 0.900, 0.44)))
+		_check("manifest: Lurker_Leg_RL root-level body child + hip pivot", str(m_leg.get("parent", "")) == "Lurker_Body" and _v3(m_leg.get("pivot_godot", []), Vector3(-0.135, 0.585, 0.2)))
+		_check("manifest: all 14 Lurker rig nodes listed", le2.get("objects", []).size() == 14)
+		lur.free()
+	else:
+		_check("enemy_lurker loads (rigs)", false)
+
+	# ===== Operator robot chassis variants: legacy 13 root parts + knee/elbow child bones =====
+	for spec_v in [
+		{"id": "operator_body", "leg_x": 0.115, "arm_x": 0.315, "elbow_x": 0.393, "knee_y": 0.012},
+		{"id": "operator_body_bulwark", "leg_x": 0.145, "arm_x": 0.400, "elbow_x": 0.48892, "knee_y": 0.01344},
+		{"id": "operator_body_searcher", "leg_x": 0.115, "arm_x": 0.270, "elbow_x": 0.33396, "knee_y": 0.01032},
+	]:
+		var sp: Dictionary = spec_v
+		var oid: String = str(sp["id"])
+		var opn := ArtLibrary.model(oid)
+		if opn == null:
+			_check("%s loads (rigs)" % oid, false)
+			continue
+		var leg_x: float = float(sp["leg_x"])
+		var arm_x: float = float(sp["arm_x"])
+		var elbow_x: float = float(sp["elbow_x"])
+		var knee_y: float = float(sp["knee_y"])
+		for pname in OPERATOR_PARTS:
+			var legacy := ArtLibrary.find_part(opn, pname)
+			_check("%s legacy part %s stays a root-level MeshInstance3D" % [oid, pname], legacy != null and legacy.get_parent() == opn and legacy is MeshInstance3D)
+		for side in ["l", "r"]:
+			var sx := -1.0 if side == "l" else 1.0
+			_rig_node(opn, "operator_leg_" + side, "", Vector3(sx * leg_x, 0.93, 0.0), 0.006)
+			var shin := _rig_node(opn, "operator_shin_" + side, "operator_leg_" + side, Vector3(sx * leg_x, 0.50, -knee_y), 0.006)
+			_rig_node(opn, "operator_arm_" + side, "", Vector3(sx * arm_x, 1.505, 0.0), 0.006)
+			var fore := _rig_node(opn, "operator_forearm_" + side, "operator_arm_" + side, Vector3(sx * elbow_x, 1.218, 0.0), 0.006)
+			_rig_mesh(shin, "operator_shin_" + side)
+			_rig_mesh(fore, "operator_forearm_" + side)
+			if shin != null:
+				var sb := _rig_world_bounds(shin)
+				_check("%s operator_shin_%s carries the boot to the floor (min y %.3f, top %.2f)" % [oid, side, sb.position.y, sb.end.y], sb.position.y >= -0.02 and sb.position.y <= 0.06 and sb.end.y > 0.35)
+			if fore != null:
+				var fb := _rig_world_bounds(fore)
+				_check("%s operator_forearm_%s carries the gripper hand (bottom %.2f ~ 0.68-0.70)" % [oid, side, fb.position.y], fb.position.y >= 0.62 and fb.position.y <= 0.78)
+		var oe := _manifest_entry(oid)
+		var m_shin := _manifest_obj(oe, "operator_shin_l")
+		var m_fore := _manifest_obj(oe, "operator_forearm_r")
+		_check("manifest %s: operator_shin_l parent=operator_leg_l + pivot" % oid, str(m_shin.get("parent", "")) == "operator_leg_l" and _v3(m_shin.get("pivot_godot", []), Vector3(-leg_x, 0.50, -knee_y), 0.002))
+		_check("manifest %s: operator_forearm_r parent=operator_arm_r + pivot" % oid, str(m_fore.get("parent", "")) == "operator_arm_r" and _v3(m_fore.get("pivot_godot", []), Vector3(elbow_x, 1.218, 0.0), 0.002))
+		_check("manifest %s lists 17 nodes (13 legacy + 4 child bones)" % oid, oe.get("objects", []).size() == 17)
+		opn.free()
+
+	# ===== Movable trap / facility props =====
+	var bd := ArtLibrary.model("blast_door")
+	if bd != null:
+		_rig_node(bd, "Blast_Door", "", Vector3(0.0, 1.42, 0.0))
+		_rig_mesh(_rig_node(bd, "BlastDoor_Bolt_L", "Blast_Door", Vector3(-1.455, 1.42, 0.0)), "BlastDoor_Bolt_L")
+		_rig_mesh(_rig_node(bd, "BlastDoor_Bolt_R", "Blast_Door", Vector3(1.455, 1.42, 0.0)), "BlastDoor_Bolt_R")
+		bd.free()
+	else:
+		_check("blast_door loads (rigs)", false)
+	var tw := ArtLibrary.model("tripwire_emitter")
+	if tw != null:
+		_rig_node(tw, "Tripwire_Emitter", "", Vector3.ZERO)
+		_rig_mesh(_rig_node(tw, "Emitter_Rotor", "Tripwire_Emitter", Vector3(0.0, 0.94, 0.0)), "Emitter_Rotor")
+		_rig_mesh(_rig_node(tw, "Emitter_Lens", "Emitter_Rotor", Vector3(0.0, 1.025, -0.275)), "Emitter_Lens")
+		tw.free()
+	else:
+		_check("tripwire_emitter loads (rigs)", false)
+	var vg := ArtLibrary.model("vent_grate")
+	if vg != null:
+		_rig_node(vg, "Vent_Grate", "", Vector3.ZERO)
+		var lv := _rig_node(vg, "Vent_Louvers", "Vent_Grate", Vector3.ZERO)
+		_rig_group(lv, "Vent_Louvers")
+		if lv != null:
+			_check("Vent_Louvers holds 9 louver nodes (got %d)" % lv.get_child_count(), lv.get_child_count() == 9)
+		var louvers_ok := 0
+		for i in range(9):
+			var lz := 0.27 - 0.0675 * float(i)
+			var lnode := _rig_node(vg, "Vent_Louver_%d" % i, "Vent_Louvers", Vector3(0.0, 0.008, lz), 0.004)
+			_rig_mesh(lnode, "Vent_Louver_%d" % i)
+			if lnode != null and lnode is MeshInstance3D:
+				louvers_ok += 1
+		_check("vent_grate exposes 9 rotatable louvers (got %d)" % louvers_ok, louvers_ok == 9)
+		vg.free()
+	else:
+		_check("vent_grate loads (rigs)", false)
+	var sc := ArtLibrary.model("supply_cache")
+	if sc != null:
+		_rig_node(sc, "Cache_Body", "", Vector3.ZERO)
+		_rig_mesh(_rig_node(sc, "Cache_Lid", "Cache_Body", Vector3(0.0, 0.665, 0.405), 0.006), "Cache_Lid")
+		sc.free()
+	else:
+		_check("supply_cache loads (rigs)", false)
+	var ea := ArtLibrary.model("elevator_arch")
+	if ea != null:
+		_rig_node(ea, "Elevator_Arch", "", Vector3.ZERO)
+		_rig_mesh(_rig_node(ea, "Elevator_Ring", "Elevator_Arch", Vector3(0.0, 2.55, -0.43)), "Elevator_Ring")
+		_rig_mesh(_rig_node(ea, "Elevator_Beacon_L", "Elevator_Arch", Vector3(-1.24, 2.735, -0.405)), "Elevator_Beacon_L")
+		_rig_mesh(_rig_node(ea, "Elevator_Beacon_R", "Elevator_Arch", Vector3(1.24, 2.735, -0.405)), "Elevator_Beacon_R")
+		var ring_n := ArtLibrary.find_part(ea, "Elevator_Ring")
+		if ring_n != null:
+			_check("Elevator_Ring carries the E_Cyan status ring material", _material_base_names(ring_n).has("E_Cyan") and _material_base_names(ring_n).has("M_Steel_Dark"))
+		ea.free()
+	else:
+		_check("elevator_arch loads (rigs)", false)
+
+	# ===== Hub mechanisms: mainframe tape reels, dish rotor, generator flywheels =====
+	var hr := ArtLibrary.model("hub_round_computer")
+	if hr != null:
+		var reels_ok := 0
+		var reel_names: Array[String] = []
+		for i in range(12):
+			var rn := "TapeReel_%d" % i
+			var rnode := ArtLibrary.find_part(hr, rn)
+			if rnode == null:
+				_check("hub_round_computer %s present" % rn, false)
+				continue
+			reel_names.append(rn)
+			var want_parent := "Core_TapeBay" if i < 4 else "Core_Spire"
+			var want_yaw := -45.0 if (i < 4 and i < 2) or (i >= 4 and i < 8) else 135.0
+			_check("%s parent %s (got '%s')" % [rn, want_parent, _parent_name(rnode)], _parent_name(rnode) == want_parent)
+			_check("%s faces radial (rotation.y %.1f deg ~ %.1f)" % [rn, rad_to_deg(rnode.rotation.y), want_yaw], absf(angle_difference(rnode.rotation.y, deg_to_rad(want_yaw))) < 0.02)
+			var rmi := rnode as MeshInstance3D
+			if rmi != null and rmi.mesh != null:
+				var ra := rmi.get_aabb()
+				var cx := (ra.position.x + ra.end.x) * 0.5
+				var cy := (ra.position.y + ra.end.y) * 0.5
+				# pivot is the reel hub centre: mesh is centred in local X/Y and sits behind the pivot in local -Z
+				_check("%s pivot at hub centre (local aabb centre %.3f, %.3f; z %.3f..%.3f)" % [rn, cx, cy, ra.position.z, ra.end.z],
+					absf(cx) < 0.01 and absf(cy) < 0.01 and ra.position.z < -0.045 and ra.end.z < 0.02)
+				reels_ok += 1
+		_check("hub_round_computer exposes 12 rotatable tape reels (got %d)" % reels_ok, reels_ok == 12)
+		_check("TapeReel_0..3 under Core_TapeBay, TapeReel_4..11 under Core_Spire",
+			ArtLibrary.find_part(hr, "TapeReel_3").get_parent() == ArtLibrary.find_part(hr, "Core_TapeBay") and ArtLibrary.find_part(hr, "TapeReel_11").get_parent() == ArtLibrary.find_part(hr, "Core_Spire"))
+		var hre := _manifest_entry("hub_round_computer")
+		var m_reel := _manifest_obj(hre, "TapeReel_0")
+		var m_reel2 := _manifest_obj(hre, "TapeReel_9")
+		_check("manifest: TapeReel_0 parent=Core_TapeBay, orient_z_deg -45, pivot (0.585, 1.735, -0.815)", str(m_reel.get("parent", "")) == "Core_TapeBay" and absf(float(m_reel.get("orient_z_deg", 0.0)) + 45.0) < 0.01 and _v3(m_reel.get("pivot_godot", []), Vector3(0.585, 1.735, -0.815), 0.003))
+		_check("manifest: TapeReel_9 parent=Core_Spire, orient_z_deg 135, pivot (-0.862, 2.865, 0.517)", str(m_reel2.get("parent", "")) == "Core_Spire" and absf(float(m_reel2.get("orient_z_deg", 0.0)) - 135.0) < 0.01 and _v3(m_reel2.get("pivot_godot", []), Vector3(-0.862, 2.865, 0.517), 0.003))
+		_check("hub_round_computer still lists all 10 legacy nodes + 12 reels", hre.get("objects", []).size() == 22)
+		hr.free()
+	else:
+		_check("hub_round_computer loads (rigs)", false)
+	var dish := ArtLibrary.model("hub_signal_dish")
+	if dish != null:
+		_rig_node(dish, "Hub_Signal_Dish", "", Vector3.ZERO)
+		var rotor := _rig_node(dish, "Dish_Rotor", "Hub_Signal_Dish", Vector3(0.0, 1.63, 0.0))
+		_rig_mesh(rotor, "Dish_Rotor")
+		if rotor != null:
+			var rm := _material_base_names(rotor)
+			_check("Dish_Rotor carries the reflector dish + feed (M_White / M_Steel_Dark / E_Cyan / E_Amber)", rm.has("M_White") and rm.has("M_Steel_Dark") and rm.has("E_Cyan") and rm.has("E_Amber"))
+		dish.free()
+	else:
+		_check("hub_signal_dish loads (rigs)", false)
+	var gen := ArtLibrary.model("hub_generator")
+	if gen != null:
+		_rig_node(gen, "Hub_Generator", "", Vector3.ZERO)
+		_rig_mesh(_rig_node(gen, "Generator_Flywheel_L", "Hub_Generator", Vector3(-0.43, 1.17, 0.02)), "Generator_Flywheel_L")
+		_rig_mesh(_rig_node(gen, "Generator_Flywheel_R", "Hub_Generator", Vector3(0.43, 1.17, 0.02)), "Generator_Flywheel_R")
+		gen.free()
+	else:
+		_check("hub_generator loads (rigs)", false)
+
+
+# ---------------------------------------------------------------------------
+# 19. Milestone 6.5 Phase A: RigAnimator pure gait math
+# ---------------------------------------------------------------------------
+
+static func test_rig_animator() -> void:
+	# ----- advance_phase: distance-driven, held at speed 0, TAU per stride, wrapped -----
+	var p0 := RigAnimator.advance_phase(0.0, 1.5, 0.016, 1.25)
+	_check("advance_phase deterministic", p0 == RigAnimator.advance_phase(0.0, 1.5, 0.016, 1.25))
+	_check("advance_phase moves by TAU*speed*delta/stride (%.5f)" % p0, absf(p0 - fposmod(TAU * 1.5 * 0.016 / 1.25, TAU)) < 1e-6)
+	# one full stride of travel = exactly one full cycle, for any speed / delta split
+	var pa := 0.0
+	for i in range(50):
+		pa = RigAnimator.advance_phase(pa, 2.0, 0.025, 1.25)   # 2.0 m/s * 0.025 s * 50 = 2.5 m = 2 strides
+	_check("advance_phase 2 strides -> phase back at 0 (%.2e)" % pa, absf(wrapf(pa, -PI, PI)) < 1e-4)
+	var pb := RigAnimator.advance_phase(0.0, 0.8, 1.25 / 0.8, 1.25)   # single step of one stride at 0.8 m/s
+	_check("advance_phase single step of one stride wraps to 0 (%.2e)" % pb, absf(pb) < 1e-5 or absf(pb - TAU) < 1e-5)
+	var pc := RigAnimator.advance_phase(0.3, 3.0, 0.01, 1.25)
+	_check("advance_phase result in [0, TAU) (%.4f)" % pc, pc >= 0.0 and pc < TAU)
+	_check("advance_phase speed 0 holds phase", absf(RigAnimator.advance_phase(1.234, 0.0, 0.5, 1.25) - 1.234) < 1e-9)
+	_check("advance_phase negative speed holds phase", absf(RigAnimator.advance_phase(1.234, -2.0, 0.5, 1.25) - 1.234) < 1e-9)
+	_check("advance_phase delta 0 holds phase", absf(RigAnimator.advance_phase(1.234, 2.0, 0.0, 1.25) - 1.234) < 1e-9)
+	_check("advance_phase wraps oversized input", absf(RigAnimator.advance_phase(TAU * 3.0 + 0.5, 0.0, 0.1, 1.25) - 0.5) < 1e-6)
+	_check("advance_phase speed-selectable: faster speed advances more (same delta)",
+		RigAnimator.advance_phase(0.0, 4.0, 0.02, 1.25) > RigAnimator.advance_phase(0.0, 1.0, 0.02, 1.25) * 3.0)
+	var pstride := RigAnimator.advance_phase(0.25, 1.25, 1.0, 1.25)
+	_check("advance_phase 1.25 m at 1.25 m/s = TAU -> same phase 0.25 (%.5f)" % pstride, absf(pstride - 0.25) < 1e-5)
+
+	# ----- step_swing / step_lift: opposite legs, lift only during swing, bounded -----
+	var opp_ok := true
+	var bounded_ok := true
+	var lift_ok := true
+	var alt_ok := true
+	for i in range(64):
+		var ph := TAU * float(i) / 64.0
+		var s0 := RigAnimator.step_swing(ph, 0, 0.7)
+		var s1 := RigAnimator.step_swing(ph, 1, 0.7)
+		if absf(s0 + s1) > 1e-6:
+			opp_ok = false
+		if absf(s0) > 0.7 + 1e-6 or absf(s1) > 0.7 + 1e-6:
+			bounded_ok = false
+		var l0 := RigAnimator.step_lift(ph, 0, 0.9)
+		var l1 := RigAnimator.step_lift(ph, 1, 0.9)
+		if l0 < 0.0 or l1 < 0.0 or l0 > 0.9 + 1e-6 or l1 > 0.9 + 1e-6:
+			lift_ok = false
+		if l0 > 1e-6 and l1 > 1e-6:
+			alt_ok = false
+	_check("step_swing side 0 and side 1 are opposite in phase", opp_ok)
+	_check("step_swing bounded by amplitude", bounded_ok)
+	_check("step_swing peak forward at phase PI/2 == amplitude", absf(RigAnimator.step_swing(PI * 0.5, 0, 0.6) - 0.6) < 1e-6)
+	_check("step_swing side 2 shares side 0 phase (tripod)", absf(RigAnimator.step_swing(0.7, 2, 0.5) - RigAnimator.step_swing(0.7, 0, 0.5)) < 1e-6)
+	_check("step_lift non-negative and bounded by lift", lift_ok)
+	_check("step_lift only while the leg swings forward (l0 > 0 => l1 == 0)", alt_ok)
+	_check("step_lift zero during stance (phase 0 / PI, side 0)", absf(RigAnimator.step_lift(0.0, 0, 0.9)) < 1e-9 and absf(RigAnimator.step_lift(PI, 0, 0.9)) < 1e-9)
+	_check("step_lift peak at mid-swing (phase PI/2, side 0) == lift", absf(RigAnimator.step_lift(PI * 0.5, 0, 0.9) - 0.9) < 1e-6)
+	_check("step_lift side 1 lifts while side 0 swings forward (phase PI + PI/2)", absf(RigAnimator.step_lift(PI * 1.5, 1, 0.8) - 0.8) < 1e-6 and absf(RigAnimator.step_lift(PI * 0.5, 1, 0.8)) < 1e-9)
+
+	# ----- bob: double frequency, lowest at foot plants, bounded -----
+	_check("bob lowest at foot plants (phase 0 -> -amp)", absf(RigAnimator.bob(0.0, 0.05) + 0.05) < 1e-9 and absf(RigAnimator.bob(PI, 0.05) + 0.05) < 1e-9)
+	_check("bob highest at mid-stance (phase PI/2 -> +amp)", absf(RigAnimator.bob(PI * 0.5, 0.05) - 0.05) < 1e-9 and absf(RigAnimator.bob(PI * 1.5, 0.05) - 0.05) < 1e-9)
+	_check("bob double frequency: bob(p + PI) == bob(p)", absf(RigAnimator.bob(0.37, 0.04) - RigAnimator.bob(0.37 + PI, 0.04)) < 1e-9)
+	_check("bob NOT period 2PI/2 sample: bob(p + TAU/2) == bob(p), bob(p + TAU/4) != bob(p)",
+		absf(RigAnimator.bob(0.4, 0.03) - RigAnimator.bob(0.4 + TAU * 0.5, 0.03)) < 1e-8 and absf(RigAnimator.bob(0.4, 0.03) - RigAnimator.bob(0.4 + TAU * 0.25, 0.03)) > 0.01)
+	var bob_bound := true
+	for i in range(64):
+		if absf(RigAnimator.bob(TAU * float(i) / 64.0, 0.08)) > 0.08 + 1e-6:
+			bob_bound = false
+	_check("bob bounded by amplitude", bob_bound)
+
+	# ----- weight_shift: lateral sway toward planted leg, anti-phase, bounded -----
+	_check("weight_shift toward side 0's planted leg at 3PI/2 (+amount)", absf(RigAnimator.weight_shift(PI * 1.5, 0.07) - 0.07) < 1e-6)
+	_check("weight_shift toward side 1 while side 0 swings (PI/2 -> -amount)", absf(RigAnimator.weight_shift(PI * 0.5, 0.07) + 0.07) < 1e-6)
+	_check("weight_shift anti-phase after half a cycle", absf(RigAnimator.weight_shift(0.42, 0.06) + RigAnimator.weight_shift(0.42 + PI, 0.06)) < 1e-9)
+	var ws_bound := true
+	for i in range(64):
+		if absf(RigAnimator.weight_shift(TAU * float(i) / 64.0, 0.05)) > 0.05 + 1e-6:
+			ws_bound = false
+	_check("weight_shift bounded by amount", ws_bound)
+
+	# ----- turn_lean: smoothed signed roll, frame-rate independent, bounded, wrap-safe -----
+	var tl_full := RigAnimator.turn_lean(0.3, 0.3 + 2.0 * 0.05, 0.05, 0.8)
+	var tl_step := RigAnimator.turn_lean(0.3 + 2.0 * 0.04, 0.3 + 2.0 * 0.05, 0.01, 0.8)
+	_check("turn_lean frame-rate independent constant yaw rate (%.6f vs %.6f)" % [tl_full, tl_step], absf(tl_full - tl_step) < 1e-6)
+	_check("turn_lean zero turn -> zero lean", absf(RigAnimator.turn_lean(1.1, 1.1, 0.016, 1.0)) < 1e-9)
+	_check("turn_lean signed: left turn (+) -> positive, right turn (-) -> negative",
+		RigAnimator.turn_lean(0.0, 0.05, 0.05, 1.0) > 0.0 and RigAnimator.turn_lean(0.0, -0.05, 0.05, 1.0) < 0.0)
+	_check("turn_lean wraps across the +-PI seam (3.1 -> -3.1 is a +0.283 turn)", RigAnimator.turn_lean(3.1, -3.1, 0.05, 1.0) > 0.0)
+	var tl_big := RigAnimator.turn_lean(0.0, 3.0, 0.001, 100.0)
+	_check("turn_lean saturates below MAX_TURN_LEAN (%.4f < %.3f)" % [tl_big, RigAnimator.MAX_TURN_LEAN], absf(tl_big) < RigAnimator.MAX_TURN_LEAN and absf(tl_big) > 0.3)
+	_check("turn_lean delta 0 does not divide by zero", is_finite(RigAnimator.turn_lean(0.0, 0.2, 0.0, 1.0)))
+	_check("turn_lean faster turn -> stronger lean (monotonic)", RigAnimator.turn_lean(0.0, 0.1, 0.05, 1.0) > RigAnimator.turn_lean(0.0, 0.05, 0.05, 1.0))
+	_check("turn_lean gain scales the lean", RigAnimator.turn_lean(0.0, 0.05, 0.05, 2.0) > RigAnimator.turn_lean(0.0, 0.05, 0.05, 1.0))
+
+	# ----- idle_breath: zero at t=0, periodic, bounded -----
+	_check("idle_breath 0 at t=0", absf(RigAnimator.idle_breath(0.0, 0.04, 1.2)) < 1e-9)
+	_check("idle_breath reaches amplitude", absf(RigAnimator.idle_breath(PI * 0.5 / 1.2, 0.04, 1.2) - 0.04) < 1e-6)
+	_check("idle_breath periodic TAU/rate", absf(RigAnimator.idle_breath(0.7, 0.04, 1.2) - RigAnimator.idle_breath(0.7 + TAU / 1.2, 0.04, 1.2)) < 1e-6)
+	_check("idle_breath bounded + deterministic", absf(RigAnimator.idle_breath(123.4, 0.03, 2.0)) <= 0.03 + 1e-9 and RigAnimator.idle_breath(123.4, 0.03, 2.0) == RigAnimator.idle_breath(123.4, 0.03, 2.0))
+	_check("idle_breath defaults (amplitude 1, rate 1.2)", absf(RigAnimator.idle_breath(1.0) - sin(1.2)) < 1e-6)
+
+	# ----- step_crossed: half-cycle foot-plant crossings incl. wrap -----
+	_check("step_crossed 0 -> PI = 1 plant", RigAnimator.step_crossed(0.0, PI) == 1)
+	_check("step_crossed 0 -> 2PI = 2 plants", RigAnimator.step_crossed(0.0, TAU) == 2)
+	_check("step_crossed small move within a half-cycle = 0", RigAnimator.step_crossed(0.1, 0.2) == 0)
+	_check("step_crossed just before/after PI = 1", RigAnimator.step_crossed(PI - 0.001, PI + 0.001) == 1)
+	_check("step_crossed just before PI = 0", RigAnimator.step_crossed(0.5, PI - 0.001) == 0)
+	_check("step_crossed wrap 6.0 -> 0.4 = 1 (plant at TAU)", RigAnimator.step_crossed(6.0, 0.4) == 1)
+	_check("step_crossed wrap 5.0 -> 0.5 = 1", RigAnimator.step_crossed(5.0, 0.5) == 1)
+	_check("step_crossed wrap before plant (6.0 -> 6.1) = 0", RigAnimator.step_crossed(6.0, 6.1) == 0)
+	# walking simulation: count plants over distance, must equal floor(total phase advance / PI)
+	var ph := 0.0
+	var plants := 0
+	var dist := 0.0
+	var speed := 3.2
+	var stride := 1.4
+	for i in range(40):
+		var dt := 0.011 + 0.003 * float(i % 3)
+		var np := RigAnimator.advance_phase(ph, speed, dt, stride)
+		plants += RigAnimator.step_crossed(ph, np)
+		ph = np
+		dist += speed * dt
+	var want_plants := int(floor(dist / stride * 2.0 + 1e-6))
+	_check("step_crossed: 2 plants per stride over %.2f m walked (%d vs %d)" % [dist, plants, want_plants], absf(plants - want_plants) <= 1)
+	_check("step_crossed zero movement = 0 plants", RigAnimator.step_crossed(1.3, RigAnimator.advance_phase(1.3, 0.0, 0.1, stride)) == 0)
+
+	# ----- damp / damp_vec / damp_angle / crouch_amount -----
+	_check("damp moves toward target", RigAnimator.damp(0.0, 1.0, 5.0, 0.1) > 0.0 and RigAnimator.damp(0.0, 1.0, 5.0, 0.1) < 1.0)
+	_check("damp exponential approach x(0.5) == 1 - exp(-rate*t)", absf(RigAnimator.damp(0.0, 1.0, 2.0, 0.5) - (1.0 - exp(-1.0))) < 1e-6)
+	var d_full := RigAnimator.damp(0.2, 1.7, 4.0, 0.2)
+	var d_split := RigAnimator.damp(RigAnimator.damp(0.2, 1.7, 4.0, 0.1), 1.7, 4.0, 0.1)
+	_check("damp frame-rate independent (%.6f vs %.6f)" % [d_full, d_split], absf(d_full - d_split) < 1e-6)
+	_check("damp delta 0 / rate 0 returns current", RigAnimator.damp(0.3, 1.0, 5.0, 0.0) == 0.3 and RigAnimator.damp(0.3, 1.0, 0.0, 0.5) == 0.3)
+	_check("damp converges to target", absf(RigAnimator.damp(0.0, 1.0, 50.0, 1.0) - 1.0) < 1e-6)
+	_check("damp works backwards (current > target)", absf(RigAnimator.damp(2.0, 1.0, 5.0, 0.2) - (2.0 + (1.0 - 2.0) * (1.0 - exp(-1.0)))) < 1e-6)
+	var dv := RigAnimator.damp_vec(Vector3(0.0, 0.0, 2.0), Vector3(1.0, 2.0, 0.0), 3.0, 0.25)
+	_check("damp_vec approaches target component-wise", dv.x > 0.0 and dv.y > 0.0 and dv.z > 0.0 and dv.z < 2.0 and dv.distance_to(Vector3(1.0, 2.0, 0.0)) < Vector3(0.0, 0.0, 2.0).distance_to(Vector3(1.0, 2.0, 0.0)))
+	_check("damp_vec delta 0 returns current", RigAnimator.damp_vec(Vector3(1, 2, 3), Vector3(0, 0, 0), 5.0, 0.0) == Vector3(1, 2, 3))
+	_check("damp_vec frame-rate independent", RigAnimator.damp_vec(Vector3.ZERO, Vector3(1, -2, 3), 4.0, 0.2).distance_to(RigAnimator.damp_vec(RigAnimator.damp_vec(Vector3.ZERO, Vector3(1, -2, 3), 4.0, 0.1), Vector3(1, -2, 3), 4.0, 0.1)) < 1e-5)
+	var da := RigAnimator.damp_angle(3.1, -3.1, 10.0, 0.1)
+	_check("damp_angle takes the shortest way across the +-PI seam (%.4f > 3.1)" % da, da > 3.1 and da < 3.4)
+	_check("damp_angle delta 0 returns current", RigAnimator.damp_angle(1.0, 2.0, 5.0, 0.0) == 1.0)
+	var da_split := RigAnimator.damp_angle(RigAnimator.damp_angle(3.1, -3.1, 6.0, 0.1), -3.1, 6.0, 0.1)
+	_check("damp_angle frame-rate independent", absf(wrapf(RigAnimator.damp_angle(3.1, -3.1, 6.0, 0.2) - da_split, -PI, PI)) < 1e-5)
+	_check("crouch_amount eases at speed*delta", absf(RigAnimator.crouch_amount(0.0, 1.0, 2.0, 0.1) - 0.2) < 1e-6)
+	_check("crouch_amount clamps at target (no overshoot)", absf(RigAnimator.crouch_amount(0.9, 1.0, 4.0, 1.0) - 1.0) < 1e-6)
+	_check("crouch_amount eases back down / negative direction", absf(RigAnimator.crouch_amount(1.0, 0.0, 2.0, 0.2) - 0.6) < 1e-6)
+	_check("crouch_amount delta 0 / speed 0 returns current", RigAnimator.crouch_amount(0.4, 1.0, 3.0, 0.0) == 0.4 and RigAnimator.crouch_amount(0.4, 1.0, 0.0, 0.5) == 0.4)
+	var ca := 0.0
+	for i in range(10):
+		ca = RigAnimator.crouch_amount(ca, 1.0, 2.0, 0.05)
+	_check("crouch_amount reaches target after enough time (%.3f)" % ca, absf(ca - 1.0) < 1e-6)

@@ -13,8 +13,8 @@ Blender coords: +Y front, +X right, +Z up. Godot: -Z front, +X right, +Y up, ori
 """
 import math
 
-from lib_art import (PI, TAU, add_box, add_clump, add_cyl, add_prism, add_raw, add_sphere,
-                     add_streak, add_torus, add_tube, finish_asset, get_mat, join, reset,
+from lib_art import (PI, TAU, add_box, add_clump, add_cyl, add_group, add_prism, add_raw, add_sphere,
+                     add_streak, add_torus, add_tube, finish_asset, get_mat, join, parent_to, reset,
                      set_pivot, _xform, _asset)
 from mathutils import Euler, Matrix, Vector
 
@@ -40,8 +40,14 @@ def _sgn(v):
 LURKER_EYE_PIVOT = (0.0, 0.675, 0.605)
 
 
-def _lurker_leg(body, s, hip_y, foot_y, foot_x, knee_z, knee_y, spread=1.0):
-    """Four-segment spindly leg: coxa -> femur (high knee) -> tibia -> tarsus claw."""
+def _lurker_leg(s, hip_y, foot_y, foot_x, knee_z, knee_y, spread=1.0):
+    """Four-segment spindly leg split into two articulated nodes:
+
+    * `Lurker_Leg_{FL|FR|RL|RR}`  - HipJoint, Coxa, CoxaJoint, Femur, FemurRidge (pivot at the hip)
+    * `Lurker_Shin_{FL|FR|RL|RR}` - child at the knee pivot: Knee, KneeSpur, Tibia, Ankle, Tarsus claw
+
+    Returns (leg_obj, shin_obj, hip, knee, mid, foot, tag).
+    """
     s = s
     hip = Vector((s * 0.135, hip_y, 0.585))
     coxa = Vector((s * 0.245, hip_y + 0.015 * (1 if foot_y > hip_y else -1), 0.615))
@@ -49,24 +55,28 @@ def _lurker_leg(body, s, hip_y, foot_y, foot_x, knee_z, knee_y, spread=1.0):
     mid = Vector((s * (0.56 * spread), foot_y + (0.07 if foot_y > 0 else -0.07), 0.47))
     foot = Vector((s * (foot_x), foot_y + (0.05 if foot_y > 0 else -0.05), 0.035))
     tag = f"{'F' if foot_y > 0 else 'R'}{'L' if s < 0 else 'R'}"
-    body.append(add_tube(f"Coxa{tag}", [hip, coxa], [0.058, 0.05], "Flesh_Shadow", sides=8, samples=2))
-    body.append(add_sphere(f"HipJoint{tag}", 0.062, hip, "Chitin_Dark", subdiv=2))
-    body.append(add_sphere(f"CoxaJoint{tag}", 0.055, coxa, "Chitin_Dark", subdiv=2))
-    body.append(add_tube(f"Femur{tag}", [coxa, coxa.lerp(knee, 0.5) + Vector((s * 0.03, 0.0, 0.035)), knee],
-                         [0.052, 0.045, 0.04], "Chitin_Pale", sides=8, samples=3))
-    body.append(add_sphere(f"Knee{tag}", 0.055, knee, "Chitin_Dark", scale=(1.0, 1.1, 1.0), subdiv=2))
-    body.append(_spike(f"KneeSpur{tag}", knee + Vector((0, 0, 0.02)), knee + Vector((s * 0.035, 0.01, 0.15)),
-                       0.026, "Bone", sides=6))
-    body.append(add_tube(f"Tibia{tag}", [knee, knee.lerp(mid, 0.55) + Vector((s * 0.03, 0.0, 0.02)), mid],
-                         [0.04, 0.034, 0.03], "Chitin_Pale", sides=8, samples=3))
-    body.append(add_sphere(f"Ankle{tag}", 0.038, mid, "Chitin_Dark", subdiv=2))
-    body.append(add_tube(f"Tarsus{tag}", [mid, mid.lerp(foot, 0.5) + Vector((s * 0.01, 0.0, 0.03)), foot],
-                         [0.03, 0.022, 0.005], "Claw", sides=7, samples=3))
+    leg, shin = [], []
+    leg.append(add_tube(f"Coxa{tag}", [hip, coxa], [0.058, 0.05], "Flesh_Shadow", sides=8, samples=2))
+    leg.append(add_sphere(f"HipJoint{tag}", 0.062, hip, "Chitin_Dark", subdiv=2))
+    leg.append(add_sphere(f"CoxaJoint{tag}", 0.055, coxa, "Chitin_Dark", subdiv=2))
+    leg.append(add_tube(f"Femur{tag}", [coxa, coxa.lerp(knee, 0.5) + Vector((s * 0.03, 0.0, 0.035)), knee],
+                        [0.052, 0.045, 0.04], "Chitin_Pale", sides=8, samples=3))
     # pale armor ridge on femur
-    body.append(add_tube(f"FemurRidge{tag}", [coxa.lerp(knee, 0.2) + Vector((0, 0, 0.035)),
-                                              coxa.lerp(knee, 0.65) + Vector((0, 0, 0.04)),
-                                              knee + Vector((0, 0, 0.035))],
-                         [0.012, 0.016, 0.01], "Bone", sides=5, samples=2))
+    leg.append(add_tube(f"FemurRidge{tag}", [coxa.lerp(knee, 0.2) + Vector((0, 0, 0.035)),
+                                             coxa.lerp(knee, 0.65) + Vector((0, 0, 0.04)),
+                                             knee + Vector((0, 0, 0.035))],
+                        [0.012, 0.016, 0.01], "Bone", sides=5, samples=2))
+    shin.append(add_sphere(f"Knee{tag}", 0.055, knee, "Chitin_Dark", scale=(1.0, 1.1, 1.0), subdiv=2))
+    shin.append(_spike(f"KneeSpur{tag}", knee + Vector((0, 0, 0.02)), knee + Vector((s * 0.035, 0.01, 0.15)),
+                       0.026, "Bone", sides=6))
+    shin.append(add_tube(f"Tibia{tag}", [knee, knee.lerp(mid, 0.55) + Vector((s * 0.03, 0.0, 0.02)), mid],
+                         [0.04, 0.034, 0.03], "Chitin_Pale", sides=8, samples=3))
+    shin.append(add_sphere(f"Ankle{tag}", 0.038, mid, "Chitin_Dark", subdiv=2))
+    shin.append(add_tube(f"Tarsus{tag}", [mid, mid.lerp(foot, 0.5) + Vector((s * 0.01, 0.0, 0.03)), foot],
+                         [0.03, 0.022, 0.005], "Claw", sides=7, samples=3))
+    leg_ob = join(leg, f"Lurker_Leg_{tag}", pivot=tuple(hip))
+    shin_ob = join(shin, f"Lurker_Shin_{tag}", pivot=tuple(knee))
+    return leg_ob, shin_ob, hip, knee, mid, foot, tag
 
 
 def _lurker():
@@ -76,10 +86,20 @@ def _lurker():
                        "many-jointed legs with high knees, folded abdomen arch, spider-like cluster "
                        "of glowing violet eyes, dark maw with mandibles.",
         "height_m": 1.12,
-        "notes": "Nodes: Lurker_Body (origin at feet center), Lurker_EyeCluster (pivot at eye "
-                 "cluster, emissive Eye_Violet; pulse/scale for aggression).",
+        "notes": "Articulated nodes (world pivots Godot): Lurker_Body (origin at feet centre; thorax, "
+                 "carapace, folded abdomen, telson, head, maw, eye sockets), root sibling "
+                 "Lurker_EyeCluster (pivot (0, 0.605, -0.675) = eye cluster, emissive Eye_Violet; "
+                 "pulse/scale for aggression). Legs (4): Lurker_Leg_FL/FR/RL/RR (hip pivots "
+                 "(-/+0.135, 0.585, -0.235 front / +0.200 rear); coxa, femur, ridge) each with child "
+                 "Lurker_Shin_FL/FR/RL/RR (knee pivots (-/+0.360, 0.885, -0.300) front, "
+                 "(-/+0.374, 0.900, +0.440) rear; knee, spur, tibia, ankle, tarsus claw). "
+                 "Lurker_Mandible_L/R (pivots (-/+0.115, 0.475, -0.575); upper/lower pincers + spur), "
+                 "Lurker_Pedipalp_L/R (pivots (-/+0.135, 0.485, -0.415); pedipalp base/elbow/claw/spur).",
     })
     body, eyes = [], []
+    mand = {-1.0: [], 1.0: []}
+    palp = {-1.0: [], 1.0: []}
+    leg_nodes = []
     # ---- Thorax + carapace plates -------------------------------------------
     body.append(add_tube("Thorax", [(0.0, -0.34, 0.56), (0.0, -0.12, 0.585), (0.0, 0.14, 0.60),
                                     (0.0, 0.36, 0.555), (0.0, 0.46, 0.54)],
@@ -142,16 +162,16 @@ def _lurker():
                           "Chitin_Dark", rot=(-0.24, 0.0, 0.0), axis="Y", bevel=0.008))
     # dark maw cavity
     body.append(add_sphere("MawCavity", 0.085, (0.0, 0.615, 0.44), "Maw", scale=(1.0, 1.15, 0.85), subdiv=2))
-    # upper mandibles (curved pincers)
+    # upper + lower mandibles (curved pincers) + spurs -> Lurker_Mandible_L / Lurker_Mandible_R
     for s in (-1.0, 1.0):
-        body.append(add_tube(f"MandibleUpper{s}", [(s * 0.115, 0.575, 0.475), (s * 0.135, 0.68, 0.465),
-                                                   (s * 0.10, 0.775, 0.445), (s * 0.035, 0.825, 0.43),
-                                                   (-s * 0.012, 0.80, 0.425)],
-                             [0.042, 0.036, 0.028, 0.016, 0.004], "Chitin_Pale", sides=8, samples=3))
-        body.append(add_tube(f"MandibleLower{s}", [(s * 0.075, 0.565, 0.39), (s * 0.085, 0.665, 0.385),
-                                                   (s * 0.045, 0.735, 0.385), (s * 0.0, 0.765, 0.39)],
-                             [0.032, 0.026, 0.018, 0.004], "Claw", sides=8, samples=3))
-        body.append(_spike(f"MandibleSpur{s}", (s * 0.125, 0.62, 0.49), (s * 0.18, 0.65, 0.575), 0.02, "Bone", sides=6))
+        mand[s].append(add_tube(f"MandibleUpper{s}", [(s * 0.115, 0.575, 0.475), (s * 0.135, 0.68, 0.465),
+                                                      (s * 0.10, 0.775, 0.445), (s * 0.035, 0.825, 0.43),
+                                                      (-s * 0.012, 0.80, 0.425)],
+                                [0.042, 0.036, 0.028, 0.016, 0.004], "Chitin_Pale", sides=8, samples=3))
+        mand[s].append(add_tube(f"MandibleLower{s}", [(s * 0.075, 0.565, 0.39), (s * 0.085, 0.665, 0.385),
+                                                      (s * 0.045, 0.735, 0.385), (s * 0.0, 0.765, 0.39)],
+                                [0.032, 0.026, 0.018, 0.004], "Claw", sides=8, samples=3))
+        mand[s].append(_spike(f"MandibleSpur{s}", (s * 0.125, 0.62, 0.49), (s * 0.18, 0.65, 0.575), 0.02, "Bone", sides=6))
     # needle teeth in two rows
     for i in range(5):
         x = -0.052 + i * 0.026
@@ -177,20 +197,20 @@ def _lurker():
     # faint violet bioluminescence deep in the maw (part of eye cluster material set)
     eyes.append(add_sphere("MawGlow", 0.036, (0.0, 0.63, 0.448), "Eye_Violet", scale=(1.2, 0.8, 0.7), subdiv=1))
 
-    # ---- Legs (4 walking) + pedipalp arms ------------------------------------
+    # ---- Legs (4 walking, each its own hip-pivoted node + knee-pivoted shin child) + pedipalps ----
     # Front pair, rear pair (hip_y, foot_y, foot_x, knee_z, knee_y, spread)
     for s in (-1.0, 1.0):
-        _lurker_leg(body, s, hip_y=0.235, foot_y=0.33, foot_x=0.60, knee_z=0.885, knee_y=0.30, spread=1.0)
-        _lurker_leg(body, s, hip_y=-0.20, foot_y=-0.36, foot_x=0.63, knee_z=0.90, knee_y=-0.44, spread=1.04)
-        # pedipalp arms flanking the maw
-        body.append(add_tube(f"PedipalpBase{s}", [(s * 0.135, 0.415, 0.485), (s * 0.245, 0.54, 0.42),
-                                                  (s * 0.235, 0.665, 0.335), (s * 0.165, 0.755, 0.285)],
-                             [0.044, 0.04, 0.032, 0.026], "Chitin_Pale", sides=8, samples=3))
-        body.append(add_sphere(f"PedipalpElbow{s}", 0.044, (s * 0.245, 0.545, 0.42), "Chitin_Dark", subdiv=2))
-        body.append(add_tube(f"PedipalpClaw{s}", [(s * 0.235, 0.665, 0.335), (s * 0.19, 0.76, 0.295),
-                                                  (s * 0.11, 0.82, 0.30), (s * 0.045, 0.83, 0.33)],
-                             [0.03, 0.026, 0.018, 0.004], "Claw", sides=8, samples=3))
-        body.append(_spike(f"PedipalpSpur{s}", (s * 0.25, 0.58, 0.40), (s * 0.33, 0.60, 0.46), 0.022, "Bone", sides=6))
+        leg_nodes.append(_lurker_leg(s, hip_y=0.235, foot_y=0.33, foot_x=0.60, knee_z=0.885, knee_y=0.30, spread=1.0)[:2])
+        leg_nodes.append(_lurker_leg(s, hip_y=-0.20, foot_y=-0.36, foot_x=0.63, knee_z=0.90, knee_y=-0.44, spread=1.04)[:2])
+        # pedipalp arms flanking the maw -> Lurker_Pedipalp_L / Lurker_Pedipalp_R
+        palp[s].append(add_tube(f"PedipalpBase{s}", [(s * 0.135, 0.415, 0.485), (s * 0.245, 0.54, 0.42),
+                                                     (s * 0.235, 0.665, 0.335), (s * 0.165, 0.755, 0.285)],
+                                [0.044, 0.04, 0.032, 0.026], "Chitin_Pale", sides=8, samples=3))
+        palp[s].append(add_sphere(f"PedipalpElbow{s}", 0.044, (s * 0.245, 0.545, 0.42), "Chitin_Dark", subdiv=2))
+        palp[s].append(add_tube(f"PedipalpClaw{s}", [(s * 0.235, 0.665, 0.335), (s * 0.19, 0.76, 0.295),
+                                                     (s * 0.11, 0.82, 0.30), (s * 0.045, 0.83, 0.33)],
+                                [0.03, 0.026, 0.018, 0.004], "Claw", sides=8, samples=3))
+        palp[s].append(_spike(f"PedipalpSpur{s}", (s * 0.25, 0.58, 0.40), (s * 0.33, 0.60, 0.46), 0.022, "Bone", sides=6))
         # abdominal flank plates / tattered membrane fins
         wv = [(s * 0.14, -0.02, 0.70), (s * 0.26, -0.10, 0.63), (s * 0.24, -0.25, 0.60), (s * 0.15, -0.20, 0.67)]
         body.append(add_raw(f"FlankMembrane{s}", wv, [(0, 1, 2, 3)], "Membrane"))
@@ -206,7 +226,15 @@ def _lurker():
                                          (0.14, 0.03, 0.33), (0.11, 0.07, 0.38)],
                          [0.016, 0.015, 0.013, 0.011, 0.006], "M_Rust", sides=6, samples=3))
 
-    join(body, "Lurker_Body", pivot=(0.0, 0.0, 0.0))
+    body_ob = join(body, "Lurker_Body", pivot=(0.0, 0.0, 0.0))
+    for leg_ob, shin_ob in leg_nodes:
+        parent_to(leg_ob, body_ob)
+        parent_to(shin_ob, leg_ob)
+    for s, side in ((-1.0, "L"), (1.0, "R")):
+        m_ob = join(mand[s], f"Lurker_Mandible_{side}", pivot=(s * 0.115, 0.575, 0.475))
+        p_ob = join(palp[s], f"Lurker_Pedipalp_{side}", pivot=(s * 0.135, 0.415, 0.485))
+        parent_to(m_ob, body_ob)
+        parent_to(p_ob, body_ob)
     join(eyes, "Lurker_EyeCluster", pivot=LURKER_EYE_PIVOT)
     return finish_asset()
 

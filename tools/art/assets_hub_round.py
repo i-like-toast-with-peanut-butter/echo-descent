@@ -20,7 +20,7 @@ import math
 from mathutils import Matrix, Vector
 
 from lib_art import (PI, TAU, add_box, add_clump, add_cyl, add_puddle, add_raw, add_sphere, add_streak,
-                     add_torus, add_tube, bolts, finish_asset, join, reset)
+                     add_torus, add_tube, bolts, finish_asset, join, parent_to, reset, set_orient)
 from old_hw import (coil_cord, crt, gauge, handset, knob, lamp, louvers, pn, sevenseg, stencil_row,
                     tape_reel, toggle, toggle_guard)
 
@@ -577,17 +577,40 @@ def _rack_module(angle, idx, c):
     c.extend(m)
 
 
-def _tape_module(angle, idx, tb):
-    """Reel-to-reel tape drive cabinet module (into Core_TapeBay)."""
+def _reel_nodes(reels, start_idx, parent_ob):
+    """Join collected reel part lists into TapeReel_<n> child nodes.
+
+    Each reel (parts, local centre pt, face angle deg) is authored in the face-local frame (+Y = normal).
+    The mesh is rotated into world by Rz(angle - 90) and the node gets the same orientation, so the node's
+    LOCAL Z AXIS is the reel spin axis / normal (the reel face points along local -Z, radially outward
+    in Godot; spin with rotation.z += w * dt).
+    """
+    n = start_idx
+    for parts, pt, angle in reels:
+        rot = Matrix.Rotation(math.radians(angle - 90.0), 4, "Z")
+        for ob in parts:
+            ob.data.transform(rot)
+        piv = rot @ Vector(pt)
+        ob = join(parts, f"TapeReel_{n}", pivot=tuple(piv))
+        set_orient(ob, math.radians(angle - 90.0))
+        parent_to(ob, parent_ob)
+        n += 1
+    return n
+
+
+def _tape_module(angle, idx, tb, reels):
+    """Reel-to-reel tape drive cabinet module (cabinet shell into Core_TapeBay, reels into `reels`)."""
     m = []
     P = f"Tape{'L' if idx == 0 else 'R'}"
     m.append(add_box(f"{P}_Body", (0.66, 0.30, 1.10), (0.0, 0.82, 1.46), "M_Olive_Drab", bevel=0.022))
     m.append(add_box(f"{P}_Lid", (0.70, 0.34, 0.055), (0.0, 0.82, 2.00), "M_Gunmetal_Light", bevel=0.014))
     m.append(add_box(f"{P}_FacePlate", (0.56, 0.03, 0.78), (0.0, 0.975, 1.56), "M_Steel_Dark", bevel=0.0))
-    # two big flanged tape reels
+    # two big flanged tape reels -> TapeReel_0..3 (children of Core_TapeBay)
     for k, sx in enumerate((-0.162, 0.162)):
-        _reel_fast(m, f"{P}_Reel{k}", (sx, 0.99, 1.735), 0.0, R=0.150, tape="M_Khaki", flange="M_Steel_Light",
+        rp = []
+        _reel_fast(rp, f"{P}_Reel{k}", (sx, 0.99, 1.735), 0.0, R=0.150, tape="M_Khaki", flange="M_Steel_Light",
                    hub="M_Steel_Dark", spokes=3, roll0=0.5 + 0.8 * k + 0.4 * idx)
+        reels.append((rp, (sx, 0.99, 1.735), angle))
     # tape ribbon running down to the read head + capstan rollers
     for sx in (-1.0, 1.0):
         m.append(add_box(f"{P}_Ribbon{sx}", (0.014, 0.006, 0.16), (sx * 0.060, 0.998, 1.545),
@@ -616,13 +639,15 @@ def _tape_module(angle, idx, tb):
 def _core_tower():
     c = []
     tb = []
+    reels = []
     _core_shell(c)
     for idx, ang in enumerate(RACK_ANGLES):
         _rack_module(ang, idx, c)
     for idx, ang in enumerate(TAPE_ANGLES):
-        _tape_module(ang, idx, tb)
+        _tape_module(ang, idx, tb, reels)
     join(c, "Core_Column", pivot=(0.0, 0.0, 0.0))
-    join(tb, "Core_TapeBay", pivot=(0.0, 0.0, 0.0))
+    tb_ob = join(tb, "Core_TapeBay", pivot=(0.0, 0.0, 0.0))
+    _reel_nodes(reels, 0, tb_ob)
 
 
 # ---------------------------------------------------------------------------
@@ -635,16 +660,21 @@ SPIRE_FRONT_Y = 0.95
 CEILING_Z = 5.00
 
 
-def _spire_tape_face(angle, idx, sp):
-    """Stacked reel-to-reel tape drive cabinets (tiers 0 & 1) + vented server door (tier 2)."""
+def _spire_tape_face(angle, idx, sp, reels):
+    """Stacked reel-to-reel tape drive cabinets (tiers 0 & 1) + vented server door (tier 2).
+
+    The 8 big spire reels are collected in `reels` and exported as TapeReel_4..11 (children of Core_Spire).
+    """
     m = []
     P = f"SpireTape{idx}"
     for t, tz in enumerate(SPIRE_TIERS[:2]):
         m.append(add_box(f"{P}{t}_Panel", (1.00, 0.02, 0.56), (0.0, 0.962, tz), "M_Steel_Dark", bevel=0.0))
         for k, sx in enumerate((-0.245, 0.245)):
-            _reel_fast(m, f"{P}{t}_Reel{k}", (sx, 0.975, tz + 0.065), 0.0, R=0.178, tape="M_Khaki",
+            rp = []
+            _reel_fast(rp, f"{P}{t}_Reel{k}", (sx, 0.975, tz + 0.065), 0.0, R=0.178, tape="M_Khaki",
                        flange="M_Steel_Light", hub="M_Steel_Dark", spokes=2,
                        roll0=0.5 + 0.7 * k + 0.5 * t + 0.3 * idx, pack_segs=8, flange_segs=12, hub_segs=6)
+            reels.append((rp, (sx, 0.975, tz + 0.065), angle))
         for sx in (-1.0, 1.0):
             m.append(add_box(f"{P}{t}_Ribbon{sx}", (0.013, 0.006, 0.115), (sx * 0.085, 1.006, tz - 0.075),
                              "M_Khaki", rot=(0.0, sx * 0.22, 0.0), bevel=0.0))
@@ -747,6 +777,7 @@ def _spire_patch_face(angle, face_idx, sp):
 def _core_spire():
     sp = []
     cj = []
+    reels = []
     # central support column (behind the cabinets)
     sp.append(add_cyl("SpireColumn", 0.52, 2.08, (0.0, 0.0, 3.48), "M_Gunmetal", segs=12, bevel=0.018))
     # 3 stacked cabinet tiers per face (4 faces at 45/135/225/315 deg)
@@ -780,8 +811,8 @@ def _core_spire():
                      for a in (11.25, 78.75, 101.25, 168.75, 191.25, 258.75, 281.25, 348.75)],
                     "Z", radius=0.022, height=0.018, material="M_Bare"))
     # face hardware: tape stacks on 45/225, patch/server bays on 135/315
-    _spire_tape_face(45.0, 0, sp)
-    _spire_tape_face(225.0, 1, sp)
+    _spire_tape_face(45.0, 0, sp, reels)
+    _spire_tape_face(225.0, 1, sp, reels)
     _spire_patch_face(135.0, 0, sp)
     _spire_patch_face(315.0, 1, sp)
     # corner ladder cable trays (rails + rungs) with a thick cable running up into the ceiling junction
@@ -815,8 +846,9 @@ def _core_spire():
     stencil_row(cj, "CeilStencil", (0.0, 0.437, 4.82), 0.0, 0.013, -0.19, 0.0,
                 [(0.0, 0.060), (0.075, 0.050), (0.140, 0.028), (0.185, 0.050), (0.250, 0.036)], h=0.030,
                 thick=0.008)
-    join(sp, "Core_Spire", pivot=(0.0, 0.0, 0.0))
+    sp_ob = join(sp, "Core_Spire", pivot=(0.0, 0.0, 0.0))
     join(cj, "CeilingJunction", pivot=(0.0, 0.0, 0.0))
+    _reel_nodes(reels, 4, sp_ob)
 
 
 # ---------------------------------------------------------------------------
@@ -909,10 +941,14 @@ def _hub_round_computer():
         "height_m": 5.00,
         "notes": "Nodes: Ring_Desk, Terminal_A, Terminal_B, Terminal_C, Terminal_D (pivots at each terminal "
                  "centre, r 2.02), Core_Column, Core_TapeBay, Core_Spire, CeilingJunction (flange top z 5.00), "
-                 "CableTrunk. Emissive materials only: Screen, E_Amber, E_Green, E_Red, E_Teal, E_Warm "
-                 "(dim pack values <= 1.4; restyle per instance via ArtMaterials.restyle). 4-fold radial "
-                 "layout so yaw does not matter; origin exact centre at floor, no collision. Cable floor "
-                 "runs / loops / puddles / moss stay low and non-colliding (max radius ~3.1 m).",
+                 "CableTrunk. Articulated reels: TapeReel_0..11 - TapeReel_0..3 are children of "
+                 "Core_TapeBay (2 per lower cabinet, faces 45/225 deg), TapeReel_4..11 are children of "
+                 "Core_Spire (4 per tape face 45/225 deg, tiers 0/1). Each reel node sits at its hub centre "
+                 "and is oriented so its LOCAL Z AXIS is the reel spin axis / normal (reel face along local -Z = "
+                 "radial outward): spin with rotation.z += omega * dt. Emissive materials only: Screen, E_Amber, E_Green, E_Red, "
+                 "E_Teal, E_Warm (dim pack values <= 1.4; restyle per instance via ArtMaterials.restyle). "
+                 "4-fold radial layout so yaw does not matter; origin exact centre at floor, no collision. "
+                 "Cable floor runs / loops / puddles / moss stay low and non-colliding (max radius ~3.1 m).",
     })
     _ring_desk()
     _terminals()

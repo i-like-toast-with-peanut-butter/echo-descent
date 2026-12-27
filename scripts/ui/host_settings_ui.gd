@@ -45,6 +45,9 @@ const COL_TTS := UIArt.MOSS
 var _built: bool = false
 var _open: bool = false
 var _pushed_block: bool = false
+# --- Panel CRT power settle on open (deterministic, no Tweens; close hides at once) ---
+var _fx_kind: String = "idle"       # idle | opening
+var _fx_t: float = 0.0
 
 var _frame: PanelContainer = null
 var _scroll: ScrollContainer = null
@@ -86,10 +89,20 @@ func _ready() -> void:
 		var cb: Callable = Callable(self, "_on_ai_settings_changed")
 		if not ai.is_connected("settings_changed", cb):
 			ai.connect("settings_changed", cb)
+	set_process(false)
+
+
+func _process(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_step_panel_fx(delta)
 
 
 func _exit_tree() -> void:
 	# Never leak a UI block if the panel is torn down while open.
+	_fx_kind = "idle"
+	_fx_t = 0.0
 	if _pushed_block:
 		_pushed_block = false
 		var gs: Node = _autoload_node("GameSession")
@@ -121,6 +134,7 @@ func open_panel() -> void:
 	_load_fields(_current_settings())
 	_update_status_badges()
 	_set_status("", COL_MUTED)
+	var was_open: bool = _open and visible
 	visible = true
 	_open = true
 	if not _pushed_block:
@@ -128,12 +142,23 @@ func open_panel() -> void:
 		if gs != null and gs.has_method("push_ui_block"):
 			gs.call("push_ui_block")
 			_pushed_block = true
+	if not was_open:
+		# Explicit open (user action / terminal): CRT power-on chirp, skipped on duplicate open_panel().
+		_start_panel_open_fx()
 
 
-func close_panel() -> void:
+func close_panel(silent: bool = false) -> void:
 	var was_open: bool = _open or visible
 	_open = false
 	visible = false
+	# Close hides synchronously (callers / has_host_settings_open() rely on it) and resets
+	# any in-flight open settle so the frame never keeps a stale transform/tint.
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	UIArt.reset_modal_fx(_frame)
+	set_process(false)
+	if was_open and not silent:
+		UIArt.play_ui_sfx(self, "ui_modal_close")
 	if _pushed_block:
 		_pushed_block = false
 		var gs: Node = _autoload_node("GameSession")
@@ -141,6 +166,47 @@ func close_panel() -> void:
 			gs.call("pop_ui_block")
 	if was_open:
 		closed.emit()
+
+
+# ---------------------------------------------------------------------------
+# Panel CRT power transition (deterministic; no Tween nodes, resets to idle)
+# ---------------------------------------------------------------------------
+
+func _start_panel_open_fx() -> void:
+	if _frame == null:
+		return
+	_fx_kind = "opening"
+	_fx_t = 0.0
+	UIArt.play_ui_sfx(self, "ui_modal_open")
+	UIArt.apply_modal_fx(_frame, 0.0, UIArt.MODAL_FX_DURATION, false)
+	set_process(true)
+
+
+func _step_panel_fx(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_fx_t += maxf(0.0, delta)
+	var running: bool = UIArt.apply_modal_fx(_frame, _fx_t, UIArt.MODAL_FX_DURATION, false)
+	if not running:
+		_fx_kind = "idle"
+		_fx_t = 0.0
+		set_process(false)
+
+
+## Motion snapshot for tests / automation.
+func get_motion_state() -> Dictionary:
+	return {
+		"fx": _fx_kind,
+		"elapsed": _fx_t,
+		"duration": UIArt.MODAL_FX_DURATION,
+		"processing": is_processing(),
+		"open": _open,
+		"visible": visible,
+		"frame_visible": _frame != null and _frame.visible,
+		"frame_scale": _frame.scale if _frame != null else Vector2.ONE,
+		"frame_modulate": _frame.modulate if _frame != null else Color.WHITE,
+	}
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +352,7 @@ func _ensure_built() -> void:
 	_reset_button = _make_button("RESET TO DEFAULTS", "ghost")
 	_reset_button.tooltip_text = "Restore every host setting to its built-in default."
 	_reset_button.pressed.connect(_on_reset_pressed)
+	UIArt.set_button_sfx(_reset_button, "none")
 	buttons.add_child(_reset_button)
 	var b_spacer := Control.new()
 	b_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -294,12 +361,14 @@ func _ensure_built() -> void:
 	_close_button = _make_button("CLOSE", "default")
 	_close_button.tooltip_text = "Close without saving (Esc)."
 	_close_button.pressed.connect(close_panel)
+	UIArt.set_button_sfx(_close_button, "click")
 	buttons.add_child(_close_button)
 	_save_button = _make_button("SAVE SETTINGS", "primary")
 	_save_button.icon = UIArt.icon("host")
 	_save_button.add_theme_constant_override("icon_max_width", 20)
 	_save_button.tooltip_text = "Write these values to user://host_settings.cfg."
 	_save_button.pressed.connect(_on_save_pressed)
+	UIArt.set_button_sfx(_save_button, "none")
 	buttons.add_child(_save_button)
 
 	# Stable node names (tests / automation / theming hooks).
@@ -391,6 +460,7 @@ func _build_tts_section() -> void:
 	for provider_id in TTS_PROVIDERS:
 		_tts_provider_opt.add_item(provider_id)
 	_tts_provider_opt.tooltip_text = "local_http posts to <url>/synthesize. openai posts to <url>/audio/speech."
+	UIArt.attach_button_sfx(_tts_provider_opt)
 	_add_row(grid, "TTS provider", _tts_provider_opt)
 	_tts_provider_opt.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_tts_url_edit = _make_line_edit("http://127.0.0.1:8000")
@@ -461,6 +531,7 @@ func _make_check(text: String) -> CheckButton:
 	c.add_theme_color_override("font_focus_color", COL_TEXT)
 	c.add_theme_color_override("font_hover_pressed_color", COL_ACCENT)
 	c.add_theme_color_override("font_disabled_color", COL_FAINT)
+	UIArt.attach_button_sfx(c)
 	return c
 
 
@@ -605,13 +676,16 @@ func _on_save_pressed() -> void:
 	var ai: Node = _autoload_node("AIDirector")
 	if ai == null or not ai.has_method("save_settings"):
 		_set_status("AI Director autoload is unavailable — settings were not saved.", COL_DANGER)
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	var ok_v: Variant = ai.call("save_settings", patch)
 	var ok: bool = typeof(ok_v) == TYPE_BOOL and bool(ok_v)
 	if ok:
 		_set_status("Settings saved to %s — active for the next Director / Whisper / TTS call." % SETTINGS_PATH, COL_OK)
+		UIArt.play_ui_sfx(self, "ui_confirm")
 	else:
 		_set_status("Failed to save settings. Check that %s is writable." % SETTINGS_PATH, COL_DANGER)
+		UIArt.play_ui_sfx(self, "ui_error")
 	_update_status_badges()
 
 
@@ -624,8 +698,10 @@ func _on_reset_pressed() -> void:
 	_load_fields(_current_settings())
 	if persisted:
 		_set_status("Settings reset to defaults and saved.", COL_OK)
+		UIArt.play_ui_sfx(self, "ui_confirm")
 	else:
 		_set_status("Fields reset to defaults (AI Director unavailable — nothing persisted).", COL_WARN)
+		UIArt.play_ui_sfx(self, "ui_error")
 	_update_status_badges()
 
 

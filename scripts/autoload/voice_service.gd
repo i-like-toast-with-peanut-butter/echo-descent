@@ -22,6 +22,17 @@ extends Node
 ##    reuses the same capture bus / mic player as live capture (no double players).
 ##  - Noise reporting to group "enemies" via apply_noise(world_pos, loudness, sender, kind).
 ##  - Clip playback helpers for Mimic/AIDirector and phantom whispers for hallucinations.
+##  - M6.5 audio cue wiring through the ArtAudio registry (local SFX only; never alters
+##    VOIP playback, gating, walkie rules or RPCs):
+##      * PTT clicks: walkie_ptt_down / walkie_ptt_up on effective local transmit
+##        transitions (one per real transition; blocked attempts stay silent).
+##      * Radio channel cues: radio_squelch + a quiet owned radio_static_loop bed while
+##        radio traffic (first chunk / clip after idle) is received with the walkie ON;
+##        quiet end squelch + loop stop after RADIO_CUE_IDLE_SECONDS of idle.
+##      * Hijack surge: radio_hijack_surge once per hijack rising edge (active mimic in
+##        group "mimics" with is_radio_hijacking()) while the walkie can hear radio; the
+##        static bed swells softly during the hijack.
+##      * Diagnostics: get_audio_cue_stats(), reset_audio_cue_stats(), _last_cue.
 ##
 ## Everything is headless-safe: without audio hardware no bus/effect/player is ever
 ## created, mic_available stays false, and all methods remain callable. Automated tests
@@ -67,6 +78,19 @@ const VOICE_HEIGHT_OFFSET := Vector3(0.0, 1.5, 0.0)
 const GATING_HISTORY_LIMIT := 64
 const TX_QUEUE_LIMIT := 96                                     # max queued outgoing chunks (drops oldest)
 const TX_DRAIN_CATCHUP_THRESHOLD := 12                         # queue length that enables 2 sends/frame
+# M6.5 audio cue ids (ArtAudio registry) + mix / timing constants.
+const CUE_PTT_DOWN := "walkie_ptt_down"
+const CUE_PTT_UP := "walkie_ptt_up"
+const CUE_RADIO_SQUELCH := "radio_squelch"
+const CUE_RADIO_STATIC := "radio_static_loop"
+const CUE_RADIO_HIJACK := "radio_hijack_surge"
+const CUE_PTT_VOLUME_DB := -6.0                                # local PTT click trim (SFX bus)
+const CUE_SQUELCH_START_DB := -5.0                             # squelch opening a radio burst
+const CUE_SQUELCH_END_DB := -14.0                              # quiet squelch closing a burst
+const CUE_HIJACK_SURGE_DB := -6.0                              # one-shot hijack onset
+const CUE_STATIC_BED_DB := -20.0                               # quiet static bed under radio speech
+const CUE_STATIC_HIJACK_DB := -12.0                            # soft swell while a hijack is active
+const RADIO_CUE_IDLE_SECONDS := 0.75                           # radio traffic idle timeout
 
 ## Max audible distance for proximity VOIP (metres). Mimics mirror this value via
 ## `audio_tuning_changed`. Changing it emits `audio_tuning_changed(value)`.
@@ -173,6 +197,19 @@ var _device_poll_accum: float = 0.0
 var _sim_radio_override: bool = false
 var _tx_queue: Array[Dictionary] = []
 
+# M6.5 audio cue state (local SFX only; diagnostics via get_audio_cue_stats()).
+var _radio_static_player: AudioStreamPlayer = null   # owned radio_static_loop bed (one max)
+var _radio_traffic_active: bool = false
+var _radio_idle_elapsed: float = 0.0
+var _hijack_active: bool = false
+var _cue_was_online: bool = false
+var _last_cue: String = ""
+var _cue_counts: Dictionary = {}                      # sound id -> times triggered
+var _cue_squelch_start: int = 0
+var _cue_squelch_end: int = 0
+var _cue_static_starts: int = 0
+var _cue_static_stops: int = 0
+
 # VOIP statistics (see get_voip_stats()).
 var _stat_chunks_sent: int = 0
 var _stat_chunks_sent_rpc: int = 0
@@ -216,12 +253,20 @@ func _ready() -> void:
 	_refresh_input_devices_internal()
 	_setup_audio_buses()
 	_refresh_mic_availability(true)
+	_cue_was_online = _is_online()
+	# Disconnect drop: stop/free the owned radio static bed and clear cue flags.
+	var cue_nm: Node = _network_manager()
+	if cue_nm != null and cue_nm.has_signal("connection_closed") and not cue_nm.is_connected("connection_closed", _on_network_connection_closed):
+		cue_nm.connect("connection_closed", _on_network_connection_closed)
 
 
 func _exit_tree() -> void:
 	_calibrating = false
 	_calib_chunks.clear()
 	_stop_mic_player()
+	_stop_radio_static_bed()
+	_radio_traffic_active = false
+	_hijack_active = false
 	_cleanup_receivers()
 	_seg_frames.clear()
 	_preroll_frames.clear()
@@ -262,6 +307,7 @@ func _process(delta: float) -> void:
 			_reset_segmenter()
 			_vad_hangover_frames = 0
 			_voice_noise_counter = VOICE_NOISE_INTERVAL_FRAMES
+	_update_audio_cues(delta)
 	_update_receivers()
 
 
@@ -555,11 +601,13 @@ func _on_left_gameplay_scene() -> void:
 	_radio_requested = false
 	if _radio_transmitting:
 		_radio_transmitting = false
+		_play_audio_cue(CUE_PTT_UP, CUE_PTT_VOLUME_DB, "SFX")
 		radio_state_changed.emit(false)
 	_purge_queued_radio()
 	if not _tx_queue.is_empty():
 		_stat_chunks_tx_dropped += _tx_queue.size()
 		_tx_queue.clear()
+	_cleanup_radio_audio_cues()
 	_cleanup_receivers()
 	_reset_resampler()
 	_acc16k = PackedFloat32Array()
@@ -691,6 +739,7 @@ func set_walkie_state(powered_on: bool, equipped: bool) -> void:
 	_apply_radio_state()
 	if not _radio_receive_allowed():
 		_cleanup_radio_receivers()
+		_stop_radio_audio_traffic()
 
 
 ## True when the local player can hear radio audio: radio delivery, radio receiver
@@ -742,6 +791,12 @@ func _apply_radio_state() -> void:
 	if not want:
 		# Stop sending immediately: drop radio chunks still waiting in the pacing queue.
 		_purge_queued_radio()
+	# Local PTT click: exactly one cue per real effective-transmit transition (blocked
+	# attempts never reach this point; remote chunks never call _apply_radio_state).
+	if want:
+		_play_audio_cue(CUE_PTT_DOWN, CUE_PTT_VOLUME_DB, "SFX")
+	else:
+		_play_audio_cue(CUE_PTT_UP, CUE_PTT_VOLUME_DB, "SFX")
 	radio_state_changed.emit(_radio_transmitting)
 
 
@@ -1405,6 +1460,8 @@ func reset_voip_stats() -> void:
 	_stat_noise_reports = 0
 	_last_gate = ""
 	_gating_history.clear()
+	# Voice reset also drops any radio cue bed/flags (owned static loop is freed).
+	_cleanup_radio_audio_cues()
 
 
 # ===========================================================================
@@ -1665,8 +1722,11 @@ func _deliver_radio(sender_peer: int, data: PackedByteArray) -> void:
 		_stat_chunks_dropped += 1
 		_stat_radio_unheard += 1
 		return
+	# Walkie can hear radio: first chunk after idle opens the radio cue burst
+	# (squelch + quiet static bed); later chunks just refresh the idle timer.
 	if _is_headless():
 		_stat_chunks_played_radio += 1
+		_note_radio_rx()
 		return
 	var root: Node = _current_scene_root()
 	if root == null:
@@ -1677,6 +1737,7 @@ func _deliver_radio(sender_peer: int, data: PackedByteArray) -> void:
 		_stat_chunks_dropped += 1
 		return
 	_stat_chunks_played_radio += 1
+	_note_radio_rx()
 	_push_chunk(rx, data, true)
 
 
@@ -1896,10 +1957,13 @@ func play_radio_clip(wav_bytes: PackedByteArray, speaker_id: int = -1) -> void:
 	if not _radio_receive_allowed():
 		_stat_radio_clips_gated += 1
 		return
-	if _is_headless() or not is_inside_tree():
-		return
 	var stream: AudioStreamWAV = _make_wav_stream(wav_bytes)
 	if stream == null:
+		return
+	# A valid, audible radio clip counts as radio traffic for the channel cues
+	# (squelch + static bed), including in headless runs where audio is skipped.
+	_note_radio_rx()
+	if _is_headless() or not is_inside_tree():
 		return
 	var player := AudioStreamPlayer.new()
 	player.name = "RadioClip"
@@ -2014,3 +2078,216 @@ func play_phantom_whisper(duration: float = 4.0) -> void:
 
 func _emit_speech_segment_captured(gating: String) -> void:
 	speech_segment_captured.emit(gating)
+
+
+# ===========================================================================
+# M6.5 audio cues: PTT clicks, radio squelch / static bed, hijack surge
+# ===========================================================================
+# Local SFX cues only (ArtAudio registry): they never send RPCs, never alter VOIP
+# playback/gating or walkie power/equip rules, and are safe in headless runs
+# (ArtAudio players work against the dummy driver and free themselves on finished).
+
+## Records and plays one local one-shot cue through ArtAudio (parented to self,
+## auto-freed on `finished`). Returns the player, or null when out-of-tree.
+func _play_audio_cue(cue_id: String, volume_db: float, bus_override: String = "") -> AudioStreamPlayer:
+	_last_cue = cue_id
+	_cue_counts[cue_id] = int(_cue_counts.get(cue_id, 0)) + 1
+	if not is_inside_tree():
+		return null
+	var player: AudioStreamPlayer = ArtAudio.play_one_shot(self, cue_id, volume_db, 1.0, bus_override)
+	if player != null:
+		player.name = "Cue_" + cue_id
+	return player
+
+
+## Marks incoming radio traffic for the channel cues: the first audible radio chunk
+## or clip after idle opens a burst (radio_squelch + quiet static bed); further
+## traffic only refreshes the idle timer (no extra squelch, no extra loop).
+func _note_radio_rx() -> void:
+	if not _radio_receive_allowed():
+		return
+	if _radio_traffic_active:
+		_radio_idle_elapsed = 0.0
+		return
+	_radio_traffic_active = true
+	_radio_idle_elapsed = 0.0
+	_cue_squelch_start += 1
+	_play_audio_cue(CUE_RADIO_SQUELCH, CUE_SQUELCH_START_DB)
+	_start_radio_static_bed()
+
+
+## Target volume of the static bed: quiet by default, softly swelled during a hijack.
+func _radio_static_target_db() -> float:
+	if _hijack_active:
+		return CUE_STATIC_HIJACK_DB
+	return CUE_STATIC_BED_DB
+
+
+## Owns at most one radio_static_loop player: reuses/refreshes an existing one (never
+## stacks loops) and only creates it while the local listener can hear radio.
+func _start_radio_static_bed() -> void:
+	if not _radio_receive_allowed():
+		return
+	if _radio_static_player != null and is_instance_valid(_radio_static_player):
+		_refresh_radio_static_volume()
+		return
+	if not is_inside_tree():
+		return
+	var player: AudioStreamPlayer = ArtAudio.play_loop(self, CUE_RADIO_STATIC, _radio_static_target_db(), 0.0, "")
+	if player == null:
+		return
+	player.name = "RadioStaticBed"
+	_radio_static_player = player
+	_cue_static_starts += 1
+
+
+func _refresh_radio_static_volume() -> void:
+	if _radio_static_player != null and is_instance_valid(_radio_static_player):
+		_radio_static_player.volume_db = _radio_static_target_db()
+
+
+## Stops and frees the owned static bed immediately (detached from the tree so it can
+## neither linger nor be counted twice).
+func _stop_radio_static_bed() -> void:
+	if _radio_static_player == null:
+		return
+	var player: Variant = _radio_static_player
+	_radio_static_player = null
+	_cue_static_stops += 1
+	if player != null and is_instance_valid(player) and player is Node:
+		var node: Node = player
+		if node.get_parent() == self:
+			remove_child(node)
+		node.queue_free()
+
+
+## Natural end of a radio burst: stop/free the static bed, then play a quiet squelch.
+func _end_radio_traffic_cue() -> void:
+	var was_active: bool = _radio_traffic_active
+	_radio_traffic_active = false
+	_radio_idle_elapsed = 0.0
+	_stop_radio_static_bed()
+	if was_active:
+		_cue_squelch_end += 1
+		_play_audio_cue(CUE_RADIO_SQUELCH, CUE_SQUELCH_END_DB)
+
+
+## Walkie can no longer hear radio (OFF / not carried / dead): stop the static bed and
+## clear traffic state; keeps the hijack latch so an ongoing hijack cannot re-surge.
+func _stop_radio_audio_traffic() -> void:
+	_radio_traffic_active = false
+	_radio_idle_elapsed = 0.0
+	_stop_radio_static_bed()
+
+
+## Full radio cue reset (scene leave, disconnect, voice reset, exit): stops/frees the
+## owned static loop and clears the traffic + hijack flags.
+func _cleanup_radio_audio_cues() -> void:
+	_radio_traffic_active = false
+	_radio_idle_elapsed = 0.0
+	_hijack_active = false
+	_stop_radio_static_bed()
+
+
+func _on_network_connection_closed() -> void:
+	_cleanup_radio_audio_cues()
+
+
+## True when any node in group "mimics" is currently active and radio-hijacking
+## (same mimic hooks classify_speech_gate() uses: is_active() / is_radio_hijacking()).
+func _detect_radio_hijack() -> bool:
+	if not is_inside_tree():
+		return false
+	for node in get_tree().get_nodes_in_group("mimics"):
+		if node == null or not is_instance_valid(node) or not (node is Node):
+			continue
+		if node.has_method("is_active"):
+			var active_v: Variant = node.call("is_active")
+			if active_v is bool and not bool(active_v):
+				continue
+		if node.has_method("is_radio_hijacking"):
+			var hijack_v: Variant = node.call("is_radio_hijacking")
+			if hijack_v is bool and bool(hijack_v):
+				return true
+	return false
+
+
+## Hijack edge tracking: on a rising edge of (active && hijacking) while the local
+## listener can hear radio, play radio_hijack_surge once and swell the static bed;
+## on the falling edge restore the quiet bed volume.
+func _update_hijack_cue_state() -> void:
+	var hijack_now: bool = _detect_radio_hijack()
+	if hijack_now and not _hijack_active:
+		_hijack_active = true
+		if _radio_receive_allowed():
+			_play_audio_cue(CUE_RADIO_HIJACK, CUE_HIJACK_SURGE_DB)
+			_refresh_radio_static_volume()
+	elif not hijack_now and _hijack_active:
+		_hijack_active = false
+		_refresh_radio_static_volume()
+
+
+## Per-frame cue upkeep (called from _process; unit tests may call it directly):
+## hijack edge detection, disconnect transition cleanup and radio idle timeout.
+func _update_audio_cues(delta: float) -> void:
+	if not is_inside_tree():
+		return
+	_update_hijack_cue_state()
+	var online_now: bool = _is_online()
+	if _cue_was_online and not online_now:
+		_cleanup_radio_audio_cues()
+	_cue_was_online = online_now
+	if _radio_traffic_active:
+		_radio_idle_elapsed += maxf(delta, 0.0)
+		if _radio_idle_elapsed >= RADIO_CUE_IDLE_SECONDS:
+			_end_radio_traffic_cue()
+
+
+## Diagnostics for the M6.5 audio cue hooks (read-only snapshot): per-cue trigger
+## counts, static-bed lifecycle/state and the current radio/hijack flags.
+func get_audio_cue_stats() -> Dictionary:
+	var static_alive: bool = _radio_static_player != null and is_instance_valid(_radio_static_player)
+	var static_vol: float = 0.0
+	if static_alive:
+		static_vol = _radio_static_player.volume_db
+	return {
+		"ptt_down": int(_cue_counts.get(CUE_PTT_DOWN, 0)),
+		"ptt_up": int(_cue_counts.get(CUE_PTT_UP, 0)),
+		"squelch_start": _cue_squelch_start,
+		"squelch_end": _cue_squelch_end,
+		"squelch_total": int(_cue_counts.get(CUE_RADIO_SQUELCH, 0)),
+		"hijack_surge": int(_cue_counts.get(CUE_RADIO_HIJACK, 0)),
+		"static_starts": _cue_static_starts,
+		"static_stops": _cue_static_stops,
+		"static_active": static_alive,
+		"static_volume_db": static_vol,
+		"static_target_db": _radio_static_target_db(),
+		"static_players_alive": _count_children_named("RadioStaticBed"),
+		"cue_players_alive": _count_children_named("Cue_"),
+		"radio_traffic_active": _radio_traffic_active,
+		"radio_idle_elapsed": _radio_idle_elapsed,
+		"hijack_active": _hijack_active,
+		"cue_counts": _cue_counts.duplicate(true),
+		"last_cue": _last_cue,
+	}
+
+
+## Counts direct children whose name begins with `prefix` (or equals it).
+func _count_children_named(prefix: String) -> int:
+	var n: int = 0
+	for ch in get_children():
+		if ch is Node and ((ch as Node).name == prefix or str((ch as Node).name).begins_with(prefix)):
+			if ch is AudioStreamPlayer:
+				n += 1
+	return n
+
+
+## Clears the cue diagnostics counters and `_last_cue` (does not stop audio; use
+## reset_voip_stats() / scene leave to stop the static bed).
+func reset_audio_cue_stats() -> void:
+	_cue_counts.clear()
+	_cue_squelch_start = 0
+	_cue_squelch_end = 0
+	_cue_static_starts = 0
+	_cue_static_stops = 0
+	_last_cue = ""

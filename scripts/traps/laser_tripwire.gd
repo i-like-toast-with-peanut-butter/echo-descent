@@ -55,6 +55,18 @@ var _beep_stream: AudioStreamWAV = null
 # Art pack (Blender GLB tripwire_emitter) state; 0 -> primitive posts are used.
 var _art_emitters: int = 0
 var _lens_energy_armed: float = 3.5
+# M6.5 emitter animation: rotor/lens heads (sweep while armed, spin/kick + flash on trigger, sag and
+# charging blink during the 7 s cooldown). Headless-safe procedural transforms.
+var _emitters: Array = []
+var _anim_time: float = 0.0
+var _trigger_kick: float = 0.0
+var _rotor_spin: float = 0.0
+var _rotor_spin_speed: float = 0.0
+var _rotor_sag: float = 0.0
+var _lens_pulse: float = 0.0
+const TRIGGER_KICK_TIME := 0.6
+const TRIGGER_SPIN_SPEED := 26.0
+const ROTOR_SAG_ANGLE := 0.30
 
 
 func _init() -> void:
@@ -196,6 +208,17 @@ func _build_emitter_art(top_world: Vector3, other_world: Vector3) -> void:
 	holder.scale = Vector3(1.0, sy, 1.0)
 	add_child(holder)
 	holder.add_child(model)
+	# Phase A rig: rotor head (yaw sweep/spin) carrying the lens (scale flash).
+	var rotor: Node3D = ArtLibrary.find_part(model, "Emitter_Rotor")
+	var lens_node: Node3D = ArtLibrary.find_part(model, "Emitter_Lens")
+	if rotor != null:
+		_emitters.append({
+			"rotor": rotor,
+			"rotor_rest_rot": rotor.rotation,
+			"lens": lens_node,
+			"lens_rest_scale": lens_node.scale if lens_node != null else Vector3.ONE,
+			"side": _art_emitters,
+		})
 	if _art_emitters == 0:
 		# First emitter: localize LaserLens for this trap only (GLB materials are shared).
 		var lens: StandardMaterial3D = _localize_art_material(model, "LaserLens")
@@ -274,6 +297,59 @@ func _process(delta: float) -> void:
 	if _visual_cooldown > 0.0:
 		_visual_cooldown = maxf(0.0, _visual_cooldown - delta)
 		_update_beam_visual()
+	_animate_emitters(delta)
+
+
+func _animate_emitters(delta: float) -> void:
+	## M6.5 emitter animation (all peers, headless-safe procedural transforms): the rotor head
+	## sweeps slowly left/right while armed (powered tracking, counter-phased between the two
+	## posts), kicks into a fast decaying spin + lens flash on trigger, then sags (pitched down)
+	## and twitches/blinks while the 7 s cooldown recharges, returning to the armed sweep on re-arm.
+	_anim_time += delta
+	if _trigger_kick > 0.0:
+		_trigger_kick = maxf(0.0, _trigger_kick - delta)
+	var charging: bool = _visual_cooldown > 0.0
+	_rotor_spin_speed = RigAnimator.damp(_rotor_spin_speed, 0.0, 4.5, delta)
+	if _rotor_spin_speed > 0.05:
+		_rotor_spin = RigAnimator.wrap_phase(_rotor_spin + _rotor_spin_speed * delta)
+	else:
+		_rotor_spin_speed = 0.0
+		# Idle: unwind the rotor smoothly back to its rest heading (normalise to [-PI, PI] first so
+		# an angle sitting at TAU - eps resolves to 0 instead of sticking there).
+		_rotor_spin = RigAnimator.damp_angle(wrapf(_rotor_spin, -PI, PI), 0.0, 5.0, delta)
+		if absf(_rotor_spin) < 0.004:
+			_rotor_spin = 0.0
+	_rotor_sag = RigAnimator.damp(_rotor_sag, ROTOR_SAG_ANGLE if charging else 0.0, 7.0, delta)
+	if not charging and _rotor_sag < 0.005:
+		_rotor_sag = 0.0
+	var pulse: float = 0.0
+	if _trigger_kick > 0.0:
+		pulse = _trigger_kick / TRIGGER_KICK_TIME
+	elif charging:
+		# Charging blink: quickens as the 7 s cooldown runs out.
+		var charge_frac: float = 1.0 - clampf(_visual_cooldown / COOLDOWN_TIME, 0.0, 1.0)
+		pulse = 0.5 + 0.5 * sin(_anim_time * (5.0 + 13.0 * charge_frac))
+	_lens_pulse = pulse
+	for i in _emitters.size():
+		var e: Dictionary = _emitters[i] as Dictionary
+		var rotor: Node3D = e.get("rotor") as Node3D
+		if rotor == null or not is_instance_valid(rotor):
+			continue
+		var side: int = int(e.get("side", i))
+		var rest_rot: Vector3 = e.get("rotor_rest_rot", Vector3.ZERO) as Vector3
+		var side_sign: float = 1.0 if side == 0 else -1.0
+		var sweep: float = 0.0
+		if not charging:
+			sweep = 0.14 * sin(_anim_time * 1.25 + PI * float(side))
+		else:
+			# Recharging: little stutter twitch + slow settle back to the beam heading.
+			sweep = 0.05 * sin(_anim_time * 19.0 + PI * float(side)) * pulse
+		var kick_pitch: float = 0.06 * (_trigger_kick / TRIGGER_KICK_TIME) * sin(_anim_time * 46.0) if _trigger_kick > 0.0 else 0.0
+		rotor.rotation = rest_rot + Vector3(-_rotor_sag + kick_pitch, sweep + _rotor_spin * side_sign, 0.0)
+		var lens: Node3D = e.get("lens") as Node3D
+		if lens != null and is_instance_valid(lens):
+			var base_scale: Vector3 = e.get("lens_rest_scale", Vector3.ONE) as Vector3
+			lens.scale = base_scale * (1.0 + 0.10 * pulse)
 
 
 # ===========================================================================
@@ -285,10 +361,14 @@ func _handle_trap_event(kind: String, data: Dictionary) -> void:
 		"alarm":
 			_visual_cooldown = COOLDOWN_TIME
 			_trigger_count += 1
+			# Emitter kick: fast spin + lens flash, then the cooldown sag/charging blink takes over.
+			_trigger_kick = TRIGGER_KICK_TIME
+			_rotor_spin_speed = TRIGGER_SPIN_SPEED
 			_update_beam_visual()
 			_play_audio(_beep_player, _beep_stream)
 		"rearm":
 			_visual_cooldown = 0.0
+			_trigger_kick = 0.0
 			if _is_host():
 				_cooldown = 0.0
 			_update_beam_visual()
@@ -404,6 +484,12 @@ func get_state_info() -> Dictionary:
 	info["visual_cooldown"] = _visual_cooldown
 	info["has_beam"] = _beam_mesh != null and is_instance_valid(_beam_mesh)
 	info["art_emitters"] = _art_emitters
+	info["emitter_rotors"] = _emitters.size()
+	info["rotor_spin"] = _rotor_spin
+	info["rotor_spin_speed"] = _rotor_spin_speed
+	info["rotor_sag"] = _rotor_sag
+	info["trigger_kick"] = _trigger_kick
+	info["lens_pulse"] = _lens_pulse
 	return info
 
 

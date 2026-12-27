@@ -20,12 +20,30 @@ var _passes: int = 0
 var _failures: Array[String] = []
 var _host: Node = null
 
+const AUDIO_LIB := preload("res://scripts/art/audio_library.gd")
+const PLAYER_AUDIO_LIB := preload("res://scripts/player/player_audio.gd")
+
 
 class FakeEnemy extends Node3D:
 	var stun_calls: Array = []
 
 	func request_stun(source_peer: int, origin: Vector3, direction: Vector3, reach: float) -> void:
 		stun_calls.append({"peer": source_peer, "origin": origin, "dir": direction, "reach": reach})
+
+
+## Lightweight supply-cache double for audio tests (cache_id marks it cache-like; optionally
+## consumes a Keycard from the interacting player like the real facility cache flow).
+class AudioFakeCache extends Node:
+	var cache_id: int = 0
+	var consume_keycard: bool = false
+	var interact_calls: int = 0
+
+	func interact(player: Node = null) -> void:
+		interact_calls += 1
+		if consume_keycard and player != null:
+			var inv: Variant = player.get("inventory")
+			if inv != null and inv.has_method("remove_item"):
+				inv.remove_item("keycard", 1)
 
 
 class FakeLevel extends Node3D:
@@ -144,6 +162,8 @@ func run_suite(host: Node = null) -> Dictionary:
 	_test_item_database()
 	await _test_inventory()
 	await _test_player_avatar()
+	await _test_locomotion_animation()
+	await _test_gameplay_audio()
 	await _test_coop_console()
 	await _test_interact_ray()
 	await _test_world_item()
@@ -371,6 +391,9 @@ func _test_player_avatar() -> void:
 	av.set_flashlight(false)
 	av.set_crouched(false)
 	av.set_radio_indicator(false)
+	# Settle the smooth crouch blend back to the standing rest pose before the art checks
+	# (headless process frames may run without physics ticks -> drive the gait clock directly).
+	av.advance_locomotion(1.0)
 	_check("flashlight off hides light", not av.get_flashlight_node().visible)
 	await _check_player_avatar_art(av)
 	av.set_look_pitch(0.3)
@@ -607,6 +630,513 @@ func _check_avatar_primitive_fallback() -> void:
 	av.queue_free()
 	await get_tree().process_frame
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://test_gameplay_pa_fallback.gd"))
+
+
+# ===========================================================================
+# Milestone 6.5 locomotion: grounded procedural robot gait
+# ===========================================================================
+
+func _loco_node(av: PlayerAvatar, part_name: String) -> Node3D:
+	var rig_raw: Variant = av.get("_loc_rig")
+	if rig_raw is Dictionary:
+		var n: Variant = (rig_raw as Dictionary).get(part_name, null)
+		if n != null and is_instance_valid(n as Object) and n is Node3D:
+			return n as Node3D
+	return null
+
+
+func _test_locomotion_animation() -> void:
+	_section("Milestone 6.5 locomotion: grounded procedural robot gait (art rigs, override + auto, crouch, turn, remotes, Mimic, debris)")
+	var STEP := 1.0 / 60.0
+	var TINY := 0.000001
+	var al: Script = load("res://scripts/art/asset_library.gd")
+
+	# --- 1) Articulated rig cached for all 3 chassis with per-chassis rest transforms ---
+	var chassis_ok := true
+	var chassis_detail := ""
+	var shin_z: Dictionary = {}
+	var fore_x: Dictionary = {}
+	var all_parts: Array[String] = ["operator_leg_l", "operator_leg_r", "operator_shin_l", "operator_shin_r", "operator_arm_l", "operator_arm_r", "operator_forearm_l", "operator_forearm_r", "operator_torso", "operator_pelvis", "operator_helmet", "operator_backpack"]
+	for ck in ["recon", "bulwark", "searcher"]:
+		var cav := PlayerAvatar.new()
+		cav.configure({"name": "Loco-" + str(ck), "suit_color": Color(0.3, 0.5, 0.7), "visor": "standard", "chassis": str(ck), "alive": true})
+		host_add(cav)
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		var st0: Dictionary = cav.get_locomotion_state()
+		if not cav.is_using_art_model() or not bool(st0.get("rig", false)) or int(st0.get("parts", 0)) < 12:
+			chassis_ok = false
+			chassis_detail += "%s: art=%s rig=%s parts=%d; " % [str(ck), str(cav.is_using_art_model()), str(st0.get("rig", false)), int(st0.get("parts", 0))]
+		for pn in all_parts:
+			if _loco_node(cav, pn) == null:
+				chassis_ok = false
+				chassis_detail += "%s missing %s; " % [str(ck), pn]
+		var rest_pos: Dictionary = cav.get("_loc_rest_pos") as Dictionary
+		var rest_rot: Dictionary = cav.get("_loc_rest_rot") as Dictionary
+		var shin_l: Node3D = _loco_node(cav, "operator_shin_l")
+		var fore_l: Node3D = _loco_node(cav, "operator_forearm_l")
+		var shin_rest: Vector3 = rest_pos.get("operator_shin_l", Vector3.ONE * 99.0) as Vector3
+		var fore_rest: Vector3 = rest_pos.get("operator_forearm_l", Vector3.ONE * 99.0) as Vector3
+		shin_z[str(ck)] = shin_rest.z
+		fore_x[str(ck)] = fore_rest.x
+		if shin_l == null or fore_l == null or absf(shin_rest.x) > 0.001 or absf(shin_rest.y + 0.43) > 0.01 or absf(fore_rest.y + 0.287) > 0.01 or rest_rot.size() < 12 or rest_pos.size() < 12 or not shin_l.position.is_equal_approx(shin_rest) or not fore_l.position.is_equal_approx(fore_rest):
+			chassis_ok = false
+			chassis_detail += "%s rest mismatch shin=%s fore=%s; " % [str(ck), str(shin_rest), str(fore_rest)]
+		if absf(float(st0.get("phase", 9.0))) > 1e-6 or bool(st0.get("moving", true)) or not is_equal_approx(float(st0.get("speed", 9.0)), 0.0) or bool(st0.get("active", true)):
+			chassis_ok = false
+			chassis_detail += "%s initial state %s; " % [str(ck), str(st0)]
+		cav.queue_free()
+		await get_tree().physics_frame
+	_check("locomotion rig: 12 articulated parts cached for recon, bulwark and searcher (legs+shins, arms+forearms, torso, pelvis, helmet, backpack), rest transforms kept, starts idle at phase 0", chassis_ok, chassis_detail)
+	var variant_pivots_ok: bool = float(shin_z.get("bulwark", 0.0)) < float(shin_z.get("recon", 0.0)) and float(shin_z.get("recon", 0.0)) < float(shin_z.get("searcher", 0.0)) and absf(float(fore_x.get("bulwark", 0.0)) + 0.089) < 0.002 and absf(float(fore_x.get("recon", 0.0)) + 0.078) < 0.002 and absf(float(fore_x.get("searcher", 0.0)) + 0.064) < 0.002
+	_check("chassis-specific pivots preserved (knee/shin z: bulwark < recon < searcher; elbow/forearm x: bulwark ∓0.089, recon ∓0.078, searcher ∓0.064)", variant_pivots_ok, "shin_z=%s fore_x=%s" % [str(shin_z), str(fore_x)])
+
+	# --- Main avatar for the deterministic override gait checks ---
+	var av := PlayerAvatar.new()
+	av.configure({"name": "Walker", "suit_color": Color(0.3, 0.5, 0.75), "visor": "standard", "chassis": "recon", "alive": true})
+	host_add(av)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	av.rotation.y = 0.0
+	var leg_l: Node3D = _loco_node(av, "operator_leg_l")
+	var leg_r: Node3D = _loco_node(av, "operator_leg_r")
+	var shin_l: Node3D = _loco_node(av, "operator_shin_l")
+	var shin_r: Node3D = _loco_node(av, "operator_shin_r")
+	var arm_l: Node3D = _loco_node(av, "operator_arm_l")
+	var arm_r: Node3D = _loco_node(av, "operator_arm_r")
+	var fore_l: Node3D = _loco_node(av, "operator_forearm_l")
+	var fore_r: Node3D = _loco_node(av, "operator_forearm_r")
+	var torso: Node3D = _loco_node(av, "operator_torso")
+	var pelvis: Node3D = _loco_node(av, "operator_pelvis")
+	var backpack: Node3D = _loco_node(av, "operator_backpack")
+	var helmet: Node3D = _loco_node(av, "operator_helmet")
+	var lamp_node: Node3D = av.get_lamp_node()
+	var rest_pos: Dictionary = av.get("_loc_rest_pos") as Dictionary
+	var rest_rot: Dictionary = av.get("_loc_rest_rot") as Dictionary
+	var pelvis_rest: Vector3 = rest_pos["operator_pelvis"] as Vector3
+	var torso_rest: Vector3 = rest_rot["operator_torso"] as Vector3
+	var torso_pos_rest: Vector3 = rest_pos["operator_torso"] as Vector3
+	var helm_rest: Vector3 = rest_pos["operator_helmet"] as Vector3
+	var helm_rot_rest: Vector3 = rest_rot["operator_helmet"] as Vector3
+	var lamp_rest: Vector3 = lamp_node.position
+	_check("locomotion setup: base rig nodes resolved (legs, shins, arms, forearms, torso, pelvis, backpack, helmet, lamp)", leg_l != null and leg_r != null and shin_l != null and shin_r != null and arm_l != null and arm_r != null and fore_l != null and fore_r != null and torso != null and pelvis != null and backpack != null and helmet != null and lamp_node != null)
+
+	# --- 2) WALK: settle the blends at 4.0 m/s, then sample the pose at phase PI/2 ---
+	av.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 40:
+		av.advance_locomotion(STEP)
+	av.set_locomotion_override(4.0, false, false, PI * 0.5)
+	av.advance_locomotion(TINY)
+	var st_w: Dictionary = av.get_locomotion_state()
+	var g: float = float(st_w["move"])
+	var ph: float = float(st_w["phase"])
+	_check("walk: gait fully engaged at 4.0 m/s (move blend ~1), phase ≈ PI/2, moving, not sprinting, active", g > 0.95 and absf(ph - PI * 0.5) < 0.01 and bool(st_w["moving"]) and not bool(st_w["sprinting"]) and bool(st_w["active"]) and absf(float(st_w["stride"]) - 1.25) < 0.01, "g=%.3f ph=%.4f" % [g, ph])
+	var leg_l_x: float = leg_l.rotation.x - (rest_rot["operator_leg_l"] as Vector3).x
+	var leg_r_x: float = leg_r.rotation.x - (rest_rot["operator_leg_r"] as Vector3).x
+	var shin_l_x: float = shin_l.rotation.x - (rest_rot["operator_shin_l"] as Vector3).x
+	var shin_r_x: float = shin_r.rotation.x - (rest_rot["operator_shin_r"] as Vector3).x
+	var arm_l_x: float = arm_l.rotation.x - (rest_rot["operator_arm_l"] as Vector3).x
+	var arm_r_x: float = arm_r.rotation.x - (rest_rot["operator_arm_r"] as Vector3).x
+	var fore_l_x: float = fore_l.rotation.x - (rest_rot["operator_forearm_l"] as Vector3).x
+	var fore_r_x: float = fore_r.rotation.x - (rest_rot["operator_forearm_r"] as Vector3).x
+	_check("walk legs: alternating hip swing ±0.48 rad (leg_l forward +, leg_r opposite) following RigAnimator.step_swing", absf(leg_l_x - RigAnimator.step_swing(ph, 0, PlayerAvatar.LOCO_HIP_WALK) * g) < 0.01 and absf(leg_r_x - RigAnimator.step_swing(ph, 1, PlayerAvatar.LOCO_HIP_WALK) * g) < 0.01 and leg_l_x > 0.45 and leg_r_x < -0.45 and absf(leg_l_x + leg_r_x) < 0.01, "leg_l=%.3f leg_r=%.3f" % [leg_l_x, leg_r_x])
+	_check("walk knees: shin rotation.x is non-positive and bends only on the lifting leg (shin_l ≈ -0.85 rad at PI/2, shin_r flat 0)", absf(shin_l_x - (-RigAnimator.step_lift(ph, 0, PlayerAvatar.LOCO_KNEE_WALK) * g)) < 0.01 and shin_l_x < -0.8 and shin_r_x <= 0.001 and shin_r_x > -0.02, "shin_l=%.3f shin_r=%.3f" % [shin_l_x, shin_r_x])
+	_check("walk arms: opposite to the same-side leg (arm_l opposite leg_l, arm_r opposite leg_r, ±0.32 rad) + slight elbow bend on both forearms", arm_l_x < -0.3 and arm_r_x > 0.3 and absf(arm_l_x - RigAnimator.step_swing(ph, 1, PlayerAvatar.LOCO_ARM_WALK) * g) < 0.01 and absf(arm_r_x - RigAnimator.step_swing(ph, 0, PlayerAvatar.LOCO_ARM_WALK) * g) < 0.01 and signf(arm_l_x) != signf(leg_l_x) and signf(arm_r_x) != signf(leg_r_x) and fore_l_x > 0.2 and fore_r_x > 0.2 and fore_l_x < 0.45 and fore_r_x < 0.45 and absf(fore_l_x + fore_r_x) > 0.03, "arm_l=%.3f arm_r=%.3f fore_l=%.3f fore_r=%.3f" % [arm_l_x, arm_r_x, fore_l_x, fore_r_x])
+	_check("walk pelvis: vertical bob +0.022 m at mid-stance (RigAnimator.bob) + lateral weight shift -0.015 m at PI/2 (weight_shift)", absf((pelvis.position.y - pelvis_rest.y) - RigAnimator.bob(ph, PlayerAvatar.LOCO_BOB_WALK) * g) < 0.002 and absf((pelvis.position.x - pelvis_rest.x) - RigAnimator.weight_shift(ph, PlayerAvatar.LOCO_SHIFT_WALK) * g) < 0.002 and pelvis.position.y > pelvis_rest.y + 0.019 and pelvis.position.x < pelvis_rest.x - 0.012, "dy=%.4f dx=%.4f" % [pelvis.position.y - pelvis_rest.y, pelvis.position.x - pelvis_rest.x])
+	_check("walk torso/backpack/lamp: forward lean ~0.05 rad, torso counter-yaw + roll, backpack lag sway, chest lamp rides the chest bob (still attached at the lamp node, x/z unchanged)", absf((torso.rotation.x - torso_rest.x) - (-PlayerAvatar.LOCO_TORSO_LEAN_WALK * g)) < 0.01 and torso.rotation.x - torso_rest.x < -0.035 and absf(torso.rotation.y) > 0.03 and absf(torso.rotation.z) > 0.01 and absf(backpack.rotation.x - torso_rest.x) > 0.015 and absf(backpack.rotation.z) > 0.01 and lamp_node.position.distance_to(lamp_rest) > 0.01 and lamp_node.position.distance_to(lamp_rest) < 0.04 and absf(lamp_node.position.x - lamp_rest.x) < 0.001 and absf(lamp_node.position.z - lamp_rest.z) < 0.001, "torso=%s backpack=%s lamp=%s rest=%s" % [str(torso.rotation), str(backpack.rotation), str(lamp_node.position), str(lamp_rest)])
+	# Half a cycle later the legs swap: leg_l back, leg_r forward, the other knee bends.
+	av.set_locomotion_override(4.0, false, false, PI * 1.5)
+	av.advance_locomotion(TINY)
+	var leg_l_2: float = leg_l.rotation.x - (rest_rot["operator_leg_l"] as Vector3).x
+	var leg_r_2: float = leg_r.rotation.x - (rest_rot["operator_leg_r"] as Vector3).x
+	_check("walk opposite leg phase: half a cycle later the legs swap (leg_l ≈ -0.48, leg_r ≈ +0.48) and the other knee bends (shin_r ≈ -0.85, shin_l ≈ 0)", leg_l_2 < -0.45 and leg_r_2 > 0.45 and shin_r.rotation.x - (rest_rot["operator_shin_r"] as Vector3).x < -0.8 and shin_l.rotation.x - (rest_rot["operator_shin_l"] as Vector3).x > -0.02, "leg_l=%.3f leg_r=%.3f shin_l=%.3f shin_r=%.3f" % [leg_l_2, leg_r_2, shin_l.rotation.x, shin_r.rotation.x])
+	# Bob is lowest at the foot plants (phase 0 / PI).
+	av.set_locomotion_override(4.0, false, false, 0.0)
+	av.advance_locomotion(TINY)
+	_check("walk bob: lowest at the foot plant (phase 0 -> pelvis -0.022 m, RigAnimator.bob double frequency)", absf((pelvis.position.y - pelvis_rest.y) - RigAnimator.bob(0.0, PlayerAvatar.LOCO_BOB_WALK) * float(av.get_locomotion_state()["move"])) < 0.002 and pelvis.position.y < pelvis_rest.y - 0.019, "dy=%.4f" % [pelvis.position.y - pelvis_rest.y])
+
+	# --- 3) SPRINT: bigger swing / knee / arm, more lean, bob 0.03, stride ~1.85, turn roll stronger ---
+	av.set_locomotion_override(6.4, true, false, 0.0)
+	for i in 60:
+		av.advance_locomotion(STEP)
+	var st_s: Dictionary = av.get_locomotion_state()
+	_check("sprint: detected from sprinting feed (sprinting true, sprint blend ~1, speed 6.4, stride grows to ~1.85 m, active)", bool(st_s["sprinting"]) and float(st_s["sprint"]) > 0.99 and absf(float(st_s["speed"]) - 6.4) < 0.001 and absf(float(st_s["stride"]) - 1.85) < 0.02 and bool(st_s["active"]), str(st_s))
+	av.set_locomotion_override(6.4, true, false, PI * 0.5)
+	av.advance_locomotion(TINY)
+	var st_sp: Dictionary = av.get_locomotion_state()
+	var gs: float = float(st_sp["move"])
+	var sps: float = float(st_sp["sprint"])
+	var phs: float = float(st_sp["phase"])
+	var leg_l_s: float = leg_l.rotation.x - (rest_rot["operator_leg_l"] as Vector3).x
+	var shin_l_s: float = shin_l.rotation.x - (rest_rot["operator_shin_l"] as Vector3).x
+	var arm_l_s: float = arm_l.rotation.x - (rest_rot["operator_arm_l"] as Vector3).x
+	var fore_l_s: float = fore_l.rotation.x - (rest_rot["operator_forearm_l"] as Vector3).x
+	var torso_lean_s: float = torso.rotation.x - torso_rest.x
+	var bob_s: float = pelvis.position.y - pelvis_rest.y
+	_check("sprint gait: hip swing ~0.65 rad (+35%), knee bend ~1.23 rad, arm swing ~0.42 rad, elbows bent strongly (~0.75), lean ~0.14 rad (0.12-0.16), bob 0.03 m", absf(leg_l_s - RigAnimator.step_swing(phs, 0, PlayerAvatar.LOCO_HIP_WALK * PlayerAvatar.LOCO_SPRINT_AMP) * gs) < 0.015 and leg_l_s > 0.58 and absf(shin_l_s - (-RigAnimator.step_lift(phs, 0, PlayerAvatar.LOCO_KNEE_WALK * PlayerAvatar.LOCO_SPRINT_KNEE_MULT) * gs)) < 0.015 and shin_l_s < -1.15 and absf(arm_l_s - RigAnimator.step_swing(phs, 1, PlayerAvatar.LOCO_ARM_WALK * PlayerAvatar.LOCO_SPRINT_ARM_MULT) * gs) < 0.015 and arm_l_s < -0.38 and fore_l_s > 0.6 and torso_lean_s <= -0.12 and torso_lean_s >= -0.165 and absf(torso_lean_s - (-PlayerAvatar.LOCO_SPRINT_LEAN * gs)) < 0.012 and absf(bob_s - RigAnimator.bob(phs, PlayerAvatar.LOCO_SPRINT_BOB) * gs) < 0.002 and bob_s > 0.026 and absf(float(st_sp["stride"]) - 1.85) < 0.02, "leg=%.3f shin=%.3f arm=%.3f fore=%.3f lean=%.3f bob=%.4f" % [leg_l_s, shin_l_s, arm_l_s, fore_l_s, torso_lean_s, bob_s])
+
+	# --- 4) TURN LEAN: RigAnimator.turn_lean rolls the torso/body; decays when the turn stops; stronger in sprint ---
+	av.rotation.y = 0.0
+	av.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 40:
+		av.advance_locomotion(STEP)
+	var st_t0: Dictionary = av.get_locomotion_state()
+	var torso_z_base0: float = torso_rest.z - RigAnimator.weight_shift(float(st_t0["phase"]), PlayerAvatar.LOCO_TORSO_ROLL_WALK * float(st_t0["move"]))
+	av.rotation.y = 0.45
+	av.advance_locomotion(0.05)
+	var st_t1: Dictionary = av.get_locomotion_state()
+	var lean1: float = float(st_t1["turn_lean"])
+	var torso_z_base1: float = torso_rest.z - RigAnimator.weight_shift(float(st_t1["phase"]), PlayerAvatar.LOCO_TORSO_ROLL_WALK * float(st_t1["move"]))
+	var walk_turn_extra: float = torso.rotation.z - torso_z_base1
+	_check("turn lean: positive yaw change rolls the torso/body (turn_lean > 0, torso roll rises above the weight-shift base, backpack shares the roll)", lean1 > 0.08 and torso.rotation.z > torso_z_base0 + 0.05 and absf(walk_turn_extra - clampf(lean1 * lerpf(1.0, PlayerAvatar.LOCO_SPRINT_TURN_MULT, float(st_t1["sprint"])), -RigAnimator.MAX_TURN_LEAN, RigAnimator.MAX_TURN_LEAN)) < 0.003 and absf(backpack.rotation.z - (sin(float(st_t1["phase"]) - 0.6) * PlayerAvatar.LOCO_BACKPACK_SWAY * 0.5 * float(st_t1["move"]) + lean1 * 0.5)) < 0.01, "lean=%.3f extra=%.3f torso_z=%.3f base0=%.3f" % [lean1, walk_turn_extra, torso.rotation.z, torso_z_base0])
+	for i in 20:
+		av.advance_locomotion(0.05)
+	var st_t2: Dictionary = av.get_locomotion_state()
+	var torso_z_base2: float = torso_rest.z - RigAnimator.weight_shift(float(st_t2["phase"]), PlayerAvatar.LOCO_TORSO_ROLL_WALK * float(st_t2["move"]))
+	_check("turn lean decays back to zero when the turn stops (torso roll returns to the weight-shift base)", absf(float(st_t2["turn_lean"])) < 0.001 and absf(torso.rotation.z - torso_z_base2) < 0.003, "lean=%.5f dz=%.4f" % [float(st_t2["turn_lean"]), torso.rotation.z - torso_z_base2])
+	# Negative yaw change -> negative lean.
+	av.rotation.y = 0.0
+	av.advance_locomotion(0.05)
+	_check("turn lean is signed: turning back (negative yaw change) gives a negative turn_lean", float(av.get_locomotion_state()["turn_lean"]) < -0.08)
+	for i in 20:
+		av.advance_locomotion(0.05)
+	# Sprint turn roll is stronger (x1.6 via the sprint blend).
+	av.rotation.y = 0.0
+	av.set_locomotion_override(6.4, true, false, 0.0)
+	for i in 60:
+		av.advance_locomotion(STEP)
+	av.rotation.y = 0.45
+	av.advance_locomotion(0.05)
+	var st_ts: Dictionary = av.get_locomotion_state()
+	var torso_z_base_s: float = torso_rest.z - RigAnimator.weight_shift(float(st_ts["phase"]), PlayerAvatar.LOCO_TORSO_ROLL_WALK * float(st_ts["move"]))
+	var sprint_turn_extra: float = torso.rotation.z - torso_z_base_s
+	_check("sprint turn lean: same turn rolls the body ~1.6x harder than walking", sprint_turn_extra > walk_turn_extra * 1.35 and sprint_turn_extra < RigAnimator.MAX_TURN_LEAN * 1.6, "walk_extra=%.3f sprint_extra=%.3f" % [walk_turn_extra, sprint_turn_extra])
+	av.rotation.y = 0.0
+
+	# --- 5) CROUCH: smooth crouch_amount, pelvis lowered 0.18 m, knees bent, hips flexed, torso pitched, arms tucked ---
+	av.set_locomotion_override(0.0, false, false, 0.0)
+	for i in 80:
+		av.advance_locomotion(STEP)
+	var c_prev := 0.0
+	var c_smooth := true
+	var c_steps_to_full := -1
+	for i in 30:
+		av.set_locomotion_override(0.0, false, true, 0.0)
+		av.advance_locomotion(STEP)
+		var c_now: float = float(av.get_locomotion_state()["crouch"])
+		if c_now < c_prev - 1e-6 or c_now > c_prev + 0.12:
+			c_smooth = false
+		if c_now >= 0.999 and c_steps_to_full < 0:
+			c_steps_to_full = i + 1
+		c_prev = c_now
+	_check("crouch transition is smooth (RigAnimator.crouch_amount: blend rises monotonically in equal steps to 1.0 in ~0.22 s, no snap)", c_smooth and c_steps_to_full >= 10 and c_steps_to_full <= 20 and c_prev >= 0.999, "steps=%d smooth=%s c=%.3f" % [c_steps_to_full, str(c_smooth), c_prev])
+	var pelvis_c_dy: float = pelvis.position.y - pelvis_rest.y
+	var torso_c_dx: float = torso.rotation.x - torso_rest.x
+	_check("crouch pose: pelvis lowered ~0.18 m (0.16-0.22), knees bent (shin ≈ -1.05), hips flexed (+0.50), torso pitched forward (~0.16), arms tucked + elbows bent", pelvis_c_dy <= -0.16 and pelvis_c_dy >= -0.22 and shin_l.rotation.x <= -0.8 and leg_l.rotation.x >= 0.45 and torso_c_dx <= -0.12 and torso_c_dx >= -0.19 and arm_l.rotation.x >= 0.05 and fore_l.rotation.x >= 0.5 and bool(av.get_locomotion_state()["crouched"]) and bool(av.get_locomotion_state()["active"]), "pelvis_dy=%.3f shin=%.2f hip=%.2f torso=%.3f arm=%.2f fore=%.2f" % [pelvis_c_dy, shin_l.rotation.x, leg_l.rotation.x, torso_c_dx, arm_l.rotation.x, fore_l.rotation.x])
+	# Crouch-walk: shorter stride (0.95 m) and smaller swing amplitude, cadence still tied to speed.
+	av.set_locomotion_override(2.2, false, true, 0.0)
+	for i in 30:
+		av.advance_locomotion(STEP)
+	av.set_locomotion_override(2.2, false, true, PI * 0.5)
+	av.advance_locomotion(TINY)
+	var st_cw: Dictionary = av.get_locomotion_state()
+	var gcw: float = float(st_cw["move"])
+	var cw_c: float = float(st_cw["crouch"])
+	var hip_cw: float = (leg_l.rotation.x - (rest_rot["operator_leg_l"] as Vector3).x) - PlayerAvatar.LOCO_CROUCH_HIP_FLEX * cw_c
+	_check("crouch-walk: shorter stride (0.95 m) and reduced swing amplitude (0.62x) with the phase cadence still tied to speed", absf(float(st_cw["stride"]) - 0.95) < 0.02 and bool(st_cw["moving"]) and bool(st_cw["crouched"]) and not bool(st_cw["sprinting"]) and absf(hip_cw - PlayerAvatar.LOCO_HIP_WALK * PlayerAvatar.LOCO_CROUCH_AMP * gcw) < 0.02 and hip_cw < 0.36 and gcw > 0.95, "stride=%.2f move=%.3f hip=%.3f" % [float(st_cw["stride"]), gcw, hip_cw])
+	# Crouch exit also blends smoothly.
+	av.set_locomotion_override(0.0, false, false, 0.0)
+	var c_down_prev := 1.0
+	var c_down_smooth := true
+	for i in 8:
+		av.advance_locomotion(STEP)
+		var c_now2: float = float(av.get_locomotion_state()["crouch"])
+		if c_now2 > c_down_prev + 1e-6 or c_now2 < c_down_prev - 0.12:
+			c_down_smooth = false
+		c_down_prev = c_now2
+	_check("crouch exit is smooth too: standing again eases the crouch blend down (partial mid-transition, no snap)", c_down_smooth and c_down_prev < 0.85 and c_down_prev > 0.1, "c=%.3f" % c_down_prev)
+
+	# --- 6) IDLE: phase frozen (no moonwalk), limbs ease to rest, servo breathing + head micro-sway ---
+	av.set_locomotion_override(0.0, false, false, 1.234)
+	av.advance_locomotion(STEP)
+	var phase_idle0: float = av.get_anim_phase()
+	for i in 80:
+		av.advance_locomotion(STEP)
+	var st_idle: Dictionary = av.get_locomotion_state()
+	var limb_rest_ok: bool = true
+	for pn in ["operator_leg_l", "operator_leg_r", "operator_shin_l", "operator_shin_r", "operator_arm_l", "operator_arm_r", "operator_forearm_l", "operator_forearm_r"]:
+		var n: Node3D = _loco_node(av, pn)
+		var rr: Vector3 = rest_rot[pn] as Vector3
+		if n.rotation.distance_to(rr) > 0.01:
+			limb_rest_ok = false
+	_check("idle: phase holds exactly (no moonwalk / no time-based gait), moving=false, gait inactive, all limbs eased back to rest, pelvis at rest", is_equal_approx(av.get_anim_phase(), phase_idle0) and absf(av.get_anim_phase() - 1.234) < 1e-6 and not bool(st_idle["moving"]) and not bool(st_idle["active"]) and float(st_idle["move"]) < 0.01 and limb_rest_ok and pelvis.position.distance_to(pelvis_rest) < 0.003 and absf(torso.rotation.y) < 0.002 and absf(torso.rotation.z) < 0.002, "phase=%.5f move=%.5f limbs=%s pelvis=%s" % [av.get_anim_phase(), float(st_idle["move"]), str(limb_rest_ok), str(pelvis.position)])
+	var breath_min := 9.0
+	var breath_max := -9.0
+	var sway_y_max := 0.0
+	var sway_z_max := 0.0
+	var helm_x_ok := true
+	var helm_pos_ok := true
+	for i in 120:
+		av.advance_locomotion(STEP)
+		var tx: float = torso.rotation.x - torso_rest.x
+		breath_min = minf(breath_min, tx)
+		breath_max = maxf(breath_max, tx)
+		sway_y_max = maxf(sway_y_max, absf(helmet.rotation.y - helm_rot_rest.y))
+		sway_z_max = maxf(sway_z_max, absf(helmet.rotation.z - helm_rot_rest.z))
+		if absf(helmet.rotation.x - helm_rot_rest.x) > 0.001:
+			helm_x_ok = false
+		if helmet.position.distance_to(helm_rest) > 0.005:
+			helm_pos_ok = false
+	_check("idle servo breathing + head micro-sway: torso breathes ±0.014 rad while idle, helmet micro yaw/roll within 0.03/0.013 rad, look-pitch X stays exact and the rest position is kept", breath_max - breath_min > 0.008 and breath_max <= 0.016 and breath_min >= -0.016 and sway_y_max > 0.01 and sway_y_max <= 0.03 and sway_z_max > 0.004 and sway_z_max <= 0.013 and helm_x_ok and helm_pos_ok, "breath=[%.4f..%.4f] sway_y=%.4f sway_z=%.4f" % [breath_min, breath_max, sway_y_max, sway_z_max])
+
+	# --- 7) Phase / step events: exactly distance driven, frame-rate independent, drainable ---
+	av.get_and_clear_step_events()
+	var ev_total_before: int = av.get_step_events_total()
+	av.set_locomotion_override(4.0, false, false, 0.0)
+	var ev_sum := 0
+	for i in 20:
+		av.advance_locomotion(0.05)   # 4.0 m = 3.2 strides
+		ev_sum += int(av.get_locomotion_state()["last_step_events"])
+	_check("step events: 4.0 m at stride 1.25 m -> phase = TAU*3.2 (mod TAU), 6 foot plants raised (2 per stride) and drained via get_and_clear_step_events()", absf(av.get_anim_phase() - fposmod(TAU * 4.0 / 1.25, TAU)) < 1e-4 and av.get_step_events() == 6 and av.get_step_events_total() - ev_total_before == 6 and ev_sum == 6 and av.get_and_clear_step_events() == 6 and av.get_step_events() == 0, "phase=%.5f events=%d sum=%d total_delta=%d" % [av.get_anim_phase(), av.get_step_events(), ev_sum, av.get_step_events_total() - ev_total_before])
+	av.set_locomotion_override(2.5, false, false, 0.0)
+	av.advance_locomotion(0.8)   # 2.0 m in one step
+	var ph_one: float = av.get_anim_phase()
+	av.set_locomotion_override(2.5, false, false, 0.0)
+	for i in 40:
+		av.advance_locomotion(0.02)   # 2.0 m in 40 steps
+	var ph_many: float = av.get_anim_phase()
+	_check("phase advance is frame-rate independent and strictly distance-based (2.0 m in one 0.8 s step == 40 x 0.02 s steps == TAU*2.0/1.25)", absf(ph_one - ph_many) < 1e-5 and absf(ph_one - fposmod(TAU * 2.0 / 1.25, TAU)) < 1e-4, "one=%.6f many=%.6f" % [ph_one, ph_many])
+
+	# --- 8) AUTO mode: gait driven by actual transform displacement (remote proxies / Mimic / local body) ---
+	var auto_av := PlayerAvatar.new()
+	auto_av.configure({"name": "Auto", "suit_color": Color(0.3, 0.5, 0.75), "visor": "standard", "chassis": "recon", "alive": true})
+	host_add(auto_av)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	auto_av.reset_locomotion(false)
+	auto_av.global_position = Vector3(0.0, 0.0, 0.0)
+	auto_av.rotation.y = 0.0
+	auto_av.advance_locomotion(STEP)   # anchor at rest
+	var a_leg: Node3D = _loco_node(auto_av, "operator_leg_l")
+	var a_leg_rest: Vector3 = (auto_av.get("_loc_rest_rot") as Dictionary)["operator_leg_l"] as Vector3
+	var a_phase0: float = auto_av.get_anim_phase()
+	for i in 10:
+		auto_av.global_position = auto_av.global_position + Vector3(0.0, 0.0, -0.2)   # 0.2 m / 0.05 s = 4.0 m/s
+		auto_av.advance_locomotion(0.05)
+	var a_st: Dictionary = auto_av.get_locomotion_state()
+	var a_expect: float = fposmod(a_phase0 + TAU * 2.0 / 1.25, TAU)
+	_check("auto mode (walk 4.0 m/s from real transform changes): phase advances exactly by distance (2.0 m -> TAU*2.0/1.25), walk gait engaged (not sprint), limbs animate, step events raised", absf(auto_av.get_anim_phase() - a_expect) < 1e-4 and absf(float(a_st["speed"]) - 4.0) < 0.01 and bool(a_st["moving"]) and not bool(a_st["sprinting"]) and auto_av.get_step_events() >= 3 and absf(a_leg.rotation.x - a_leg_rest.x) > 0.05, "phase=%.4f want=%.4f speed=%.2f events=%d" % [auto_av.get_anim_phase(), a_expect, float(a_st["speed"]), auto_av.get_step_events()])
+	for i in 20:
+		auto_av.global_position = auto_av.global_position + Vector3(0.0, 0.0, -0.32)   # 6.4 m/s
+		auto_av.advance_locomotion(0.05)
+	var a_sp: Dictionary = auto_av.get_locomotion_state()
+	_check("auto mode (6.4 m/s): sprint detected by the speed threshold, sprint blend ~1, stride grows to ~1.85 m", bool(a_sp["sprinting"]) and float(a_sp["sprint"]) > 0.99 and absf(float(a_sp["stride"]) - 1.85) < 0.02 and absf(float(a_sp["speed"]) - 6.4) < 0.02, str(a_sp))
+	# Stop: phase freezes immediately; limbs ease to rest; no step events while standing.
+	var ph_stop: float = auto_av.get_anim_phase()
+	var ev_before_stop: int = auto_av.get_step_events()
+	for i in 40:
+		auto_av.advance_locomotion(0.05)
+	var a_idle: Dictionary = auto_av.get_locomotion_state()
+	_check("auto mode stop: phase frozen immediately when the transform stops (no skating), limbs settle to rest within ~0.5 s, zero step events while standing", is_equal_approx(auto_av.get_anim_phase(), ph_stop) and not bool(a_idle["moving"]) and float(a_idle["move"]) < 0.01 and absf(a_leg.rotation.x - a_leg_rest.x) < 0.01 and auto_av.get_step_events() == ev_before_stop, "phase=%.4f move=%.5f leg=%.4f" % [auto_av.get_anim_phase(), float(a_idle["move"]), a_leg.rotation.x])
+	# Teleport / respawn: a >1.5 m single-step jump never lunges - phase reset, idle, limbs snapped to rest.
+	for i in 6:
+		auto_av.global_position = auto_av.global_position + Vector3(0.2, 0.0, 0.0)
+		auto_av.advance_locomotion(0.05)
+	auto_av.global_position = auto_av.global_position + Vector3(8.0, 0.0, 0.0)
+	auto_av.advance_locomotion(0.05)
+	var a_tp: Dictionary = auto_av.get_locomotion_state()
+	_check("teleport / respawn (8 m single-step jump): no lunge - phase reset to 0, speed 0, move blend 0, limbs snapped to rest, teleport flagged", bool(a_tp["teleport"]) and is_equal_approx(auto_av.get_anim_phase(), 0.0) and is_equal_approx(float(a_tp["speed"]), 0.0) and float(a_tp["move"]) < 0.001 and not bool(a_tp["moving"]) and absf(a_leg.rotation.x - a_leg_rest.x) < 0.01 and absf(float(a_tp["turn_lean"])) < 0.001, str(a_tp))
+	# Auto mode: yaw change while moving rolls the body too.
+	for i in 10:
+		auto_av.global_position = auto_av.global_position + Vector3(0.0, 0.0, -0.2)
+		auto_av.advance_locomotion(0.05)
+	auto_av.rotation.y = 0.4
+	auto_av.advance_locomotion(0.05)
+	_check("auto mode turn lean: actual yaw change while moving rolls the torso (turn_lean > 0, torso roll off rest)", float(auto_av.get_locomotion_state()["turn_lean"]) > 0.08 and absf(_loco_node(auto_av, "operator_torso").rotation.z - ((auto_av.get("_loc_rest_rot") as Dictionary)["operator_torso"] as Vector3).z) > 0.05, "lean=%.3f" % float(auto_av.get_locomotion_state()["turn_lean"]))
+
+	# --- 9) Remote proxy (PlayerController): PlayerAvatar auto-animates from the interpolated transform ---
+	var r := _make_remote_proxy(12)
+	host_add(r)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var r_start := Vector3(0.0, 0.0, 0.0)
+	r.apply_remote_state(12, r_start, 0.0, 0.0, r.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var r_target := r_start
+	for i in 18:
+		r_target = r_target + Vector3(0.0, 0.0, -0.14)
+		r.apply_remote_state(12, r_target, 0.0, 0.0, r.FLAG_ALIVE, 1.0, 1.0, 0.0)
+		await get_tree().physics_frame
+	var r_st: Dictionary = r.avatar.get_locomotion_state()
+	var r_leg: Node3D = _loco_node(r.avatar, "operator_leg_l")
+	var r_leg_rest: Vector3 = (r.avatar.get("_loc_rest_rot") as Dictionary)["operator_leg_l"] as Vector3
+	_check("remote proxy: PlayerAvatar auto-animates from its actual interpolated transform (grounded gait: phase advanced, limbs off rest, moving, 12 rig parts)", float(r_st["phase"]) > 0.05 and bool(r_st["moving"]) and bool(r_st["active"]) and int(r_st["parts"]) == 12 and absf(r_leg.rotation.x - r_leg_rest.x) > 0.02, str(r_st))
+	for i in 55:
+		r.apply_remote_state(12, r_target, 0.0, 0.0, r.FLAG_ALIVE, 1.0, 1.0, 0.0)
+		await get_tree().physics_frame
+	var r_idle: Dictionary = r.avatar.get_locomotion_state()
+	_check("remote proxy stop: gait eases out and limbs settle back to rest once the interpolated transform stops moving", not bool(r_idle["moving"]) and float(r_idle["move"]) < 0.06 and absf(r_leg.rotation.x - r_leg_rest.x) < 0.08, str(r_idle))
+	# Remote crouch (FLAG_CROUCH -> set_crouched): smooth crouch blend, pelvis lowers, knees bend.
+	for i in 24:
+		r.apply_remote_state(12, r_target, 0.0, 0.0, r.FLAG_ALIVE | r.FLAG_CROUCH, 1.0, 1.0, 0.0)
+		await get_tree().physics_frame
+	var r_cr: Dictionary = r.avatar.get_locomotion_state()
+	var r_pelvis: Node3D = _loco_node(r.avatar, "operator_pelvis")
+	var r_pelvis_rest: Vector3 = (r.avatar.get("_loc_rest_pos") as Dictionary)["operator_pelvis"] as Vector3
+	_check("remote proxy crouch (synced FLAG_CROUCH): crouched flag + smooth blend ~1, pelvis lowered toward -0.18 m, knees bent", bool(r_cr["crouched"]) and float(r_cr["crouch"]) > 0.95 and (r_pelvis.position.y - r_pelvis_rest.y) <= -0.16 and _loco_node(r.avatar, "operator_shin_l").rotation.x <= -0.8, str(r_cr))
+	# Remote death: gait resets to idle, avatar hidden; then revive via alive state resets idle.
+	r.apply_remote_state(12, r_target, 0.0, 0.0, 0, 0.0, 0.0, 0.0)
+	for i in 20:
+		await get_tree().physics_frame
+	var r_dead: Dictionary = r.avatar.get_locomotion_state()
+	_check("remote proxy death: gait resets to idle while dead (phase 0, blends 0, limbs rest) and the avatar is hidden", not r.alive and not r.avatar.visible and is_equal_approx(float(r_dead["phase"]), 0.0) and float(r_dead["move"]) < 0.001 and is_equal_approx(float(r_dead["crouch"]), 0.0) and absf(r_leg.rotation.x - r_leg_rest.x) < 0.01, str(r_dead))
+	r.apply_remote_state(12, r_target, 0.0, 0.0, r.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var r_rev: Dictionary = r.avatar.get_locomotion_state()
+	_check("remote proxy revive (alive state): avatar visible again with a clean idle gait (phase 0, not moving, not active)", r.alive and r.avatar.visible and r.avatar.get_body_node().visible and is_equal_approx(float(r_rev["phase"]), 0.0) and not bool(r_rev["moving"]) and not bool(r_rev["active"]) and absf(r_leg.rotation.x - r_leg_rest.x) < 0.01, str(r_rev))
+	r.queue_free()
+	await get_tree().physics_frame
+
+	# --- 10) Mimic-style standalone PlayerAvatar: override API + auto mode + death/revive + chassis/configure ---
+	var m := PlayerAvatar.new()
+	m.configure({"name": "Mimic Copy", "suit_color": Color(0.8, 0.3, 0.15), "visor": "veteran", "chassis": "recon", "alive": true})
+	host_add(m)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var m_leg_r: Node3D = _loco_node(m, "operator_leg_r")
+	var m_leg_rest: Vector3 = (m.get("_loc_rest_rot") as Dictionary)["operator_leg_r"] as Vector3
+	m.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 30:
+		m.advance_locomotion(STEP)   # 2.0 m
+	var m_st: Dictionary = m.get_locomotion_state()
+	_check("Mimic-style avatar: explicit set_locomotion_override drives the same gait (override flagged, phase = TAU*2.0/1.25, limbs animate, step events raised)", bool(m_st["override"]) and bool(m_st["rig"]) and absf(m.get_anim_phase() - fposmod(TAU * 2.0 / 1.25, TAU)) < 1e-4 and absf(m_leg_r.rotation.x - m_leg_rest.x) > 0.05 and m.get_step_events() >= 3, str(m_st))
+	m.clear_locomotion_override()
+	var ph_after_clear: float = m.get_anim_phase()
+	m.advance_locomotion(STEP)
+	_check("Mimic-style avatar: clear_locomotion_override returns to auto mode (re-anchors at the live transform: speed 0, phase held, move blend eases out, no lunge)", not bool(m.get_locomotion_state()["override"]) and is_equal_approx(float(m.get_locomotion_state()["speed"]), 0.0) and not bool(m.get_locomotion_state()["moving"]) and is_equal_approx(m.get_anim_phase(), ph_after_clear) and float(m.get_locomotion_state()["move"]) > 0.5 and float(m.get_locomotion_state()["move"]) < 0.95, str(m.get_locomotion_state()))
+	m.global_position = Vector3(3.0, 0.0, 0.0)
+	m.advance_locomotion(STEP)   # 3 m jump -> teleport anchor, idle
+	var mph0: float = m.get_anim_phase()
+	for i in 8:
+		m.global_position = m.global_position + Vector3(0.2, 0.0, 0.0)
+		m.advance_locomotion(0.05)
+	_check("Mimic-style avatar auto mode: moving the node drives the gait (1.6 m -> phase TAU*1.6/1.25, limbs animated, moving)", absf(fposmod(m.get_anim_phase() - mph0, TAU) - fposmod(TAU * 1.6 / 1.25, TAU)) < 1e-3 and bool(m.get_locomotion_state()["moving"]) and absf(m_leg_r.rotation.x - m_leg_rest.x) > 0.02, "phase=%.4f want=%.4f" % [m.get_anim_phase(), fposmod(TAU * 1.6 / 1.25, TAU)])
+	m.set_alive(false)
+	var m_dead: Dictionary = m.get_locomotion_state()
+	_check("Mimic-style avatar death: gait resets (phase 0, blends 0, limbs rest), hidden, no phase advance while dead", not m.is_alive() and not m.visible and is_equal_approx(float(m_dead["phase"]), 0.0) and float(m_dead["move"]) < 0.001 and absf(m_leg_r.rotation.x - m_leg_rest.x) < 0.01, str(m_dead))
+	for i in 5:
+		m.advance_locomotion(0.05)
+	_check("Mimic-style avatar dead: advancing the gait clock does nothing (phase stays 0)", is_equal_approx(m.get_anim_phase(), 0.0))
+	m.set_alive(true)
+	var m_rev: Dictionary = m.get_locomotion_state()
+	_check("Mimic-style avatar revive: alive + visible with a clean idle gait (phase 0, moving false, not active, limbs rest)", m.is_alive() and m.visible and is_equal_approx(float(m_rev["phase"]), 0.0) and not bool(m_rev["moving"]) and not bool(m_rev["active"]) and absf(m_leg_r.rotation.x - m_leg_rest.x) < 0.01, str(m_rev))
+	# Live chassis switch while moving: gait resets to idle and the new chassis rig is re-cached.
+	m.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 20:
+		m.advance_locomotion(STEP)
+	var pre_rebuild_ph: float = m.get_anim_phase()
+	var target_ck: String = "bulwark" if bool(al.has_model("operator_body_bulwark")) else "recon"
+	var switched_m: bool = m.set_chassis(target_ck)
+	var after_rebuild: Dictionary = m.get_locomotion_state()
+	var m_shin: Node3D = _loco_node(m, "operator_shin_l")
+	_check("chassis switch: locomotion resets to idle (phase 0 from %.2f, blends 0) and the new chassis rig is re-cached (12 parts, variant knee pivot)" % pre_rebuild_ph, pre_rebuild_ph > 0.1 and (target_ck == "recon" or switched_m) and bool(after_rebuild["rig"]) and int(after_rebuild["parts"]) == 12 and is_equal_approx(float(after_rebuild["phase"]), 0.0) and float(after_rebuild["move"]) < 0.001 and m_shin != null and absf(m_shin.position.y + 0.43) < 0.01, str(after_rebuild))
+	m.clear_locomotion_override()
+	# Appearance-only configure (same chassis, no rebuild) holds the running gait.
+	m.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 20:
+		m.advance_locomotion(STEP)
+	var ph_before_cfg: float = m.get_anim_phase()
+	m.configure({"name": "Mimic Copy", "suit_color": Color(0.2, 0.7, 0.35, 1.0), "chassis": target_ck})
+	_check("appearance-only configure (same chassis, no art rebuild) holds the current gait (phase preserved, not reset)", absf(m.get_anim_phase() - ph_before_cfg) < 1e-6 and ph_before_cfg > 0.1, "%.4f -> %.4f" % [ph_before_cfg, m.get_anim_phase()])
+	m.clear_locomotion_override()
+	m.set_suit_color(Color(0.5, 0.4, 0.3, 1.0), "halo")
+	_check("set_suit_color mid-gait keeps the rig cached and does not reset the phase", int(m.get_locomotion_state()["parts"]) == 12 and absf(m.get_anim_phase() - ph_before_cfg) < 1e-6)
+
+	# --- 11) Dismemberment: shins / forearms travel inside their parent leg / arm pieces (no orphan limbs) ---
+	var debris_root := Node3D.new()
+	debris_root.name = "LocoDebrisRoot"
+	host_add(debris_root)
+	var dparts: Array[Node3D] = m.build_dismember_parts(debris_root, debris_root.global_transform)
+	var d_leg_l: Node3D = debris_root.get_node_or_null("Dismember_LegL") as Node3D
+	var d_leg_r: Node3D = debris_root.get_node_or_null("Dismember_LegR") as Node3D
+	var d_arm_l: Node3D = debris_root.get_node_or_null("Dismember_ArmL") as Node3D
+	var d_arm_r: Node3D = debris_root.get_node_or_null("Dismember_ArmR") as Node3D
+	var d_shin_l: Node = d_leg_l.find_child("operator_shin_l", true, false) if d_leg_l != null else null
+	var d_shin_r: Node = d_leg_r.find_child("operator_shin_r", true, false) if d_leg_r != null else null
+	var d_fore_l: Node = d_arm_l.find_child("operator_forearm_l", true, false) if d_arm_l != null else null
+	var d_fore_r: Node = d_arm_r.find_child("operator_forearm_r", true, false) if d_arm_r != null else null
+	_check("dismember debris: still 9 pieces; knees (operator_shin_l/r) travel inside the LegL/LegR pieces and elbows (operator_forearm_l/r) inside ArmL/ArmR (no orphan shin/forearm debris at the root)", dparts.size() == 9 and debris_root.get_child_count() == 9 and d_shin_l != null and d_shin_r != null and d_fore_l != null and d_fore_r != null and deb_root_children_have_no_orphan_limbs(debris_root, d_shin_l, d_shin_r, d_fore_l, d_fore_r), "parts=%d" % dparts.size())
+	debris_root.queue_free()
+	await get_tree().process_frame
+
+	# --- 12) Local PlayerController: real movement drives the FP body gait; boot / death / restore reset it ---
+	var lp := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var lp_leg: Node3D = _loco_node(lp.avatar, "operator_leg_l")
+	var lp_leg_rest: Vector3 = (lp.avatar.get("_loc_rest_rot") as Dictionary)["operator_leg_l"] as Vector3
+	Input.action_press("move_forward")
+	var lp_moved := false
+	var lp_limbs_animated := false
+	for i in 26:
+		await get_tree().physics_frame
+		if lp.global_position.length() > 0.3:
+			lp_moved = true
+		if absf(lp_leg.rotation.x - lp_leg_rest.x) > 0.05:
+			lp_limbs_animated = true
+	Input.action_release("move_forward")
+	var lp_st: Dictionary = lp.avatar.get_locomotion_state()
+	_check("local PlayerController movement drives the FP body gait automatically (player moved, legs/torso animated, phase advanced, FP body view + visible body, 12 rig parts)", lp_moved and lp_limbs_animated and float(lp_st["phase"]) > 0.1 and bool(lp_st["rig"]) and int(lp_st["parts"]) == 12 and lp.avatar.is_first_person_view() and lp.avatar.get_body_node().visible, "moved=%s anim=%s phase=%.3f" % [str(lp_moved), str(lp_limbs_animated), float(lp_st["phase"])])
+	for i in 60:
+		await get_tree().physics_frame
+	var lp_idle: Dictionary = lp.avatar.get_locomotion_state()
+	_check("local controller stop: after releasing the key the avatar eases to idle (not moving, limbs back near rest, phase frozen)", not bool(lp_idle["moving"]) and float(lp_idle["move"]) < 0.1 and absf(lp_leg.rotation.x - lp_leg_rest.x) < 0.1, str(lp_idle))
+	# Boot stand-up resets the gait immediately.
+	lp.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 15:
+		lp.avatar.advance_locomotion(STEP)
+	lp.avatar.clear_locomotion_override()
+	lp.begin_boot_standup(1.0)
+	var lp_boot: Dictionary = lp.avatar.get_locomotion_state()
+	_check("local boot stand-up: begin_boot_standup resets the gait to idle (phase 0, blends 0, limbs rest, not active)", is_equal_approx(float(lp_boot["phase"]), 0.0) and float(lp_boot["move"]) < 0.001 and absf(lp_leg.rotation.x - lp_leg_rest.x) < 0.01 and not bool(lp_boot["active"]), str(lp_boot))
+	lp.end_boot_standup()
+	# Death resets + hides; restore revives with a clean idle gait.
+	lp.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 15:
+		lp.avatar.advance_locomotion(STEP)
+	lp.avatar.clear_locomotion_override()
+	lp._apply_damage_local(9999.0, "Loco Test")
+	var lp_dead: Dictionary = lp.avatar.get_locomotion_state()
+	_check("local death: gait resets to idle (phase 0, blends 0, limbs rest) and avatar + viewmodel are hidden as normal", not lp.alive and not lp.avatar.visible and is_equal_approx(float(lp_dead["phase"]), 0.0) and float(lp_dead["move"]) < 0.001 and absf(lp_leg.rotation.x - lp_leg_rest.x) < 0.01, str(lp_dead))
+	lp.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
+	var lp_rev: Dictionary = lp.avatar.get_locomotion_state()
+	_check("local restore / revive: alive + visible, clean idle gait (phase 0, moving false, limbs rest), FP body view kept", lp.alive and lp.avatar.visible and lp.avatar.is_first_person_view() and is_equal_approx(float(lp_rev["phase"]), 0.0) and not bool(lp_rev["moving"]) and absf(lp_leg.rotation.x - lp_leg_rest.x) < 0.01, str(lp_rev))
+	lp.queue_free()
+	av.queue_free()
+	auto_av.queue_free()
+	m.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+## True when none of the shin/forearm clones sits directly in the debris root (they are all nested
+## under the parent leg / arm debris pieces).
+func deb_root_children_have_no_orphan_limbs(debris_root: Node3D, shin_l: Node, shin_r: Node, fore_l: Node, fore_r: Node) -> bool:
+	for c in debris_root.get_children():
+		for nm in ["operator_shin_l", "operator_shin_r", "operator_forearm_l", "operator_forearm_r"]:
+			if c.name == nm or (c is Node and (c as Node).find_child(nm, false, false) != null):
+				return false
+	if shin_l == null or shin_r == null or fore_l == null or fore_r == null:
+		return false
+	var counts := {"operator_shin_l": 0, "operator_shin_r": 0, "operator_forearm_l": 0, "operator_forearm_r": 0}
+	for ch in debris_root.find_children("operator_shin_*", "MeshInstance3D", true, false) + debris_root.find_children("operator_forearm_*", "MeshInstance3D", true, false):
+		var key: String = str((ch as Node).name).split("@")[0]
+		if counts.has(key):
+			counts[key] = int(counts[key]) + 1
+	return int(counts["operator_shin_l"]) == 1 and int(counts["operator_shin_r"]) == 1 and int(counts["operator_forearm_l"]) == 1 and int(counts["operator_forearm_r"]) == 1
 
 
 # ===========================================================================

@@ -92,6 +92,11 @@ var _override_feedback_label: Label = null
 var _override_info_label: Label = null
 
 # --- Persistent state across modal rebuilds ---
+# --- Modal CRT power-open/close transition (deterministic, no Tweens) ---
+var _fx_kind: String = "idle"
+var _fx_t: float = 0.0
+var _fx_close_pending: bool = false
+
 var _vend_feedback_text: String = ""
 var _vend_feedback_color: Color = COL_MUTED
 var _vend_pending_offer: String = ""
@@ -112,11 +117,22 @@ func _ready() -> void:
 		add_to_group("airlock_ui")
 	_ensure_built()
 	_connect_signals()
+	set_process(false)
+
+
+func _process(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_step_modal_fx(delta)
 
 
 func _exit_tree() -> void:
 	_open = false
 	_current_type = ""
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	_fx_close_pending = false
 	if _pushed_block:
 		_pushed_block = false
 		if is_instance_valid(GameSession) and GameSession.has_method("pop_ui_block"):
@@ -129,6 +145,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not _open:
 		return
 	if event.is_action_pressed("ui_cancel") or event.is_action_pressed("pause"):
+		UIArt.play_ui_sfx(self, "ui_click")
 		close_modal()
 		if get_viewport() != null:
 			get_viewport().set_input_as_handled()
@@ -179,7 +196,13 @@ func open_terminal(terminal_type: String) -> bool:
 		# Already open (double-click / repeated interact): keep the existing modal and block.
 		return true
 	if _open:
-		close_modal()
+		# Switching terminals: silent close so only the new terminal's open chirp plays.
+		close_modal(true)
+	# Any in-flight close fade is cancelled (its close chirp already played).
+	_fx_close_pending = false
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	UIArt.reset_modal_fx(_frame)
 	_current_type = t
 	_open = true
 	_busy = false
@@ -191,25 +214,106 @@ func open_terminal(terminal_type: String) -> bool:
 		_pushed_block = true
 		GameSession.push_ui_block()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_start_modal_open_fx()
 	return true
 
 
-func close_modal() -> void:
+func close_modal(silent: bool = false) -> void:
 	if not _open:
 		return
+	# is_modal_open() / UI block release stay synchronous; only the CRT power-off visual
+	# settles (~0.16 s) before the modal layer hides and its content is freed.
 	_open = false
 	_current_type = ""
 	_busy = false
 	_vend_pending_offer = ""
+	_begin_modal_close_fx(not silent)
+	if _pushed_block:
+		_pushed_block = false
+		GameSession.pop_ui_block()
+
+
+# ---------------------------------------------------------------------------
+# Modal CRT power transition (deterministic; no Tween nodes, resets to idle)
+# ---------------------------------------------------------------------------
+
+func _start_modal_open_fx() -> void:
+	if _frame == null:
+		return
+	_fx_close_pending = false
+	_fx_kind = "opening"
+	_fx_t = 0.0
 	if _modal_layer != null:
+		UIArt.set_subtree_mouse_blocked(_modal_layer, false)
+		_modal_layer.mouse_filter = Control.MOUSE_FILTER_STOP
+	UIArt.play_ui_sfx(self, "ui_modal_open")
+	UIArt.apply_modal_fx(_frame, 0.0, UIArt.MODAL_FX_DURATION, false)
+	set_process(true)
+
+
+func _begin_modal_close_fx(play_sound: bool = true) -> void:
+	if _frame == null or _modal_layer == null:
+		_finish_modal_close()
+		return
+	_fx_kind = "closing"
+	_fx_t = 0.0
+	_fx_close_pending = true
+	if play_sound:
+		UIArt.play_ui_sfx(self, "ui_modal_close")
+	UIArt.apply_modal_fx(_frame, 0.0, UIArt.MODAL_FX_DURATION, true)
+	UIArt.set_subtree_mouse_blocked(_modal_layer, true)
+	_modal_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_process(true)
+
+
+func _finish_modal_close() -> void:
+	_fx_close_pending = false
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	if _modal_layer != null:
+		UIArt.set_subtree_mouse_blocked(_modal_layer, false)
 		_modal_layer.visible = false
 		_modal_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if _root != null:
 		_root.visible = false
+	UIArt.reset_modal_fx(_frame)
 	_clear_content()
-	if _pushed_block:
-		_pushed_block = false
-		GameSession.pop_ui_block()
+	set_process(false)
+
+
+func _step_modal_fx(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_fx_t += maxf(0.0, delta)
+	var closing: bool = _fx_kind == "closing"
+	var running: bool = UIArt.apply_modal_fx(_frame, _fx_t, UIArt.MODAL_FX_DURATION, closing)
+	if running:
+		return
+	if closing:
+		_finish_modal_close()
+	else:
+		_fx_kind = "idle"
+		_fx_t = 0.0
+		set_process(false)
+
+
+## Motion snapshot for tests / automation.
+func get_motion_state() -> Dictionary:
+	return {
+		"fx": _fx_kind,
+		"elapsed": _fx_t,
+		"duration": UIArt.MODAL_FX_DURATION,
+		"processing": is_processing(),
+		"open": _open,
+		"pending_close": _fx_close_pending,
+		"frame_visible": _frame != null and _frame.visible,
+		"frame_scale": _frame.scale if _frame != null else Vector2.ONE,
+		"frame_modulate": _frame.modulate if _frame != null else Color.WHITE,
+		"layer_visible": _modal_layer != null and _modal_layer.visible,
+		"root_visible": _root != null and _root.visible,
+		"content_children": _content.get_child_count() if _content != null else -1,
+	}
 
 
 # ===========================================================================
@@ -329,6 +433,7 @@ func _on_scrim_gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			UIArt.play_ui_sfx(self, "ui_click")
 			close_modal()
 
 
@@ -395,6 +500,7 @@ func _on_economy_changed(_research: int, _scrap: int) -> void:
 		_vend_pending_offer = ""
 		_vend_feedback_text = "Purchase confirmed by the host — it now applies to the whole squad."
 		_vend_feedback_color = COL_OK
+		UIArt.play_ui_sfx(self, "ui_confirm")
 	_request_vending_refresh()
 
 
@@ -645,6 +751,8 @@ func _make_offer_card(offer: Dictionary) -> Control:
 		UIArt.set_button_font_size(btn, 13)
 	if not btn.disabled:
 		btn.pressed.connect(_on_vending_buy_pressed.bind(id))
+	# Purchase outcome (confirm / error / click) is played by the handler.
+	UIArt.set_button_sfx(btn, "none")
 	right.add_child(btn)
 	return card
 
@@ -663,6 +771,7 @@ func _on_vending_buy_pressed(offer_id: String) -> void:
 	else:
 		_vend_feedback_text = "Purchase failed — the vending service is unavailable."
 		_vend_feedback_color = COL_WARN
+		UIArt.play_ui_sfx(self, "ui_error")
 		_request_vending_refresh()
 		return
 	if NetworkManager.is_host():
@@ -673,13 +782,16 @@ func _on_vending_buy_pressed(offer_id: String) -> void:
 		if changed:
 			_vend_feedback_text = "Purchased: %s — active for the whole squad." % offer_name
 			_vend_feedback_color = COL_OK
+			UIArt.play_ui_sfx(self, "ui_confirm")
 		else:
 			_vend_feedback_text = "Purchase failed — not enough resources for %s." % offer_name
 			_vend_feedback_color = COL_WARN
+			UIArt.play_ui_sfx(self, "ui_error")
 	else:
 		_vend_pending_offer = offer_id
 		_vend_feedback_text = "Requested %s — waiting for the host to confirm…" % offer_name
 		_vend_feedback_color = COL_ACCENT
+		UIArt.play_ui_sfx(self, "ui_click")
 	_request_vending_refresh()
 
 
@@ -776,6 +888,8 @@ func _build_ready_check() -> void:
 	_ready_toggle_button.disabled = not NetworkManager.is_online()
 	if not _ready_toggle_button.disabled:
 		_ready_toggle_button.pressed.connect(_on_ready_toggle_pressed)
+	# Ready/cancel cue (ui_ready_confirm / ui_click / ui_error) is played by the handler.
+	UIArt.set_button_sfx(_ready_toggle_button, "none")
 	_content.add_child(_ready_toggle_button)
 
 	# --- Survivor list ---
@@ -849,10 +963,31 @@ func _build_ready_check() -> void:
 func _on_ready_toggle_pressed() -> void:
 	if not _open or _current_type != "ready_check":
 		return
-	if GameSession.has_method("request_ready_toggle"):
-		GameSession.request_ready_toggle()
+	var was_ready: bool = false
+	if GameSession.has_method("is_local_ready"):
+		var rv0: Variant = GameSession.call("is_local_ready")
+		was_ready = typeof(rv0) == TYPE_BOOL and bool(rv0)
+	if not GameSession.has_method("request_ready_toggle"):
+		UIArt.play_ui_sfx(self, "ui_error")
+		return
+	GameSession.request_ready_toggle()
 	# Host: airlock_state_changed fires synchronously and queues the deferred rebuild.
 	# Client: the host's state snapshot refreshes the panel when it arrives.
+	if was_ready:
+		# Cancelling a ready vote = ordinary toggle click.
+		UIArt.play_ui_sfx(self, "ui_click")
+		return
+	var now_ready: bool = false
+	if GameSession.has_method("is_local_ready"):
+		var rv1: Variant = GameSession.call("is_local_ready")
+		now_ready = typeof(rv1) == TYPE_BOOL and bool(rv1)
+	if now_ready:
+		UIArt.play_ui_sfx(self, "ui_ready_confirm")
+	elif NetworkManager.is_online():
+		# Client toggle in flight: soft click now, ui_confirm when the host confirms the purchase.
+		UIArt.play_ui_sfx(self, "ui_click")
+	else:
+		UIArt.play_ui_sfx(self, "ui_error")
 
 
 # ===========================================================================
@@ -918,6 +1053,7 @@ func _build_host_override() -> void:
 	UIArt.set_button_font_size(_override_confirm_button, 14)
 	_override_confirm_button.tooltip_text = "Force the doors open and descend immediately."
 	_override_confirm_button.pressed.connect(_on_override_confirm_pressed)
+	UIArt.set_button_sfx(_override_confirm_button, "none")
 	btn_row.add_child(_override_confirm_button)
 	_override_cancel_button = _make_button("CANCEL", "ghost", 14)
 	_override_cancel_button.name = "OverrideCancelButton"
@@ -954,9 +1090,11 @@ func _on_override_confirm_pressed() -> void:
 		return
 	if not NetworkManager.is_host():
 		_set_override_feedback("Only the Host can override the Airlock doors.", COL_WARN)
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	if str(GameSession.phase) != "airlock":
 		_set_override_feedback("Override unavailable — the airlock is not sealed right now.", COL_WARN)
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	_busy = true
 	if _override_confirm_button != null:
@@ -964,6 +1102,8 @@ func _on_override_confirm_pressed() -> void:
 	if _override_cancel_button != null:
 		_override_cancel_button.disabled = true
 	_set_override_feedback("Override confirmed — forcing the doors and descending…", COL_ACCENT)
+	# Descending swaps the scene synchronously: cue the confirm on the persistent root first.
+	UIArt.play_ui_sfx(get_tree().root if is_inside_tree() else self, "ui_confirm")
 	if GameSession.has_method("request_host_override"):
 		GameSession.request_host_override()
 	# On success host_force_descent() -> host_next_floor() tears this UI out of the tree
@@ -975,6 +1115,7 @@ func _on_override_confirm_pressed() -> void:
 		if _override_cancel_button != null:
 			_override_cancel_button.disabled = false
 		_set_override_feedback("Override did not fire — the airlock may have already cycled, or the ready countdown finished first.", COL_WARN)
+		UIArt.play_ui_sfx(self, "ui_error")
 
 
 # ===========================================================================

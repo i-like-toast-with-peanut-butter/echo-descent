@@ -28,6 +28,9 @@ var _art_node: Node3D = null
 var _pulse: float = 0.0
 var _phase: float = 0.0
 var _built: bool = false
+## Optional scene LevelAudio helper (hub / airlock) so local console press cues are counted there.
+var audio_helper: Variant = null
+var press_count: int = 0
 
 
 func setup(p_terminal_type: String, p_display_name: String, p_accent_color: Color = DEFAULT_ACCENT) -> void:
@@ -43,6 +46,9 @@ func _ready() -> void:
 	monitorable = true
 	input_ray_pickable = false
 	add_to_group("interactables")
+	# Deterministic per-terminal pulse phase (by terminal type) so neighbouring consoles breathe
+	# out of sync; resets when the scene is rebuilt.
+	_phase = float(absi(hash(terminal_type)) % 628) * 0.01
 	_build_visuals()
 	set_process(true)
 
@@ -51,7 +57,9 @@ func _process(delta: float) -> void:
 	_pulse += delta
 	var wave: float = sin(_pulse * 2.1 + _phase)
 	if _screen_mat != null:
-		_screen_mat.emission_energy_multiplier = 0.95 + 0.2 * wave
+		# Dim CRT screen: slow phosphor breathing + faint faster scan shimmer (bounded 0.73..1.17).
+		var scan: float = sin(_pulse * 7.3 + _phase * 1.7)
+		_screen_mat.emission_energy_multiplier = 0.95 + 0.18 * wave + 0.04 * scan
 	if _strip_mat != null:
 		_strip_mat.emission_energy_multiplier = 0.85 + 0.25 * wave
 	if _light != null:
@@ -59,7 +67,19 @@ func _process(delta: float) -> void:
 
 
 func interact(player: Node = null) -> void:
+	# Subtle local console press cue once per interact (UI still owns its own modal chirp).
+	_play_press_cue()
 	GameSession.request_terminal(terminal_type, player)
+
+
+func _play_press_cue() -> void:
+	press_count += 1
+	if audio_helper != null and is_instance_valid(audio_helper) and audio_helper.has_method("play_cue"):
+		if audio_helper.has_method("is_shutdown") and bool(audio_helper.call("is_shutdown")):
+			return
+		audio_helper.call("play_cue", "console_press", -8.0)
+		return
+	ArtAudio.play_one_shot(self, "console_press", -8.0)
 
 
 func get_interact_prompt(_player: Node = null) -> String:

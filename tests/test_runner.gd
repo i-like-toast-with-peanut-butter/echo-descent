@@ -31,6 +31,7 @@ func _run_all() -> void:
 	_test_guardrails()
 	_test_scripts_load()
 	_test_wav_utils()
+	_test_audio_bus_layout()
 	_test_items_and_inventory()
 	_test_audio_splicer()
 	_test_facility_generator()
@@ -121,6 +122,29 @@ func _test_wav_utils() -> void:
 	var back: PackedFloat32Array = WavUtils.s16_to_float(s16)
 	_check("PCM16 roundtrip length", back.size() == 5)
 	_check("PCM16 roundtrip values", absf(back[1] - 0.5) < 0.001 and absf(back[3] - 0.999) < 0.01)
+
+
+func _test_audio_bus_layout() -> void:
+	_section("Audio bus layout (default_bus_layout.tres)")
+	_check("default_bus_layout.tres exists", ResourceLoader.exists("res://default_bus_layout.tres"))
+	var layout: Resource = load("res://default_bus_layout.tres") if ResourceLoader.exists("res://default_bus_layout.tres") else null
+	_check("default bus layout loads as AudioBusLayout", layout is AudioBusLayout)
+	_check("project setting points at the bus layout", str(ProjectSettings.get_setting("audio/buses/default_bus_layout", "")) == "res://default_bus_layout.tres")
+	var limiter_ok := false
+	for e in AudioServer.get_bus_effect_count(0):
+		if AudioServer.get_bus_effect(0, e) is AudioEffectLimiter:
+			limiter_ok = true
+	_check("Master bus carries a limiter", limiter_ok)
+	_check("Master bus index 0", AudioServer.get_bus_index("Master") == 0)
+	var expected_sends := {
+		"Music": "Master", "Ambience": "Master", "SFX": "Master", "UI": "Master",
+		"Voice": "Master", "VOIP": "Voice", "Radio": "Voice",
+	}
+	for bus_name in expected_sends.keys():
+		var idx: int = AudioServer.get_bus_index(str(bus_name))
+		_check("audio bus exists: %s" % str(bus_name), idx != -1)
+		if idx != -1:
+			_check("audio bus %s routes to %s" % [str(bus_name), str(expected_sends[bus_name])], AudioServer.get_bus_send(idx) == str(expected_sends[bus_name]), "send=%s" % AudioServer.get_bus_send(idx))
 
 
 func _test_items_and_inventory() -> void:

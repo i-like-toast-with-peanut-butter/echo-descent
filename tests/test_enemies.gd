@@ -157,6 +157,7 @@ func run_suite(p_host: Node) -> Dictionary:
 	await _test_listener(p_host)
 	await _test_lurker(p_host)
 	await _test_watcher(p_host)
+	await _test_animation(p_host)
 	await _test_lethality(p_host)
 	Engine.time_scale = 4.0
 	await _test_blast_door(p_host)
@@ -1154,26 +1155,56 @@ func _test_listener(p_host: Node) -> void:
 	var l_ears: Node3D = listener.get("_art_ears")
 	var l_art_root: Node3D = listener.get("_art_root") as Node3D
 	var l_sonar_node: Node3D = listener.get("_art_sonar_glow") as Node3D
-	var l_claws_node: MeshInstance3D = listener.get("_art_claws") as MeshInstance3D
+	var l_claws_group: Node3D = listener.get("_art_claws") as Node3D
 	_check("Listener uses the Tympanum art-pack model (Listener_Body, Listener_Claws, Listener_Ears, Listener_SonarGlow)", l_parts_ok and l_art_root != null)
 	_check("Tympanum ear dish: Listener_Ears + Listener_SonarGlow share the chest-height pivot (0.0, 1.24, -0.44)", l_ears != null and l_sonar_node != null and l_ears.position.distance_to(Vector3(0.0, 1.24, -0.44)) < 0.02 and l_sonar_node.position.distance_to(Vector3(0.0, 1.24, -0.44)) < 0.02 and l_ears.position.distance_to(l_sonar_node.position) < 0.001, "ears=%s sonar=%s" % [str(l_ears.position) if l_ears != null else "none", str(l_sonar_node.position) if l_sonar_node != null else "none"])
 	_check("Listener sonar glow is an instance-local E_Bio_Green copy (green emission from the imported ~1.025 base, breathing around ART_SONAR_BASE_ENERGY while patrolling)", l_glow != null and ArtMaterials.base_material_name(l_glow) == "E_Bio_Green" and l_glow.emission_enabled and _col_near(l_glow.emission, Color(0.73, 1.0, 0.69), 0.03) and is_equal_approx(ListenerEnemy.ART_SONAR_BASE_ENERGY, 1.02) and l_glow.emission_energy_multiplier > 0.6 and l_glow.emission_energy_multiplier < 1.2, "mat=%s energy=%.3f" % [ArtMaterials.base_material_name(l_glow) if l_glow != null else "none", l_glow.emission_energy_multiplier if l_glow != null else -1.0])
-	# Tympanum geometry: ear dish spans y ~0.57..2.03 m around its pivot (top ~2.03), model ~2.0 m
-	# tall with the body origin at the feet, forelimbs clustered at the chest.
+	# Phase A articulated Tympanum hierarchy: torso hub Listener_Body (origin at the feet) carrying
+	# tail, 2 hind legs (+shins), and the Listener_Claws GROUP -> 4 forelimbs -> 4 forearms; the ear
+	# dish + sonar core stay root siblings on the shared chest pivot.
+	var l_hier: Array = ["Listener_Tail", "Listener_Hind_L", "Listener_Shin_L", "Listener_Hind_R", "Listener_Shin_R", "Listener_Claws", "Listener_Forelimb_UL", "Listener_Forelimb_UR", "Listener_Forelimb_LL", "Listener_Forelimb_LR", "Listener_Forearm_UL", "Listener_Forearm_UR", "Listener_Forearm_LL", "Listener_Forearm_LR"]
+	var l_missing_hier: Array = []
+	for lhn in l_hier:
+		if listener.find_child(lhn, true, false) == null:
+			l_missing_hier.append(lhn)
+	_check("Tympanum articulated rig: tail, 2 hind legs + 2 shins, 4 forelimbs + 4 forearms, and Listener_Claws is a group Node3D (not a MeshInstance3D)", l_missing_hier.is_empty() and l_claws_group != null and not (l_claws_group is MeshInstance3D) and l_claws_group is Node3D, "missing=%s" % str(l_missing_hier))
+	var l_hier_ok: bool = true
+	for l_hn in ["Hind_L", "Hind_R"]:
+		var l_h: Node3D = listener.find_child("Listener_" + l_hn, true, false) as Node3D
+		var l_s: Node3D = listener.find_child("Listener_Shin_" + str(l_hn).right(1), true, false) as Node3D
+		if l_h == null or l_s == null or not l_h.is_ancestor_of(l_s):
+			l_hier_ok = false
+	for l_fn in ["UL", "UR", "LL", "LR"]:
+		var l_fl: Node3D = listener.find_child("Listener_Forelimb_" + l_fn, true, false) as Node3D
+		var l_fa: Node3D = listener.find_child("Listener_Forearm_" + l_fn, true, false) as Node3D
+		if l_fl == null or l_fa == null or not l_fl.is_ancestor_of(l_fa):
+			l_hier_ok = false
+	_check("Tympanum limb chains: each Listener_Hind_* parents its Listener_Shin_* (hip -> knee) and each Listener_Forelimb_* parents its Listener_Forearm_* (shoulder -> elbow)", l_hier_ok)
+	# Rest-pose bounds (art space, includes parent pivots): ear dish y ~0.57..2.03, model top ~2.03.
 	var l_ear_aabb: AABB = l_ears.get_aabb() if l_ears is VisualInstance3D else AABB()
 	var l_dish_bottom: float = (l_ears.position.y + l_ear_aabb.position.y) if l_ears != null else -1.0
 	var l_dish_top: float = (l_ears.position.y + l_ear_aabb.end.y) if l_ears != null else -1.0
-	var l_claws_aabb: AABB = l_claws_node.get_aabb() if l_claws_node != null else AABB()
-	var l_art_top: float = 0.0
-	var l_art_bottom: float = 99.0
+	var l_art_bounds: AABB = AABB()
+	var l_bounds_init: bool = false
 	for lmi_b in ArtMaterials.mesh_instances(l_art_root):
 		if lmi_b is MeshInstance3D and (lmi_b as MeshInstance3D).mesh != null:
-			var lba: AABB = (lmi_b as MeshInstance3D).get_aabb()
-			l_art_top = maxf(l_art_top, lmi_b.position.y + lba.end.y)
-			l_art_bottom = minf(l_art_bottom, lmi_b.position.y + lba.position.y)
+			var lba: AABB = _art_aabb_in(l_art_root, lmi_b as Node3D)
+			if not l_bounds_init:
+				l_art_bounds = lba
+				l_bounds_init = true
+			else:
+				l_art_bounds = l_art_bounds.merge(lba)
 	var l_body_node: Node3D = l_art_root.find_child("Listener_Body", true, false) as Node3D if l_art_root != null else null
-	_check("Tympanum geometry: ear dish spans y ~0.57..2.03 m around the pivot, model ~2.0 m tall (top ~2.03) with Listener_Body origin at the feet centre", l_ears != null and l_dish_bottom >= 0.48 and l_dish_bottom <= 0.66 and l_dish_top >= 1.95 and l_dish_top <= 2.12 and l_art_top >= 1.95 and l_art_top <= 2.12 and l_art_bottom >= -0.02 and l_art_bottom <= 0.08 and l_body_node != null and l_body_node.position.length() < 0.001, "dish %.2f..%.2f art %.2f..%.2f" % [l_dish_bottom, l_dish_top, l_art_bottom, l_art_top])
-	_check("Tympanum forelimbs: Listener_Claws is one mesh of folded mantis forelimbs at the chest (aabb y ~0.58..1.32, z ~-0.67..-0.05), origin at the feet centre (rest offset 0,0,0)", l_claws_node != null and l_claws_node.position.length() < 0.001 and l_claws_aabb.position.y >= 0.45 and l_claws_aabb.position.y <= 0.70 and l_claws_aabb.end.y >= 1.20 and l_claws_aabb.end.y <= 1.45 and l_claws_aabb.position.z <= -0.55 and l_claws_aabb.end.z <= 0.05 and (listener.get("_claws_rest_pos") as Vector3).length() < 0.001 and (listener.get("_claws_rest_rot") as Vector3).length() < 0.001, "claws y %.2f..%.2f z %.2f..%.2f" % [l_claws_aabb.position.y, l_claws_aabb.end.y, l_claws_aabb.position.z, l_claws_aabb.end.z])
+	_check("Tympanum geometry: ear dish spans y ~0.57..2.03 m around the pivot, whole articulated model stands ~2.0 m tall (top ~2.03, feet on the floor) with Listener_Body origin at the feet centre", l_ears != null and l_dish_bottom >= 0.48 and l_dish_bottom <= 0.66 and l_dish_top >= 1.95 and l_dish_top <= 2.12 and l_bounds_init and l_art_bounds.position.y >= -0.12 and l_art_bounds.position.y <= 0.10 and l_art_bounds.end.y >= 1.95 and l_art_bounds.end.y <= 2.14 and l_body_node != null and l_body_node.position.x < 0.001 and l_body_node.position.z < 0.001 and absf(l_body_node.position.y) < 0.03, "dish %.2f..%.2f art y %.2f..%.2f body_pos=%s" % [l_dish_bottom, l_dish_top, l_art_bounds.position.y, l_art_bounds.end.y, str(l_body_node.position) if l_body_node != null else "none"])
+	# Folded mantis forelimb cluster (4 upper limbs + 4 forearms) at the chest, front-biased.
+	var l_limb_min := Vector3(99.0, 99.0, 99.0)
+	var l_limb_max := Vector3(-99.0, -99.0, -99.0)
+	for l_ln in ["Listener_Forelimb_UL", "Listener_Forelimb_UR", "Listener_Forelimb_LL", "Listener_Forelimb_LR", "Listener_Forearm_UL", "Listener_Forearm_UR", "Listener_Forearm_LL", "Listener_Forearm_LR"]:
+		var l_lm: Node3D = listener.find_child(l_ln, true, false) as Node3D
+		var l_la: AABB = _art_aabb_in(l_art_root, l_lm)
+		l_limb_min = Vector3(minf(l_limb_min.x, l_la.position.x), minf(l_limb_min.y, l_la.position.y), minf(l_limb_min.z, l_la.position.z))
+		l_limb_max = Vector3(maxf(l_limb_max.x, l_la.end.x), maxf(l_limb_max.y, l_la.end.y), maxf(l_limb_max.z, l_la.end.z))
+	_check("Tympanum forelimbs: the 4 folded mantis forelimbs + forearms hang at the chest, front-biased (cluster y ~0.58..1.32, z ~-0.67..-0.06); Listener_Claws group origin at the feet centre (rest 0,0,0)", l_limb_min.y >= 0.50 and l_limb_min.y <= 0.66 and l_limb_max.y >= 1.25 and l_limb_max.y <= 1.42 and l_limb_min.z <= -0.62 and l_limb_max.z <= -0.02 and (listener.get("_claws_rest_pos") as Vector3).length() < 0.001 and (listener.get("_claws_rest_rot") as Vector3).length() < 0.001, "limbs y %.2f..%.2f z %.2f..%.2f" % [l_limb_min.y, l_limb_max.y, l_limb_min.z, l_limb_max.z])
 	# Blind Tympanum material set: Hide_Blue skin, Chitin_* plates, Vein_Green vessels, Flesh_Sinew /
 	# Flesh_Shadow, Membrane, Bone, Claw, Maw, E_Bio_Green sonar; zero eye nodes, zero Eye_*/Gaze materials.
 	var l_eye_mats: Array = []
@@ -1580,6 +1611,21 @@ func _test_lurker(p_host: Node) -> void:
 	var k_eye_mat: StandardMaterial3D = lurker.get("_art_eye_mat")
 	_check("Lurker uses the art-pack model (Lurker_Body, Lurker_EyeCluster, Eye_Violet)", lurker.get("_art_root") != null and lurker.find_child("Lurker_Body", true, false) != null and k_eye_node != null and k_eye_mat != null and ArtMaterials.base_material_name(k_eye_mat) == "Eye_Violet")
 	_check("Lurker has no floating text tag (zero Label3D in its subtree; no nameplate)", _collect_label3d(lurker).is_empty() and lurker.find_child("NameLabel", true, false) == null, "labels=%d" % _collect_label3d(lurker).size())
+	# Phase A articulated rig: body hub -> 4 legs -> 4 shins (FL/FR/RL/RR), mandibles, pedipalps,
+	# and the root-sibling eye cluster; all cached for the diagonal skitter gait.
+	var k_hier: Array = ["Lurker_Body", "Lurker_Leg_FL", "Lurker_Shin_FL", "Lurker_Leg_FR", "Lurker_Shin_FR", "Lurker_Leg_RL", "Lurker_Shin_RL", "Lurker_Leg_RR", "Lurker_Shin_RR", "Lurker_Mandible_L", "Lurker_Mandible_R", "Lurker_Pedipalp_L", "Lurker_Pedipalp_R", "Lurker_EyeCluster"]
+	var k_missing: Array = []
+	for khn in k_hier:
+		if lurker.find_child(khn, true, false) == null:
+			k_missing.append(khn)
+	var k_chain_ok: bool = k_missing.is_empty()
+	for k_side in ["FL", "FR", "RL", "RR"]:
+		var k_leg: Node3D = lurker.find_child("Lurker_Leg_" + k_side, true, false) as Node3D
+		var k_shin: Node3D = lurker.find_child("Lurker_Shin_" + k_side, true, false) as Node3D
+		if k_leg == null or k_shin == null or not k_leg.is_ancestor_of(k_shin):
+			k_chain_ok = false
+	_check("Lurker articulated rig: body hub -> 4 legs (FL/FR/RL/RR) -> 4 shins, mandibles + pedipalps, eye cluster; cached for the 4-leg gait (art_rig)", k_chain_ok and bool(lurker.get_state_info().get("art_rig", false)), "missing=%s" % str(k_missing))
+	_check("Lurker pivots: 4 hip joints at (+-0.135, 0.585, -0.235 / 0.200), mandibles at (+-0.115, 0.475, -0.575), pedipalps at (+-0.135, 0.485, -0.415), eye cluster at (0, 0.605, -0.675)", (lurker.find_child("Lurker_Leg_FL", true, false) as Node3D).position.distance_to(Vector3(-0.135, 0.585, -0.235)) < 0.02 and (lurker.find_child("Lurker_Leg_RR", true, false) as Node3D).position.distance_to(Vector3(0.135, 0.585, 0.200)) < 0.02 and (lurker.find_child("Lurker_Mandible_L", true, false) as Node3D).position.distance_to(Vector3(-0.115, 0.475, -0.575)) < 0.02 and (lurker.find_child("Lurker_Pedipalp_R", true, false) as Node3D).position.distance_to(Vector3(0.135, 0.485, -0.415)) < 0.02 and k_eye_node.position.distance_to(Vector3(0.0, 0.605, -0.675)) < 0.02)
 	_check("Lurker art: fleeing from gaze shrinks/flickers the eyes (< 0.95 scale, energy < 1.3)", k_eye_node.scale.x < 0.95 and k_eye_mat.emission_energy_multiplier < 1.3, "scale=%.3f energy=%.2f" % [k_eye_node.scale.x, k_eye_mat.emission_energy_multiplier])
 
 	var hid: bool = await _wait_until(p_host, func() -> bool: return lurker.is_hidden(), 9.0)
@@ -1841,6 +1887,25 @@ func _test_watcher(p_host: Node) -> void:
 	var w_eyes: Node3D = w.get("_art_eyes") as Node3D
 	var w_glow: StandardMaterial3D = w.get("_art_glow_mat") as StandardMaterial3D
 	_check("Watcher uses the enemy_watcher art model (Watcher_Body, Watcher_Claws, Watcher_Eyes)", w_parts_ok and w_art != null and w_eyes != null)
+	# Phase A articulated rig hierarchy: torso hub -> head (+ears, eyes), legs -> shins, and the
+	# Watcher_Claws group -> arms -> forearms -> claws.
+	var w_hier: Array = ["Watcher_Head", "Watcher_Ear_L", "Watcher_Ear_R", "Watcher_Leg_L", "Watcher_Shin_L", "Watcher_Leg_R", "Watcher_Shin_R", "Watcher_Claws", "Watcher_Arm_L", "Watcher_Arm_R", "Watcher_Forearm_L", "Watcher_Forearm_R", "Watcher_Claw_L", "Watcher_Claw_R"]
+	var w_missing: Array = []
+	for whn in w_hier:
+		if w.find_child(whn, true, false) == null:
+			w_missing.append(whn)
+	var w_chain_ok: bool = w_missing.is_empty()
+	for pair in [["Watcher_Head", "Watcher_Eyes"], ["Watcher_Head", "Watcher_Ear_L"], ["Watcher_Head", "Watcher_Ear_R"], ["Watcher_Leg_L", "Watcher_Shin_L"], ["Watcher_Leg_R", "Watcher_Shin_R"], ["Watcher_Arm_L", "Watcher_Forearm_L"], ["Watcher_Arm_R", "Watcher_Forearm_R"], ["Watcher_Forearm_L", "Watcher_Claw_L"], ["Watcher_Forearm_R", "Watcher_Claw_R"] ]:
+		var w_parent: Node3D = w.find_child(str(pair[0]), true, false) as Node3D
+		var w_child: Node3D = w.find_child(str(pair[1]), true, false) as Node3D
+		if w_parent == null or w_child == null or not w_parent.is_ancestor_of(w_child):
+			w_chain_ok = false
+	var w_claws_grp: Node3D = w.get("_art_claws") as Node3D
+	_check("Watcher articulated rig: head -> eyes/ears, legs -> shins, Watcher_Claws group -> arms -> forearms -> claws; rig nodes cached for gait (art_rig)", w_chain_ok and w_claws_grp != null and not (w_claws_grp is MeshInstance3D) and bool(w.get_state_info().get("art_rig", false)), "missing=%s" % str(w_missing))
+	var w_head_node: Node3D = w.find_child("Watcher_Head", true, false) as Node3D
+	var w_eyes_node: Node3D = w.get("_art_eyes") as Node3D
+	var w_eyes_in_art: Vector3 = w_head_node.position + w_eyes_node.position
+	_check("Watcher pivots (local rest, independent of head scan): Watcher_Head at (0,1.55,-0.192), Watcher_Eyes at (0,0.207,-0.3175) under the head (world ~0,1.757,-0.509), hip joints at (+-0.127,0.99,0.019)", w_head_node.position.distance_to(Vector3(0.0, 1.550, -0.192)) < 0.01 and w_eyes_node.position.distance_to(Vector3(0.0, 0.207, -0.3175)) < 0.01 and w_eyes_in_art.distance_to(Vector3(0.0, 1.757, -0.509)) < 0.02 and (w.find_child("Watcher_Leg_L", true, false) as Node3D).position.distance_to(Vector3(-0.127, 0.990, 0.019)) < 0.01 and (w.find_child("Watcher_Leg_R", true, false) as Node3D).position.distance_to(Vector3(0.127, 0.990, 0.019)) < 0.01, "head=%s eyes_local=%s eyes_art=%s" % [str(w_head_node.position), str(w_eyes_node.position), str(w_eyes_in_art)])
 	_check("Watcher eyes carry an instance-local E_Gaze_Amber copy glowing amber (~2.6 idle)", w_glow != null and ArtMaterials.base_material_name(w_glow) == "E_Gaze_Amber" and w_glow.emission_enabled and _col_near(w_glow.emission, WatcherEnemy.ART_GAZE_COLOR, 0.03) and w_glow.emission_energy_multiplier > 1.5 and w_glow.emission_energy_multiplier < 3.2, "mat=%s emis=%s energy=%.2f" % [ArtMaterials.base_material_name(w_glow) if w_glow != null else "none", w_glow.emission.to_html(false) if w_glow != null else "-", w_glow.emission_energy_multiplier if w_glow != null else -1.0])
 	var w_flesh: StandardMaterial3D = ArtMaterials.find_material(w_art, "Flesh_Pale") as StandardMaterial3D
 	var w_bone: StandardMaterial3D = ArtMaterials.find_material(w_art, "Bone") as StandardMaterial3D
@@ -2057,6 +2122,19 @@ func _test_watcher(p_host: Node) -> void:
 	await _free_arena(p_host, root_c)
 
 
+func _art_aabb_in(art: Node3D, node: Node3D) -> AABB:
+	## Mesh AABB of `node` expressed in `art`'s local space (current pose, includes parent pivots).
+	if art == null or node == null or not is_instance_valid(node) or not (node is MeshInstance3D):
+		return AABB()
+	var mi: MeshInstance3D = node as MeshInstance3D
+	if mi.mesh == null:
+		return AABB()
+	if not mi.is_inside_tree() or not art.is_inside_tree():
+		return mi.get_aabb()
+	var xf: Transform3D = art.global_transform.affine_inverse() * mi.global_transform
+	return xf * mi.get_aabb()
+
+
 func _collect_label3d(root: Node, skip: Node = null) -> Array:
 	## Recursively collects every Label3D under `root` (optionally skipping one subtree, e.g. a
 	## Mimic's PlayerAvatar disguise which is owned by Gameplay). Used to assert that enemies and
@@ -2078,6 +2156,574 @@ func _watcher_probe(w: WatcherEnemy, p: MockPlayer, pos: Vector3, crouched: bool
 	p.crouched = crouched
 	p.flashlight_on = lamp_on
 	return bool(w.can_see_player(p))
+
+
+# ===========================================================================
+# 4b-2. M6.5 animation pass: gait, rig poses, resets, client sync (no gliding monsters)
+# ===========================================================================
+
+func _anim_frames(p_host: Node, frames: int) -> void:
+	for _i in maxi(1, frames):
+		await p_host.get_tree().physics_frame
+
+
+func _rot_range(node: Node3D, p_host: Node, frames: int) -> float:
+	## Max-min of a node's rotation.x over `frames` physics frames (measures shake/bob amplitudes).
+	var lo: float = node.rotation.x
+	var hi: float = node.rotation.x
+	for _i in frames:
+		await p_host.get_tree().physics_frame
+		lo = minf(lo, node.rotation.x)
+		hi = maxf(hi, node.rotation.x)
+	return hi - lo
+
+
+func _test_animation(p_host: Node) -> void:
+	_section("Animation pass (M6.5: gait, poses, reset, client sync)")
+	_reset_time_scale()
+	_check("RigAnimator contract: advance_phase is a distance-driven wrapped phase (holds at 0), step_swing sides alternate, step_lift is one-sided", is_equal_approx(RigAnimator.advance_phase(0.0, 1.0, 0.5, 1.0), PI) and is_equal_approx(RigAnimator.advance_phase(1.25, 0.0, 0.5, 1.0), 1.25) and is_equal_approx(RigAnimator.step_swing(0.3, 0, 1.0), -RigAnimator.step_swing(0.3, 1, 1.0)) and RigAnimator.step_lift(PI * 0.5, 0, 1.0) > 0.99 and is_equal_approx(RigAnimator.step_lift(PI * 0.5, 1, 1.0), 0.0))
+
+	# =========================================================================================
+	# A. LISTENER: real host gait while investigating a noise, then stop/rest, then rig poses
+	# =========================================================================================
+	var arena_l: Dictionary = _make_arena(p_host, "AnimListenerArena")
+	var root_l: Node3D = arena_l["root"] as Node3D
+	var l_p: MockPlayer = _add_player(root_l, 1, Vector3(0.0, 0.0, -30.0), "Far", "uuid-far")
+	l_p.look_dir = Vector3(0.0, 0.0, 1.0)
+	var lk := ListenerEnemy.new()
+	_no_grace(lk)
+	lk.name = "AnimListener"
+	lk.position = Vector3(0.0, 0.0, 0.0)
+	lk.setup_enemy("AnimListener", 1)
+	root_l.add_child(lk)
+	await _sim_seconds(p_host, 0.15)
+	var l_body: Node3D = lk.get("_art_body") as Node3D
+	var l_hind_l: Node3D = lk.find_child("Listener_Hind_L", true, false) as Node3D
+	var l_hind_r: Node3D = lk.find_child("Listener_Hind_R", true, false) as Node3D
+	var l_shin_l: Node3D = lk.find_child("Listener_Shin_L", true, false) as Node3D
+	var l_shin_r: Node3D = lk.find_child("Listener_Shin_R", true, false) as Node3D
+	var l_tail: Node3D = lk.find_child("Listener_Tail", true, false) as Node3D
+	var l_fore_ul: Node3D = lk.find_child("Listener_Forelimb_UL", true, false) as Node3D
+	var l_forearm_ul: Node3D = lk.find_child("Listener_Forearm_UL", true, false) as Node3D
+	var l_ears_n: Node3D = lk.get("_art_ears") as Node3D
+	var l_sonar_n: Node3D = lk.get("_art_sonar_glow") as Node3D
+	var l_glow_m: StandardMaterial3D = lk.get("_art_glow_mat") as StandardMaterial3D
+	var l_vis: Node3D = lk.get("_visual_root") as Node3D
+	var l_claws_g: Node3D = lk.get("_art_claws") as Node3D
+	var l_stride: float = float(lk.get_state_info().get("gait_stride", 0.0))
+	lk.apply_noise(Vector3(0.0, 0.0, 6.0), 1.0, 0, "alarm")   # INVESTIGATE: walks 5.3 m then holds
+	await _anim_frames(p_host, 2)
+	var l_prev_phase: float = float(lk.get_state_info().get("gait_phase", 0.0))
+	var l_prev_pos: Vector3 = lk.global_position
+	var l_phase_acc: float = 0.0
+	var l_dist_acc: float = 0.0
+	var l_speed_max: float = 0.0
+	var l_hind_max: float = 0.0
+	var l_anti_ok: bool = true
+	var l_shin_min: float = 0.0
+	var l_both_lift: bool = false
+	var l_tail_lo: float = 99.0
+	var l_tail_hi: float = -99.0
+	var l_body_lo: float = 99.0
+	var l_body_hi: float = -99.0
+	var l_steps_before: int = int(lk.get_state_info().get("gait_steps", 0))
+	for _i in 14:
+		await p_host.get_tree().physics_frame
+		var lg: Dictionary = lk.get_state_info()
+		var lph: float = float(lg.get("gait_phase", 0.0))
+		l_phase_acc += wrapf(lph - l_prev_phase, 0.0, TAU)
+		l_prev_phase = lph
+		l_dist_acc += Vector2(lk.global_position.x - l_prev_pos.x, lk.global_position.z - l_prev_pos.z).length()
+		l_prev_pos = lk.global_position
+		l_speed_max = maxf(l_speed_max, float(lg.get("anim_speed", 0.0)))
+		var hl: float = l_hind_l.rotation.x
+		var hr: float = l_hind_r.rotation.x
+		l_hind_max = maxf(l_hind_max, maxf(absf(hl), absf(hr)))
+		if absf(hl) > 0.2 and absf(hl + hr) > 0.03:
+			l_anti_ok = false
+		l_shin_min = minf(l_shin_min, minf(l_shin_l.rotation.x, l_shin_r.rotation.x))
+		if l_shin_l.rotation.x < -0.03 and l_shin_r.rotation.x < -0.03:
+			l_both_lift = true
+		l_tail_lo = minf(l_tail_lo, l_tail.rotation.y)
+		l_tail_hi = maxf(l_tail_hi, l_tail.rotation.y)
+		l_body_lo = minf(l_body_lo, l_body.position.y)
+		l_body_hi = maxf(l_body_hi, l_body.position.y)
+	var l_phase_expect: float = TAU * l_dist_acc / l_stride
+	_check("Listener gait (real movement): gait_phase advances strictly with distance (TAU*moved/stride), anim_speed > 1.5, stride 1.2-1.5 m, footstep counter increments (SFX hook)", l_dist_acc > 1.5 and l_speed_max > 1.5 and l_phase_acc > 1.0 and absf(l_phase_acc - l_phase_expect) <= 0.08 * l_phase_expect + 0.02 and l_stride >= 1.2 and l_stride <= 1.5 and int(lk.get_state_info().get("gait_steps", 0)) > l_steps_before, "dist=%.2f phase=%.2f expect=%.2f speed=%.2f stride=%.2f steps=%d" % [l_dist_acc, l_phase_acc, l_phase_expect, l_speed_max, l_stride, int(lk.get_state_info().get("gait_steps", 0))])
+	_check("Listener gait limbs: hind legs alternate (L = -R while swinging, > 0.25 rad), one knee lifts at a time, torso bobs and tail sways", l_hind_max > 0.25 and l_anti_ok and l_shin_min < -0.2 and not l_both_lift and (l_body_hi - l_body_lo) > 0.02 and (l_tail_hi - l_tail_lo) > 0.05, "hind_max=%.2f anti=%s shin_min=%.2f both_lift=%s body_range=%.3f tail_range=%.3f" % [l_hind_max, str(l_anti_ok), l_shin_min, str(l_both_lift), l_body_hi - l_body_lo, l_tail_hi - l_tail_lo])
+	# It reaches the noise origin and holds still: phase must freeze, speed/blend damp to 0, limbs rest.
+	var l_stopped: bool = await _wait_until(p_host, func() -> bool: return float(lk.get_state_info().get("anim_speed", 1.0)) < 0.05, 4.0)
+	await _anim_frames(p_host, 10)
+	var l_stop_pos: Vector3 = lk.global_position
+	var l_stop_a: float = float(lk.get_state_info().get("gait_phase", 0.0))
+	await _anim_frames(p_host, 10)
+	var l_stop_info: Dictionary = lk.get_state_info()
+	_check("Listener gait stops cleanly: phase holds while standing still (no idle-slide), gait blend -> 0, hind legs/shins return to rest", l_stopped and lk.global_position.distance_to(l_stop_pos) < 0.02 and absf(l_stop_a - float(l_stop_info.get("gait_phase", 0.0))) < 0.01 and float(l_stop_info.get("gait_blend", 1.0)) < 0.05 and absf(l_hind_l.rotation.x) < 0.03 and absf(l_hind_r.rotation.x) < 0.03 and absf(l_shin_l.rotation.x) < 0.03 and absf(l_shin_r.rotation.x) < 0.03 and float(l_stop_info.get("anim_speed", 1.0)) < 0.05, "stopped=%s moved=%.3f phase=%.3f->%.3f blend=%.3f hind=%.3f/%.3f" % [str(l_stopped), lk.global_position.distance_to(l_stop_pos), l_stop_a, float(l_stop_info.get("gait_phase", 0.0)), float(l_stop_info.get("gait_blend", 1.0)), l_hind_l.rotation.x, l_hind_r.rotation.x])
+	# ---- Listener rig poses (deterministic: freeze AI, drive state fields) ----
+	lk.set_physics_process(false)
+	lk.call("_reset_gait_state")
+	await _anim_frames(p_host, 12)
+	var l_idle_rest: bool = absf(l_hind_l.rotation.x) < 0.03 and absf(l_hind_r.rotation.x) < 0.03 and absf(l_fore_ul.rotation.x) < 0.06 and absf(l_forearm_ul.rotation.x) < 0.06 and absf(l_tail.rotation.y) < 0.15
+	var l_ear_range: float = 0.0
+	var l_ear_lo: float = 99.0
+	var l_ear_hi: float = -99.0
+	for _i in 14:
+		await p_host.get_tree().physics_frame
+		l_ear_lo = minf(l_ear_lo, l_ears_n.rotation.x)
+		l_ear_hi = maxf(l_ear_hi, l_ears_n.rotation.x)
+	l_ear_range = l_ear_hi - l_ear_lo
+	_check("Listener pose (idle): limbs at rest, ear dish quivers around the shared chest pivot, sonar core scales with the dish, glow breathes", l_idle_rest and l_ear_range > 0.003 and l_ears_n.scale.is_equal_approx(l_sonar_n.scale) and l_glow_m.emission_energy_multiplier > 0.55 and l_glow_m.emission_energy_multiplier < 1.25, "rest=%s ear_range=%.4f ears=%s sonar=%s glow=%.2f" % [str(l_idle_rest), l_ear_range, str(l_ears_n.scale), str(l_sonar_n.scale), l_glow_m.emission_energy_multiplier])
+	# Wind-up coil.
+	lk.set("_windup_remaining", 0.8)
+	await _anim_frames(p_host, 10)
+	var l_wind_ok: bool = float(lk.get_state_info().get("windup_pose", 0.0)) > 0.85 and l_fore_ul.rotation.x > 0.18 and l_forearm_ul.rotation.x < -0.3 and l_hind_l.rotation.x > 0.1 and l_body.rotation.x < -0.1
+	lk.set("_windup_remaining", -1.0)
+	await _anim_frames(p_host, 12)
+	var l_wind_info: Dictionary = lk.get_state_info()
+	var l_wind_reset: bool = float(l_wind_info.get("windup_pose", 1.0)) < 0.05 and absf(l_fore_ul.rotation.x) < 0.06 and absf(l_forearm_ul.rotation.x) < 0.06 and absf(l_hind_l.rotation.x) < 0.04 and absf(l_body.rotation.x) < 0.05
+	_check("Listener pose (wind-up coil): forelimbs raise/cock, hind legs tuck, torso hunches; clears back to rest when the wind-up ends", l_wind_ok and l_wind_reset, "ok=%s reset=%s fore=%.2f forearm=%.2f hind=%.2f body=%.2f" % [str(l_wind_ok), str(l_wind_reset), l_fore_ul.rotation.x, l_forearm_ul.rotation.x, l_hind_l.rotation.x, l_body.rotation.x])
+	# Attack lash: root lunges forward, forelimbs unfurl, claws dart; resets.
+	lk.call("_on_enemy_event", "attack", {})
+	await _anim_frames(p_host, 2)
+	var l_sw_root: float = l_vis.rotation.x
+	var l_sw_limb: float = l_fore_ul.rotation.x
+	var l_sw_fore: float = l_forearm_ul.rotation.x
+	var l_sw_claws_z: float = l_claws_g.position.z
+	await _anim_frames(p_host, 14)
+	var l_sw_reset: bool = absf(l_vis.rotation.x) < 0.04 and absf(l_fore_ul.rotation.x) < 0.06 and absf(l_forearm_ul.rotation.x) < 0.06 and l_claws_g.position.distance_to(lk.get("_claws_rest_pos") as Vector3) < 0.002
+	_check("Listener pose (attack lash): root lunges forward, the 4 mantis forelimbs unfurl (shoulder + elbow thrown forward) and dart with the claw group, then everything resets to rest", l_sw_root < -0.05 and l_sw_limb > 0.25 and l_sw_fore > 0.1 and l_sw_claws_z < -0.03 and l_sw_reset, "root=%.2f limb=%.2f forearm=%.2f claws_z=%.3f reset=%s" % [l_sw_root, l_sw_limb, l_sw_fore, l_sw_claws_z, str(l_sw_reset)])
+	# Stun droop + shake.
+	lk.set("_stun_time", 5.0)
+	lk.set("state_id", BaseEnemy.STATE_STUNNED)
+	await _anim_frames(p_host, 8)
+	var l_stun_roll_range: float = await _rot_range_z(l_body, p_host, 8)
+	_check("Listener pose (stun): body sinks and droops forward with a shake, ears fold (~0.9) and the sonar glow nearly dies", l_body.position.y < -0.05 and l_body.rotation.x > 0.08 and l_stun_roll_range > 0.02 and absf(l_ears_n.scale.x - 0.9) < 0.03 and l_glow_m.emission_energy_multiplier < 0.45, "body_y=%.3f pitch=%.2f roll_range=%.3f ears=%.2f glow=%.2f" % [l_body.position.y, l_body.rotation.x, l_stun_roll_range, l_ears_n.scale.x, l_glow_m.emission_energy_multiplier])
+	lk.set("_stun_time", 0.0)
+	lk.set("state_id", BaseEnemy.STATE_PATROL)
+	await _anim_frames(p_host, 12)
+	var l_stun_reset: bool = l_body.position.y > -0.04 and absf(l_body.rotation.x) < 0.06 and absf(l_fore_ul.rotation.x) < 0.06
+	# Death collapse + revive reset.
+	lk.set("alive", false)
+	await _anim_frames(p_host, 10)
+	var l_dead_ok: bool = l_body.position.y < -0.25 and l_body.rotation.x < -0.3 and absf(l_ears_n.scale.x - 0.9) < 0.03 and l_glow_m.emission_energy_multiplier <= 0.01 and l_fore_ul.rotation.x > 0.2
+	lk.set("alive", true)
+	await _anim_frames(p_host, 12)
+	var l_revive_ok: bool = l_body.position.y > -0.05 and absf(l_body.rotation.x) < 0.07 and absf(l_fore_ul.rotation.x) < 0.06 and absf(l_forearm_ul.rotation.x) < 0.06
+	_check("Listener poses (stun / death): stun droop clears back to rest when the stun ends; death collapses the body (drops, pitches down, forelimbs splay, ears fold 0.9, glow out) and reviving resets the rig cleanly", l_stun_reset and l_dead_ok and l_revive_ok, "stun_reset=%s dead=%s revive=%s body_y=%.2f pitch=%.2f" % [str(l_stun_reset), str(l_dead_ok), str(l_revive_ok), l_body.position.y, l_body.rotation.x])
+	await _free_arena(p_host, root_l)
+
+	# =========================================================================================
+	# B. WATCHER: real host gait (chasing a lamp-lit player), then rig poses
+	# =========================================================================================
+	_reset_time_scale()
+	var arena_w: Dictionary = _make_arena(p_host, "AnimWatcherArena")
+	var root_w: Node3D = arena_w["root"] as Node3D
+	var w_p: MockPlayer = _add_player(root_w, 1, Vector3(0.0, 0.0, -14.0), "Lamp", "uuid-lamp")
+	w_p.look_dir = Vector3(0.0, 0.0, 1.0)
+	w_p.flashlight_on = true
+	w_p.flashlight_battery = 100.0
+	var wk := WatcherEnemy.new()
+	_no_grace(wk)
+	wk.name = "AnimWatcher"
+	wk.position = Vector3(0.0, 0.0, 0.0)
+	wk.setup_enemy("AnimWatcher", 1)
+	root_w.add_child(wk)
+	await _sim_seconds(p_host, 0.25)   # detect scan -> CHASE
+	var w_body: Node3D = wk.get("_art_body") as Node3D
+	var w_head: Node3D = wk.find_child("Watcher_Head", true, false) as Node3D
+	var w_leg_l: Node3D = wk.find_child("Watcher_Leg_L", true, false) as Node3D
+	var w_leg_r: Node3D = wk.find_child("Watcher_Leg_R", true, false) as Node3D
+	var w_shin_l: Node3D = wk.find_child("Watcher_Shin_L", true, false) as Node3D
+	var w_shin_r: Node3D = wk.find_child("Watcher_Shin_R", true, false) as Node3D
+	var w_arm_l: Node3D = wk.find_child("Watcher_Arm_L", true, false) as Node3D
+	var w_arm_r: Node3D = wk.find_child("Watcher_Arm_R", true, false) as Node3D
+	var w_fore_l: Node3D = wk.find_child("Watcher_Forearm_L", true, false) as Node3D
+	var w_claw_l: Node3D = wk.find_child("Watcher_Claw_L", true, false) as Node3D
+	var w_ear_l: Node3D = wk.find_child("Watcher_Ear_L", true, false) as Node3D
+	var w_ears: Node3D = wk.get("_art_eyes") as Node3D   # Watcher_Eyes (glow/eye-scale target)
+	var w_glow_m: StandardMaterial3D = wk.get("_art_glow_mat") as StandardMaterial3D
+	var w_vis: Node3D = wk.get("_visual_root") as Node3D
+	var w_stride: float = float(wk.get_state_info().get("gait_stride", 0.0))
+	var w_prev_phase: float = float(wk.get_state_info().get("gait_phase", 0.0))
+	var w_prev_pos: Vector3 = wk.global_position
+	var w_phase_acc: float = 0.0
+	var w_dist_acc: float = 0.0
+	var w_speed_max: float = 0.0
+	var w_leg_max: float = 0.0
+	var w_anti_ok: bool = true
+	var w_arm_ok: bool = true
+	var w_shin_min: float = 0.0
+	var w_both_lift: bool = false
+	var w_body_lo: float = 99.0
+	var w_body_hi: float = -99.0
+	for _i in 14:
+		await p_host.get_tree().physics_frame
+		var wg: Dictionary = wk.get_state_info()
+		var wph: float = float(wg.get("gait_phase", 0.0))
+		w_phase_acc += wrapf(wph - w_prev_phase, 0.0, TAU)
+		w_prev_phase = wph
+		w_dist_acc += Vector2(wk.global_position.x - w_prev_pos.x, wk.global_position.z - w_prev_pos.z).length()
+		w_prev_pos = wk.global_position
+		w_speed_max = maxf(w_speed_max, float(wg.get("anim_speed", 0.0)))
+		var wl: float = w_leg_l.rotation.x
+		var wr: float = w_leg_r.rotation.x
+		w_leg_max = maxf(w_leg_max, maxf(absf(wl), absf(wr)))
+		if absf(wl) > 0.2 and absf(wl + wr) > 0.03:
+			w_anti_ok = false
+		# Arms swing opposite the same-side leg (Arm_L is paired with Leg_R's phase).
+		if wl > 0.16 and w_arm_l.rotation.x > -0.03:
+			w_arm_ok = false
+		if wl < -0.16 and w_arm_l.rotation.x < 0.03:
+			w_arm_ok = false
+		w_shin_min = minf(w_shin_min, minf(w_shin_l.rotation.x, w_shin_r.rotation.x))
+		if w_shin_l.rotation.x < -0.03 and w_shin_r.rotation.x < -0.03:
+			w_both_lift = true
+		w_body_lo = minf(w_body_lo, w_body.position.y)
+		w_body_hi = maxf(w_body_hi, w_body.position.y)
+	var w_phase_expect: float = TAU * w_dist_acc / w_stride
+	_check("Watcher gait (real chase movement): gait_phase advances with distance (TAU*moved/stride), anim_speed > 2, stride ~1.45 m, lower chase stance", w_dist_acc > 1.5 and w_speed_max > 2.0 and w_phase_acc > 1.0 and absf(w_phase_acc - w_phase_expect) <= 0.08 * w_phase_expect + 0.02 and w_stride >= 1.35 and w_stride <= 1.55 and w_body.position.y < 0.0, "dist=%.2f phase=%.2f expect=%.2f speed=%.2f stride=%.2f body_y=%.3f" % [w_dist_acc, w_phase_acc, w_phase_expect, w_speed_max, w_stride, w_body.position.y])
+	_check("Watcher gait limbs: legs alternate (L = -R, > 0.25 rad), one knee lifts at a time, arms/forearms swing opposite the same-side leg, torso bobs", w_leg_max > 0.25 and w_anti_ok and w_arm_ok and w_shin_min < -0.2 and not w_both_lift and (w_body_hi - w_body_lo) > 0.02, "leg_max=%.2f anti=%s arms=%s shin_min=%.2f both=%s body_range=%.3f" % [w_leg_max, str(w_anti_ok), str(w_arm_ok), w_shin_min, str(w_both_lift), w_body_hi - w_body_lo])
+	# ---- Watcher rig poses (freeze AI) ----
+	wk.set_physics_process(false)
+	wk.call("_reset_gait_state")
+	wk.set("_windup_remaining", -1.0)
+	wk.set("_fx_windup", 0.0)
+	wk.set("_fx_swing", 0.0)
+	await _anim_frames(p_host, 12)
+	# Idle head scan + ear twitch.
+	var w_head_lo: float = 99.0
+	var w_head_hi: float = -99.0
+	var w_ear_lo: float = 99.0
+	var w_ear_hi: float = -99.0
+	for _i in 16:
+		await p_host.get_tree().physics_frame
+		w_head_lo = minf(w_head_lo, w_head.rotation.y)
+		w_head_hi = maxf(w_head_hi, w_head.rotation.y)
+		w_ear_lo = minf(w_ear_lo, w_ear_l.rotation.z)
+		w_ear_hi = maxf(w_ear_hi, w_ear_l.rotation.z)
+	_check("Watcher pose (idle): head scans left/right, ears fan-twitch, limbs at rest with breathing", (w_head_hi - w_head_lo) > 0.02 and (w_ear_hi - w_ear_lo) > 0.02 and absf(w_leg_l.rotation.x) < 0.03 and absf(w_arm_l.rotation.x) < 0.06 and absf(w_body.position.y) < 0.04, "head_range=%.3f ear_range=%.3f arm=%.3f body_y=%.3f" % [w_head_hi - w_head_lo, w_ear_hi - w_ear_lo, w_arm_l.rotation.x, w_body.position.y])
+	# Wind-up coil: arms drawn back, crouched.
+	var w_rest_arm: float = w_arm_l.rotation.x
+	var w_rest_fore: float = w_fore_l.rotation.x
+	wk.set("_windup_remaining", 0.8)
+	await _anim_frames(p_host, 10)
+	var w_wind_ok: bool = float(wk.get_state_info().get("windup_pose", 0.0)) > 0.85 and w_arm_l.rotation.x < -0.3 and w_fore_l.rotation.x < -0.25 and w_body.position.y < -0.07 and w_body.rotation.x > 0.04
+	wk.set("_windup_remaining", -1.0)
+	wk.set("state_id", BaseEnemy.STATE_PATROL)
+	await _anim_frames(p_host, 12)
+	var w_wind_info: Dictionary = wk.get_state_info()
+	var w_wind_reset: bool = float(w_wind_info.get("windup_pose", 1.0)) < 0.05 and absf(w_arm_l.rotation.x) < 0.08 and absf(w_body.position.y) < 0.05
+	_check("Watcher pose (wind-up coil): arms drawn back, crouched/torso coiled back; clears back to rest when the wind-up ends", w_wind_ok and w_wind_reset, "ok=%s reset=%s arm=%.2f fore=%.2f body_y=%.2f body_pitch=%.2f" % [str(w_wind_ok), str(w_wind_reset), w_arm_l.rotation.x, w_fore_l.rotation.x, w_body.position.y, w_body.rotation.x])
+	# Maul lunge.
+	wk.call("_on_enemy_event", "attack", {})
+	await _anim_frames(p_host, 2)
+	var w_sw_root: float = w_vis.rotation.x
+	var w_sw_arm: float = w_arm_l.rotation.x
+	var w_sw_fore: float = w_fore_l.rotation.x
+	var w_sw_claw: float = w_claw_l.rotation.x
+	await _anim_frames(p_host, 14)
+	var w_sw_reset: bool = absf(w_vis.rotation.x) < 0.04 and absf(w_arm_l.rotation.x) < 0.08 and absf(w_fore_l.rotation.x) < 0.08 and absf(w_claw_l.rotation.x) < 0.06
+	_check("Watcher pose (maul lunge): root lunges forward, arms/forearms thrown forward and claws rake down, then everything resets to rest", w_sw_root < -0.05 and w_sw_arm > 0.25 and w_sw_fore > 0.12 and w_sw_claw < -0.12 and w_sw_reset, "root=%.2f arm=%.2f fore=%.2f claw=%.2f reset=%s" % [w_sw_root, w_sw_arm, w_sw_fore, w_sw_claw, str(w_sw_reset)])
+	# Stun droop + shake, death collapse.
+	wk.set("_stun_time", 5.0)
+	wk.set("state_id", BaseEnemy.STATE_STUNNED)
+	await _anim_frames(p_host, 8)
+	var w_stun_roll: float = await _rot_range_z(w_body, p_host, 8)
+	_check("Watcher pose (stun): head droops, body sinks and shakes, eyes dim", w_head.rotation.x > 0.2 and w_body.position.y < -0.1 and w_stun_roll > 0.015 and w_ears.scale.x > 0.85 and w_ears.scale.x < 0.95 and w_glow_m.emission_energy_multiplier < 0.8, "head=%.2f body_y=%.2f roll=%.3f eye_scale=%.2f glow=%.2f" % [w_head.rotation.x, w_body.position.y, w_stun_roll, w_ears.scale.x, w_glow_m.emission_energy_multiplier])
+	wk.set("_stun_time", 0.0)
+	wk.set("state_id", BaseEnemy.STATE_PATROL)
+	await _anim_frames(p_host, 12)
+	var w_stun_reset: bool = w_body.position.y > -0.05 and absf(w_head.rotation.x) < 0.1 and absf(w_arm_l.rotation.x) < 0.08
+	wk.set("alive", false)
+	await _anim_frames(p_host, 10)
+	var w_dead_ok: bool = w_body.position.y < -0.3 and w_head.rotation.x > 0.3 and w_glow_m.emission_energy_multiplier <= 0.01 and w_ears.scale.x < 0.9
+	wk.set("alive", true)
+	await _anim_frames(p_host, 12)
+	var w_revive_ok: bool = w_body.position.y > -0.05 and absf(w_head.rotation.x) < 0.1 and absf(w_arm_l.rotation.x) < 0.08
+	_check("Watcher poses (stun / death): stun droop clears back to rest; death collapses the sentinel (drops, torso/head pitch down, eyes out) and reviving resets the rig cleanly", w_stun_reset and w_dead_ok and w_revive_ok, "stun_reset=%s dead=%s revive=%s body_y=%.2f head=%.2f" % [str(w_stun_reset), str(w_dead_ok), str(w_revive_ok), w_body.position.y, w_head.rotation.x])
+	await _free_arena(p_host, root_w)
+
+	# =========================================================================================
+	# C. LURKER: real diagonal skitter while fleeing, stop/hide tuck/unfold, then rig poses
+	# =========================================================================================
+	_reset_time_scale()
+	var arena_k: Dictionary = _make_arena(p_host, "AnimLurkerArena")
+	var root_k: Node3D = arena_k["root"] as Node3D
+	var k_fac: MockFacility = arena_k["facility"] as MockFacility
+	k_fac.hiding_spots = [Vector3(10.0, 0.0, 0.0)]
+	var k_p: MockPlayer = _add_player(root_k, 1, Vector3(0.0, 0.0, 0.0), "Iris", "uuid-iris")
+	k_p.look_dir = Vector3(0.0, 0.0, 1.0)
+	var kk := LurkerEnemy.new()
+	_no_grace(kk)
+	kk.name = "AnimLurker"
+	kk.position = Vector3(0.0, 0.0, 6.0)
+	kk.setup_enemy("AnimLurker", 1)
+	root_k.add_child(kk)
+	var k_entered_flee: bool = await _wait_until(p_host, func() -> bool: return int(kk.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_FLEE, 1.0)
+	await _anim_frames(p_host, 3)
+	var k_body: Node3D = kk.get("_art_body") as Node3D
+	var k_leg_fl: Node3D = kk.find_child("Lurker_Leg_FL", true, false) as Node3D
+	var k_leg_fr: Node3D = kk.find_child("Lurker_Leg_FR", true, false) as Node3D
+	var k_leg_rl: Node3D = kk.find_child("Lurker_Leg_RL", true, false) as Node3D
+	var k_leg_rr: Node3D = kk.find_child("Lurker_Leg_RR", true, false) as Node3D
+	var k_shin_fl: Node3D = kk.find_child("Lurker_Shin_FL", true, false) as Node3D
+	var k_shin_fr: Node3D = kk.find_child("Lurker_Shin_FR", true, false) as Node3D
+	var k_shin_rr: Node3D = kk.find_child("Lurker_Shin_RR", true, false) as Node3D
+	var k_eye: Node3D = kk.get("_art_eye_cluster") as Node3D
+	var k_mand_l: Node3D = kk.find_child("Lurker_Mandible_L", true, false) as Node3D
+	var k_palp_l: Node3D = kk.find_child("Lurker_Pedipalp_L", true, false) as Node3D
+	var k_glow_m: StandardMaterial3D = kk.get("_art_eye_mat") as StandardMaterial3D
+	var k_vis: Node3D = kk.get("_visual_root") as Node3D
+	var k_stride: float = float(kk.get_state_info().get("gait_stride", 0.0))
+	var k_prev_phase: float = float(kk.get_state_info().get("gait_phase", 0.0))
+	var k_prev_pos: Vector3 = kk.global_position
+	var k_phase_acc: float = 0.0
+	var k_dist_acc: float = 0.0
+	var k_speed_max: float = 0.0
+	var k_leg_max: float = 0.0
+	var k_diag_ok: bool = true
+	var k_shin_min: float = 0.0
+	var k_both_lift: bool = false
+	var k_body_lo: float = 99.0
+	var k_body_hi: float = -99.0
+	var k_eye_y_lo: float = 99.0
+	var k_eye_y_hi: float = -99.0
+	var k_mand_lo: float = 99.0
+	var k_mand_hi: float = -99.0
+	for _i in 12:
+		await p_host.get_tree().physics_frame
+		var kg: Dictionary = kk.get_state_info()
+		var kph: float = float(kg.get("gait_phase", 0.0))
+		k_phase_acc += wrapf(kph - k_prev_phase, 0.0, TAU)
+		k_prev_phase = kph
+		k_dist_acc += Vector2(kk.global_position.x - k_prev_pos.x, kk.global_position.z - k_prev_pos.z).length()
+		k_prev_pos = kk.global_position
+		k_speed_max = maxf(k_speed_max, float(kg.get("anim_speed", 0.0)))
+		var fl: float = k_leg_fl.rotation.x
+		var fr: float = k_leg_fr.rotation.x
+		var rl: float = k_leg_rl.rotation.x
+		var rr: float = k_leg_rr.rotation.x
+		k_leg_max = maxf(k_leg_max, maxf(absf(fl), absf(fr)))
+		if absf(fl) > 0.2 and not ((fl * fr) < 0.0 and (fl * rr) > 0.0 and (fr * rl) > 0.0):
+			k_diag_ok = false
+		k_shin_min = minf(k_shin_min, minf(k_shin_fl.rotation.x, k_shin_fr.rotation.x))
+		if k_shin_fl.rotation.x < -0.03 and k_shin_fr.rotation.x < -0.03:
+			k_both_lift = true
+		k_body_lo = minf(k_body_lo, k_body.position.y)
+		k_body_hi = maxf(k_body_hi, k_body.position.y)
+		k_eye_y_lo = minf(k_eye_y_lo, k_eye.position.y)
+		k_eye_y_hi = maxf(k_eye_y_hi, k_eye.position.y)
+		k_mand_lo = minf(k_mand_lo, k_mand_l.rotation.y)
+		k_mand_hi = maxf(k_mand_hi, k_mand_l.rotation.y)
+	var k_phase_expect: float = TAU * k_dist_acc / k_stride
+	_check("Lurker gait (real flee movement): gait_phase advances with distance (TAU*moved/stride), anim_speed > 2.5, stride ~1.05 m, low scurry stance", k_entered_flee and k_dist_acc > 1.5 and k_speed_max > 2.5 and k_phase_acc > 1.0 and absf(k_phase_acc - k_phase_expect) <= 0.08 * k_phase_expect + 0.02 and k_stride >= 0.95 and k_stride <= 1.15, "dist=%.2f phase=%.2f expect=%.2f speed=%.2f stride=%.2f" % [k_dist_acc, k_phase_acc, k_phase_expect, k_speed_max, k_stride])
+	_check("Lurker skitter: DIAGONAL 4-leg gait (FL+RR vs FR+RL opposite), one shin pair lifts at a time, body bobs, eye cluster bobs/leads, mandibles + pedipalps chomp", k_leg_max > 0.25 and k_diag_ok and k_shin_min < -0.2 and not k_both_lift and (k_body_hi - k_body_lo) > 0.02 and (k_eye_y_hi - k_eye_y_lo) > 0.02 and (k_mand_hi - k_mand_lo) > 0.05, "leg_max=%.2f diag=%s shin_min=%.2f both=%s body_range=%.3f eye_range=%.3f mand_range=%.3f" % [k_leg_max, str(k_diag_ok), k_shin_min, str(k_both_lift), k_body_hi - k_body_lo, k_eye_y_hi - k_eye_y_lo, k_mand_hi - k_mand_lo])
+	# It reaches its hide spot, waits, then hides: phase freezes, speed damps, limbs fold into the tuck.
+	var k_hid: bool = await _wait_until(p_host, func() -> bool: return kk.is_hidden(), 8.0)
+	var k_tuck_ok: bool = await _wait_until(p_host, func() -> bool: return float(kk.get_state_info().get("tuck_pose", 0.0)) > 0.9, 1.5)
+	await _anim_frames(p_host, 8)
+	var k_hid_info: Dictionary = kk.get_state_info()
+	var k_hid_phase: float = float(k_hid_info.get("gait_phase", 0.0))
+	await _anim_frames(p_host, 8)
+	var k_hid_info2: Dictionary = kk.get_state_info()
+	_check("Lurker hidden: stops moving (phase frozen, speed 0, no stepping) and tucks the legs under the body (folded pose, lowered body)", k_hid and k_tuck_ok and absf(k_hid_phase - float(k_hid_info2.get("gait_phase", 0.0))) < 0.01 and float(k_hid_info2.get("anim_speed", 1.0)) < 0.05 and float(k_hid_info2.get("gait_blend", 1.0)) < 0.05 and k_leg_fl.rotation.x > 0.25 and k_leg_fr.rotation.x > 0.25 and k_shin_fl.rotation.x < -0.3 and k_body.position.y < -0.07, "hid=%s tuck=%s phase=%.3f->%.3f speed=%.3f leg=%.2f/%.2f shin=%.2f body_y=%.3f" % [str(k_hid), str(k_tuck_ok), k_hid_phase, float(k_hid_info2.get("gait_phase", 0.0)), float(k_hid_info2.get("anim_speed", 1.0)), k_leg_fl.rotation.x, k_leg_fr.rotation.x, k_shin_fl.rotation.x, k_body.position.y])
+	# ---- Lurker rig poses (freeze AI): unfold after emerge, wind-up coil, lunge, stun, death ----
+	kk.set_physics_process(false)
+	kk.set("_hidden", false)
+	kk.set("state_id", BaseEnemy.STATE_PATROL)
+	kk.set("velocity", Vector3.ZERO)
+	await _anim_frames(p_host, 12)
+	var k_unfold_info: Dictionary = kk.get_state_info()
+	var k_unfold_ok: bool = float(k_unfold_info.get("tuck_pose", 1.0)) < 0.05 and absf(k_leg_fl.rotation.x) < 0.06 and absf(k_shin_fl.rotation.x) < 0.06 and k_body.position.y > -0.03
+	kk.set("_windup_remaining", 0.8)
+	var k_wind_palp_min: float = 99.0
+	var k_wind_body_pitch_hi: float = -99.0
+	for _wi in 10:
+		await p_host.get_tree().physics_frame
+		k_wind_palp_min = minf(k_wind_palp_min, k_palp_l.rotation.x)
+		k_wind_body_pitch_hi = maxf(k_wind_body_pitch_hi, k_body.rotation.x)
+	var k_wind_ok: bool = float(kk.get_state_info().get("windup_pose", 0.0)) > 0.85 and k_wind_body_pitch_hi > 0.07 and k_leg_fl.rotation.x > 0.1 and k_mand_l.rotation.y > 0.12 and k_wind_palp_min < -0.15
+	kk.set("_windup_remaining", -1.0)
+	await _anim_frames(p_host, 12)
+	var k_wind_reset: bool = float(kk.get_state_info().get("windup_pose", 1.0)) < 0.05 and absf(k_leg_fl.rotation.x) < 0.06 and absf(k_mand_l.rotation.y) < 0.12
+	_check("Lurker poses (unfold after emerge / wind-up coil): emerging unfolds the tucked limbs cleanly; the ambush wind-up coils (raised torso, crouched legs, mandibles/pedipalps spread wide) and resets", k_unfold_ok and k_wind_ok and k_wind_reset, "unfold=%s ok=%s reset=%s body_pitch_max=%.2f leg=%.2f mand=%.2f palp_min=%.2f" % [str(k_unfold_ok), str(k_wind_ok), str(k_wind_reset), k_wind_body_pitch_hi, k_leg_fl.rotation.x, k_mand_l.rotation.y, k_wind_palp_min])
+	kk.call("_on_enemy_event", "attack", {})
+	await _anim_frames(p_host, 2)
+	var k_sw_root: float = k_vis.rotation.x
+	var k_sw_body: float = k_body.rotation.x
+	var k_sw_palp: float = k_palp_l.rotation.x
+	await _anim_frames(p_host, 10)
+	var k_sw_reset: bool = absf(k_vis.rotation.x) < 0.04 and absf(k_leg_fl.rotation.x) < 0.06
+	kk.set("_stun_time", 5.0)
+	kk.set("state_id", BaseEnemy.STATE_STUNNED)
+	await _anim_frames(p_host, 8)
+	var k_stun_roll: float = await _rot_range_z(k_body, p_host, 8)
+	var k_stun_ok: bool = k_body.position.y < -0.07 and k_leg_fl.rotation.x > 0.25 and k_stun_roll > 0.015
+	kk.set("_stun_time", 0.0)
+	kk.set("state_id", BaseEnemy.STATE_PATROL)
+	await _anim_frames(p_host, 12)
+	var k_stun_reset: bool = k_body.position.y > -0.04 and absf(k_leg_fl.rotation.x) < 0.06
+	kk.set("alive", false)
+	await _anim_frames(p_host, 10)
+	var k_dead_ok: bool = k_body.position.y < -0.1 and k_leg_fl.rotation.x > 0.3 and k_shin_fl.rotation.x < -0.4 and k_eye.scale.x < 0.85 and k_glow_m.emission_energy_multiplier <= 0.01
+	kk.set("alive", true)
+	await _anim_frames(p_host, 12)
+	var k_revive_ok: bool = k_body.position.y > -0.05 and absf(k_leg_fl.rotation.x) < 0.06
+	_check("Lurker poses (lunge / stun / death): lunge pitches forward with pedipalps thrust; stun tucks/shakes; death curls (legs folded, body dropped, eyes out); all reshape back to rest afterwards", k_sw_root < -0.05 and k_sw_body < -0.03 and k_sw_palp > 0.12 and k_sw_reset and k_stun_ok and k_stun_reset and k_dead_ok and k_revive_ok, "lunge root=%.2f body=%.2f palp=%.2f reset=%s stun=%s stun_reset=%s dead=%s revive=%s" % [k_sw_root, k_sw_body, k_sw_palp, str(k_sw_reset), str(k_stun_ok), str(k_stun_reset), str(k_dead_ok), str(k_revive_ok)])
+	await _free_arena(p_host, root_k)
+
+	# =========================================================================================
+	# D. CLIENT SYNC: remote snapshots + gait RPC -> stepping (not sliding), stop, snap, stun
+	# =========================================================================================
+	_reset_time_scale()
+	var arena_c: Dictionary = _make_arena(p_host, "AnimClientArena")
+	var root_c: Node3D = arena_c["root"] as Node3D
+	var cw := WatcherEnemy.new()
+	_no_grace(cw)
+	cw.name = "AnimClientWatcher"
+	cw.position = Vector3(0.0, 0.0, 0.0)
+	cw.setup_enemy("AnimClientWatcher", 1)
+	root_c.add_child(cw)
+	await _sim_seconds(p_host, 0.1)
+	cw.set_physics_process(false)   # script the client mirror by hand (snapshots + _client_tick)
+	_check("Client sync API: _rpc_enemy_gait(phase, speed) exists alongside the unchanged 4-arg _rpc_enemy_state (compact 2-float gait snapshot)", cw.has_method("_rpc_enemy_gait") and cw.has_method("_rpc_enemy_state"))
+	var c_vis: Node3D = cw.get("_visual_root") as Node3D
+	var c_body: Node3D = cw.get("_art_body") as Node3D
+	var c_leg_l: Node3D = cw.find_child("Watcher_Leg_L", true, false) as Node3D
+	var c_leg_r: Node3D = cw.find_child("Watcher_Leg_R", true, false) as Node3D
+	var c_arm_l: Node3D = cw.find_child("Watcher_Arm_L", true, false) as Node3D
+	var c_stride: float = float(cw.get_state_info().get("gait_stride", 1.45))
+	cw.call("_rpc_enemy_state", Vector3(0.0, 0.0, 0.0), 0.0, BaseEnemy.STATE_CHASE, BaseEnemy.FLAG_VISIBLE)
+	cw.call("_rpc_enemy_gait", 0.0, 3.5)
+	var c_dt: float = 1.0 / 60.0
+	var c_target := Vector3(0.0, 0.0, 0.0)
+	var c_host_phase: float = 0.0
+	var c_client_phase_acc: float = 0.0
+	var c_prev_phase: float = 0.0
+	var c_client_moved: float = 0.0
+	var c_prev_p: Vector3 = cw.global_position
+	var c_speed_max: float = 0.0
+	var c_leg_max: float = 0.0
+	var c_anti_ok: bool = true
+	var c_arm_ok: bool = true
+	var c_snap_count: int = int(cw.get_state_info().get("gait_sync_count", 0))
+	for fr_i in 54:
+		if fr_i % 6 == 0 and fr_i <= 42:
+			# Host snapshot (~10 Hz): target 0.35 m further along -Z each time (~3.5 m/s).
+			c_target += Vector3(0.0, 0.0, -0.35)
+			c_host_phase = fposmod(c_host_phase + TAU * 0.35 / c_stride, TAU)
+			cw.call("_rpc_enemy_state", c_target, 0.0, BaseEnemy.STATE_CHASE, BaseEnemy.FLAG_VISIBLE)
+			cw.call("_rpc_enemy_gait", c_host_phase, 3.5)
+		cw.call("_client_tick", c_dt)
+		var cg: Dictionary = cw.get_state_info()
+		c_speed_max = maxf(c_speed_max, float(cg.get("anim_speed", 0.0)))
+		var cph: float = float(cg.get("gait_phase", 0.0))
+		c_client_phase_acc += wrapf(cph - c_prev_phase, 0.0, TAU)
+		c_prev_phase = cph
+		c_client_moved += Vector2(cw.global_position.x - c_prev_p.x, cw.global_position.z - c_prev_p.z).length()
+		c_prev_p = cw.global_position
+		await p_host.get_tree().process_frame
+		if fr_i >= 8:
+			c_leg_max = maxf(c_leg_max, maxf(absf(c_leg_l.rotation.x), absf(c_leg_r.rotation.x)))
+			if absf(c_leg_l.rotation.x) > 0.15 and absf(c_leg_l.rotation.x + c_leg_r.rotation.x) > 0.03:
+				c_anti_ok = false
+			if c_leg_l.rotation.x > 0.15 and c_arm_l.rotation.x > -0.02:
+				c_arm_ok = false
+			if c_leg_l.rotation.x < -0.15 and c_arm_l.rotation.x < 0.02:
+				c_arm_ok = false
+	var c_info: Dictionary = cw.get_state_info()
+	var c_phase_expect: float = TAU * c_client_moved / c_stride
+	_check("Client sync (moving): interpolated snapshots + _rpc_enemy_gait make the client STEP — speed derived from interpolated displacement, gait phase advances with its own movement (TAU*moved/stride), legs alternate and arms counter-swing (no sliding, no moonwalk)", cw.global_position.distance_to(c_target) < 0.15 and c_client_moved > 2.0 and c_speed_max > 1.5 and absf(c_client_phase_acc - c_phase_expect) <= 0.12 * c_phase_expect + 0.05 and c_leg_max > 0.2 and c_anti_ok and c_arm_ok and int(c_info.get("gait_sync_count", 0)) >= c_snap_count + 7 and is_equal_approx(float(c_info.get("net_gait_speed", 0.0)), 3.5), "moved=%.2f z=%.2f target=%.2f speed=%.2f phase=%.2f expect=%.2f leg_max=%.2f anti=%s arm=%s syncs=%d net_speed=%.1f" % [c_client_moved, cw.global_position.z, c_target.z, c_speed_max, c_client_phase_acc, c_phase_expect, c_leg_max, str(c_anti_ok), str(c_arm_ok), int(c_info.get("gait_sync_count", 0)) - c_snap_count, float(c_info.get("net_gait_speed", 0.0))])
+	# Snapshots stop: the client finishes interpolating, then idles WITH REST LIMBS and a frozen phase.
+	for _i in 44:
+		cw.call("_client_tick", c_dt)
+		await p_host.get_tree().process_frame
+	var c_stop_info: Dictionary = cw.get_state_info()
+	var c_stop_phase_a: float = float(c_stop_info.get("gait_phase", 0.0))
+	var c_stop_pos: Vector3 = cw.global_position
+	var c_stop_leg_max: float = 0.0
+	var c_stop_phase_range: float = 0.0
+	var c_stop_lo: float = 99.0
+	var c_stop_hi: float = -99.0
+	for _i in 14:
+		cw.call("_client_tick", c_dt)
+		await p_host.get_tree().process_frame
+		var cph2: float = float(cw.get_state_info().get("gait_phase", 0.0))
+		c_stop_lo = minf(c_stop_lo, cph2)
+		c_stop_hi = maxf(c_stop_hi, cph2)
+		c_stop_leg_max = maxf(c_stop_leg_max, maxf(absf(c_leg_l.rotation.x), absf(c_leg_r.rotation.x)))
+	c_stop_phase_range = c_stop_hi - c_stop_lo
+	_check("Client sync (stopped): when snapshots stop the client settles (speed -> 0), the gait phase FREEZES and the legs damp to rest — zero idle-slide/moonwalk on remote monsters", cw.global_position.distance_to(c_target) < 0.02 and cw.global_position.distance_to(c_stop_pos) < 0.01 and float(c_stop_info.get("anim_speed", 1.0)) < 0.05 and c_stop_phase_range < 0.005 and absf(c_stop_phase_a - c_stop_hi) < 0.01 and c_stop_leg_max < 0.06 and absf(c_body.position.y) < 0.04, "z=%.3f target=%.3f speed=%.3f phase_range=%.5f leg_max=%.3f body_y=%.3f" % [cw.global_position.z, c_target.z, float(c_stop_info.get("anim_speed", 1.0)), c_stop_phase_range, c_stop_leg_max, c_body.position.y])
+	# Teleport / large jump snapshot: the client's gait restarts from the host's replicated phase.
+	cw.call("_rpc_enemy_state", c_target + Vector3(0.0, 0.0, -12.0), 0.0, BaseEnemy.STATE_CHASE, BaseEnemy.FLAG_VISIBLE)
+	cw.call("_rpc_enemy_gait", 2.0, 0.0)
+	cw.call("_client_tick", c_dt)
+	var c_tp_info: Dictionary = cw.get_state_info()
+	_check("Client sync (teleport): a > 3 m repositioning snapshot snaps the gait phase to the host's replicated phase and resets the step speed (no giant phase jump / slide)", absf(float(c_tp_info.get("gait_phase", 0.0)) - 2.0) < 0.001 and float(c_tp_info.get("anim_speed", 1.0)) <= 0.0 and is_equal_approx(float(c_tp_info.get("net_gait_phase", 0.0)), 2.0), "phase=%.3f speed=%.3f net_phase=%.3f" % [float(c_tp_info.get("gait_phase", 0.0)), float(c_tp_info.get("anim_speed", 0.0)), float(c_tp_info.get("net_gait_phase", 0.0))])
+	# Stunned snapshot: a stunned client never steps even while its interpolated position still moves.
+	var c_stun_base: Vector3 = c_target + Vector3(0.0, 0.0, -12.0)
+	cw.call("_rpc_enemy_state", c_stun_base, 0.0, BaseEnemy.STATE_STUNNED, BaseEnemy.FLAG_VISIBLE)
+	cw.call("_rpc_enemy_gait", 1.0, 0.0)
+	cw.call("_client_tick", c_dt)
+	var c_stun_phase: float = float(cw.get_state_info().get("gait_phase", 0.0))
+	var c_stun_speed: float = 0.0
+	for _i in 10:
+		cw.call("_client_tick", c_dt)
+		c_stun_speed = maxf(c_stun_speed, float(cw.get_state_info().get("anim_speed", 0.0)))
+	var c_stun_end: Dictionary = cw.get_state_info()
+	_check("Client sync (stun): a stunned client holds its phase and never builds step speed (limbs freeze into the stun pose); malformed gait snapshots are ignored", c_stun_speed <= 0.001 and absf(float(c_stun_end.get("gait_phase", 0.0)) - c_stun_phase) < 0.001 and int(c_stun_end.get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "speed=%.4f phase=%.3f->%.3f" % [c_stun_speed, c_stun_phase, float(c_stun_end.get("gait_phase", 0.0))])
+	var c_net_before: float = float(c_stun_end.get("net_gait_phase", 0.0))
+	cw.call("_rpc_enemy_gait", NAN, 2.0)
+	cw.call("_rpc_enemy_gait", 99.0, -5.0)
+	var c_nan_info: Dictionary = cw.get_state_info()
+	_check("Client sync: malformed gait snapshot (NaN phase) ignored, speed clamped to [0, 14]", (c_nan_info.get("net_gait_phase", 0.0) as float) != 99.0 and float(c_nan_info.get("net_gait_speed", 0.0)) == 0.0 and is_finite(float(c_nan_info.get("net_gait_phase", 0.0))), "net_phase=%.3f net_speed=%.2f" % [float(c_nan_info.get("net_gait_phase", 0.0)), float(c_nan_info.get("net_gait_speed", 0.0))])
+	var _unused_net: float = c_net_before
+	await _free_arena(p_host, root_c)
+
+	# =========================================================================================
+	# E. MIMIC: base gait tracks its real movement; PlayerAvatar owns the robot locomotion
+	# =========================================================================================
+	_reset_time_scale()
+	var arena_m: Dictionary = _make_arena(p_host, "AnimMimicArena")
+	var root_m: Node3D = arena_m["root"] as Node3D
+	var m_p: MockPlayer = _add_player(root_m, 1, Vector3(0.0, 0.0, 0.0), "Maya", "uuid-maya")
+	m_p.look_dir = Vector3(0.0, 0.0, 1.0)
+	var mk := MimicEnemy.new()
+	_no_grace(mk)
+	mk.name = "AnimMimic"
+	mk.position = Vector3(0.0, 0.0, 9.0)   # outside the 5.5-7 m shadow band: it walks in
+	mk.setup_enemy("AnimMimic", 1)
+	root_m.add_child(mk)
+	var m_anchor: Node3D = mk.get("_avatar_anchor") as Node3D
+	var m_avatar: Node = mk.get("_avatar") as Node
+	var m_speed_max: float = 0.0
+	var m_phase_start: float = float(mk.get_state_info().get("gait_phase", 0.0))
+	var m_bob_range: float = 0.0
+	var m_bob_lo: float = 99.0
+	var m_bob_hi: float = -99.0
+	for _i in 24:
+		await p_host.get_tree().physics_frame
+		m_speed_max = maxf(m_speed_max, float(mk.get_state_info().get("anim_speed", 0.0)))
+		m_bob_lo = minf(m_bob_lo, m_anchor.position.y)
+		m_bob_hi = maxf(m_bob_hi, m_anchor.position.y)
+	m_bob_range = m_bob_hi - m_bob_lo
+	var m_info: Dictionary = mk.get_state_info()
+	var m_phase_moved: float = absf(wrapf(float(m_info.get("gait_phase", 0.0)) - m_phase_start, -PI, PI))
+	var m_avatar_has_gait: bool = m_avatar != null and m_avatar.has_method("get_locomotion_state")
+	_check("Mimic animation: base gait tracks its real shadowing movement (anim_speed > 1, phase advances); the PlayerAvatar owns locomotion when it has a gait (get_locomotion_state), otherwise the anchor gets an additive step bob/lean", m_speed_max > 1.0 and m_phase_moved > 0.3 and (m_avatar_has_gait or m_bob_range > 0.004) and m_avatar != null and m_avatar.has_method("set_crouched") and not bool(m_avatar.get("_crouched")), "speed_max=%.2f phase_moved=%.2f avatar_gait=%s bob_range=%.4f" % [m_speed_max, m_phase_moved, str(m_avatar_has_gait), m_bob_range])
+	await _free_arena(p_host, root_m)
+	_reset_time_scale()
+
+
+func _rot_range_z(node: Node3D, p_host: Node, frames: int) -> float:
+	## Max-min of a node's rotation.z over `frames` physics frames (shake / roll wobble).
+	var lo: float = node.rotation.z
+	var hi: float = node.rotation.z
+	for _i in frames:
+		await p_host.get_tree().physics_frame
+		lo = minf(lo, node.rotation.z)
+		hi = maxf(hi, node.rotation.z)
+	return hi - lo
 
 
 # ===========================================================================
@@ -2292,6 +2938,22 @@ func _test_blast_door(p_host: Node) -> void:
 	_check("Override prompt offers the 2.5 s hack", trap.get_override_prompt(p_outside) == "[E] Hack override (2.5 s)", trap.get_override_prompt(p_outside))
 	await _sim_seconds(p_host, 0.2)
 	_check("Lockdown art: slab drops in (slide ~0.0 on the floor) and strips pulse dim red", art_root != null and art_root.visible and absf(float(trap.get_state_info().get("door_slide", 1.0))) < 0.02 and absf(art_holder.position.y) < 0.02 and strip_mat.emission.r > 0.6 and strip_mat.emission.g < 0.25, "slide=%.3f col=%s" % [float(trap.get_state_info().get("door_slide", 1.0)), strip_mat.emission.to_html(false)])
+	# M6.5 trap animation: locking pins thrown outward, slab slam-settle vibration, then everything rests.
+	var bd_info_lock: Dictionary = trap.get_state_info()
+	var slab_node: Node3D = trap.get("_art_slab") as Node3D
+	var bolt_l_node: Node3D = trap.get("_art_bolt_l") as Node3D
+	var bolt_r_node: Node3D = trap.get("_art_bolt_r") as Node3D
+	var bolt_l_rest: Vector3 = trap.get("_bolt_rest_l") as Vector3
+	var bolt_r_rest: Vector3 = trap.get("_bolt_rest_r") as Vector3
+	var slab_rest_pos: Vector3 = trap.get("_slab_rest_pos") as Vector3
+	_check("Blast door art rig: Blast_Door slab + BlastDoor_Bolt_L/R locking pins cached (art_bolts == 2)", slab_node != null and bolt_l_node != null and bolt_r_node != null and int(bd_info_lock.get("art_bolts", 0)) == 2)
+	var bd_saw_vibe: float = absf(float(bd_info_lock.get("slam_vibe", 0.0)))
+	for _bi in 8:
+		await p_host.get_tree().physics_frame
+		bd_saw_vibe = maxf(bd_saw_vibe, absf(float(trap.get_state_info().get("slam_vibe", 0.0))))
+	await _sim_seconds(p_host, 0.9)
+	var bd_settled: Dictionary = trap.get_state_info()
+	_check("Blast door slam animation: slab lands (slide 0), locking pins throw outward into the frame (extension > 0.9, +-0.13 m along local X), slab vibrates after impact then settles back at rest", float(bd_info_lock.get("door_slide", 1.0)) < 0.02 and float(bd_settled.get("bolt_extension", 0.0)) > 0.9 and bolt_l_node.position.x < bolt_l_rest.x - 0.10 and bolt_r_node.position.x > bolt_r_rest.x + 0.10 and bolt_l_node.position.distance_to(bolt_l_rest + Vector3(-0.13 * float(bd_settled.get("bolt_extension", 0.0)), 0.0, 0.0)) < 0.005 and bd_saw_vibe > 0.002 and absf(float(bd_settled.get("slam_vibe", 1.0))) < 0.001 and slab_node.position.distance_to(slab_rest_pos) < 0.001, "slide=%.3f ext=%.2f boltL_dx=%.3f boltR_dx=%.3f vibe_max=%.4f settled=%.4f" % [float(bd_info_lock.get("door_slide", 9.0)), float(bd_settled.get("bolt_extension", 0.0)), bolt_l_node.position.x - bolt_l_rest.x, bolt_r_node.position.x - bolt_r_rest.x, bd_saw_vibe, float(bd_settled.get("slam_vibe", 1.0))])
 
 	# Trapped player using the override from inside is rejected.
 	trap._on_override_interact(p_inside)
@@ -2328,6 +2990,10 @@ func _test_blast_door(p_host: Node) -> void:
 	_check("2.5 s hack reopens the blast door", not trap.is_closed() and int(oinfo.get("override_count", 0)) == 1 and str(oinfo.get("last_open_reason", "")) == "override", "closed=%s reason=%s" % [str(oinfo.get("closed", true)), str(oinfo.get("last_open_reason", ""))])
 	_check("Blocker hidden again after reopening", blocker != null and not (blocker as StaticBody3D).visible)
 	_check("Release art: slab raised + hidden again, strips back to neutral amber-grey", art_root != null and not art_root.visible and absf(float(oinfo.get("door_slide", 0.0)) - 1.0) < 0.02 and strip_mat.emission.g > 0.45 and strip_mat.emission.r > strip_mat.emission.b, "slide=%.3f col=%s" % [float(oinfo.get("door_slide", 0.0)), strip_mat.emission.to_html(false)])
+	# M6.5: on release the locking pins retract into the slab and the slam offset is cleared.
+	await _sim_seconds(p_host, 0.45)
+	var bd_open_info: Dictionary = trap.get_state_info()
+	_check("Blast door release animation: locking pins retract (extension -> 0, bolts back at rest), slab clear of its slam offset", float(bd_open_info.get("bolt_extension", 1.0)) < 0.05 and bolt_l_node.position.distance_to(bolt_l_rest) < 0.01 and bolt_r_node.position.distance_to(bolt_r_rest) < 0.01 and slab_node.position.distance_to(slab_rest_pos) < 0.001 and absf(float(bd_open_info.get("slam_vibe", 1.0))) < 0.001, "ext=%.3f slab=%.4f" % [float(bd_open_info.get("bolt_extension", 1.0)), slab_node.position.distance_to(slab_rest_pos)])
 	_check("8 s re-arm cooldown starts after reopening", float(oinfo.get("cooldown", 0.0)) > 7.0 and float(oinfo.get("cooldown", 0.0)) <= 8.0, "cooldown=%.2f" % float(oinfo.get("cooldown", 0.0)))
 	_check("Override completion notifies the hacker", trap.last_notification.find("Override complete") != -1, trap.last_notification)
 	_check("no longer hacking after completion", not trap.is_hacking())
@@ -2429,6 +3095,12 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	_check("Tripwire has no floating text tags (zero Label3D in its subtree)", _collect_label3d(trap).is_empty(), "labels=%d" % _collect_label3d(trap).size())
 	_check("Tripwire builds emitter posts + beam", bool(trap.get_state_info().get("has_beam", false)))
 	_check("Tripwire uses art emitters at both endpoints + keeps the LaserBeam mesh", int(t_ainfo.get("art_emitters", 0)) == 2 and trap.get_node_or_null("EmitterArt0/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("EmitterArt1/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("BeamRig/LaserBeam") != null, "emitters=%d" % int(t_ainfo.get("art_emitters", 0)))
+	# M6.5 emitter rig: two Emitter_Rotor heads (each carrying an Emitter_Lens) cached for animation.
+	var tw_emitters: Array = trap.get("_emitters") as Array
+	var tw_rotor0: Node3D = (tw_emitters[0] as Dictionary).get("rotor") as Node3D if tw_emitters.size() >= 1 else null
+	var tw_rotor1: Node3D = (tw_emitters[1] as Dictionary).get("rotor") as Node3D if tw_emitters.size() >= 2 else null
+	var tw_lens0: Node3D = (tw_emitters[0] as Dictionary).get("lens") as Node3D if tw_emitters.size() >= 1 else null
+	_check("Tripwire emitter rig: 2 Emitter_Rotor heads each carrying an Emitter_Lens (cached for rotor animation)", int(t_ainfo.get("emitter_rotors", 0)) == 2 and tw_rotor0 != null and tw_rotor1 != null and tw_lens0 != null and tw_rotor0.get_parent() != null and trap.get_node_or_null("EmitterArt0/tripwire_emitter/Tripwire_Emitter/Emitter_Rotor/Emitter_Lens") != null, "rotors=%d" % int(t_ainfo.get("emitter_rotors", 0)))
 	_check("Tripwire beam is a thin semi-transparent red line (armed alpha ~0.55) with localized art LaserLens", t_beam_mat != null and t_beam_mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA and t_beam_mat.cull_mode == BaseMaterial3D.CULL_DISABLED and t_beam_mat.albedo_color.a >= 0.45 and t_beam_mat.albedo_color.a <= 0.56 and t_beam_mat.emission.r > 0.5 and t_lens_mat != null and ArtMaterials.base_material_name(t_lens_mat) == "LaserLens", "alpha=%.2f beam_e=%.2f lens_e=%.2f" % [t_beam_mat.albedo_color.a if t_beam_mat != null else -1.0, t_beam_mat.emission_energy_multiplier if t_beam_mat != null else -1.0, t_lens_mat.emission_energy_multiplier if t_lens_mat != null else -1.0])
 	_check("Standing player on the beam takes 50 damage (floor-1 lethality retune, was 20)", is_equal_approx(p1.damage_taken, 50.0), "dmg=%.1f" % p1.damage_taken)
 	var events: Array = p1.damage_events.duplicate(true)
@@ -2440,9 +3112,21 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	_check("Beam dims while recharging", bool(info.get("has_beam", false)) and float(info.get("visual_cooldown", 0.0)) > 0.0)
 	_check("Alarm noise is dispatched and attracts the Listener", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_CHASE or int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_INVESTIGATE, "listener state=%d" % int(listener.get_state_info().get("state_id", -1)))
 	_check("Listener was alerted by the alarm (has_target)", bool(listener.get_state_info().get("has_target", false)))
+	# M6.5 emitter animation: firing kicks the emitters (fast decaying spin + lens flash); ~0.2-0.4 s
+	# after the trigger the rotors are still spinning hard, then they sag and blink during cooldown.
+	var tw_kick_info: Dictionary = trap.get_state_info()
+	var tw_spin_a: float = float(tw_kick_info.get("rotor_spin", 0.0))
+	var tw_rotor_y_kick: float = tw_rotor0.rotation.y if tw_rotor0 != null else 0.0
+	await _sim_seconds(p_host, 0.03)
+	var tw_kick_info2: Dictionary = trap.get_state_info()
+	_check("Tripwire trigger animation: firing kicks the emitters - trigger_kick active, fast rotor spin, lens flash pulse, rotor heading spinning", float(tw_kick_info2.get("trigger_kick", 0.0)) > 0.1 and float(tw_kick_info2.get("rotor_spin_speed", 0.0)) > 1.0 and float(tw_kick_info.get("lens_pulse", 0.0)) > 0.3 and tw_rotor0 != null and absf(tw_rotor0.rotation.y - tw_rotor_y_kick) > 0.02, "kick=%.2f spin_speed=%.2f pulse=%.2f spin %.2f->%.2f dy=%.3f" % [float(tw_kick_info2.get("trigger_kick", 0.0)), float(tw_kick_info2.get("rotor_spin_speed", 0.0)), float(tw_kick_info.get("lens_pulse", 0.0)), tw_spin_a, float(tw_kick_info2.get("rotor_spin", 0.0)), absf(tw_rotor0.rotation.y - tw_rotor_y_kick) if tw_rotor0 != null else -1.0])
 	# After the short trigger flicker the beam dims almost off and the LaserLens dims for the recharge.
 	await _sim_seconds(p_host, 0.45)
 	_check("Tripwire art: flicker settles into near-off beam + dim LaserLens during cooldown", t_lens_mat.emission_energy_multiplier < 0.35 and t_beam_mat.emission_energy_multiplier < 0.25 and t_beam_mat.albedo_color.a < 0.2, "lens=%.2f beam=%.2f alpha=%.2f" % [t_lens_mat.emission_energy_multiplier, t_beam_mat.emission_energy_multiplier, t_beam_mat.albedo_color.a])
+	# M6.5: after the kick the emitter heads sag (pitched down) and blink while the 7 s cooldown recharges.
+	await _sim_seconds(p_host, 0.8)
+	var tw_sag_info: Dictionary = trap.get_state_info()
+	_check("Tripwire cooldown animation: after the kick the emitter heads sag (pitched down, rotor_sag > 0.15) and blink while the 7 s cooldown recharges", float(tw_sag_info.get("rotor_sag", 0.0)) > 0.15 and tw_rotor0 != null and tw_rotor0.rotation.x < -0.12 and float(tw_sag_info.get("trigger_kick", 1.0)) <= 0.0 and float(tw_sag_info.get("visual_cooldown", 0.0)) > 3.0, "sag=%.3f rotor_x=%.2f kick=%.2f cd=%.2f" % [float(tw_sag_info.get("rotor_sag", 0.0)), tw_rotor0.rotation.x if tw_rotor0 != null else 0.0, float(tw_sag_info.get("trigger_kick", 1.0)), float(tw_sag_info.get("visual_cooldown", 0.0))])
 	_check("Tripwire does not double-fire while the player stays in the beam during cooldown (50 total, 1 event, trigger_count 1)", is_equal_approx(p1.damage_taken, 50.0) and p1.damage_events.size() == 1 and int(trap.get_state_info().get("trigger_count", 0)) == 1, "dmg=%.1f events=%d trig=%d" % [p1.damage_taken, p1.damage_events.size(), int(trap.get_state_info().get("trigger_count", 0))])
 
 	# Floor scaling + plan-config rules: floor-1 = 50, +5 per floor (50 / 55 / 60 ...), cap 85. The legacy
@@ -2500,6 +3184,22 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	var rearmed: bool = await _wait_until(p_host, func() -> bool: return bool(trap.get_state_info().get("armed", false)), 8.0)
 	_check("Tripwire re-arms after ~7 s cooldown", rearmed and float(trap.get_state_info().get("cooldown", 1.0)) <= 0.0)
 	_check("Tripwire art: re-arm restores the armed beam (alpha 0.55, emission 1.6) + LaserLens (2.15)", absf(t_lens_mat.emission_energy_multiplier - 2.15) < 0.02 and absf(t_beam_mat.emission_energy_multiplier - 1.6) < 0.01 and absf(t_beam_mat.albedo_color.a - 0.55) < 0.01, "lens=%.2f beam=%.2f" % [t_lens_mat.emission_energy_multiplier, t_beam_mat.emission_energy_multiplier])
+	# M6.5: re-arm levels the sagging heads again, unwinds the spin, resets the lens flash, and the
+	# armed emitters sweep slowly (counter-phased) — the rotor never stays frozen cocked.
+	await _sim_seconds(p_host, 1.2)
+	var tw_armed_info: Dictionary = trap.get_state_info()
+	var tw_sw_min: float = 99.0
+	var tw_sw_max: float = -99.0
+	var tw_counter_ok: bool = true
+	for _ti in 24:
+		await p_host.get_tree().physics_frame
+		var r0y: float = tw_rotor0.rotation.y if tw_rotor0 != null else 0.0
+		var r1y: float = tw_rotor1.rotation.y if tw_rotor1 != null else 0.0
+		tw_sw_min = minf(tw_sw_min, r0y)
+		tw_sw_max = maxf(tw_sw_max, r0y)
+		if absf(r0y) > 0.03 and absf(r0y + r1y) > 0.01:
+			tw_counter_ok = false
+	_check("Tripwire armed animation: rotor sag cleared, spin unwound, lens flash off; emitters sweep slowly left/right and counter-phased (rotor 0 + rotor 1 = 0)", float(tw_armed_info.get("rotor_sag", 1.0)) < 0.02 and absf(float(tw_armed_info.get("rotor_spin", 1.0))) < 0.03 and float(tw_armed_info.get("lens_pulse", 1.0)) < 0.02 and (tw_sw_max - tw_sw_min) > 0.02 and tw_counter_ok and tw_rotor0 != null and absf(tw_rotor0.rotation.x) < 0.02 and tw_lens0 != null and tw_lens0.scale.distance_to(Vector3.ONE) < 0.01, "sag=%.3f spin=%.3f pulse=%.3f sweep=%.3f..%.3f counter=%s" % [float(tw_armed_info.get("rotor_sag", 1.0)), float(tw_armed_info.get("rotor_spin", 1.0)), float(tw_armed_info.get("lens_pulse", 1.0)), tw_sw_min, tw_sw_max, str(tw_counter_ok)])
 	await _sim_seconds(p_host, 0.3)
 	_check("Crouched player passes under the beam unharmed", is_equal_approx(p2.damage_taken, 0.0), "dmg=%.1f" % p2.damage_taken)
 	# Standing up in the beam triggers it again.
@@ -2549,11 +3249,35 @@ func _test_hallucination_vent(p_host: Node) -> void:
 	_check("Vent gas visual state runs (~2 s) and is headless-safe (no particles)", float(vinfo.get("gas_time", 0.0)) > 0.0 and not bool(vinfo.get("has_particles", true)))
 	_check("Vent art: gas brightens the murky moss/violet under-glow (0.8-1.3, not neon)", v_glow.emission_energy_multiplier > 0.8 and v_glow.emission_energy_multiplier <= 1.3, "e=%.2f" % v_glow.emission_energy_multiplier)
 	_check("Inside players get a gas notification", trap.last_notification.find("gas") != -1, trap.last_notification)
+	# M6.5 louver animation: 9 Vent_Louver_* slats swing open while gas vents (staggered rattle).
+	var v_louvers: Array = trap.get("_louvers") as Array
+	var v_louver_rots: Array = trap.get("_louver_rest_rot") as Array
+	var v_louver0: Node3D = v_louvers[0] as Node3D if v_louvers.size() > 0 else null
+	var v_louver2: Node3D = v_louvers[2] as Node3D if v_louvers.size() > 2 else null
+	var v_louver4: Node3D = v_louvers[4] as Node3D if v_louvers.size() > 4 else null
+	_check("Vent louver rig: 9 Vent_Louver_* slats under Vent_Louvers cached for animation (art_louvers == 9)", v_louvers.size() == 9 and int(vinfo.get("art_louvers", 0)) == 9 and v_louver0 != null and v_louver2 != null and v_louver4 != null and trap.get_node_or_null("VentRig/VentGrateArt/Vent_Grate/Vent_Louvers/Vent_Louver_0") != null and trap.get_node_or_null("VentRig/VentGrateArt/Vent_Grate/Vent_Louvers/Vent_Louver_8") != null, "louvers=%d" % v_louvers.size())
+	var v_open_info: Dictionary = trap.get_state_info()
+	var v_l0_a: float = v_louver0.rotation.x
+	var v_l2_a: float = v_louver2.rotation.x
+	await _sim_seconds(p_host, 0.1)
+	var v_l0_b: float = v_louver0.rotation.x
+	var v_l2_b: float = v_louver2.rotation.x
+	_check("Vent louvers swing OPEN while gas vents (~1.05 rad around local X) with a per-slat jitter rattle (rotations change frame to frame)", float(v_open_info.get("louver_open", 0.0)) > 0.8 and v_l0_a > 0.5 and v_louver4.rotation.x > 0.5 and absf(v_l0_b - v_l0_a) > 0.004 and absf(v_l2_b - v_l2_a) > 0.004, "open=%.2f l0=%.2f l4=%.2f d0=%.4f d2=%.4f" % [float(v_open_info.get("louver_open", 0.0)), v_l0_a, v_louver4.rotation.x, absf(v_l0_b - v_l0_a), absf(v_l2_b - v_l2_a)])
 
 	# Gas emission visual ends after ~2 s, but the cooldown keeps the vent silent.
 	await _sim_seconds(p_host, 2.2)
 	_check("Gas visual ends after ~2 s while cooldown continues", float(trap.get_state_info().get("gas_time", 1.0)) <= 0.0 and int(trap.get_state_info().get("trigger_count", 0)) == 1, "cooldown=%.2f" % float(trap.get_state_info().get("cooldown", 0.0)))
 	_check("Vent art: under-glow returns to dim murky idle after the gas clears (<= 0.3)", v_glow.emission_energy_multiplier <= 0.3, "e=%.2f" % v_glow.emission_energy_multiplier)
+	# M6.5: after the 2 s burst the louvers close back onto the grate; only a faint idle micro-rattle remains.
+	await _sim_seconds(p_host, 0.25)
+	var v_closed_info: Dictionary = trap.get_state_info()
+	var v_idle_min: float = 99.0
+	var v_idle_max: float = -99.0
+	for _vi in 12:
+		await p_host.get_tree().physics_frame
+		v_idle_min = minf(v_idle_min, v_louver2.rotation.x)
+		v_idle_max = maxf(v_idle_max, v_louver2.rotation.x)
+	_check("Vent louvers close back to rest after the gas burst (louver_open ~0, slats within 0.04 rad of rest) and keep a faint idle micro-rattle", float(v_closed_info.get("louver_open", 1.0)) < 0.05 and absf(v_louver4.rotation.x - (v_louver_rots[4] as Vector3).x) < 0.04 and absf(v_louver0.rotation.x - (v_louver_rots[0] as Vector3).x) < 0.04 and (v_idle_max - v_idle_min) > 0.002 and (v_idle_max - v_idle_min) < 0.05, "open=%.4f l4_d=%.3f l0_d=%.3f idle_range=%.4f" % [float(v_closed_info.get("louver_open", 1.0)), absf(v_louver4.rotation.x - (v_louver_rots[4] as Vector3).x), absf(v_louver0.rotation.x - (v_louver_rots[0] as Vector3).x), v_idle_max - v_idle_min])
 
 	# Move p3 out; once the 12 s cooldown expires only p1 is gassed again.
 	p3.global_position = Vector3(4.0, 0.0, 0.0)

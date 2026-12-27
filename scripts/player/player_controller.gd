@@ -15,6 +15,14 @@ signal stats_changed
 signal hallucination_started(duration: float)
 signal local_player_died
 
+# ---- Gameplay audio (Milestone 6.5) --------------------------------------------------------
+## Local-player audio cue helper (scripts/player/player_audio.gd). Created for local players only;
+## remote proxies / Mimic copies never own one, so they never emit local cues.
+const PLAYER_AUDIO_SCRIPT := preload("res://scripts/player/player_audio.gd")
+const SENSOR_PING_INTERVAL := 2.0          # motion sensor scan ping cadence while active (s)
+const ROBOT_HURT_MIN_DAMAGE := 1.0         # ignore tiny DoT ticks for robot_hurt
+const LAMP_FLICKER_RATIO := 0.12           # chest-lamp low-battery flicker threshold
+
 # ---- Movement / feel ------------------------------------------------------
 const WALK_SPEED := 4.0
 const SPRINT_SPEED := 6.4
@@ -317,6 +325,14 @@ var _dismember_rng_seed: int = 0
 var _dismember_spark_bursts_done: int = 0
 var _dismember_rpc_count: int = 0               # diagnostics: RPC handler invocations (incl. duplicates)
 
+# ---- Local gameplay audio state (PlayerAudio helper; local player only) ----
+var _audio: PLAYER_AUDIO_SCRIPT = null
+var _audio_slots: Array[Dictionary] = []   # last seen {id, count} per hotbar slot (consumption cues)
+var _audio_suppress_slots: int = 0         # >0 while intentional removals must not cue swipe/insert
+var _audio_keycard_swiped: bool = false    # set by slot tracking while a cache interaction resolves
+var _audio_surface_override: String = ""   # tests: force "concrete" / "metal" footstep surface
+var _sensor_ping_timer: float = 0.0        # motion sensor periodic ping accumulator
+
 # Remote proxy state
 var _net_pos: Vector3 = Vector3.ZERO
 var _net_yaw: float = 0.0
@@ -415,6 +431,8 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_clear_dismember()
+	if _audio != null and is_instance_valid(_audio):
+		_audio.on_exit()
 	if is_local_player:
 		boot_active = false
 		_boot_t = 0.0
@@ -517,6 +535,12 @@ func _build_local_nodes() -> void:
 	inventory.changed.connect(_on_inventory_changed)
 	inventory.slot_changed.connect(_on_inventory_slot_changed)
 
+	# Local-only gameplay audio cue helper (children: ArtAudio one-shots / servo loop).
+	_audio = PLAYER_AUDIO_SCRIPT.new()
+	_audio.name = "PlayerAudio"
+	add_child(_audio)
+	_sync_audio_slot_snapshot()
+
 	_build_viewmodel()
 
 
@@ -553,6 +577,7 @@ func _initialize_local() -> void:
 	walkie_on = false
 	walkie_charge = WALKIE_MAX_CHARGE
 	walkie_equipped = false
+	_sensor_ping_timer = 0.0
 	_snap_light_aim()
 	_apply_light_range()
 	_apply_local_light()
@@ -566,6 +591,7 @@ func _initialize_local() -> void:
 	elif not _restored:
 		inventory.from_array(_default_kit())
 		_restored = true
+	_sync_audio_slot_snapshot()
 
 	# Refresh maxima when upgrades / meta progression change.
 	if has_node("/root/GameSession") and GameSession.has_signal("run_upgrades_changed"):
@@ -629,13 +655,17 @@ func apply_restore_state(state: Dictionary) -> void:
 	max_health = get_max_health()
 	max_stamina = get_max_stamina()
 	max_battery = get_max_battery()
+	var was_dead: bool = not alive
 	var raw_inv = state.get("inventory", null)
+	_audio_suppress_slots += 1
 	if raw_inv is Array:
 		inventory.from_array(raw_inv as Array)
 	elif inventory.get_slot(0).is_empty() and inventory.get_slot(1).is_empty() and inventory.get_slot(2).is_empty() and inventory.get_slot(3).is_empty():
 		# No inventory in the saved state and nothing carried yet -> fresh-start default kit.
 		# Any existing gear (even without a flashlight/walkie) is kept untouched.
 		inventory.from_array(_default_kit())
+	_audio_suppress_slots = maxi(0, _audio_suppress_slots - 1)
+	_sync_audio_slot_snapshot()
 	var raw_health: float = float(state.get("health", max_health))
 	health = clampf(raw_health, 50.0, max_health)
 	var raw_battery: float = float(state.get("battery", max_battery))
@@ -668,6 +698,9 @@ func apply_restore_state(state: Dictionary) -> void:
 	_apply_crouch_geometry()
 	if avatar != null and is_instance_valid(avatar):
 		avatar.set_alive(true)
+		# Restored / revived: fresh idle gait (no leftover phase / lean / step events).
+		if avatar.has_method("reset_locomotion"):
+			avatar.call("reset_locomotion", false)
 	_snap_light_aim()
 	_apply_light_range()
 	_apply_local_light()
@@ -678,6 +711,14 @@ func apply_restore_state(state: Dictionary) -> void:
 	_report_now()
 	_report_walkie_state()
 	stats_changed.emit()
+	_sensor_ping_timer = 0.0
+	if _audio != null and is_instance_valid(_audio):
+		_audio.on_exit()   # stop servo / cancel delayed cues cleanly on restore
+		_audio.reset_step_sequence()
+		if was_dead:
+			# In-run revive / respawn: power-back-up cue once. (The intro boot cutscene has its
+			# own boot_* sound bed, so _finish_boot_standup does not duplicate robot_reboot.)
+			_audio.play_cue("robot_reboot")
 
 
 # ===========================================================================
@@ -918,6 +959,7 @@ func _physics_process(delta: float) -> void:
 			if _state_send_timer >= STATE_SEND_INTERVAL:
 				_state_send_timer = 0.0
 				_send_local_state()
+		_update_local_audio(delta)
 	else:
 		_update_remote_proxy(delta)
 
@@ -929,9 +971,7 @@ func _handle_action_input() -> void:
 	var slot_actions: Array[String] = ["slot_1", "slot_2", "slot_3", "slot_4"]
 	for i in slot_actions.size():
 		if InputMap.has_action(slot_actions[i]) and Input.is_action_just_pressed(slot_actions[i]):
-			if selected_slot != i:
-				selected_slot = i
-				stats_changed.emit()
+			select_hotbar_slot(i)
 	# Flashlight toggle (F)
 	if Input.is_action_just_pressed("flashlight"):
 		_toggle_flashlight()
@@ -1017,6 +1057,9 @@ func begin_boot_standup(duration: float = 3.2) -> void:
 		_set_crouched(false)   # force stand for the boot (crouch is ignored while booting)
 	sprinting = false
 	velocity = Vector3.ZERO
+	# Boot stand-up: the robot settles to idle (no leftover gait / lean from before the cutscene).
+	if avatar != null and is_instance_valid(avatar) and avatar.has_method("reset_locomotion"):
+		avatar.call("reset_locomotion", false)
 	_interact_target = null
 	_set_prompt("")
 	boot_active = true
@@ -1110,6 +1153,8 @@ func _finish_boot_standup() -> void:
 			_update_viewmodel(0.0)
 		_snap_light_aim()
 		_sync_local_chest_light()
+	if avatar != null and is_instance_valid(avatar) and avatar.has_method("reset_locomotion"):
+		avatar.call("reset_locomotion", true)
 
 
 # ===========================================================================
@@ -1159,6 +1204,9 @@ func _update_movement(delta: float) -> void:
 	if now_sprinting != sprinting:
 		sprinting = now_sprinting
 		stats_changed.emit()
+		if now_sprinting and _audio != null and is_instance_valid(_audio) and alive and not boot_active:
+			# Sparse servo gear-shift when breaking into a sprint.
+			_audio.play_gear_shift("sprint")
 	else:
 		sprinting = now_sprinting
 
@@ -1205,6 +1253,9 @@ func _set_crouched(value: bool) -> void:
 	crouched = value
 	if is_local_player:
 		_apply_crouch_geometry()
+		if _audio != null and is_instance_valid(_audio) and alive and not boot_active:
+			# Sparse servo gear-shift on stance change.
+			_audio.play_gear_shift("crouch_in" if crouched else "crouch_out")
 	elif avatar != null and is_instance_valid(avatar):
 		avatar.set_crouched(crouched)
 	stats_changed.emit()
@@ -1258,11 +1309,17 @@ func _toggle_flashlight() -> void:
 		return   # F is locked during the boot stand-up
 	if not flashlight_on:
 		if flashlight_battery <= 0.0:
+			if _audio != null and is_instance_valid(_audio):
+				_audio.play_lamp_flicker()   # dead-cell click feedback (rate-limited)
 			_notify("Flashlight battery is dead. Use a battery pack.")
 			return
 		flashlight_on = true
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("chest_lamp_on")
 	else:
 		flashlight_on = false
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("chest_lamp_off")
 	_apply_local_light()
 	stats_changed.emit()
 
@@ -1417,6 +1474,8 @@ func _update_flashlight_battery(delta: float) -> void:
 		return
 	if flashlight_battery <= 0.0:
 		flashlight_on = false
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("chest_lamp_off")
 		_apply_local_light()
 		stats_changed.emit()
 		_report_now()
@@ -1429,9 +1488,14 @@ func _update_flashlight_battery(delta: float) -> void:
 		_report_now()
 	elif ratio > LOW_BATTERY_FRACTION + 0.1:
 		_low_battery_warned = false
+	if ratio <= LAMP_FLICKER_RATIO and _audio != null and is_instance_valid(_audio):
+		# Sparse, rate-limited lamp flicker while the cell is nearly dead.
+		_audio.play_lamp_flicker()
 	if flashlight_battery <= 0.0:
 		flashlight_battery = 0.0
 		flashlight_on = false
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("chest_lamp_off")
 		_apply_local_light()
 		stats_changed.emit()
 		_report_now()
@@ -1442,13 +1506,181 @@ func _update_flashlight_battery(delta: float) -> void:
 # Hotbar / item use
 # ===========================================================================
 
+## Switches the selected hotbar slot (input 1-4 / tests). Plays one cue on a real change:
+## item_swap between two different non-empty items, item_equip from an empty slot to a
+## non-empty one; nothing when the target is empty (or the same item).
+func select_hotbar_slot(index: int) -> bool:
+	if index < 0 or index >= InventoryComponent.SLOT_COUNT or index == selected_slot:
+		return false
+	var old_id: String = ""
+	var new_id: String = ""
+	if inventory != null:
+		old_id = str(inventory.get_slot(selected_slot).get("id", ""))
+		new_id = str(inventory.get_slot(index).get("id", ""))
+	selected_slot = index
+	stats_changed.emit()
+	if _audio != null and is_instance_valid(_audio) and is_local_player and alive and not boot_active and new_id != "":
+		if old_id != "" and old_id != new_id:
+			_audio.play_cue("item_swap")
+		elif old_id == "":
+			_audio.play_cue("item_equip")
+	return true
+
+
 func _on_inventory_changed() -> void:
 	stats_changed.emit()
 	_report_now()
 
 
-func _on_inventory_slot_changed(_index: int, _item: Dictionary) -> void:
+func _on_inventory_slot_changed(index: int, item: Dictionary) -> void:
 	stats_changed.emit()
+	_track_audio_slot_change(index, item)
+
+
+func _slot_audio_sig(entry: Dictionary) -> Dictionary:
+	if entry.is_empty():
+		return {"id": "", "count": 0}
+	return {"id": str(entry.get("id", "")), "count": int(entry.get("count", 0))}
+
+
+## Re-reads the whole hotbar snapshot without emitting consumption cues (restore / init / grant).
+func _sync_audio_slot_snapshot() -> void:
+	_audio_slots.clear()
+	if inventory == null:
+		return
+	for i in InventoryComponent.SLOT_COUNT:
+		_audio_slots.append(_slot_audio_sig(inventory.get_slot(i)))
+
+
+## Detects keycard / power-cell consumption from hotbar slot decreases (Level's facility consumes
+## them directly) and emits the matching single cue on the local player only.
+func _track_audio_slot_change(index: int, item: Dictionary) -> void:
+	if index < 0 or index >= InventoryComponent.SLOT_COUNT:
+		return
+	while _audio_slots.size() <= index:
+		_audio_slots.append({"id": "", "count": 0})
+	var prev: Dictionary = _audio_slots[index]
+	var cur: Dictionary = _slot_audio_sig(item)
+	_audio_slots[index] = cur
+	if _audio == null or not is_instance_valid(_audio) or _audio_suppress_slots > 0:
+		return
+	var pid: String = str(prev.get("id", ""))
+	var pc: int = int(prev.get("count", 0))
+	var nid: String = str(cur.get("id", ""))
+	var nc: int = int(cur.get("count", 0))
+	if pid == "" or pc <= 0 or nc >= pc or not (nid == pid or nc == 0):
+		return
+	if pid == "keycard":
+		_audio_keycard_swiped = true
+		_audio.play_cue("keycard_swipe")
+	elif pid == "power_cell":
+		_audio.play_cue("power_cell_insert")
+
+
+# ===========================================================================
+# Gameplay audio (local player only) - central helper: scripts/player/player_audio.gd
+# ===========================================================================
+
+## Local-only audio helper (null on remote proxies).
+func get_audio_helper() -> Node:
+	return _audio
+
+
+## Compact audio diagnostics for tests / debugging.
+func get_audio_state() -> Dictionary:
+	if _audio == null or not is_instance_valid(_audio):
+		return {"present": false, "cues": [], "counts": {}}
+	var st: Dictionary = _audio.get_state()
+	st["present"] = true
+	st["cues"] = _audio.get_cue_ids()
+	st["counts"] = _audio.get_counts()
+	st["surface"] = _footstep_surface()
+	return st
+
+
+## Plays one local one-shot cue through the helper (used by external local-confirmation hooks,
+## e.g. WorldItem pickup). No-op on remote proxies / dead players / missing helper.
+func play_audio_cue(id: String, volume_db: float = NAN, pitch_scale: float = 1.0) -> AudioStreamPlayer:
+	if not is_local_player or _audio == null or not is_instance_valid(_audio):
+		return null
+	return _audio.play_cue(id, volume_db, pitch_scale)
+
+
+## Tests: force the footstep surface ("concrete" / "metal"); empty string restores auto-detect.
+func set_audio_surface_override(surface: String) -> void:
+	var s: String = surface.strip_edges().to_lower()
+	_audio_surface_override = s if s in ["concrete", "metal"] else ""
+
+
+## Footstep surface from the current scene: Hub / Airlock decks are metal, facility floors concrete.
+func _footstep_surface() -> String:
+	if _audio_surface_override != "":
+		return _audio_surface_override
+	if is_inside_tree() and has_node("/root/GameSession"):
+		var sid: String = str(GameSession.get("scene_id"))
+		if sid == "hub" or sid == "airlock":
+			return "metal"
+		if sid != "":
+			return "concrete"
+	if is_inside_tree():
+		var cs: Node = get_tree().current_scene
+		if cs != null:
+			var nm: String = cs.name.to_lower()
+			if nm.find("hub") >= 0 or nm.find("airlock") >= 0:
+				return "metal"
+	return "concrete"
+
+
+## Footstep sound mode for the local player, from controller state with the avatar gait as fallback.
+func _footstep_audio_mode() -> String:
+	if crouched:
+		return "crouch"
+	if sprinting:
+		return "sprint"
+	if avatar != null and is_instance_valid(avatar):
+		var st: Dictionary = avatar.get_locomotion_state()
+		if bool(st.get("crouched", false)) or float(st.get("crouch", 0.0)) >= 0.5:
+			return "crouch"
+		if bool(st.get("sprinting", false)):
+			return "sprint"
+	return "walk"
+
+
+## Per-physics-tick local audio update: drains avatar gait foot-plant events -> one footstep each,
+## motion sensor pings, and the quiet servo loop (stops on idle / death / boot).
+func _update_local_audio(delta: float) -> void:
+	if _audio == null or not is_instance_valid(_audio):
+		return
+	var can_play: bool = is_local_player and alive and not boot_active
+	# --- Footsteps: one cue per foot-plant event raised by the local avatar's grounded gait ---
+	var step_events: int = 0
+	if avatar != null and is_instance_valid(avatar):
+		step_events = int(avatar.get_and_clear_step_events())
+	if not can_play:
+		step_events = 0   # drained + discarded while dead / booting
+	if step_events > 0:
+		var mode: String = _footstep_audio_mode()
+		var surface: String = _footstep_surface()
+		for _i in step_events:
+			_audio.play_footstep(mode, surface)
+	# --- Motion sensor scan pings (rate-limited by the 2 s cadence while active) ---
+	if can_play and motion_sensor_time > 0.0:
+		_sensor_ping_timer -= delta
+		if _sensor_ping_timer <= 0.0:
+			_sensor_ping_timer = SENSOR_PING_INTERVAL
+			_audio.play_cue("motion_sensor_ping")
+	else:
+		_sensor_ping_timer = 0.0
+	# --- Quiet servo bed while the local gait is actually moving ---
+	var servo_on: bool = false
+	var speed_ratio: float = 0.0
+	if can_play and avatar != null and is_instance_valid(avatar):
+		var loco: Dictionary = avatar.get_locomotion_state()
+		var spd: float = float(loco.get("speed", 0.0))
+		if bool(loco.get("moving", false)) and spd >= 0.08:
+			servo_on = true
+			speed_ratio = clampf(spd / SPRINT_SPEED, 0.0, 1.0)
+	_audio.set_servo(servo_on, speed_ratio)
 
 
 ## Uses the currently selected hotbar slot (Left Click / use_item).
@@ -1508,6 +1740,8 @@ func _use_battery_pack() -> void:
 	var removed: Dictionary = inventory.remove_from_slot(selected_slot, 1)
 	if removed.is_empty():
 		return
+	if _audio != null and is_instance_valid(_audio):
+		_audio.play_cue("battery_pack_use")
 	flashlight_battery = minf(max_battery, flashlight_battery + max_battery * BATTERY_RESTORE_PCT)
 	if flashlight_battery / maxf(1.0, max_battery) > LOW_BATTERY_FRACTION + 0.1:
 		_low_battery_warned = false
@@ -1538,6 +1772,9 @@ func _use_motion_sensor() -> void:
 	if removed.is_empty():
 		return
 	motion_sensor_time = MOTION_SENSOR_TIME
+	_sensor_ping_timer = SENSOR_PING_INTERVAL
+	if _audio != null and is_instance_valid(_audio):
+		_audio.play_cue("motion_sensor_arm")
 	_notify("Motion sensor active: tracking enemy movement for 25s.")
 	stats_changed.emit()
 
@@ -1553,6 +1790,8 @@ func request_stun_attack() -> void:
 	# Wind-up + fast diagonal swing of the baton in hand (cosmetic; the hit is resolved below).
 	if _selected_item_id() == "stun_baton":
 		_play_viewmodel_use("stun_swing", VM_ANIM_STUN, false)
+	if _audio != null and is_instance_valid(_audio):
+		_audio.play_cue("stun_swing")   # every valid swing (cooldown-gated above)
 	var look_dir: Vector3 = get_look_direction()
 	var fwd := Vector3(look_dir.x, 0.0, look_dir.z)
 	if fwd.length_squared() < 0.0001:
@@ -1592,6 +1831,8 @@ func request_stun_attack() -> void:
 		_stun_lockout[best.get_instance_id()] = _stun_clock + STUN_LOCKOUT_TIME
 		if best.has_method("request_stun"):
 			best.call("request_stun", peer_id, global_position, look_dir, STUN_REACH)
+		if _audio != null and is_instance_valid(_audio):
+			_audio.schedule_zap()   # stun_zap impact ~0.14 s after the swing (hit only, never on miss)
 		_notify("Stun baton discharged!")
 	elif blocked_target != null:
 		# Nothing else in the cone and the only target is still recovering: no re-stun (no perma-lock).
@@ -2234,9 +2475,13 @@ func request_drop_selected() -> void:
 	var count := int(entry.get("count", 0))
 	if count <= 0:
 		return
+	_audio_suppress_slots += 1
 	var removed: Dictionary = inventory.remove_from_slot(selected_slot, count)
+	_audio_suppress_slots = maxi(0, _audio_suppress_slots - 1)
 	if removed.is_empty():
 		return
+	if _audio != null and is_instance_valid(_audio):
+		_audio.play_cue("item_drop")
 	var removed_count := int(removed.get("count", 1))
 	var pos: Vector3 = get_drop_position()
 	if has_node("/root/GameSession") and GameSession.has_method("request_drop_item"):
@@ -2308,12 +2553,28 @@ func _try_interact() -> void:
 	interact_with(_interact_target)
 
 
-## Calls `interact(self)` on a world item / interactable.
+## Calls `interact(self)` on a world item / interactable. Supply caches consume a Keycard inside
+## the facility flow (detected via the hotbar snapshot -> keycard_swipe); a cache interaction
+## that consumes no keycard (missing keycard / already opened) gives the denied buzz instead.
 func interact_with(target: Object) -> void:
 	if target == null or not is_instance_valid(target):
 		return
 	if target is Node and (target as Node).has_method("interact"):
+		var cache_like: bool = _is_cache_interactable(target)
+		_audio_keycard_swiped = false
 		(target as Node).call("interact", self)
+		if cache_like and _audio != null and is_instance_valid(_audio) and not _audio_keycard_swiped:
+			_audio.play_cue("keycard_denied")
+
+
+func _is_cache_interactable(target: Object) -> bool:
+	if not (target is Node):
+		return false
+	var n: Node = target as Node
+	if n.is_in_group("supply_caches"):
+		return true
+	# SupplyCache exposes `cache_id`; avoid hard class-name coupling for lightweight test doubles.
+	return n.get("cache_id") != null and n.has_method("interact")
 
 
 func get_interaction_prompt() -> String:
@@ -2400,11 +2661,15 @@ func set_walkie_power(on: bool) -> void:
 			stats_changed.emit()
 			return
 		walkie_on = true
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("walkie_on")
 		_notify("Walkie-Talkie ON — monitoring channel. Hold V with it equipped to reply.")
 	else:
 		if not walkie_on:
 			return
 		walkie_on = false
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("walkie_off")
 		_notify("Walkie-Talkie OFF.")
 	_report_walkie_state()
 	stats_changed.emit()
@@ -2420,6 +2685,8 @@ func _update_walkie(delta: float) -> void:
 	if walkie_charge <= 0.0:
 		walkie_charge = 0.0
 		walkie_on = false
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("walkie_off")   # auto-off on empty cell (once)
 		_notify("Walkie-Talkie battery dead.")
 		_report_walkie_state()
 		stats_changed.emit()
@@ -2428,6 +2695,8 @@ func _update_walkie(delta: float) -> void:
 	if walkie_charge <= 0.0:
 		walkie_charge = 0.0
 		walkie_on = false
+		if _audio != null and is_instance_valid(_audio):
+			_audio.play_cue("walkie_off")   # auto-off on empty cell (once)
 		_notify("Walkie-Talkie battery dead.")
 		_report_walkie_state()
 		stats_changed.emit()
@@ -2513,6 +2782,8 @@ func apply_hallucination_local(duration: float) -> void:
 	_camera_fx_active = true
 	_halluc_sway_t = 0.0
 	hallucination_started.emit(hallucination_time)
+	if _audio != null and is_instance_valid(_audio):
+		_audio.play_stun()   # robot_stun servo glitch (rate-limited)
 	if is_inside_tree():
 		var hud: Node = get_tree().get_first_node_in_group("hud")
 		if hud != null and hud.has_method("apply_hallucination"):
@@ -2574,11 +2845,14 @@ func _rpc_host_damage(amount: float, source_name: String) -> void:
 func _apply_damage_local(amount: float, source_name: String) -> void:
 	if not is_local_player or not alive:
 		return
-	health = maxf(0.0, health - maxf(0.0, amount))
+	var dmg: float = maxf(0.0, amount)
+	health = maxf(0.0, health - dmg)
 	stats_changed.emit()
 	if health <= 0.0:
 		_die_local(source_name)
 	else:
+		if _audio != null and is_instance_valid(_audio) and dmg >= ROBOT_HURT_MIN_DAMAGE:
+			_audio.play_hurt()   # robot_hurt (rate-limited; tiny DoT ticks ignored)
 		_report_now()
 
 
@@ -2729,6 +3003,9 @@ func _die_local(source_name: String) -> void:
 	sprinting = false
 	crouched = false
 	velocity = Vector3.ZERO
+	_sensor_ping_timer = 0.0
+	if _audio != null and is_instance_valid(_audio):
+		_audio.on_death()   # cancel delayed cues, stop servo loop, robot_death_powerdown once
 	if _capsule != null:
 		_capsule.height = STAND_HEIGHT
 	if _shape_node != null:
@@ -2751,6 +3028,7 @@ func _die_local(source_name: String) -> void:
 		viewmodel_root.visible = false
 	_apply_local_light()
 	# Drop every carried stack as a world item (host spawns + replicates).
+	_audio_suppress_slots += 1
 	if inventory != null:
 		for i in InventoryComponent.SLOT_COUNT:
 			var entry: Dictionary = inventory.get_slot(i)
@@ -2770,6 +3048,8 @@ func _die_local(source_name: String) -> void:
 			)
 			if has_node("/root/GameSession") and GameSession.has_method("request_drop_item"):
 				GameSession.request_drop_item(item_id, int(removed.get("count", 1)), pos)
+	_audio_suppress_slots = maxi(0, _audio_suppress_slots - 1)
+	_sync_audio_slot_snapshot()
 	if _net_online() and has_node("/root/GameSession") and GameSession.has_method("report_local_alive"):
 		GameSession.report_local_alive(false)
 	_report_now()
@@ -2841,6 +3121,8 @@ func _rpc_dismembered(source_name: String, duration: float) -> void:
 		# their own dead camera - the death overlay covers it. Mark the state; if death already
 		# ran, re-assert the normal hidden FP body / viewmodel (idempotent). If death has not been
 		# applied yet, the normal death path hides them when it arrives.
+		if alive and _audio != null and is_instance_valid(_audio):
+			_audio.play_stun()   # grabbed / incapacitated (rate-limited; dead victims already powered down)
 		if not alive:
 			if avatar != null and is_instance_valid(avatar):
 				avatar.set_viewmodel_active(false)

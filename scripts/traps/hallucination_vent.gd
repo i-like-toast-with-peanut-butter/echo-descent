@@ -30,6 +30,13 @@ var _hiss_player: AudioStreamPlayer3D = null
 var _hiss_stream: AudioStreamWAV = null
 # Art pack (Blender GLB vent_grate) presence; false -> primitive frame/slats are built.
 var _art_vent: bool = false
+# M6.5 louver animation: Vent_Louver_0..8 rotate open on trigger with gas jitter, close after the
+# 2 s burst, idle micro-rattle on cooldown. Headless-safe procedural transforms.
+var _louvers: Array = []
+var _louver_rest_rot: Array = []
+var _louver_open: float = 0.0
+var _anim_time: float = 0.0
+const LOUVER_OPEN_ANGLE := 1.05
 
 # Stats (debug / tests)
 var _trigger_count: int = 0
@@ -91,6 +98,13 @@ func _build() -> void:
 		art.scale = Vector3(1.1, 1.0, 1.1)
 		art.name = "VentGrateArt"
 		rig.add_child(art)
+		# Phase A rig: 9 louver slats (Vent_Louver_0..8) under the Vent_Louvers group.
+		_louvers.clear()
+		_louver_rest_rot.clear()
+		for li in 9:
+			var lv: Node3D = ArtLibrary.find_part(art, "Vent_Louver_%d" % li)
+			_louvers.append(lv)
+			_louver_rest_rot.append(lv.rotation if lv != null else Vector3.ZERO)
 		var under: MeshInstance3D = _add_box_mesh(rig, Vector3(0.94, 0.008, 0.98), Vector3(0.0, 0.006, 0.0), _glow_mat, Vector3.ZERO, "VentGlow")
 		under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	else:
@@ -201,6 +215,30 @@ func _process(delta: float) -> void:
 			if _particles != null and is_instance_valid(_particles):
 				_particles.emitting = false
 			_update_glow_visual()
+	_animate_louvers(delta)
+
+
+func _animate_louvers(delta: float) -> void:
+	## M6.5 louver animation (all peers, headless-safe): Vent_Louver_0..8 snap open around local X
+	## while gas vents (with a staggered rattle/jitter), close again as the 2 s burst ends, and
+	## carry a faint idle micro-rattle the rest of the time.
+	_anim_time += delta
+	var want: float = 1.0 if _gas_time > 0.0 else 0.0
+	_louver_open = RigAnimator.damp(_louver_open, want, 12.0 if want > 0.5 else 7.5, delta)
+	if want <= 0.0 and _louver_open < 0.01:
+		_louver_open = 0.0
+	var venting: bool = _louver_open > 0.02
+	for i in _louvers.size():
+		var lv: Node3D = _louvers[i] as Node3D
+		if lv == null or not is_instance_valid(lv):
+			continue
+		var rest: Vector3 = _louver_rest_rot[i] as Vector3 if i < _louver_rest_rot.size() else Vector3.ZERO
+		# Stagger: slats nearer the centre open slightly later; each rattles on its own phase.
+		var stagger: float = clampf(_louver_open * 1.35 - absf(float(i) - 4.0) * 0.035, 0.0, 1.0)
+		var angle: float = LOUVER_OPEN_ANGLE * stagger
+		var rattle: float = 0.10 * sin(_anim_time * 21.0 + float(i) * 1.7) * stagger
+		var idle: float = 0.012 * sin(_anim_time * 2.3 + float(i) * 0.9)
+		lv.rotation = rest + Vector3(angle + rattle + idle, 0.0, 0.0)
 
 
 # ===========================================================================
@@ -273,7 +311,17 @@ func get_state_info() -> Dictionary:
 	info["has_particles"] = _particles != null and is_instance_valid(_particles)
 	info["emitting"] = _particles != null and is_instance_valid(_particles) and _particles.emitting
 	info["art_vent"] = _art_vent
+	info["art_louvers"] = _louver_count()
+	info["louver_open"] = _louver_open
 	return info
+
+
+func _louver_count() -> int:
+	var n: int = 0
+	for lv in _louvers:
+		if lv != null and is_instance_valid(lv):
+			n += 1
+	return n
 
 
 static func get_bestiary_entry() -> Dictionary:

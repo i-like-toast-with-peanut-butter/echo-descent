@@ -15,6 +15,8 @@ const REQUIRED_PLAN_KEYS: Array[String] = [
 	"hide_spots", "lights", "props",
 ]
 const HERO_KINDS: Array[String] = ["reactor_hall", "specimen_chamber", "collapsed_storage", "control_archive", "lift_bay"]
+const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
+const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
 const GRID := FacilityGenerator.GRID_SPACING
 const STD_H := FacilityGenerator.STD_HEIGHT
 const DOOR_W := FacilityGenerator.DOOR_WIDTH
@@ -44,6 +46,8 @@ static func run_all() -> Dictionary:
 		test_world_item_ground(),
 		test_dark_lighting_contract(),
 		test_floating_label_policy(),
+		test_world_animation(),
+		test_level_audio(),
 	]
 	for suite_v in suites:
 		var suite: Dictionary = suite_v
@@ -68,7 +72,7 @@ static func run_all_failures() -> Array[String]:
 
 ## Detailed per-test entry points (each returns {passed, failed, failures}).
 static func get_test_functions() -> Array[String]:
-	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy"]
+	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy", "test_world_animation", "test_level_audio"]
 
 
 static func _result(failures: Array[String], passed: int) -> Dictionary:
@@ -2150,5 +2154,639 @@ static func test_floating_label_policy() -> Dictionary:
 		passed += 1
 	if _expect(failures, air_src.find("\"HatchSign\"") != -1 and air_src.find("\"StatusLabel\"") != -1 and air_src.find("\"UplinkNote\"") != -1,
 			"airlock.gd missing hatch sign / status panel / uplink note labels"):
+		passed += 1
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 13. Milestone 6.5 world animation (deterministic motion, rig nodes, bounds, wiring)
+# ---------------------------------------------------------------------------
+
+static func _load_model_scene(id: String) -> Node3D:
+	var path: String = "res://assets/models/%s.glb" % id
+	if not ResourceLoader.exists(path):
+		return null
+	var res: Resource = load(path)
+	if not (res is PackedScene):
+		return null
+	var n: Variant = (res as PackedScene).instantiate()
+	return n as Node3D if n is Node3D else null
+
+
+static func _simulate_world_motion(seconds: float, dt: float) -> Dictionary:
+	var t := 0.0
+	var reels: Array[float] = []
+	reels.resize(WORLD_ANIM.REEL_COUNT)
+	for k in WORLD_ANIM.REEL_COUNT:
+		reels[k] = 0.0
+	var fly: Array[float] = []
+	fly.resize(WORLD_ANIM.FLYWHEEL_SPEEDS.size())
+	for k in fly.size():
+		fly[k] = 0.0
+	var steps: int = int(round(seconds / dt))
+	for _i in steps:
+		t += dt
+		for k in WORLD_ANIM.REEL_COUNT:
+			reels[k] = WORLD_ANIM.spin_step(reels[k], WORLD_ANIM.reel_omega(k, t), dt)
+		for k in fly.size():
+			fly[k] = WORLD_ANIM.spin_step(fly[k], WORLD_ANIM.flywheel_omega(k, t), dt)
+	return {
+		"t": t,
+		"reels": reels,
+		"fly": fly,
+		"dish_yaw": WORLD_ANIM.dish_yaw(t),
+		"dish_pitch": WORLD_ANIM.dish_pitch(t),
+	}
+
+
+static func test_world_animation() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	# --- 1. Pure deterministic motion helpers over simulated frames --------------------------
+	var run_a: Dictionary = _simulate_world_motion(2.0, 1.0 / 30.0)
+	var run_b: Dictionary = _simulate_world_motion(2.0, 1.0 / 30.0)
+	if _expect(failures, JSON.stringify(run_a) == JSON.stringify(run_b), "world animation simulation is not deterministic"):
+		passed += 1
+	var reels: Array = run_a["reels"] as Array
+	var moved := 0
+	var pos_dir := 0
+	var neg_dir := 0
+	var max_w := 0.0
+	var min_w := 999.0
+	var angles_ok := true
+	for k in WORLD_ANIM.REEL_COUNT:
+		if absf(float(reels[k])) > 0.0001:
+			moved += 1
+		var w: float = WORLD_ANIM.reel_omega(k, 1.7)
+		if w > 0.0:
+			pos_dir += 1
+		else:
+			neg_dir += 1
+		max_w = maxf(max_w, absf(w))
+		min_w = minf(min_w, absf(w))
+		if absf(float(reels[k])) > PI + 0.0001:
+			angles_ok = false
+	if _expect(failures, moved == 12, "only %d/12 tape reels moved over simulated frames" % moved):
+		passed += 1
+	if _expect(failures, pos_dir >= 3 and neg_dir >= 3, "tape reel spin directions not varied (%d+/%d-)" % [pos_dir, neg_dir]):
+		passed += 1
+	if _expect(failures, max_w >= 1.25 and min_w > 0.05 and max_w <= 2.2, "tape reel speed band %.2f..%.2f not varied capstan range" % [min_w, max_w]):
+		passed += 1
+	if _expect(failures, angles_ok, "reel angle drifted outside [-PI, PI]"):
+		passed += 1
+	# Easing: a cautious reel's speed oscillates meaningfully over ~30 s but never reverses or stops.
+	var w_a: float = WORLD_ANIM.reel_omega(2, 0.0)
+	var w_min := 99.0
+	var w_max := -99.0
+	var w_sign_ok := true
+	for i in 600:
+		var wt: float = WORLD_ANIM.reel_omega(2, float(i) * 0.05)
+		w_min = minf(w_min, wt)
+		w_max = maxf(w_max, wt)
+		if signf(wt) != signf(w_a) or absf(wt) < 0.05:
+			w_sign_ok = false
+	if _expect(failures, w_sign_ok and (w_max - w_min) >= absf(w_a) * 0.4,
+			"cautious reel easing missing/not gentle (%.3f..%.3f)" % [w_min, w_max]):
+		passed += 1
+	# Flywheels: 4 slots move, alternate direction, bounded.
+	var fly: Array = run_a["fly"] as Array
+	var fly_moved := 0
+	var fly_dirs_ok := true
+	for k in fly.size():
+		if absf(float(fly[k])) > 0.01:
+			fly_moved += 1
+		var fw: float = WORLD_ANIM.flywheel_omega(k, 0.9)
+		if not is_finite(fw) or absf(fw) < 1.0 or absf(fw) > 3.5:
+			fly_dirs_ok = false
+		if k >= 1 and signf(fw) == signf(WORLD_ANIM.flywheel_omega(k - 1, 0.9)) and k % 2 == 1:
+			fly_dirs_ok = false
+	if _expect(failures, fly_moved == 4, "only %d/4 generator flywheels moved" % fly_moved):
+		passed += 1
+	if _expect(failures, fly_dirs_ok, "flywheel speeds/directions out of range"):
+		passed += 1
+	# Dish scan: bounded yaw/pitch, non-zero motion.
+	if _expect(failures, absf(WORLD_ANIM.dish_yaw(0.0)) < 0.0001 and absf(WORLD_ANIM.dish_yaw(9.0)) > 0.05
+			and absf(WORLD_ANIM.dish_yaw(100.0)) <= 0.55 + 0.0001 and absf(WORLD_ANIM.dish_pitch(100.0)) <= 0.10 + 0.0001,
+			"signal dish scan curve unbounded or static"):
+		passed += 1
+	# Elevator / lift ring: unlocked spins faster than armed, faster than locked; hatch states too.
+	var r_lock: float = WORLD_ANIM.lift_ring_omega(false, false)
+	var r_arm: float = WORLD_ANIM.lift_ring_omega(false, true)
+	var r_open: float = WORLD_ANIM.lift_ring_omega(true, false)
+	if _expect(failures, r_lock > 0.05 and r_arm > r_lock and r_open > r_arm,
+			"lift ring speed states not escalating (%.2f/%.2f/%.2f)" % [r_lock, r_arm, r_open]):
+		passed += 1
+	var h_wait: float = WORLD_ANIM.hatch_ring_omega("waiting", false)
+	var h_ready: float = WORLD_ANIM.hatch_ring_omega("ready", false)
+	var h_dep: float = WORLD_ANIM.hatch_ring_omega("ready", true)
+	var h_ovr: float = WORLD_ANIM.hatch_ring_omega("override", false)
+	if _expect(failures, h_wait > 0.05 and h_ready > h_wait and h_dep > h_ready and h_ovr > h_wait,
+			"airlock hatch ring state speeds invalid (%.2f/%.2f/%.2f/%.2f)" % [h_wait, h_ready, h_dep, h_ovr]):
+		passed += 1
+	# --- 2. Cache hinge lid opening curve (closed -> open in ~0.42 s, resettable) ------------
+	var mid_angle: float = WORLD_ANIM.lid_angle(0.21)
+	var monotonic := true
+	var prev_angle := 0.0
+	for i in 26:
+		var el: float = float(i) * 0.02
+		var ang: float = WORLD_ANIM.lid_angle(el)
+		if ang > prev_angle + 0.00001 or ang < WORLD_ANIM.LID_OPEN_ANGLE - 0.00001:
+			monotonic = false
+		prev_angle = ang
+	if _expect(failures, is_zero_approx(WORLD_ANIM.lid_angle(0.0)) and mid_angle < -0.5 and mid_angle > WORLD_ANIM.LID_OPEN_ANGLE
+			and monotonic and is_equal_approx(WORLD_ANIM.lid_angle(WORLD_ANIM.LID_OPEN_SECONDS), WORLD_ANIM.LID_OPEN_ANGLE)
+			and is_equal_approx(WORLD_ANIM.lid_angle(5.0), WORLD_ANIM.LID_OPEN_ANGLE),
+			"cache lid curve not a 0..-1.25 monotonic open over %.2f s" % WORLD_ANIM.LID_OPEN_SECONDS):
+		passed += 1
+	if _expect(failures, WORLD_ANIM.LID_OPEN_SECONDS >= 0.35 and WORLD_ANIM.LID_OPEN_SECONDS <= 0.5
+			and WORLD_ANIM.PRIMITIVE_LID_OPEN_ANGLE < -1.0, "cache lid timing/fallback angle out of spec"):
+		passed += 1
+	# --- 3. Console pulse / press bounds -----------------------------------------------------
+	var pad_lo := 9.0
+	var pad_hi := -9.0
+	var orb_lo := 9.0
+	var orb_hi := -9.0
+	var beac_lo := 9.0
+	var beac_hi := -9.0
+	for i in 180:
+		var t: float = float(i) * 0.05
+		for online in [false, true]:
+			var pf0: float = WORLD_ANIM.console_pad_factor(t, 0.37, bool(online))
+			var pf1: float = WORLD_ANIM.console_pad_factor(t, 0.37, bool(online), true)
+			var of: float = WORLD_ANIM.console_orb_factor(t, 0.37, bool(online))
+			var bf: float = WORLD_ANIM.console_beacon_factor(t, 0.37, bool(online))
+			pad_lo = minf(pad_lo, minf(pf0, pf1))
+			pad_hi = maxf(pad_hi, maxf(pf0, pf1))
+			orb_lo = minf(orb_lo, of)
+			orb_hi = maxf(orb_hi, of)
+			beac_lo = minf(beac_lo, bf)
+			beac_hi = maxf(beac_hi, bf)
+	if _expect(failures, pad_lo >= 0.90 and pad_hi <= 1.10 and pad_hi - pad_lo > 0.1
+			and orb_lo >= 0.92 and orb_hi <= 1.08 and beac_lo >= 0.85 and beac_hi <= 1.15,
+			"console pulse bounds invalid pad %.2f..%.2f orb %.2f..%.2f beacon %.2f..%.2f" % [pad_lo, pad_hi, orb_lo, orb_hi, beac_lo, beac_hi]):
+		passed += 1
+	if _expect(failures, is_zero_approx(WORLD_ANIM.press_dip(0.0)) and is_zero_approx(WORLD_ANIM.press_dip(WORLD_ANIM.PRESS_DURATION))
+			and WORLD_ANIM.press_dip(WORLD_ANIM.PRESS_DURATION * 0.5) < -0.02 and WORLD_ANIM.press_dip(0.1) >= -WORLD_ANIM.PRESS_DEPTH - 0.0001,
+			"console press dip curve invalid"):
+		passed += 1
+	# --- 4. Real art GLB rig nodes exist and the deterministic curves move them --------------
+	var hub_model := _load_model_scene("hub_round_computer")
+	if _expect(failures, hub_model != null, "hub_round_computer.glb missing for animation rig check"):
+		passed += 1
+		if hub_model != null:
+			var found := 0
+			var z_moved := 0
+			var rest_ok := true
+			for k in WORLD_ANIM.REEL_COUNT:
+				var rn := hub_model.find_child("TapeReel_%d" % k, true, false) as Node3D
+				if rn == null:
+					continue
+				found += 1
+				var base := rn.rotation
+				if absf(base.z) > 0.0001:
+					rest_ok = false
+				rn.rotation = Vector3(base.x, base.y, base.z + float(reels[k]))
+				if absf(rn.rotation.z - base.z) > 0.0001 and absf(rn.rotation.x - base.x) < 0.0001 and absf(rn.rotation.y - base.y) < 0.0001:
+					z_moved += 1
+				rn.rotation = base
+			if _expect(failures, found == 12 and z_moved == 12 and rest_ok,
+					"mainframe tape reels: found %d/12, moved %d/12, rest_z_zero=%s" % [found, z_moved, str(rest_ok)]):
+				passed += 1
+			hub_model.free()
+	var dish_model := _load_model_scene("hub_signal_dish")
+	if _expect(failures, dish_model != null, "hub_signal_dish.glb missing for animation rig check"):
+		passed += 1
+		if dish_model != null:
+			var rotor := dish_model.find_child("Dish_Rotor", true, false) as Node3D
+			if _expect(failures, rotor != null, "hub_signal_dish.glb missing Dish_Rotor rig pivot"):
+				passed += 1
+				var d0 := rotor.rotation
+				rotor.rotation = Vector3(d0.x + WORLD_ANIM.dish_pitch(3.2), d0.y + WORLD_ANIM.dish_yaw(3.2), d0.z)
+				if _expect(failures, absf(rotor.rotation.y - d0.y) > 0.05 and absf(rotor.rotation.x - d0.x) > 0.01,
+						"signal dish rotor did not scan on X/Y"):
+					passed += 1
+				rotor.rotation = d0
+			dish_model.free()
+	var gen_model := _load_model_scene("hub_generator")
+	if _expect(failures, gen_model != null, "hub_generator.glb missing for animation rig check"):
+		passed += 1
+		if gen_model != null:
+			var fw_l := gen_model.find_child("Generator_Flywheel_L", true, false) as Node3D
+			var fw_r := gen_model.find_child("Generator_Flywheel_R", true, false) as Node3D
+			var fw_ok: bool = fw_l != null and fw_r != null
+			if fw_ok:
+				var bl := fw_l.rotation
+				# Two hub generators consume indices 0..3; each GLB instance carries L/R.
+				fw_l.rotation = Vector3(bl.x + float(fly[0]), bl.y, bl.z)
+				fw_r.rotation = Vector3((fw_r.rotation.x) + float(fly[1]), fw_r.rotation.y, fw_r.rotation.z)
+				fw_ok = absf(fw_l.rotation.x - bl.x) > 0.01 and absf(fw_r.rotation.x) > 0.01
+			if _expect(failures, fw_ok, "generator flywheel rig pivots missing or not spinning on local X"):
+				passed += 1
+			gen_model.free()
+	var arch_model := _load_model_scene("elevator_arch")
+	if _expect(failures, arch_model != null, "elevator_arch.glb missing for animation rig check"):
+		passed += 1
+		if arch_model != null:
+			var ering := arch_model.find_child("Elevator_Ring", true, false) as Node3D
+			var ebl := arch_model.find_child("Elevator_Beacon_L", true, false) as Node3D
+			var ebr := arch_model.find_child("Elevator_Beacon_R", true, false) as Node3D
+			if _expect(failures, ering != null and ebl != null and ebr != null, "elevator_arch.glb missing ring/beacon rig pivots"):
+				passed += 1
+				var rb := ering.rotation
+				var spun: float = WORLD_ANIM.spin_step(0.0, WORLD_ANIM.lift_ring_omega(true, false), 0.5)
+				ering.rotation = Vector3(rb.x, rb.y, rb.z + spun)
+				if _expect(failures, absf(ering.rotation.z - rb.z) > 0.1, "elevator ring did not spin on local Z"):
+					passed += 1
+				ering.rotation = rb
+			arch_model.free()
+	var cache_model := _load_model_scene("supply_cache")
+	if _expect(failures, cache_model != null, "supply_cache.glb missing for animation rig check"):
+		passed += 1
+		if cache_model != null:
+			var lid := cache_model.find_child("Cache_Lid", true, false) as Node3D
+			if _expect(failures, lid != null, "supply_cache.glb missing Cache_Lid hinge rig pivot"):
+				passed += 1
+				var hinge_ok: bool = lid.position.distance_to(Vector3(0.0, 0.665, 0.405)) < 0.05
+				var lr := lid.rotation
+				lid.rotation.x = mid_angle
+				if _expect(failures, hinge_ok and is_zero_approx(lr.x) and absf(lid.rotation.x - mid_angle) < 0.0001,
+						"cache lid hinge position/rotation mismatch"):
+					passed += 1
+				lid.rotation = lr
+			cache_model.free()
+	# --- 5. Flicker bounded (ArtAtmosphere + gentle mainframe pool flicker) -----------------
+	var atmo_path := "res://scripts/art/atmosphere.gd"
+	if ResourceLoader.exists(atmo_path):
+		var atmo_res: Resource = load(atmo_path)
+		if atmo_res is Script:
+			var atmo: Script = atmo_res as Script
+			var fmin := 9.0
+			var fmax := -9.0
+			var f_ok := true
+			for k_v in [0.08, 0.2, 0.42]:
+				for sd in [19, 777, 931, 932, 4242]:
+					for i in 240:
+						var fm: Variant = atmo.call("flicker_multiplier", float(i) * 0.05, int(sd), float(k_v))
+						if fm is float or fm is int:
+							var f: float = float(fm)
+							fmin = minf(fmin, f)
+							fmax = maxf(fmax, f)
+							if f < 0.15 or f > 1.06:
+								f_ok = false
+			if _expect(failures, f_ok and fmin < 0.7 and fmax <= 1.06, "practical light flicker unbounded (%.2f..%.2f)" % [fmin, fmax]):
+				passed += 1
+	# --- 6. Source wiring contract across owned level scripts --------------------------------
+	var hub_src: String = _source_text("res://scripts/level/hub.gd")
+	var hub_tokens_ok := true
+	for tok in ["world_anim.gd", "TapeReel_", "Dish_Rotor", "Generator_Flywheel_L", "Generator_Flywheel_R", "Elevator_Ring", "Elevator_Beacon_L", "Elevator_Beacon_R", "_add_mf_mat", "reel_omega", "flywheel_omega", "_register_flicker(mf_pool_a", "_register_flicker(mf_pool_b"]:
+		if hub_src.find(tok) == -1:
+			hub_tokens_ok = false
+			failures.append("hub.gd missing animation wiring token '%s'" % tok)
+	if _expect(failures, hub_tokens_ok, "hub.gd animation wiring incomplete"):
+		passed += 1
+	var fac_src: String = _source_text("res://scripts/level/facility.gd")
+	var fac_tokens_ok := true
+	for tok in ["world_anim.gd", "Elevator_Ring", "Elevator_Beacon_L", "lift_ring_omega", "_collect_console_anim", "_trigger_console_press", "console_pad_factor", "console_beacon_factor", "press_dip", "CoopConsole.ART_PAD_ONLINE", "_animate_console_visuals", "get_art_emissive_materials"]:
+		if fac_src.find(tok) == -1:
+			fac_tokens_ok = false
+			failures.append("facility.gd missing animation wiring token '%s'" % tok)
+	if _expect(failures, fac_tokens_ok, "facility.gd animation wiring incomplete"):
+		passed += 1
+	var cache_src: String = _source_text("res://scripts/level/supply_cache.gd")
+	if _expect(failures, cache_src.find("world_anim.gd") != -1 and cache_src.find("lid_open_progress") != -1
+			and cache_src.find("Cache_Lid") != -1 and cache_src.find("_lid_animating") != -1
+			and cache_src.find("is_lid_animating") != -1 and cache_src.find("set_opened") != -1
+			and cache_src.find("_snap_lid_open") != -1 and cache_src.find("Label3D") == -1,
+			"supply_cache.gd lid animation wiring incomplete or label returned"):
+		passed += 1
+	var air_src: String = _source_text("res://scripts/level/airlock.gd")
+	if _expect(failures, air_src.find("world_anim.gd") != -1 and air_src.find("Elevator_Ring") != -1
+			and air_src.find("Elevator_Beacon_L") != -1 and air_src.find("hatch_ring_omega") != -1
+			and air_src.find("_collect_hatch_art") != -1 and air_src.find("_hatch_ring_speed") != -1
+			and _count_sub(air_src, "_add_label(") - 1 == 3,
+			"airlock.gd hatch ring/beacon wiring incomplete or label count changed"):
+		passed += 1
+	var term_src: String = _source_text("res://scripts/level/hub_terminal.gd")
+	if _expect(failures, term_src.find("absi(hash(terminal_type))") != -1 and term_src.find("_screen_mat.emission_energy_multiplier") != -1
+			and _count_sub(term_src, "Label3D.new()") == 2,
+			"hub_terminal.gd pulse phase/screen shimmer wiring incomplete or console labels changed"):
+		passed += 1
+	var gen_src2: String = _source_text("res://scripts/level/facility_generator.gd")
+	if _expect(failures, gen_src2.find("bunker_pulse_speed") != -1 and gen_src2.find("0.06") != -1
+			and gen_src2.find("CorrDyingLight") != -1 and gen_src2.find("Label3D") == -1,
+			"generator gentle pool pulse / corridor policy wiring missing"):
+		passed += 1
+	# --- 7. Animation never alters deterministic floor plans ----------------------------------
+	var gen := FacilityGenerator.new()
+	var plan_a: Dictionary = gen.generate(4242, 4)
+	var plan_b: Dictionary = gen.generate(4242, 4)
+	var _ignored_sim: Dictionary = _simulate_world_motion(1.5, 1.0 / 30.0)
+	var plan_c: Dictionary = gen.generate(4242, 4)
+	if _expect(failures, JSON.stringify(plan_a) == JSON.stringify(plan_b) and JSON.stringify(plan_a) == JSON.stringify(plan_c),
+			"floor plan changed after simulated world animation frames"):
+		passed += 1
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 14. Milestone 6.5 Level / Hub / Airlock audio phase
+# ---------------------------------------------------------------------------
+
+static func _simulate_level_audio_events(seed_value: int, floor_num: int, tag: String, min_gap: float, max_gap: float, seconds: float, dt: float) -> Dictionary:
+	var la = LEVEL_AUDIO.new()
+	la.arm_ambience(seed_value, floor_num, tag, min_gap, max_gap)
+	var picks: Array[String] = []
+	var steps: int = int(round(seconds / dt))
+	for _i in steps:
+		var due: int = la.tick_ambience(dt)
+		for _j in due:
+			picks.append(la.next_ambient_variant("amb_drip", 3))
+	var times: Array[float] = la.get_ambient_event_times()
+	var out := {"times": times, "picks": picks, "fired": la.get_ambient_events_fired()}
+	la.shutdown()
+	return out
+
+
+static func test_level_audio() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	# --- 1. Registry: every used id exists; loops are loop-safe; required cue map present ------
+	var used: Array[String] = LEVEL_AUDIO.all_used_ids()
+	var missing: Array[String] = []
+	for id in used:
+		if not ArtAudio.has_sound(id):
+			missing.append(id)
+	if _expect(failures, missing.is_empty() and used.size() >= 20, "LevelAudio used ids missing/unknown: %s" % str(missing)):
+		passed += 1
+	if _expect(failures, LEVEL_AUDIO.all_loop_safe() and LEVEL_AUDIO.USED_LOOP_IDS.size() == 7,
+			"LevelAudio loop ids are not all loop-safe / count changed"):
+		passed += 1
+	var required_ids: Array[String] = [
+		"amb_hub_hum_loop", "amb_electrical_buzz_loop", "amb_corridor_loop", "amb_hero_drone_loop",
+		"amb_airlock_hum_loop", "amb_airlock_relief_loop", "elevator_motor_loop",
+		"console_press", "console_sync_confirm", "cache_latch", "cache_open", "elevator_arrive",
+		"elevator_door_open", "amb_beacon_tick", "amb_drip_1", "amb_drip_2", "amb_drip_3",
+		"amb_metal_groan_1", "amb_metal_groan_2", "amb_metal_groan_3",
+	]
+	var req_ok := true
+	for rid in required_ids:
+		if not used.has(rid):
+			req_ok = false
+			failures.append("LevelAudio required id missing from cue map: %s" % rid)
+	if _expect(failures, req_ok, "LevelAudio cue map incomplete"):
+		passed += 1
+	var foreign_ids: Array[String] = ["ui_modal_open", "ui_ready_confirm", "power_cell_insert", "item_pickup", "keycard_swipe", "blast_door_slam", "blast_door_release", "blast_door_hack_progress", "player_servo_loop", "radio_static_loop", "tripwire_hum_loop"]
+	var foreign_ok := true
+	for fid in foreign_ids:
+		if used.has(fid):
+			foreign_ok = false
+			failures.append("LevelAudio must not own foreign cue id: %s" % fid)
+	if _expect(failures, foreign_ok, "LevelAudio cue map includes ids owned by other domains"):
+		passed += 1
+	# Loop spec volumes within the requested mix bands + expected bus routing.
+	var hub_spec: Dictionary = LEVEL_AUDIO.LOOPS["amb_hub_hum_loop"]
+	var buzz_spec: Dictionary = LEVEL_AUDIO.LOOPS["amb_electrical_buzz_loop"]
+	var corr_spec: Dictionary = LEVEL_AUDIO.LOOPS["amb_corridor_loop"]
+	var hero_spec: Dictionary = LEVEL_AUDIO.LOOPS["amb_hero_drone_loop"]
+	var ahum_spec: Dictionary = LEVEL_AUDIO.LOOPS["amb_airlock_hum_loop"]
+	var relief_spec: Dictionary = LEVEL_AUDIO.LOOPS["amb_airlock_relief_loop"]
+	if _expect(failures,
+			float(hub_spec["volume_db"]) <= -12.0 and float(hub_spec["volume_db"]) >= -16.0
+			and float(buzz_spec["volume_db"]) <= -20.0 and float(buzz_spec["volume_db"]) >= -26.0
+			and float(corr_spec["volume_db"]) <= -14.0 and float(corr_spec["volume_db"]) >= -18.0
+			and float(hero_spec["volume_db"]) <= -15.0 and float(hero_spec["volume_db"]) >= -20.0
+			and float(ahum_spec["volume_db"]) <= -13.0 and float(ahum_spec["volume_db"]) >= -18.0
+			and float(relief_spec["volume_db"]) <= -16.0 and float(relief_spec["volume_db"]) >= -20.0,
+			"LevelAudio loop mix trims outside requested bands"):
+		passed += 1
+	if _expect(failures, ArtAudio.bus_for("amb_hub_hum_loop") == "Ambience"
+			and ArtAudio.bus_for("amb_corridor_loop") == "Ambience"
+			and ArtAudio.bus_for("amb_hero_drone_loop") == "Ambience"
+			and ArtAudio.bus_for("amb_airlock_hum_loop") == "Ambience"
+			and ArtAudio.bus_for("amb_airlock_relief_loop") == "Music"
+			and ArtAudio.bus_for("elevator_motor_loop") == "SFX"
+			and ArtAudio.bus_for("console_press") == "SFX",
+			"ArtAudio bus routing mismatch for level beds/cues"):
+		passed += 1
+	# --- 2. Loop creation: stream/bus/parent/volume, idempotent start, stop + shutdown cleanup -
+	var host := Node3D.new()
+	var la = LEVEL_AUDIO.new()
+	la.attach(host)
+	var loop_specs_check: Array[String] = ["amb_hub_hum_loop", "amb_electrical_buzz_loop", "amb_corridor_loop", "amb_hero_drone_loop", "amb_airlock_hum_loop", "amb_airlock_relief_loop"]
+	var loops_ok := true
+	for lid in loop_specs_check:
+		var lp: AudioStreamPlayer = la.start_default_loop(lid)
+		var spec: Dictionary = LEVEL_AUDIO.LOOPS[lid]
+		if lp == null or lp.get_parent() != host or lp.stream == null:
+			loops_ok = false
+			failures.append("loop %s player/stream/parent missing" % lid)
+			continue
+		if lp.bus != StringName(ArtAudio.resolve_bus(lid)) or not is_equal_approx(lp.volume_db, float(spec["volume_db"])):
+			loops_ok = false
+			failures.append("loop %s bus/volume mismatch (bus=%s vol=%.1f)" % [lid, str(lp.bus), lp.volume_db])
+		var st_v: Variant = lp.stream
+		if st_v is AudioStreamWAV:
+			var w := st_v as AudioStreamWAV
+			if w.loop_mode != AudioStreamWAV.LOOP_FORWARD or w.loop_end <= w.loop_begin:
+				loops_ok = false
+				failures.append("loop %s stream is not LOOP_FORWARD" % lid)
+		else:
+			loops_ok = false
+			failures.append("loop %s stream is not AudioStreamWAV" % lid)
+	if _expect(failures, loops_ok and la.get_loop_count() == 6, "ambience loop players misconfigured (%d loops)" % la.get_loop_count()):
+		passed += 1
+	var hub_p0: AudioStreamPlayer = la.get_loop_player("amb_hub_hum_loop")
+	var hub_p1: AudioStreamPlayer = la.start_default_loop("amb_hub_hum_loop")
+	if _expect(failures, hub_p0 != null and hub_p0 == hub_p1 and la.get_loop_count() == 6, "starting an existing loop must not duplicate it"):
+		passed += 1
+	var corr_p: AudioStreamPlayer = la.get_loop_player("amb_corridor_loop")
+	la.stop_loop("amb_corridor_loop")
+	if _expect(failures, la.get_loop_player("amb_corridor_loop") == null and la.get_loop_count() == 5 and not is_instance_valid(corr_p),
+			"stop_loop did not remove/free the corridor player"):
+		passed += 1
+	var em_p: AudioStreamPlayer = la.start_default_loop("elevator_motor_loop")
+	if _expect(failures, em_p != null and em_p.get_parent() == host and em_p.bus == StringName(ArtAudio.resolve_bus("elevator_motor_loop")) and la.get_loop_count() == 6,
+			"elevator_motor_loop default start failed"):
+		passed += 1
+	var old_loops: Array = []
+	for lid2 in la.get_loop_ids():
+		old_loops.append(la.get_loop_player(str(lid2)))
+	la.shutdown()
+	var start_hist_ok: bool = la.was_loop_started("amb_hub_hum_loop") and la.was_loop_started("elevator_motor_loop") and not la.was_loop_started("amb_chase_tension_loop")
+	if _expect(failures, start_hist_ok, "loop start diagnostic history wrong: %s" % str(la.get_loop_start_history())):
+		passed += 1
+	var all_freed := true
+	for pv in old_loops:
+		if is_instance_valid(pv):
+			all_freed = false
+	if _expect(failures, la.is_shutdown() and la.get_loop_count() == 0 and all_freed
+			and la.start_default_loop("amb_hub_hum_loop") == null and la.play_cue("console_press") == null
+			and la.play_spatial_cue("console_press", Vector3.ZERO) == null,
+			"shutdown left loops alive or helper accepted playback after shutdown"):
+		passed += 1
+	host.free()
+	# --- 3. Cue counters / once-key dedup / spam safety / out-of-tree cleanup ------------------
+	var host2 := Node3D.new()
+	var la2 = LEVEL_AUDIO.new()
+	la2.attach(host2)
+	var p3: AudioStreamPlayer = la2.play_cue("console_press", -8.0)
+	for _i in 2:
+		la2.play_cue("console_press", -8.0)
+	if _expect(failures, p3 != null and p3.get_parent() == host2 and la2.get_cue_count("console_press") == 3,
+			"console_press repeated legitimate presses should count 3 (got %d)" % la2.get_cue_count("console_press")):
+		passed += 1
+	la2.play_spatial_cue("console_press", Vector3(1.0, 2.0, 3.0), -4.5, 1.0, 20.0, 3.5)
+	var hist: Array = la2.get_cue_history()
+	var last_h: Dictionary = hist[hist.size() - 1] if not hist.is_empty() else {}
+	if _expect(failures, la2.get_cue_count("console_press") == 4 and bool(last_h.get("spatial", false)) and (last_h.get("position", Vector3.ZERO) as Vector3).is_equal_approx(Vector3(1.0, 2.0, 3.0)),
+			"spatial cue did not record position/spatial flag"):
+		passed += 1
+	var latch_p = la2.play_spatial_cue_once("cache:0:cache_latch", "cache_latch", Vector3(2.0, 1.0, 3.0), -5.0, 1.0, 20.0, 3.5)
+	var latch_dup = la2.play_spatial_cue_once("cache:0:cache_latch", "cache_latch", Vector3(2.0, 1.0, 3.0), -5.0, 1.0, 20.0, 3.5)
+	for _i in 5:
+		la2.play_spatial_cue_once("cache:0:cache_latch", "cache_latch", Vector3(2.0, 1.0, 3.0), -5.0, 1.0, 20.0, 3.5)
+	if _expect(failures, latch_p != null and latch_dup == null and la2.get_cue_count("cache_latch") == 1 and la2.has_cue_key("cache:0:cache_latch") and la2.was_cue_played("cache_latch"),
+			"play_spatial_cue_once did not deduplicate latch cue (count=%d)" % la2.get_cue_count("cache_latch")):
+		passed += 1
+	var open_p = la2.play_spatial_cue_once("cache:0:cache_open", "cache_open", Vector3(2.0, 1.0, 3.0), -4.0, 1.0, 20.0, 3.5)
+	var open_dup = la2.play_spatial_cue_once("cache:0:cache_open", "cache_open", Vector3(2.0, 1.0, 3.0), -4.0, 1.0, 20.0, 3.5)
+	if _expect(failures, open_p != null and open_dup == null and la2.get_cue_count("cache_open") == 1, "cache_open once-key dedup failed"):
+		passed += 1
+	var arr_p = la2.play_spatial_cue_once("elevator:arrive", "elevator_arrive", Vector3.ZERO, -3.0, 1.0, 26.0, 5.0)
+	var arr_dup = la2.play_spatial_cue_once("elevator:arrive", "elevator_arrive", Vector3.ZERO, -3.0, 1.0, 26.0, 5.0)
+	if _expect(failures, arr_p != null and arr_dup == null and la2.get_cue_count("elevator_arrive") == 1, "elevator_arrive once-key dedup failed"):
+		passed += 1
+	var oops = la2.play_cue("definitely_not_a_sound_id")
+	if _expect(failures, oops == null and la2.get_cue_count("definitely_not_a_sound_id") == 0, "unknown cue id must fail softly"):
+		passed += 1
+	var loose_before: int = la2.get_loose_player_count()
+	la2.shutdown()
+	if _expect(failures, loose_before > 0 and la2.get_loose_player_count() == 0 and la2.is_shutdown(), "shutdown did not release out-of-tree cue players (%d -> %d)" % [loose_before, la2.get_loose_player_count()]):
+		passed += 1
+	host2.free()
+	# --- 4. Deterministic seeded ambience schedule (gap RNG + pick RNG separated) -------------
+	var sched_a: Array[float] = LEVEL_AUDIO.ambient_schedule_times(4242, 3, "facility", 4.5, 9.0, 30.0)
+	var sched_b: Array[float] = LEVEL_AUDIO.ambient_schedule_times(4242, 3, "facility", 4.5, 9.0, 30.0)
+	var sched_c: Array[float] = LEVEL_AUDIO.ambient_schedule_times(1234, 3, "facility", 4.5, 9.0, 30.0)
+	if _expect(failures, str(sched_a) == str(sched_b) and str(sched_a) != str(sched_c) and sched_a.size() >= 3,
+			"ambient schedule not deterministic/seed-sensitive (%s vs %s)" % [str(sched_a), str(sched_b)]):
+		passed += 1
+	var sched_ok := true
+	var prev_t := 0.0
+	for i in sched_a.size():
+		var t: float = sched_a[i]
+		if i == 0:
+			if t < 4.5 * LEVEL_AUDIO.AMBIENT_FIRST_GAP_MIN_SCALE - 0.0001 or t > 4.5 * LEVEL_AUDIO.AMBIENT_FIRST_GAP_MAX_SCALE + 0.0001:
+				sched_ok = false
+		else:
+			var gap: float = t - prev_t
+			if gap < 4.5 - 0.0001 or gap > 9.0 + 0.0001:
+				sched_ok = false
+		if t > 30.0 + 0.0001 or t <= prev_t and i > 0:
+			sched_ok = false
+		prev_t = t
+	if _expect(failures, sched_ok, "ambient schedule gaps/order outside bands: %s" % str(sched_a)):
+		passed += 1
+	var sim_a: Dictionary = _simulate_level_audio_events(4242, 3, "facility", 4.5, 9.0, 30.0, 0.25)
+	var sim_b: Dictionary = _simulate_level_audio_events(4242, 3, "facility", 4.5, 9.0, 30.0, 0.25)
+	var sim_c: Dictionary = _simulate_level_audio_events(1234, 3, "facility", 4.5, 9.0, 30.0, 0.25)
+	var tick_times: Array = sim_a["times"] as Array
+	var times_match := tick_times.size() == sched_a.size() and tick_times.size() >= 3
+	if times_match:
+		for i in sched_a.size():
+			if absf(float(tick_times[i]) - sched_a[i]) > 0.0005:
+				times_match = false
+	var picks: Array = sim_a["picks"] as Array
+	var picks_ok := picks.size() == tick_times.size() and picks.size() >= 3
+	for pv in picks:
+		if not str(pv).begins_with("amb_drip_") or not ArtAudio.has_sound(str(pv)):
+			picks_ok = false
+	if _expect(failures, times_match and JSON.stringify(picks) == JSON.stringify(sim_b["picks"]) and JSON.stringify(picks) != JSON.stringify(sim_c["picks"]) and picks_ok,
+			"tick-driven ambience not deterministic/seeded or variant picks invalid"):
+		passed += 1
+	var la_stop = LEVEL_AUDIO.new()
+	la_stop.arm_ambience(4242, 3, "facility", 4.5, 9.0)
+	la_stop.stop_ambience()
+	if _expect(failures, la_stop.tick_ambience(60.0) == 0 and not la_stop.is_ambience_active() and la_stop.get_ambient_events_fired() == 0,
+			"stop_ambience did not halt ticking"):
+		passed += 1
+	la_stop.arm_ambience(4242, 3, "facility", 4.5, 9.0)
+	var due_big: int = la_stop.tick_ambience(20.0)
+	if _expect(failures, due_big >= 2 and due_big <= 8 and la_stop.get_ambient_events_fired() == due_big and la_stop.get_next_ambient_time() > 20.0,
+			"large tick due count/next time wrong (due=%d next=%.2f)" % [due_big, la_stop.get_next_ambient_time()]):
+		passed += 1
+	la_stop.shutdown()
+	# --- 5. Source wiring + spawn/transition guard strings + foreign-owner hygiene -------------
+	var hub_src: String = _source_text("res://scripts/level/hub.gd")
+	var hub_audio_ok := true
+	for tok in ["LEVEL_AUDIO", "LEVEL_AUDIO.new()", "_audio.attach(self)", "start_default_loop(\"amb_hub_hum_loop\")",
+			"start_default_loop(\"amb_electrical_buzz_loop\")", "arm_ambience(HUB_AMBIENCE_SEED, 0, \"hub\"",
+			"HUB_AMBIENCE_MIN_GAP := 18.0", "HUB_AMBIENCE_MAX_GAP := 35.0", "_update_ambient_audio",
+			"amb_metal_groan", "term.audio_helper = _audio", "_audio.shutdown()", "get_level_audio",
+			"func _exit_tree"]:
+		if hub_src.find(tok) == -1:
+			hub_audio_ok = false
+			failures.append("hub.gd missing audio wiring token '%s'" % tok)
+	if _expect(failures, hub_audio_ok and hub_src.find("ui_modal_open") == -1, "hub.gd audio wiring incomplete or duplicated UI modal cue"):
+		passed += 1
+	var term_src: String = _source_text("res://scripts/level/hub_terminal.gd")
+	if _expect(failures, term_src.find("\"console_press\"") != -1 and term_src.find("audio_helper.call(\"play_cue\"") != -1
+			and term_src.find("ArtAudio.play_one_shot(self, \"console_press\"") != -1 and term_src.find("press_count += 1") != -1
+			and term_src.find("ui_modal_open") == -1,
+			"hub_terminal.gd console_press cue wiring missing or duplicates UI modal chirp"):
+		passed += 1
+	var fac_src2: String = _source_text("res://scripts/level/facility.gd")
+	var fac_audio_ok := true
+	for tok in ["LEVEL_AUDIO.new()", "_audio.attach(self)", "start_default_loop(\"amb_corridor_loop\")",
+			"start_default_loop(\"amb_hero_drone_loop\")", "arm_ambience(run_seed, floor_num, \"facility\"",
+			"AMBIENCE_MIN_GAP := 4.5", "AMBIENCE_MAX_GAP := 9.0", "tick_ambience", "amb_drip", "amb_metal_groan",
+			"\"console_press\"", "\"console_sync_confirm\"", "\"elevator_arrive\"", "\"elevator_door_open\"",
+			"start_default_loop(\"elevator_motor_loop\")", "facility:depart_door", "cache.audio_helper = _audio",
+			"_audio.shutdown()", "func _exit_tree", "get_level_audio", "play_spatial_cue_once"]:
+		if fac_src2.find(tok) == -1:
+			fac_audio_ok = false
+			failures.append("facility.gd missing audio wiring token '%s'" % tok)
+	if _expect(failures, fac_audio_ok and fac_src2.find("\"power_cell_insert\"") == -1 and fac_src2.find("\"item_pickup\"") == -1,
+			"facility.gd audio wiring incomplete or duplicates Gameplay-owned cues"):
+		passed += 1
+	if _expect(failures, fac_src2.find("func _host_console_press") != -1 and fac_src2.find("_trigger_console_press(console_id)") != -1
+			and fac_src2.find("var cid := clampi(console_id, 0, 1)\n\tif _is_host():") != -1,
+			"facility console press path no longer funnels host/client through one press-cue trigger"):
+		passed += 1
+	var cache_src2: String = _source_text("res://scripts/level/supply_cache.gd")
+	if _expect(failures, cache_src2.find("\"cache_latch\"") != -1 and cache_src2.find("\"cache_open\"") != -1
+			and cache_src2.find("_latch_sfx_played") != -1 and cache_src2.find("_open_sfx_played") != -1
+			and cache_src2.find("play_spatial_cue_once") != -1 and cache_src2.find("_play_cache_open_sfx") != -1
+			and cache_src2.find("not was_opened") != -1 and cache_src2.find("set_opened") != -1
+			and cache_src2.find("Label3D") == -1,
+			"supply_cache.gd latch/open audio wiring or closed->open guard incomplete"):
+		passed += 1
+	var air_src2: String = _source_text("res://scripts/level/airlock.gd")
+	var air_audio_ok := true
+	for tok in ["LEVEL_AUDIO.new()", "_audio.attach(self)", "start_default_loop(\"amb_airlock_hum_loop\")",
+			"start_default_loop(\"amb_airlock_relief_loop\")", "arm_ambience(AIRLOCK_AMBIENCE_SEED",
+			"AIRLOCK_BEACON_MIN_GAP := 4.0", "AIRLOCK_BEACON_MAX_GAP := 6.0", "\"amb_beacon_tick\"",
+			"tick_ambience", "_update_countdown_audio", "\"elevator_door_open\"", "start_default_loop(\"elevator_motor_loop\")",
+			"\"console_sync_confirm\"", "term.audio_helper = _audio", "_audio.shutdown()", "func _exit_tree",
+			"get_level_audio", "play_spatial_cue_once"]:
+		if air_src2.find(tok) == -1:
+			air_audio_ok = false
+			failures.append("airlock.gd missing audio wiring token '%s'" % tok)
+	if _expect(failures, air_audio_ok and air_src2.find("ui_modal_open") == -1 and air_src2.find("ui_ready_confirm") == -1,
+			"airlock.gd audio wiring incomplete or duplicates UI cues"):
+		passed += 1
+	var helper_src: String = _source_text("res://scripts/level/level_audio.gd")
+	if _expect(failures, helper_src.find("ArtAudio.play_loop") != -1 and helper_src.find("ArtAudio.play_one_shot") != -1
+			and helper_src.find("ArtAudio.play_spatial") != -1 and helper_src.find("RandomNumberGenerator") != -1
+			and helper_src.find("func shutdown") != -1 and helper_src.find("ambient_schedule_times") != -1,
+			"level_audio.gd helper contract incomplete"):
+		passed += 1
+	# Level scripts must not directly own other domains' cue ids as string literals.
+	var foreign_owner_ok := true
+	for pair in [["res://scripts/level/hub.gd", hub_src], ["res://scripts/level/facility.gd", fac_src2], ["res://scripts/level/airlock.gd", air_src2], ["res://scripts/level/supply_cache.gd", cache_src2], ["res://scripts/level/hub_terminal.gd", term_src]]:
+		var src_t: String = str(pair[1])
+		for fid2 in ["ui_modal_open", "ui_ready_confirm", "power_cell_insert", "item_pickup", "blast_door_slam", "radio_static_loop", "tripwire_hum_loop"]:
+			if src_t.find("\"%s\"" % fid2) != -1:
+				foreign_owner_ok = false
+				failures.append("%s references foreign-owned cue id %s" % [str(pair[0]), fid2])
+	if _expect(failures, foreign_owner_ok, "level scripts reference cue ids owned by other domains"):
 		passed += 1
 	return _result(failures, passed)

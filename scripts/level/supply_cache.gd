@@ -9,6 +9,11 @@ extends Area3D
 ## turns moss-green when opened, and a weak local amber/moss light. Primitive fallback.
 
 const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
+const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
+const CACHE_LATCH_VOLUME_DB := -5.0
+const CACHE_OPEN_VOLUME_DB := -4.0
+const CACHE_SFX_MAX_DISTANCE := 20.0
+const CACHE_SFX_UNIT_SIZE := 3.5
 const COL_AMBER := Color(0.95, 0.55, 0.20)
 const COL_MOSS := Color(0.36, 0.82, 0.34)
 const COL_READER := Color(0.20, 0.62, 0.56)
@@ -31,6 +36,15 @@ var _art_node: Node3D = null
 var _lid_node: Node3D = null
 var _art_led_mat: StandardMaterial3D = null
 var _art_lid_opened_applied: bool = false
+# M6.5 hinge animation: deterministic ease-out open over LID_OPEN_SECONDS (0.42 s).
+var _lid_animating: bool = false
+var _lid_anim_t: float = 0.0
+# M6.5 audio: optional scene LevelAudio helper (facility) for deduplicated spatial cues.
+var audio_helper: Variant = null
+var _latch_sfx_played: bool = false
+var _open_sfx_played: bool = false
+var _sfx_latch_count: int = 0
+var _sfx_open_count: int = 0
 
 
 func setup(p_cache_id: int, p_contents: Array) -> void:
@@ -47,13 +61,18 @@ func _ready() -> void:
 	add_to_group("interactables")
 	add_to_group("supply_caches")
 	_build_visuals()
+	_lid_animating = false
+	_lid_anim_t = 0.0
 	if opened:
 		_apply_opened_visuals()
-		# Already-open caches (late join sync) snap the lid open immediately.
-		if _lid_node != null:
-			_lid_node.rotation.x = -1.25
+		# Already-open caches (late join sync / rebuilt scene) snap the lid open immediately and
+		# stay silent: only a live closed -> open transition plays latch/open cues.
+		_latch_sfx_played = true
+		_open_sfx_played = true
+		_snap_lid_open()
 		set_process(false)
 	else:
+		_snap_lid_closed()
 		set_process(true)
 
 
@@ -68,15 +87,64 @@ func _process(delta: float) -> void:
 		if _beacon_mat != null:
 			_beacon_mat.emission_energy_multiplier = 1.0 + 0.3 * wave
 		return
-	# Lid swing animation (art model only; the primitive lid snaps in _apply_opened_visuals).
+	if not _lid_animating:
+		set_process(false)
+		return
+	# Hinge swing: eased open over ~0.42 s (art Cache_Lid + primitive fallback pivot alike).
+	_lid_anim_t += maxf(0.0, delta)
+	var prog: float = WORLD_ANIM.lid_open_progress(_lid_anim_t)
 	if _lid_node != null and is_instance_valid(_lid_node):
-		if _lid_node.rotation.x > -1.249:
-			_lid_node.rotation.x = lerpf(_lid_node.rotation.x, -1.25, clampf(delta * 8.0, 0.0, 1.0))
-			if _lid_node.rotation.x > -1.26:
-				_lid_node.rotation.x = -1.25
-				set_process(false)
-		else:
-			set_process(false)
+		_lid_node.rotation.x = WORLD_ANIM.LID_OPEN_ANGLE * prog
+	if _lid_pivot != null and is_instance_valid(_lid_pivot):
+		_lid_pivot.rotation.x = WORLD_ANIM.PRIMITIVE_LID_OPEN_ANGLE * prog
+	if _lid_anim_t >= WORLD_ANIM.LID_OPEN_SECONDS:
+		_snap_lid_open()
+		_lid_animating = false
+		_play_cache_open_sfx()
+		set_process(false)
+
+
+func is_lid_animating() -> bool:
+	return _lid_animating
+
+
+func get_sfx_counts() -> Dictionary:
+	return {"cache_latch": _sfx_latch_count, "cache_open": _sfx_open_count}
+
+
+func _play_cache_sfx(id: String, volume_db: float) -> void:
+	var pos: Vector3 = (global_position if is_inside_tree() else position) + Vector3(0.0, 0.75, 0.0)
+	if audio_helper != null and is_instance_valid(audio_helper) and audio_helper.has_method("play_spatial_cue_once"):
+		if audio_helper.has_method("is_shutdown") and bool(audio_helper.call("is_shutdown")):
+			return
+		audio_helper.call("play_spatial_cue_once", "cache:%d:%s" % [cache_id, id], id, pos, volume_db, 1.0, CACHE_SFX_MAX_DISTANCE, CACHE_SFX_UNIT_SIZE)
+	elif is_inside_tree():
+		ArtAudio.play_spatial(self, id, pos, volume_db, 1.0, CACHE_SFX_MAX_DISTANCE, CACHE_SFX_UNIT_SIZE)
+	if id == "cache_latch":
+		_sfx_latch_count += 1
+	elif id == "cache_open":
+		_sfx_open_count += 1
+
+
+func _play_cache_open_sfx() -> void:
+	if _open_sfx_played:
+		return
+	_open_sfx_played = true
+	_play_cache_sfx("cache_open", CACHE_OPEN_VOLUME_DB)
+
+
+func _snap_lid_open() -> void:
+	if _lid_node != null and is_instance_valid(_lid_node):
+		_lid_node.rotation.x = WORLD_ANIM.LID_OPEN_ANGLE
+	if _lid_pivot != null and is_instance_valid(_lid_pivot):
+		_lid_pivot.rotation.x = WORLD_ANIM.PRIMITIVE_LID_OPEN_ANGLE
+
+
+func _snap_lid_closed() -> void:
+	if _lid_node != null and is_instance_valid(_lid_node):
+		_lid_node.rotation.x = 0.0
+	if _lid_pivot != null and is_instance_valid(_lid_pivot):
+		_lid_pivot.rotation.x = 0.0
 
 
 func interact(player: Node = null) -> void:
@@ -92,9 +160,21 @@ func get_interact_prompt(_player: Node = null) -> String:
 
 
 func set_opened() -> void:
+	var was_opened: bool = opened
 	opened = true
 	if _built:
 		_apply_opened_visuals()
+		if not was_opened and is_inside_tree():
+			# Live closed -> open transition only: latch click at lid start, open cue at swing end.
+			if not _latch_sfx_played:
+				_latch_sfx_played = true
+				_play_cache_sfx("cache_latch", CACHE_LATCH_VOLUME_DB)
+			if _lid_node != null or _lid_pivot != null:
+				_lid_animating = true
+				_lid_anim_t = 0.0
+				set_process(true)
+			else:
+				_play_cache_open_sfx()
 
 
 func _find_facility() -> Node:
@@ -291,14 +371,9 @@ func _apply_opened_visuals() -> void:
 		if _light != null:
 			_light.light_color = COL_MOSS
 			_light.light_energy = 0.28
-		if _lid_node != null:
-			if not is_processing():
-				_lid_node.rotation.x = -1.25
-			set_process(true)
+		# Lid swing is driven by _process (set_opened starts it; late-join _ready snaps open).
 		return
-	# Primitive fallback.
-	if _lid_pivot != null:
-		_lid_pivot.rotation.x = deg_to_rad(-74.0)
+	# Primitive fallback (lid pivot swing driven by _process / _snap_lid_open).
 	if _beacon_mat != null:
 		_beacon_mat.emission = COL_MOSS
 		_beacon_mat.emission_energy_multiplier = 0.45

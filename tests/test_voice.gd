@@ -260,15 +260,28 @@ class TestPlayer extends Node3D:
 	var peer_id: int = 0
 
 
+## Minimal Mimic stand-in for the M6.5 audio cue hijack-edge tests (group "mimics").
+class CueFakeMimic extends Node3D:
+	var active: bool = true
+	var hijacking: bool = false
+
+	func is_active() -> bool:
+		return active
+
+	func is_radio_hijacking() -> bool:
+		return hijacking
+
+
 func _initialize() -> void:
 	_reset_counts()
-	_suite_expected = 7
+	_suite_expected = 8
 	_test_audio_splicer()
 	await _test_voice_clients_async()
 	_test_director_logic_pure()
 	_test_settings()
 	_test_voice_pool()
 	_test_storage_retention()
+	await _test_voice_cues_async()
 	await _test_director_mock_async()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
@@ -287,13 +300,14 @@ func _initialize() -> void:
 ## mock-HTTP director section run only in the standalone _initialize() pass.
 func run_all() -> bool:
 	_reset_counts()
-	_suite_expected = 6
+	_suite_expected = 7
 	_test_audio_splicer()
 	_test_voice_clients_sync()
 	_test_director_logic_pure()
 	_test_settings()
 	_test_voice_pool()
 	_test_storage_retention()
+	_test_voice_cues()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
 		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, _suite_expected])
@@ -305,7 +319,7 @@ func _reset_counts() -> void:
 	_failed = 0
 	_failures.clear()
 	_suite_markers = 0
-	_suite_expected = 6
+	_suite_expected = 7
 
 
 func get_failures() -> Array[String]:
@@ -2511,4 +2525,187 @@ func _test_director_mock_async() -> void:
 	_check((FileAccess.get_file_as_string(SETTINGS_PATH) if FileAccess.file_exists(SETTINGS_PATH) else "") == cfg_h, "non-host: settings reads never rewrite host_settings.cfg")
 
 	await _mock_teardown(ctx)
+	_suite_markers += 1
+
+
+# ===========================================================================
+# M6.5 Network/audio phase - VoiceService radio / walkie / VOIP audio cues
+# ===========================================================================
+
+## Standalone wrapper: runs the sync cue section, then waits past the longest
+## one-shot cue (radio_hijack_surge, 1.2 s) so the headless dummy driver fires
+## `finished` and the ArtAudio players free themselves (no leaked cue players).
+func _test_voice_cues_async() -> void:
+	_test_voice_cues()
+	await _mock_wait(1.6)
+	var vs: Node = root.get_node_or_null("VoiceService")
+	if vs == null or not vs.has_method("get_audio_cue_stats"):
+		_check(false, "cue cleanup: VoiceService.get_audio_cue_stats available after await")
+		return
+	var cs: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(cs.get("cue_players_alive", -1)) == 0, "cue cleanup: PTT one-shots auto-free on finished", "alive=%d" % int(cs.get("cue_players_alive", -1)))
+	_check(int(cs.get("static_players_alive", -1)) == 0, "cue cleanup: no owned static loop remains", "static=%d" % int(cs.get("static_players_alive", -1)))
+
+
+## Drives the real VoiceService autoload (headless-safe, offline) through the M6.5
+## cue hooks: local PTT clicks, radio squelch + owned static bed, hijack surge, and
+## cleanup on walkie-off / voice reset. Restores the autoload's prior walkie state.
+func _test_voice_cues() -> void:
+	_section("VoiceService radio / walkie audio cues (M6.5)")
+	var vs: Node = _get_or_make_autoload("VoiceService", "res://scripts/autoload/voice_service.gd")
+	_check(vs != null and vs.is_inside_tree(), "VoiceService available for cue tests")
+	if vs == null or not vs.is_inside_tree():
+		_suite_markers += 1
+		return
+	for m in ["get_audio_cue_stats", "reset_audio_cue_stats", "set_walkie_state", "request_radio_transmit", "play_radio_clip"]:
+		_check(vs.has_method(m), "VoiceService.%s present for cue wiring" % m)
+	var old_ctx: Dictionary = vs.call("get_local_player_context")
+	var old_walkie: Dictionary = vs.call("get_walkie_state")
+	vs.call("request_radio_transmit", false)
+	vs.call("set_walkie_state", true, true)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	vs.call("_update_scene_state")
+	vs.call("reset_voip_stats")
+	vs.call("reset_audio_cue_stats")
+
+	# --- PTT clicks: one walkie_ptt_down / walkie_ptt_up per real transition ----------
+	vs.call("request_radio_transmit", true)
+	var c1: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(c1.get("ptt_down", 0)) == 1 and int(c1.get("ptt_up", 0)) == 0 and str(c1.get("last_cue", "")) == "walkie_ptt_down", "PTT press plays walkie_ptt_down once", str(c1))
+	_check(int((c1.get("cue_counts", {}) as Dictionary).get("walkie_ptt_down", 0)) == 1, "cue_counts records walkie_ptt_down", str(c1.get("cue_counts", {})))
+	vs.call("request_radio_transmit", true)
+	vs.call("request_radio_transmit", true)
+	_check(int((vs.call("get_audio_cue_stats") as Dictionary).get("ptt_down", 0)) == 1, "holding PTT does not repeat walkie_ptt_down")
+	vs.call("request_radio_transmit", false)
+	vs.call("request_radio_transmit", false)
+	var c2: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(c2.get("ptt_down", 0)) == 1 and int(c2.get("ptt_up", 0)) == 1 and str(c2.get("last_cue", "")) == "walkie_ptt_up", "PTT release plays walkie_ptt_up once", str(c2))
+	# Blocked attempts: walkie OFF, unequipped, dead -> no cue at all.
+	vs.call("set_walkie_state", false, true)
+	vs.call("request_radio_transmit", true)
+	vs.call("request_radio_transmit", false)
+	vs.call("set_walkie_state", true, false)
+	vs.call("request_radio_transmit", true)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, false, true)
+	vs.call("set_walkie_state", true, true)
+	var c3: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(c3.get("ptt_down", 0)) == 1 and int(c3.get("ptt_up", 0)) == 1 and not bool(vs.call("is_radio_transmitting")), "blocked PTT attempts (walkie OFF/unequipped/dead) play no cue", str(c3))
+	# Unblocking while PTT is still held starts transmission once -> one down cue.
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	var c4: Dictionary = vs.call("get_audio_cue_stats")
+	_check(bool(vs.call("is_radio_transmitting")) and int(c4.get("ptt_down", 0)) == 2 and int(c4.get("ptt_up", 0)) == 1, "unblocking held PTT plays one walkie_ptt_down", str(c4))
+	vs.call("set_walkie_state", false, true)
+	vs.call("request_radio_transmit", false)
+	var c5: Dictionary = vs.call("get_audio_cue_stats")
+	_check(not bool(vs.call("is_radio_transmitting")) and int(c5.get("ptt_down", 0)) == 2 and int(c5.get("ptt_up", 0)) == 2, "walkie OFF mid-PTT plays one walkie_ptt_up", str(c5))
+
+	# --- Radio receive cues: squelch + owned static bed, idle end, no stacking --------
+	vs.call("set_walkie_state", true, true)
+	var clip: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_samples(0.015, 440.0, 0.3), 16000)
+	vs.call("play_radio_clip", clip, 900)
+	var r1: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(r1.get("squelch_start", 0)) == 1 and bool(r1.get("static_active", false)) and int(r1.get("static_players_alive", -1)) == 1 and int(r1.get("static_starts", 0)) == 1, "first radio clip opens a burst: 1 squelch + 1 static loop", str(r1))
+	_check(is_equal_approx(float(r1.get("static_volume_db", 0.0)), -20.0), "static bed sits at the quiet -20 dB level", str(r1.get("static_volume_db", null)))
+	vs.call("play_radio_clip", clip, 900)
+	vs.call("play_radio_clip", clip, 900)
+	var r2: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(r2.get("squelch_start", 0)) == 1 and int(r2.get("static_starts", 0)) == 1 and int(r2.get("static_players_alive", -1)) == 1, "more clips in the burst do not repeat squelch or stack loops", str(r2))
+	vs.call("_update_audio_cues", 0.4)
+	_check(bool((vs.call("get_audio_cue_stats") as Dictionary).get("static_active", false)), "static bed survives a 0.4 s gap (< 0.75 s idle timeout)")
+	vs.call("_update_audio_cues", 0.5)
+	var r3: Dictionary = vs.call("get_audio_cue_stats")
+	_check(not bool(r3.get("static_active", true)) and int(r3.get("static_players_alive", -1)) == 0 and int(r3.get("squelch_end", 0)) == 1 and int(r3.get("static_stops", 0)) == 1, "idle timeout frees the static bed and plays a quiet end squelch", str(r3))
+	_check(vs.get_node_or_null("RadioStaticBed") == null, "owned static loop player removed after idle")
+	# Walkie OFF: no radio cue, gating unchanged.
+	var gated0: int = int((vs.call("get_voip_stats") as Dictionary).get("radio_clips_gated", 0))
+	vs.call("set_walkie_state", false, true)
+	vs.call("play_radio_clip", clip, 900)
+	var r4: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(r4.get("squelch_start", 0)) == 1 and int(r4.get("static_starts", 0)) == 1 and not bool(r4.get("static_active", true)) and int(r4.get("static_players_alive", -1)) == 0, "walkie OFF plays no radio squelch/static", str(r4))
+	_check(int((vs.call("get_voip_stats") as Dictionary).get("radio_clips_gated", 0)) == gated0 + 1, "walkie OFF still gates play_radio_clip (radio_clips_gated +1)")
+	# Walkie ON again: cues work again.
+	vs.call("set_walkie_state", true, true)
+	vs.call("play_radio_clip", clip, 900)
+	var r5: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(r5.get("squelch_start", 0)) == 2 and int(r5.get("static_starts", 0)) == 2 and bool(r5.get("static_active", false)) and int(r5.get("static_players_alive", -1)) == 1, "radio cues resume after turning the walkie ON again", str(r5))
+	# Voice reset frees the bed and clears flags.
+	vs.call("reset_voip_stats")
+	var r6: Dictionary = vs.call("get_audio_cue_stats")
+	_check(not bool(r6.get("static_active", true)) and int(r6.get("static_players_alive", -1)) == 0 and not bool(r6.get("radio_traffic_active", true)), "reset_voip_stats frees the static bed and clears cue flags", str(r6))
+
+	# --- Hijack surge: once per hijack start, only while the walkie can hear ----------
+	# Attach the fake mimic to the *active* main-loop root (in sync mode `root` may be
+	# this instance's inactive SceneTree, not the tree VoiceService lives in).
+	vs.call("reset_audio_cue_stats")
+	var main_loop: MainLoop = Engine.get_main_loop()
+	var host_root: Window = null
+	if main_loop is SceneTree and (main_loop as SceneTree).root != null:
+		host_root = (main_loop as SceneTree).root
+	if host_root == null:
+		host_root = root
+	var holder := Node3D.new()
+	holder.name = "CueTestHolder"
+	host_root.add_child(holder)
+	var mimic := CueFakeMimic.new()
+	mimic.name = "CueTestMimic"
+	holder.add_child(mimic)
+	mimic.add_to_group("mimics")
+	vs.call("_update_audio_cues", 0.0)
+	vs.call("_update_audio_cues", 0.0)
+	_check(int((vs.call("get_audio_cue_stats") as Dictionary).get("hijack_surge", 0)) == 0, "no hijack surge before a hijack starts")
+	mimic.hijacking = true
+	vs.call("_update_audio_cues", 0.0)
+	vs.call("_update_audio_cues", 0.0)
+	vs.call("_update_audio_cues", 0.0)
+	var h1: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(h1.get("hijack_surge", 0)) == 1 and bool(h1.get("hijack_active", false)) and str(h1.get("last_cue", "")) == "radio_hijack_surge", "hijack start plays radio_hijack_surge once (no per-frame retrigger)", str(h1))
+	_check(is_equal_approx(float(h1.get("static_target_db", 0.0)), -12.0), "hijack sets the static swell target to -12 dB", str(h1.get("static_target_db", null)))
+	vs.call("play_radio_clip", clip, 900)
+	vs.call("_update_audio_cues", 0.0)
+	var h2: Dictionary = vs.call("get_audio_cue_stats")
+	_check(bool(h2.get("static_active", false)) and is_equal_approx(float(h2.get("static_volume_db", 0.0)), -12.0) and int(h2.get("static_players_alive", -1)) == 1 and int(h2.get("hijack_surge", 0)) == 1, "static bed swells to -12 dB during hijack traffic (one loop, one surge)", str(h2))
+	mimic.hijacking = false
+	vs.call("_update_audio_cues", 0.0)
+	var h3: Dictionary = vs.call("get_audio_cue_stats")
+	_check(not bool(h3.get("hijack_active", true)) and is_equal_approx(float(h3.get("static_volume_db", -99.0)), -20.0) and int(h3.get("hijack_surge", 0)) == 1, "hijack end returns the bed to -20 dB without a new surge", str(h3))
+	# Walkie OFF: no surge while the hijack starts; re-enabling mid-hijack does not replay.
+	vs.call("set_walkie_state", false, true)
+	vs.call("_update_audio_cues", 0.0)
+	mimic.hijacking = true
+	vs.call("_update_audio_cues", 0.0)
+	vs.call("_update_audio_cues", 0.0)
+	var h4: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(h4.get("hijack_surge", 0)) == 1 and bool(h4.get("hijack_active", false)) and int(h4.get("static_players_alive", -1)) == 0, "hijack start with the walkie OFF plays no surge and no static", str(h4))
+	vs.call("set_walkie_state", true, true)
+	vs.call("_update_audio_cues", 0.0)
+	_check(int((vs.call("get_audio_cue_stats") as Dictionary).get("hijack_surge", 0)) == 1, "re-enabling the walkie mid-hijack does not replay radio_hijack_surge")
+	# Fresh hijack after ending: surges once more; inactive mimic ignored.
+	mimic.hijacking = false
+	vs.call("_update_audio_cues", 0.0)
+	mimic.hijacking = true
+	vs.call("_update_audio_cues", 0.0)
+	vs.call("_update_audio_cues", 0.0)
+	var h5: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(h5.get("hijack_surge", 0)) == 2, "a new hijack start plays radio_hijack_surge again (once)", str(h5))
+	mimic.hijacking = false
+	vs.call("_update_audio_cues", 0.0)
+	mimic.active = false
+	mimic.hijacking = true
+	vs.call("_update_audio_cues", 0.0)
+	mimic.active = true
+	var h6: Dictionary = vs.call("get_audio_cue_stats")
+	_check(int(h6.get("hijack_surge", 0)) == 2 and not bool(h6.get("hijack_active", true)), "an inactive hijacking mimic is ignored", str(h6))
+	# Cleanup + restore the autoload's prior state.
+	mimic.remove_from_group("mimics")
+	holder.remove_child(mimic)
+	mimic.free()
+	if holder.get_parent() != null:
+		holder.get_parent().remove_child(holder)
+	holder.free()
+	vs.call("set_walkie_state", false, false)
+	vs.call("request_radio_transmit", false)
+	vs.call("reset_voip_stats")
+	vs.call("reset_audio_cue_stats")
+	vs.call("set_local_player_context", int(old_ctx.get("peer_id", 1)), old_ctx.get("position", Vector3.ZERO), bool(old_ctx.get("alive", true)), bool(old_ctx.get("has_walkie", true)))
+	vs.call("set_walkie_state", bool(old_walkie.get("walkie_on", true)), bool(old_walkie.get("walkie_equipped", true)))
 	_suite_markers += 1

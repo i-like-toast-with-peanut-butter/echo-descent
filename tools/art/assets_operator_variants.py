@@ -47,19 +47,28 @@ def _xform(obj, scale=(1.0, 1.0, 1.0), anchor=(0.0, 0.0, 0.0), shift=(0.0, 0.0, 
 
 def _base_parts():
     """Build the recon base parts into the currently-reset asset; returns dict name -> object."""
-    leg_l = base._leg(-1.0)
-    leg_r = base._leg(1.0)
+    leg_l, shin_l = base._leg(-1.0)
+    leg_r, shin_r = base._leg(1.0)
     pelvis = base._pelvis()
     torso = base._torso()
     helmet = base._helmet()
-    arm_l = base._arm(-1.0)
-    arm_r = base._arm(1.0)
+    arm_l, fore_l = base._arm(-1.0)
+    arm_r, fore_r = base._arm(1.0)
     visors = [base._visor_standard(), base._visor_split(), base._visor_halo(), base._visor_veteran()]
     lamp = base._chest_lamp()
     return {
-        "leg_l": leg_l, "leg_r": leg_r, "pelvis": pelvis, "torso": torso, "helmet": helmet,
-        "arm_l": arm_l, "arm_r": arm_r, "visors": visors, "lamp": lamp,
+        "leg_l": leg_l, "leg_r": leg_r, "shin_l": shin_l, "shin_r": shin_r,
+        "pelvis": pelvis, "torso": torso, "helmet": helmet,
+        "arm_l": arm_l, "arm_r": arm_r, "fore_l": fore_l, "fore_r": fore_r,
+        "visors": visors, "lamp": lamp,
     }
+
+
+def _scaled_pivot(pt, scale, anchor, shift=(0.0, 0.0, 0.0)):
+    """Joint pivot after the same scale-about-anchor + shift used by _xform()."""
+    return (shift[0] + anchor[0] + (pt[0] - anchor[0]) * scale[0],
+            shift[1] + anchor[1] + (pt[1] - anchor[1]) * scale[1],
+            shift[2] + anchor[2] + (pt[2] - anchor[2]) * scale[2])
 
 
 # ---------------------------------------------------------------------------
@@ -78,10 +87,12 @@ def _bulwark():
                        "guard rails/bars, aux canister, second whip antenna, heavier webbing straps). "
                        "Chipped olive-drab/gunmetal steel, rust/moss/tape, exposed servos/hydraulics.",
         "height_m": 2.04,
-        "notes": "Root origin between feet; faces -Z in Godot. Same 13 part node names as recon. "
-                 "operator_chest_lamp pivot (0, 1.37, -0.19), lens local (0, 0, -0.035) = rest "
-                 "(0, 1.37, -0.225) - identical to recon. Hip pivots ±0.145, shoulder pivots ±0.400, "
-                 "visor pivot (0, 1.6896, -0.1672); all other pivots match recon.",
+        "notes": "Root origin between feet; faces -Z in Godot. Same 13 legacy part node names as recon "
+                 "plus the articulated child bones operator_shin_l/r (knee pivots (-/+0.145, 0.500, "
+                 "-0.013) Godot) and operator_forearm_l/r (elbow pivots (-/+0.489, 1.218, 0.0) Godot) under "
+                 "operator_leg_l/r and operator_arm_l/r. operator_chest_lamp pivot (0, 1.37, -0.19), lens "
+                 "local (0, 0, -0.035) = rest (0, 1.37, -0.225) - identical to recon. Hip pivots ±0.145, "
+                 "shoulder pivots ±0.400, visor pivot (0, 1.6896, -0.1672); all other pivots match recon.",
     })
     parts = _base_parts()
     # --- torso: broader (x1.26), slightly deeper (y1.03) ---
@@ -113,33 +124,51 @@ def _bulwark():
     join([pelvis] + ex, "operator_pelvis", pivot=(0, 0, 0.95))
 
     # --- legs: thicker (x1.22, y1.12), wider stance ±0.145, heavy boots/slabs ---
+    # thigh (operator_leg) + child shin (operator_shin) are scaled about the hip anchor identically so the
+    # knee pivot stays consistent: knee = _scaled_pivot((s*0.115, 0.012, 0.500), scale, hip anchor, shift).
     for s, key, nm in ((-1.0, "leg_l", "operator_leg_l"), (1.0, "leg_r", "operator_leg_r")):
         leg = parts[key]
-        _xform(leg, (1.22, 1.12, 1.0), (s * 0.115, 0, 0.93), shift=(s * 0.030, 0, 0))
+        shin = parts["shin_" + key[-1]]
+        anc = (s * 0.115, 0, 0.93)
+        sc = (1.22, 1.12, 1.0)
+        sh = (s * 0.030, 0, 0)
+        _xform(leg, sc, anc, shift=sh)
+        _xform(shin, sc, anc, shift=sh)
         x0 = s * 0.145
-        ex = []
-        ex.append(add_box("HeavySole", (0.27, 0.45, 0.070), (x0, 0.055, 0.035), "M_Steel_Dark", bevel=0.012))
+        knee_piv = _scaled_pivot((s * 0.115, 0.012, 0.500), sc, anc, sh)
+        ex = []       # thigh extras -> operator_leg
+        ex_shin = []  # shin/knee/boot extras -> operator_shin
+        ex_shin.append(add_box("HeavySole", (0.27, 0.45, 0.070), (x0, 0.055, 0.035), "M_Steel_Dark", bevel=0.012))
         for k, ty in enumerate((-0.11, 0.0, 0.11, 0.22)):
-            ex.append(add_box(f"HeavyLug{k}", (0.275, 0.065, 0.030), (x0, ty, 0.015), "M_Rubber", bevel=0.004))
-        ex.append(add_box("HeavyToe", (0.24, 0.16, 0.12), (x0, 0.205, 0.105), "Suit_Dark", bevel=0.026))
-        ex.append(add_box("HeavyToePlate", (0.16, 0.04, 0.055), (x0, 0.285, 0.105), "M_Steel_Light", bevel=0.010))
-        ex.append(add_box("HeavyShinSlab", (0.20, 0.085, 0.24), (x0, 0.125, 0.425), "Suit_Base", bevel=0.028))
-        ex.append(add_box("HeavyShinRim", (0.15, 0.03, 0.03), (x0, 0.172, 0.535), "M_Steel_Light", bevel=0.005))
-        ex.append(add_box("HeavyShinStripe", (0.11, 0.016, 0.025), (x0, 0.174, 0.455), "M_Amber", bevel=0.004))
-        ex.append(add_box("HeavyKnee", (0.195, 0.10, 0.15), (x0, 0.118, 0.505), "Suit_Dark", rot=(-0.12, 0, 0), bevel=0.030))
-        ex.append(add_box("HeavyKneeCap", (0.13, 0.028, 0.07), (x0, 0.178, 0.520), "M_Steel_Light", rot=(-0.12, 0, 0), bevel=0.010))
+            ex_shin.append(add_box(f"HeavyLug{k}", (0.275, 0.065, 0.030), (x0, ty, 0.015), "M_Rubber", bevel=0.004))
+        ex_shin.append(add_box("HeavyToe", (0.24, 0.16, 0.12), (x0, 0.205, 0.105), "Suit_Dark", bevel=0.026))
+        ex_shin.append(add_box("HeavyToePlate", (0.16, 0.04, 0.055), (x0, 0.285, 0.105), "M_Steel_Light", bevel=0.010))
+        ex_shin.append(add_box("HeavyShinSlab", (0.20, 0.085, 0.24), (x0, 0.125, 0.425), "Suit_Base", bevel=0.028))
+        ex_shin.append(add_box("HeavyShinRim", (0.15, 0.03, 0.03), (x0, 0.172, 0.535), "M_Steel_Light", bevel=0.005))
+        ex_shin.append(add_box("HeavyShinStripe", (0.11, 0.016, 0.025), (x0, 0.174, 0.455), "M_Amber", bevel=0.004))
+        ex_shin.append(add_box("HeavyKnee", (0.195, 0.10, 0.15), (x0, 0.118, 0.505), "Suit_Dark", rot=(-0.12, 0, 0), bevel=0.030))
+        ex_shin.append(add_box("HeavyKneeCap", (0.13, 0.028, 0.07), (x0, 0.178, 0.520), "M_Steel_Light", rot=(-0.12, 0, 0), bevel=0.010))
         ex.append(add_box("HeavyThighSlab", (0.065, 0.19, 0.26), (x0 + s * 0.142, 0.02, 0.762), "Suit_Dark", bevel=0.022))
         _face_bolts(ex, "HeavyThighBolts", [(x0 + s * 0.176, y, z) for y in (-0.05, 0.06) for z in (0.67, 0.86)], "X", 0.010, 0.012)
         join([leg] + ex, nm, pivot=(x0, 0, 0.93))
+        join([shin] + ex_shin, "operator_shin_" + key[-1], pivot=knee_piv)
 
     # --- arms: thicker (x/y 1.14), shoulders moved out to ±0.400 + big layered pauldrons/forearm slabs ---
+    # operator_arm (shoulder) + child operator_forearm (elbow) are scaled about the shoulder anchor identically.
     for s, key, nm in ((-1.0, "arm_l", "operator_arm_l"), (1.0, "arm_r", "operator_arm_r")):
         arm = parts[key]
+        fore = parts["fore_" + key[-1]]
         px = s * 0.315
-        _xform(arm, (1.14, 1.14, 1.0), (px, 0, 1.505), shift=(s * 0.085, 0, 0))
+        anc = (px, 0, 1.505)
+        sc = (1.14, 1.14, 1.0)
+        sh = (s * 0.085, 0, 0)
+        _xform(arm, sc, anc, shift=sh)
+        _xform(fore, sc, anc, shift=sh)
         px2 = s * 0.400
         fx2 = s * 0.498
+        elbow_piv = _scaled_pivot((px + s * base.OP_ELBOW_DX, 0.0, base.OP_ELBOW_Z), sc, anc, sh)
         ex = []
+        ex_fore = []
         ex.append(add_box("BulwarkPauldron", (0.17, 0.32, 0.20), (px2 + s * 0.14, 0.0, 1.60), "Suit_Base",
                           rot=(0.0, s * 0.20, s * 0.05), bevel=0.040))
         ex.append(add_box("BulwarkPauldronTop", (0.18, 0.26, 0.055), (px2 + s * 0.12, 0.0, 1.725), "Suit_Dark",
@@ -149,10 +178,11 @@ def _bulwark():
         ex.append(add_box("BulwarkPauldronStripe", (0.03, 0.18, 0.04), (px2 + s * 0.225, 0.01, 1.58), "M_Amber",
                           rot=(0.0, s * 0.20, 0.0), bevel=0.0))
         _face_bolts(ex, "BulwarkShBolts", [(px2 + s * 0.230, y, z) for y in (-0.07, 0.08) for z in (1.66, 1.54)], "X", 0.010, 0.012)
-        ex.append(add_box("BulwarkForearmSlab", (0.15, 0.19, 0.18), (fx2 + s * 0.085, 0.012, 1.085), "Suit_Dark", bevel=0.028))
-        ex.append(add_box("BulwarkForearmRim", (0.15, 0.03, 0.026), (fx2 + s * 0.090, 0.115, 1.155), "M_Steel_Light", bevel=0.005))
-        ex.append(add_box("BulwarkForearmStripe", (0.11, 0.014, 0.024), (fx2 + s * 0.085, 0.117, 1.06), "M_Amber", bevel=0.0))
+        ex_fore.append(add_box("BulwarkForearmSlab", (0.15, 0.19, 0.18), (fx2 + s * 0.085, 0.012, 1.085), "Suit_Dark", bevel=0.028))
+        ex_fore.append(add_box("BulwarkForearmRim", (0.15, 0.03, 0.026), (fx2 + s * 0.090, 0.115, 1.155), "M_Steel_Light", bevel=0.005))
+        ex_fore.append(add_box("BulwarkForearmStripe", (0.11, 0.014, 0.024), (fx2 + s * 0.085, 0.117, 1.06), "M_Amber", bevel=0.0))
         join([arm] + ex, nm, pivot=(px2, 0, 1.505))
+        join([fore] + ex_fore, "operator_forearm_" + key[-1], pivot=elbow_piv)
 
     # --- head + visors scaled up (1.14, 1.10, 1.08) around neck; visors re-pivoted ---
     hs = (1.14, 1.10, 1.08)
@@ -290,11 +320,13 @@ def _searcher():
                        "single-reel recorder/transmitter pack with extra sensor canister and long "
                        "range whip antenna. Chipped olive-drab/gunmetal steel, rust/moss/tape.",
         "height_m": 2.00,
-        "notes": "Root origin between feet; faces -Z in Godot. Same 13 part node names as recon. "
-                 "operator_chest_lamp pivot (0, 1.37, -0.19), lens local (0, 0, -0.035) = rest "
-                 "(0, 1.37, -0.225) - identical to recon. Hip pivots ±0.115 (same), shoulder pivots "
-                 "±0.270, visor pivot (0, 1.6905, -0.1444); other pivots match recon. Antenna tip "
-                 "reaches Godot y ~ 2.14.",
+        "notes": "Root origin between feet; faces -Z in Godot. Same 13 legacy part node names as recon "
+                 "plus the articulated child bones operator_shin_l/r (knee pivots (-/+0.115, 0.500, "
+                 "-0.010) Godot) and operator_forearm_l/r (elbow pivots (-/+0.334, 1.218, 0.0) Godot) under "
+                 "operator_leg_l/r and operator_arm_l/r. operator_chest_lamp pivot (0, 1.37, -0.19), lens "
+                 "local (0, 0, -0.035) = rest (0, 1.37, -0.225) - identical to recon. Hip pivots ±0.115 "
+                 "(same), shoulder pivots ±0.270, visor pivot (0, 1.6905, -0.1444); other pivots match "
+                 "recon. Antenna tip reaches Godot y ~ 2.14.",
     })
     parts = _base_parts()
 
@@ -322,32 +354,43 @@ def _searcher():
     # --- legs slimmer (x0.84, y0.86), same hip pivots ±0.115, lightweight fins/cables/ankle sensors ---
     for s, key, nm in ((-1.0, "leg_l", "operator_leg_l"), (1.0, "leg_r", "operator_leg_r")):
         leg = _xform(parts[key], (0.84, 0.86, 1.0), (s * 0.115, 0, 0.93))
+        shin = _xform(parts["shin_" + key[-1]], (0.84, 0.86, 1.0), (s * 0.115, 0, 0.93))
         x0 = s * 0.115
+        knee_piv = _scaled_pivot((s * 0.115, 0.012, 0.500), (0.84, 0.86, 1.0), (s * 0.115, 0, 0.93))
         ex = []
         ex.append(add_box("ScoutShinFin", (0.032, 0.11, 0.18), (x0 + s * 0.078, 0.012, 0.30), "M_Gunmetal", bevel=0.010))
         ex.append(add_box("ScoutShinStripe", (0.045, 0.016, 0.022), (x0, 0.084, 0.375), "M_Amber", bevel=0.0))
         ex.append(add_cyl("ScoutAnkleSensor", 0.020, 0.036, (x0 + s * 0.070, 0.060, 0.16), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=8, bevel=0.004))
         _cable(ex, f"ScoutLegCable{s}", [(x0 - s * 0.052, 0.020, 0.84), (x0 - s * 0.080, -0.010, 0.72),
                                          (x0 - s * 0.072, -0.030, 0.58), (x0 - s * 0.056, -0.020, 0.50)], 0.008, "M_Rubber")
-        join([leg] + ex, nm, pivot=(s * 0.115, 0, 0.93))
+        join([leg], nm, pivot=(s * 0.115, 0, 0.93))
+        join([shin] + ex, "operator_shin_" + key[-1], pivot=knee_piv)
 
     # --- arms slimmer (x/y 0.82), shoulder pivots ±0.270, slim caps/scanner/cables ---
     for s, key, nm in ((-1.0, "arm_l", "operator_arm_l"), (1.0, "arm_r", "operator_arm_r")):
         arm = parts[key]
+        fore = parts["fore_" + key[-1]]
         px = s * 0.315
-        _xform(arm, (0.82, 0.82, 1.0), (px, 0, 1.505), shift=(-s * 0.045, 0, 0))
+        anc = (px, 0, 1.505)
+        sc = (0.82, 0.82, 1.0)
+        sh = (-s * 0.045, 0, 0)
+        _xform(arm, sc, anc, shift=sh)
+        _xform(fore, sc, anc, shift=sh)
         px2 = s * 0.270
         fx = s * 0.3405
+        elbow_piv = _scaled_pivot((px + s * base.OP_ELBOW_DX, 0.0, base.OP_ELBOW_Z), sc, anc, sh)
         ex = []
+        ex_fore = []
         ex.append(add_box("ScoutPauldronCap", (0.095, 0.19, 0.045), (px2 + s * 0.045, 0.0, 1.625), "Suit_Base", rot=(0.0, s * 0.20, 0.0), bevel=0.014))
         ex.append(add_box("ScoutPauldronStripe", (0.022, 0.12, 0.024), (px2 + s * 0.085, 0.01, 1.605), "M_Amber", bevel=0.0))
-        ex.append(add_box("ScoutForearmSensor", (0.062, 0.085, 0.095), (fx + s * 0.072, 0.050, 1.12), "M_Gunmetal", bevel=0.014))
-        ex.append(add_cyl("ScoutSensorLens", 0.020, 0.024, (fx + s * 0.088, 0.098, 1.125), "M_DarkGlass", rot=(PI * 0.5, 0, 0), segs=10))
-        ex.append(add_sphere("ScoutSensorLed", 0.008, (fx + s * 0.076, 0.098, 1.155), "E_Amber", subdiv=1))
+        ex_fore.append(add_box("ScoutForearmSensor", (0.062, 0.085, 0.095), (fx + s * 0.072, 0.050, 1.12), "M_Gunmetal", bevel=0.014))
+        ex_fore.append(add_cyl("ScoutSensorLens", 0.020, 0.024, (fx + s * 0.088, 0.098, 1.125), "M_DarkGlass", rot=(PI * 0.5, 0, 0), segs=10))
+        ex_fore.append(add_sphere("ScoutSensorLed", 0.008, (fx + s * 0.076, 0.098, 1.155), "E_Amber", subdiv=1))
         _cable(ex, f"ScoutArmCable{s}", [(px2 + s * 0.085, -0.030, 1.54), (px2 + s * 0.120, -0.050, 1.43),
                                          (px2 + s * 0.105, -0.055, 1.30), (fx - s * 0.010, -0.050, 1.21)], 0.009, "M_Rubber")
-        ex.append(add_cyl("ScoutWristSensor", 0.022, 0.032, (fx + s * 0.060, 0.020, 0.98), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=8, bevel=0.004))
+        ex_fore.append(add_cyl("ScoutWristSensor", 0.022, 0.032, (fx + s * 0.060, 0.020, 0.98), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=8, bevel=0.004))
         join([arm] + ex, nm, pivot=(px2, 0, 1.505))
+        join([fore] + ex_fore, "operator_forearm_" + key[-1], pivot=elbow_piv)
 
     # --- taller, slimmer sensor head (0.86, 0.95, 1.09) around neck; visors re-pivoted ---
     hs = (0.86, 0.95, 1.09)

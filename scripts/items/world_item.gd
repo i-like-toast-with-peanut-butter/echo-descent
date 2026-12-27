@@ -421,7 +421,26 @@ func _rpc_remove(picked_by: int) -> void:
 	remove_from_group("world_items")
 	if _visual_root != null and is_instance_valid(_visual_root):
 		_visual_root.visible = false
+	_play_local_pickup_cue(picked_by)
 	queue_free()
+
+
+## Local pickup confirmation cue (Milestone 6.5 audio): only the peer that picked the stack up
+## plays `item_pickup`, exactly once. The call_local `_rpc_remove` is the single confirmation
+## that reaches the picking owner for both normal items (grant path) and auto-banked currency,
+## so request + confirm never double up and other peers / remote proxies stay silent.
+func _play_local_pickup_cue(picked_by: int) -> void:
+	if picked_by != _local_peer_id():
+		return
+	if not is_inside_tree():
+		return
+	var lp: Node = _get_player_node(picked_by)
+	if lp == null or not is_instance_valid(lp):
+		var locals: Array = get_tree().get_nodes_in_group("local_player")
+		if not locals.is_empty():
+			lp = locals[0]
+	if lp != null and is_instance_valid(lp) and lp.has_method("play_audio_cue"):
+		lp.call("play_audio_cue", "item_pickup")
 
 
 # ---------------------------------------------------------------------------

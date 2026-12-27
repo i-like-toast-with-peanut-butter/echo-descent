@@ -173,6 +173,7 @@ Respond with raw `audio/wav` bytes (`Content-Type: audio/wav`) **or** JSON `{ "a
 
 ```
 project.godot                      Autoloads, InputMap, GL Compatibility renderer
+default_bus_layout.tres            Audio buses: Master (limiter) -> Music / Ambience / SFX / UI, Voice -> VOIP + Radio
 scenes/*.tscn                      Minimal root+script scenes (no uid://; all content built in code)
 assets/models/                     45 Blender-generated .glb models (3 robot chassis, Tympanum Listener/Watcher/Lurker/Mimic tell, hub mainframe, old-metal kit, hero props, 8 items, FP grippers)
 assets/audio/                     10 original procedural boot WAVs (full sound/SFX pack scheduled in Milestone 6.5)

@@ -91,6 +91,10 @@ var _boot_active_text: String = ""
 var _cursor_label: Label = null
 var _cursor_full: String = ""
 var _cursor_n: int = 0
+var _cursor_clock: float = 0.0   # local blink clock, reset at the start of every typed line
+var _type_tick_spoken: int = 0   # typewriter tick cadence (ui_typing_tick, one per ~4 new chars)
+var _type_tick_accum: int = 0
+var _type_tick_serial: int = 0
 var _static_target: float = 0.0
 
 # --- Messages ----------------------------------------------------------------------------
@@ -133,8 +137,9 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	_cursor_clock += delta
 	if _cursor_label != null and is_instance_valid(_cursor_label):
-		var blink: bool = fmod(_time, 0.9) < 0.55
+		var blink: bool = UIArt.cursor_blink_on(_cursor_clock)
 		_cursor_label.text = _cursor_full.substr(0, _cursor_n) + (MESSAGE_CURSOR if blink else "")
 	if _static_bands != null:
 		var cur: float = _static_bands.strength
@@ -264,6 +269,16 @@ func _progress_text(pct: float) -> String:
 
 func is_cursor_active() -> bool:
 	return _cursor_label != null
+
+
+## Local blink clock of the currently typed line (0 when a line starts) and the shared
+## UIArt blink state for tests.
+func get_cursor_clock() -> float:
+	return _cursor_clock
+
+
+func is_cursor_blink_on() -> bool:
+	return UIArt.cursor_blink_on(_cursor_clock)
 
 
 func get_played_sound_ids() -> Array[String]:
@@ -614,19 +629,20 @@ func _exit_boot_phase() -> void:
 
 
 func _run_boot_commands() -> bool:
+	var rid: int = _run_id
 	_boot_done_lines.clear()
 	_boot_active_text = ""
 	_clear_boot_box()
 	_play_one_shot("boot_fan_spinup", -9.0, 1.0)
 	var lines: Array = _boot_lines()
 	for item_v in lines:
-		if _skip_requested:
+		if _skip_requested or rid != _run_id:
 			return false
 		var item: Dictionary = item_v as Dictionary
 		if bool(item.get("progress", false)):
-			if not await _run_boot_progress(float(item.get("dur", BOOT_PROGRESS_SEC))):
+			if not await _run_boot_progress(float(item.get("dur", BOOT_PROGRESS_SEC)), rid):
 				return false
-			if not await _wait(float(item.get("pause", 0.12))):
+			if not await _wait(float(item.get("pause", 0.12)), rid):
 				return false
 			continue
 		var txt: String = str(item.get("text", ""))
@@ -641,11 +657,11 @@ func _run_boot_commands() -> bool:
 		lbl.clip_text = false
 		_boot_box.add_child(lbl)
 		_boot_active_text = txt
-		if not await _type_into(lbl, txt, BOOT_TYPE_CPS):
+		if not await _type_into(lbl, txt, BOOT_TYPE_CPS, rid):
 			return false
 		_boot_active_text = ""
 		_boot_done_lines.append(txt)
-		if not await _wait(float(item.get("pause", 0.12))):
+		if not await _wait(float(item.get("pause", 0.12)), rid):
 			return false
 	return true
 
@@ -667,7 +683,7 @@ func _boot_lines() -> Array:
 	]
 
 
-func _run_boot_progress(dur: float) -> bool:
+func _run_boot_progress(dur: float, rid: int = -1) -> bool:
 	var lbl: Label = _make_label("", 16, COL_GREEN_BRIGHT, false)
 	lbl.name = "BootLine"
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -683,7 +699,7 @@ func _run_boot_progress(dur: float) -> bool:
 		_boot_done_lines.append(lbl.text)
 		return not _skip_requested
 	while t < total:
-		if _skip_requested:
+		if _skip_requested or (rid >= 0 and rid != _run_id):
 			return false
 		await get_tree().process_frame
 		t += get_process_delta_time()
@@ -930,6 +946,9 @@ func _reset_transient_state() -> void:
 	_blocked_text = ""
 	_last_blocked_text = ""
 	_cursor_label = null
+	_cursor_clock = 0.0
+	_type_tick_spoken = 0
+	_type_tick_accum = 0
 	_audio_played.clear()
 	_clear_boot_box()
 	_reset_messages_ui()
@@ -961,13 +980,17 @@ func _set_msg_alpha(a: float) -> void:
 func _type_into(label: Label, text: String, cps: float, rid: int = -1) -> bool:
 	if label == null:
 		return not _skip_requested
+	_type_tick_spoken = 0
+	_type_tick_accum = 0
 	if fast_mode or text.length() == 0:
 		label.text = text
 		_cursor_label = null
+		_cursor_clock = 0.0
 		return not _skip_requested
 	_cursor_label = label
 	_cursor_full = text
 	_cursor_n = 0
+	_cursor_clock = 0.0
 	label.text = MESSAGE_CURSOR
 	var t: float = 0.0
 	var n: int = text.length()
@@ -977,10 +1000,29 @@ func _type_into(label: Label, text: String, cps: float, rid: int = -1) -> bool:
 		await get_tree().process_frame
 		t += get_process_delta_time()
 		_cursor_n = clampi(int(t * cps), 0, n)
+		# Quiet typewriter tick for newly revealed characters (never on cursor blink alone).
+		var newly: int = _cursor_n - _type_tick_spoken
+		if newly > 0:
+			_type_tick_spoken = _cursor_n
+			_type_tick_accum += newly
+			if _type_tick_accum >= 4:
+				_type_tick_accum = 0
+				_play_intro_type_tick()
 	# Finished: drop the cursor and render the full line.
 	_cursor_label = null
 	label.text = text
 	return not _skip_requested
+
+
+## ui_typing_tick through the shared UI audio helper (deterministic pitch cycle). The player
+## is a child of this cutscene layer, so _stop_all_audio() / skip frees it with the boot cues.
+func _play_intro_type_tick() -> void:
+	if not _playing or _skip_requested:
+		return
+	var pitches: Array[float] = [0.97, 1.0, 1.03, 0.99]
+	var pitch: float = pitches[_type_tick_serial % pitches.size()]
+	_type_tick_serial += 1
+	UIArt.play_ui_typing_tick(self, pitch)
 
 
 # ===========================================================================

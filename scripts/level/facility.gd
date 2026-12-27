@@ -18,6 +18,11 @@ const WATCHER_ENEMY_PATH := "res://scripts/enemies/watcher_enemy.gd"
 # Deterministic loot rests on the floor (was a floating y = 0.45 pickup height); shared with the
 # generator constant so tests assert the same ground origin.
 const ITEM_GROUND_Y := FacilityGenerator.WORLD_ITEM_GROUND_Y
+const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
+const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
+const AMBIENCE_MIN_GAP := 4.5
+const AMBIENCE_MAX_GAP := 9.0
+const AMBIENCE_DRIP_CHANCE := 0.68
 
 # ---- Public state (synced on all peers; mutated on host only) --------------
 var run_seed: int = 0
@@ -48,6 +53,15 @@ var _point_rng: RandomNumberGenerator = null
 # Purely visual practical-light animation (flicker / pulse) gathered from the geometry metadata.
 var _practical_lights: Array = []
 var _fx_time: float = 0.0
+# M6.5 console micro-animation (pad/orb/beacon breathing + press dip), driven from the level so
+# CoopConsole stays a pure state widget. Purely visual; no gameplay state is touched.
+var _console_anim: Array = []
+var _console_fx_time: float = 0.0
+# M6.5 audio: scene-local LevelAudio helper (loops parented under this facility root + cues).
+var _audio = null
+var _amb_points: Array[Vector3] = []
+var _sync_confirm_cue_done: bool = false
+var _elevator_arrive_cue_done: bool = false
 var _art_atmo: Script = null
 var _atmo_checked: bool = false
 
@@ -89,6 +103,11 @@ class ElevatorInteractable extends Area3D:
 	var _base_energy: float = 0.42
 	var _t: float = 0.0
 	var _built: bool = false
+	# M6.5 art rig motion: spinning state ring + breathing beacon lenses (rest transforms kept).
+	var _art_ring: Node3D = null
+	var _art_ring_base: Vector3 = Vector3.ZERO
+	var _art_ring_ang: float = 0.0
+	var _art_beacons: Array = []   # [{node: Node3D, base: Vector3, phase: float}]
 
 	static func _ensure_art() -> void:
 		if _art_checked:
@@ -113,6 +132,7 @@ class ElevatorInteractable extends Area3D:
 			return
 		_t += delta
 		var unlocked: bool = bool(_state.get("unlocked", false))
+		var online: bool = bool(_state.get("console_online", false))
 		var arm: bool = bool(_state.get("arm", false))
 		var speed: float = 3.6 if arm else (1.6 if unlocked else 2.0)
 		var wave: float = 0.5 + 0.5 * sin(_t * speed)
@@ -122,6 +142,20 @@ class ElevatorInteractable extends Area3D:
 			_ring_mat.emission_energy_multiplier = 0.85 + 0.35 * wave
 		if _beacon_mat != null:
 			_beacon_mat.emission_energy_multiplier = 0.85 + 0.35 * wave
+		# Art rig: ring spin speed mixes idle -> online/armed -> unlocked; beacons breathe faster
+		# as the lift approaches departure readiness. Rest rotations/scales are stored separately.
+		if _art_ring != null and is_instance_valid(_art_ring):
+			_art_ring_ang = WORLD_ANIM.spin_step(_art_ring_ang, WORLD_ANIM.lift_ring_omega(unlocked, online or arm), delta)
+			_art_ring.rotation = Vector3(_art_ring_base.x, _art_ring_base.y, _art_ring_base.z + _art_ring_ang)
+		var bspeed: float = 3.1 if unlocked else (2.3 if (online or arm) else 1.8)
+		for b_v in _art_beacons:
+			var b: Dictionary = b_v
+			var bn_v: Variant = b["node"]
+			if bn_v == null or not is_instance_valid(bn_v):
+				continue
+			var bn: Node3D = bn_v as Node3D
+			var base_sc: Vector3 = b["base"]
+			bn.scale = base_sc * WORLD_ANIM.pulse_factor(_t, bspeed, float(b["phase"]), 0.06)
 
 	func interact(player: Node = null) -> void:
 		if facility != null and is_instance_valid(facility):
@@ -250,6 +284,7 @@ class ElevatorInteractable extends Area3D:
 			_replace_model_mat(_art_node, "E_Cyan", _ring_mat)
 			_replace_model_mat(_art_node, "E_Amber", _amber_mat)
 			_replace_model_mat(_art_node, "E_Red", _red_mat)
+			_collect_art_anim()
 			light_pos = Vector3(0, 2.1, -0.65)
 		else:
 			_build_primitive_elevator(root)
@@ -267,6 +302,24 @@ class ElevatorInteractable extends Area3D:
 		_light.omni_attenuation = 1.75
 		_light.shadow_enabled = false
 		root.add_child(_light)
+
+	func _collect_art_anim() -> void:
+		_art_ring = null
+		_art_beacons.clear()
+		_art_ring_ang = 0.0
+		if _art_node == null:
+			return
+		var ring: Node = _art_node.find_child("Elevator_Ring", true, false)
+		if ring is Node3D:
+			_art_ring = ring as Node3D
+			_art_ring_base = _art_ring.rotation
+		var bi := 0
+		for nm in ["Elevator_Beacon_L", "Elevator_Beacon_R"]:
+			var b: Node = _art_node.find_child(str(nm), true, false)
+			if b is Node3D:
+				var bn: Node3D = b as Node3D
+				_art_beacons.append({"node": bn, "base": bn.scale, "phase": float(bi) * PI})
+				bi += 1
 
 	func _build_primitive_elevator(root: Node3D) -> void:
 		# Fallback: primitive freight arch + pad (used only without the art pack).
@@ -338,6 +391,8 @@ class ElevatorInteractable extends Area3D:
 
 func _ready() -> void:
 	add_to_group("facility_map")
+	_audio = LEVEL_AUDIO.new()
+	_audio.attach(self)
 	if not NetworkManager.roster_updated.is_connected(_on_roster_updated):
 		NetworkManager.roster_updated.connect(_on_roster_updated)
 	run_seed = int(GameSession.run_seed)
@@ -360,6 +415,11 @@ func _ready() -> void:
 	var exit_id: int = int(plan["exit_room"])
 	var exit_center: Vector3 = (rooms[exit_id] as Dictionary)["center"]
 	_elevator_pos = Vector3(exit_center.x, 0.0, exit_center.z)
+	_amb_points.clear()
+	for r_av in rooms:
+		var rc_av: Vector3 = (r_av as Dictionary)["center"]
+		_amb_points.append(Vector3(rc_av.x, 1.2, rc_av.z))
+	_amb_points.append(Vector3(_elevator_pos.x, 1.4, _elevator_pos.z))
 	_console_room_ids.clear()
 	for cid in (plan["console_rooms"] as Array):
 		_console_room_ids.append(int(cid))
@@ -382,8 +442,10 @@ func _ready() -> void:
 	_build_consoles()
 	_build_caches()
 	_build_elevator()
+	_collect_console_anim()
 	_update_state_visuals()
 	_collect_practical_lights()
+	_start_core_audio()
 
 	GameSession.register_scene(self, _spawn_points)
 
@@ -391,6 +453,25 @@ func _ready() -> void:
 	# as this node exists on the client (complements GameSession's delayed sync call).
 	if not _is_host() and NetworkManager.is_online():
 		rpc_id(1, "_rpc_req_progress")
+
+
+func _exit_tree() -> void:
+	if _audio != null:
+		_audio.shutdown()
+
+
+func get_level_audio():
+	return _audio
+
+
+func _start_core_audio() -> void:
+	if _audio == null or _audio.is_shutdown():
+		return
+	# Zone beds parented under this facility root; freed on scene exit (+ explicit _exit_tree).
+	_audio.start_default_loop("amb_corridor_loop")
+	_audio.start_default_loop("amb_hero_drone_loop")
+	# Sparse deterministic drips / metal groans (own seeded RNGs derived from plan seed + floor).
+	_audio.arm_ambience(run_seed, floor_num, "facility", AMBIENCE_MIN_GAP, AMBIENCE_MAX_GAP)
 
 
 func _make_container(container_name: String) -> Node3D:
@@ -544,6 +625,7 @@ func _build_caches() -> void:
 		var cd: Dictionary = caches[i]
 		var cache := SupplyCache.new()
 		cache.name = str(cd.get("name", "Cache_%02d" % i))
+		cache.audio_helper = _audio
 		cache.setup(i, cd.get("contents", []))
 		var cp: Vector3 = cd.get("position", Vector3.ZERO)
 		var cache_pos := Vector3(cp.x, 0.0, cp.z)
@@ -609,6 +691,20 @@ func _update_state_visuals() -> void:
 			var cache: Variant = _cache_nodes[cid]
 			if cache != null and is_instance_valid(cache) and not bool(cache.opened):
 				cache.set_opened()
+	# State-transition audio cues (guarded once per transition on every peer; spatial).
+	if _audio != null and not _audio.is_shutdown():
+		if console_online:
+			if not _sync_confirm_cue_done:
+				_sync_confirm_cue_done = true
+				_audio.play_spatial_cue("console_sync_confirm", _console_audio_position(0), -4.0, 1.0, 24.0, 4.0)
+		else:
+			_sync_confirm_cue_done = false
+		if elevator_unlocked:
+			if not _elevator_arrive_cue_done:
+				_elevator_arrive_cue_done = true
+				_audio.play_spatial_cue("elevator_arrive", _elevator_pos + Vector3(0.0, 1.8, 0.0), -3.0, 1.0, 26.0, 5.0)
+		else:
+			_elevator_arrive_cue_done = false
 
 
 # ===========================================================================
@@ -843,8 +939,11 @@ func elevator_interact(player: Node = null) -> void:
 func console_interact(console_id: int, player: Node = null) -> void:
 	var cid := clampi(console_id, 0, 1)
 	if _is_host():
+		# Host local press: _host_console_press triggers the dent + cue once.
 		_host_console_press(cid, _peer_of(player))
 	else:
+		# Client local feedback once; the host repeats visual + spatial cue in _host_console_press.
+		_trigger_console_press(cid, true)
 		rpc_id(1, "_rpc_req_console", cid)
 
 
@@ -948,9 +1047,156 @@ func _animate_practical_lights(delta: float) -> void:
 		light.light_energy = float(e["base"]) * clampf(mult, 0.0, 1.15)
 
 
+## Cache the console visual rigs/materials + press targets once (no per-frame node lookups).
+func _collect_console_anim() -> void:
+	_console_anim.clear()
+	for i in _console_nodes.size():
+		var c_v: Variant = _console_nodes[i]
+		if c_v == null or not is_instance_valid(c_v) or not (c_v is Node3D):
+			continue
+		var cnode: Node3D = c_v as Node3D
+		var vis: Node3D = cnode.get_node_or_null("Visuals") as Node3D
+		var target: Node3D = null
+		if cnode.has_method("get_art_root"):
+			var ar: Variant = cnode.call("get_art_root")
+			if ar is Node3D:
+				target = ar as Node3D
+		if target == null:
+			target = vis
+		if target == null:
+			continue
+		var mats: Dictionary = {}
+		if cnode.has_method("get_art_emissive_materials"):
+			var mv: Variant = cnode.call("get_art_emissive_materials")
+			if mv is Dictionary:
+				mats = mv as Dictionary
+		_console_anim.append({
+			"node": cnode,
+			"press_target": target,
+			"base_pos": target.position,
+			"pad_a": mats.get("pad_a", null),
+			"pad_b": mats.get("pad_b", null),
+			"orb": mats.get("orb", null),
+			"beacon": mats.get("beacon", null),
+			"phase": float(i) * 1.63 + 0.37,
+			"press": 0.0,
+			"was_online": false,
+		})
+
+
+func _console_audio_position(cid: int) -> Vector3:
+	var cp: Vector3 = _console_position(clampi(cid, 0, 1))
+	return cp + Vector3(0.0, 1.15, 0.0)
+
+
+## Trigger a short button-press depression (+ optional one-shot console_press spatial cue) on
+## a console rig. Called once per press on the local peer and once on the host for remote presses;
+## never from the online-transition confirmation path.
+func _trigger_console_press(cid: int, play_cue: bool = true) -> void:
+	if cid < 0 or cid >= _console_anim.size():
+		return
+	var e: Dictionary = _console_anim[cid]
+	e["press"] = WORLD_ANIM.PRESS_DURATION
+	if play_cue and _audio != null and not _audio.is_shutdown():
+		_audio.play_spatial_cue("console_press", _console_audio_position(cid), -4.5, 1.0, 20.0, 3.5)
+
+
+## Console micro-animation on every peer: pads/orb/beacon breathe around the online/offline base
+## energies owned by CoopConsole (the lights/screen keep CoopConsole's own pulse); the visual rig
+## dips briefly on a press / online transition. Base energies are read from CoopConsole constants.
+func _animate_console_visuals(delta: float) -> void:
+	if _console_anim.is_empty() or delta <= 0.0:
+		return
+	_console_fx_time += delta
+	for e_v in _console_anim:
+		var e: Dictionary = e_v
+		var node_v: Variant = e["node"]
+		if node_v == null or not is_instance_valid(node_v):
+			continue
+		var node: Node = node_v as Node
+		var online: bool = bool(node.get("online"))
+		var ph: float = float(e["phase"])
+		if online != bool(e["was_online"]):
+			# Online/offline transition: every console gets a short mechanical confirmation dip.
+			e["was_online"] = online
+			e["press"] = WORLD_ANIM.PRESS_DURATION
+		var pad_base: float = CoopConsole.ART_PAD_ONLINE if online else CoopConsole.ART_PAD_OFFLINE
+		var pa: StandardMaterial3D = e["pad_a"] as StandardMaterial3D
+		if pa != null:
+			pa.emission_energy_multiplier = pad_base * WORLD_ANIM.console_pad_factor(_console_fx_time, ph, online, false)
+		var pb: StandardMaterial3D = e["pad_b"] as StandardMaterial3D
+		if pb != null:
+			pb.emission_energy_multiplier = pad_base * WORLD_ANIM.console_pad_factor(_console_fx_time, ph, online, true)
+		var om: StandardMaterial3D = e["orb"] as StandardMaterial3D
+		if om != null:
+			var orb_base: float = CoopConsole.ART_ORB_ONLINE if online else CoopConsole.ART_ORB_OFFLINE
+			om.emission_energy_multiplier = orb_base * WORLD_ANIM.console_orb_factor(_console_fx_time, ph, online)
+		var bm: StandardMaterial3D = e["beacon"] as StandardMaterial3D
+		if bm != null:
+			var beacon_base: float = CoopConsole.ART_BEACON_ONLINE if online else CoopConsole.ART_BEACON_OFFLINE
+			bm.emission_energy_multiplier = beacon_base * WORLD_ANIM.console_beacon_factor(_console_fx_time, ph, online)
+		var press: float = float(e["press"])
+		if press > 0.0:
+			press = maxf(0.0, press - delta)
+			e["press"] = press
+			var elapsed: float = WORLD_ANIM.PRESS_DURATION - press
+			var tgt_v: Variant = e["press_target"]
+			if tgt_v != null and is_instance_valid(tgt_v):
+				var tgt: Node3D = tgt_v as Node3D
+				var bp: Vector3 = e["base_pos"]
+				tgt.position = Vector3(bp.x, bp.y + WORLD_ANIM.press_dip(elapsed), bp.z)
+
+
+## Deterministic sparse facility ambience: every 4.5-9 s a low-positional drip or metal groan at
+## the room centre nearest the local player (or the elevator area when no player exists). Event
+## times/variants come from seeded LevelAudio RNGs (plan seed + floor); plan RNGs are untouched.
+func _update_ambient_audio(delta: float) -> void:
+	if _audio == null or _audio.is_shutdown():
+		return
+	var due: int = _audio.tick_ambience(delta)
+	for _i in due:
+		_play_facility_ambient_cue()
+
+
+func _nearest_ambient_point() -> Vector3:
+	if _amb_points.is_empty():
+		return _elevator_pos + Vector3(0.0, 1.2, 0.0)
+	var p: Node = GameSession.local_player
+	if p == null or not is_instance_valid(p) or not (p is Node3D):
+		return _amb_points[_amb_points.size() - 1]
+	var pp: Vector3 = (p as Node3D).global_position
+	var best_i := 0
+	var best_d := INF
+	for i in _amb_points.size():
+		var d: float = _amb_points[i].distance_squared_to(pp)
+		if d < best_d:
+			best_d = d
+			best_i = i
+	return _amb_points[best_i]
+
+
+func _play_facility_ambient_cue() -> void:
+	if _audio == null or _audio.is_shutdown():
+		return
+	var pos: Vector3 = _nearest_ambient_point()
+	var roll: float = _audio.next_ambient_float()
+	if roll < AMBIENCE_DRIP_CHANCE:
+		var id: String = _audio.next_ambient_variant("amb_drip", 3)
+		var pitch: float = _audio.next_ambient_range(0.94, 1.05)
+		pos.y = 0.28
+		_audio.play_spatial_cue(id, pos, -9.0, pitch, 20.0, 3.0)
+	else:
+		var id2: String = _audio.next_ambient_variant("amb_metal_groan", 3)
+		var pitch2: float = _audio.next_ambient_range(0.94, 1.04)
+		pos.y = 2.6
+		_audio.play_spatial_cue(id2, pos, -6.0, pitch2, 24.0, 4.0)
+
+
 func _process(delta: float) -> void:
-	# Visual practical-light animation runs on every peer (no gameplay state touched).
+	# Visual practical-light + console animation runs on every peer (no gameplay state touched).
 	_animate_practical_lights(delta)
+	_animate_console_visuals(delta)
+	_update_ambient_audio(delta)
 	if not _is_host() or _departing:
 		return
 	_host_clock += delta
@@ -1031,6 +1277,7 @@ func _host_console_press(console_id: int, peer_id: int) -> void:
 	if not _is_host() or _departing:
 		return
 	console_id = clampi(console_id, 0, 1)
+	_trigger_console_press(console_id)
 	var letter := "A" if console_id == 0 else "B"
 	if console_online:
 		_notify_peer(peer_id, "Co-op Console is already online.")
@@ -1113,6 +1360,11 @@ func _host_elevator_use(peer_id: int) -> void:
 		_broadcast_progress("Waiting for survivors at the elevator: %s" % ", ".join(missing))
 		return
 	_departing = true
+	# Departure cues: door unlock + lift motor loop (parented under this facility; freed with the
+	# scene change). Guarded once by play_spatial_cue_once.
+	if _audio != null and not _audio.is_shutdown():
+		_audio.play_spatial_cue_once("facility:depart_door", "elevator_door_open", _elevator_pos + Vector3(0.0, 1.5, 0.0), -2.0, 1.0, 28.0, 5.0)
+		_audio.start_default_loop("elevator_motor_loop")
 	_broadcast_progress("All survivors aboard — descending to the Airlock.")
 	GameSession.facility_request_airlock()
 

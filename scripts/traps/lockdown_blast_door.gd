@@ -112,6 +112,19 @@ var _door_slide_target: float = 1.0
 var _art_frame_glow: bool = false
 var _art_console: bool = false
 var _progress_center_z: float = 0.0
+# M6.5 trap animation: Blast_Door slab (slam settle vibration) + BlastDoor_Bolt_L/R locking pins.
+var _art_slab: Node3D = null
+var _art_bolt_l: Node3D = null
+var _art_bolt_r: Node3D = null
+var _bolt_rest_l: Vector3 = Vector3.ZERO
+var _bolt_rest_r: Vector3 = Vector3.ZERO
+var _slab_rest_pos: Vector3 = Vector3.ZERO
+var _bolt_ext: float = 0.0        # 0 = pins retracted (open), 1 = pins thrown (locked)
+var _slam_settle: float = 0.0     # seconds since the slab hit the floor after a lockdown slam
+var _slam_vibe: float = 0.0       # current slab vibration offset (m)
+var _anim_time: float = 0.0
+const BOLT_TRAVEL := 0.13         # metres each bolt group slides outward into the frame
+const SLAM_SETTLE_TIME := 0.55
 
 # ---- Stats (debug / tests) -------------------------------------------------
 var _trigger_count: int = 0
@@ -251,6 +264,15 @@ func _build_door_art() -> void:
 		_door_art_holder.scale = Vector3(slab_sx, slab_sy, slab_sz)
 		_door_art_root.add_child(_door_art_holder)
 		_door_art_holder.add_child(door_model)
+		_art_slab = ArtLibrary.find_part(door_model, "Blast_Door")
+		_art_bolt_l = ArtLibrary.find_part(door_model, "BlastDoor_Bolt_L")
+		_art_bolt_r = ArtLibrary.find_part(door_model, "BlastDoor_Bolt_R")
+		if _art_slab != null:
+			_slab_rest_pos = _art_slab.position
+		if _art_bolt_l != null:
+			_bolt_rest_l = _art_bolt_l.position
+		if _art_bolt_r != null:
+			_bolt_rest_r = _art_bolt_r.position
 		var door_glow: StandardMaterial3D = _localize_art_material(door_model, "E_Red")
 		if door_glow != null:
 			_strip_mat = door_glow
@@ -408,6 +430,7 @@ func _apply_door_state() -> void:
 			_door_slide_target = want_slide
 			if _closed:
 				_door_slide = 1.0
+				_slam_settle = 0.0
 			_door_art_root.visible = true
 		elif _closed:
 			_door_art_root.visible = true
@@ -476,6 +499,26 @@ func _process(delta: float) -> void:
 			_door_art_holder.position.y = _door_slide * (DOOR_HEIGHT + DOOR_SLIDE_CLEARANCE)
 			if _door_slide >= 0.995 and not _closed:
 				_door_art_root.visible = false
+	# ---- M6.5 trap animation: locking pins (BlastDoor_Bolt_L/R slide along local X) + slam settle ----
+	_anim_time += delta
+	_bolt_ext = RigAnimator.damp(_bolt_ext, 1.0 if _closed else 0.0, 16.0, delta)
+	if not _closed and _bolt_ext < 0.01:
+		_bolt_ext = 0.0
+	if _art_bolt_l != null and is_instance_valid(_art_bolt_l):
+		_art_bolt_l.position = _bolt_rest_l + Vector3(-BOLT_TRAVEL * _bolt_ext, 0.0, 0.0)
+	if _art_bolt_r != null and is_instance_valid(_art_bolt_r):
+		_art_bolt_r.position = _bolt_rest_r + Vector3(BOLT_TRAVEL * _bolt_ext, 0.0, 0.0)
+	# Slam settle: when the slab hits the floor (slide reaches 0 while locked) it bounces/vibrates
+	# and settles within SLAM_SETTLE_TIME; reopening clears the vibration at once.
+	if _closed and _door_slide <= 0.001 and _slam_settle < SLAM_SETTLE_TIME:
+		_slam_settle += delta
+		var k: float = 1.0 - clampf(_slam_settle / SLAM_SETTLE_TIME, 0.0, 1.0)
+		_slam_vibe = 0.024 * k * sin(_slam_settle * 62.0)
+	else:
+		_slam_vibe = 0.0
+	if _art_slab != null and is_instance_valid(_art_slab):
+		_art_slab.position = _slab_rest_pos + Vector3(_slam_vibe, 0.0, 0.0)
+		_art_slab.rotation.z = _slam_vibe * 0.25
 	var t: float = float(Time.get_ticks_msec())
 	if _strip_mat != null and _closed:
 		_strip_mat.emission_energy_multiplier = 1.65 + 0.4 * sin(t * 0.006)
@@ -857,6 +900,10 @@ func get_state_info() -> Dictionary:
 	info["art_console"] = _art_console
 	info["door_slide"] = _door_slide
 	info["door_art_visible"] = _door_art_root != null and is_instance_valid(_door_art_root) and _door_art_root.visible
+	info["art_bolts"] = (1 if _art_bolt_l != null else 0) + (1 if _art_bolt_r != null else 0)
+	info["bolt_extension"] = _bolt_ext
+	info["slam_vibe"] = _slam_vibe
+	info["slam_settle"] = _slam_settle
 	return info
 
 

@@ -33,6 +33,17 @@ const POOL_COOL := Color(0.70, 0.80, 0.70)
 const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
 const ART_MATS_PATH := "res://scripts/art/material_library.gd"
 const ART_ATMO_PATH := "res://scripts/art/atmosphere.gd"
+const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
+const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
+const HUB_AMBIENCE_SEED := 20261227
+const HUB_AMBIENCE_MIN_GAP := 18.0
+const HUB_AMBIENCE_MAX_GAP := 35.0
+const HUB_AMBIENT_POINTS: Array[Vector3] = [
+	Vector3(-11.8, 2.2, -9.0),   # signal dish / NW corner
+	Vector3(12.6, 2.0, 1.0),     # generator bay / east wall
+	Vector3(0.0, 2.4, -10.6),    # descent lift arch / north wall
+	Vector3(-12.5, 2.0, 9.0),    # crate stack / SW corner
+]
 
 const TERMINAL_DEFS := FacilityGenerator.HUB_TERMINAL_DEFS
 
@@ -45,6 +56,18 @@ var _mats: Dictionary = {}
 var _seq: int = 0
 var _fx_time: float = 0.0
 var _flicker_lights: Array = []
+# Milestone 6.5 world animation state (local accumulated time; rests stored separately).
+var _anim_time: float = 0.0
+var _reels: Array = []            # [{index, node, base: Vector3, angle}]
+var _mf_mats: Array = []          # [{mat: StandardMaterial3D, base, amp, speed, phase}]
+var _dish_rotor: Node3D = null
+var _dish_base: Vector3 = Vector3.ZERO
+var _flywheels: Array = []        # [{index, node, base: Vector3, angle}]
+var _lift_arch_ring: Node3D = null
+var _lift_arch_ring_base: Vector3 = Vector3.ZERO
+var _lift_ring_ang: float = 0.0
+var _lift_arch_beacons: Array = []   # [{node, base: Vector3, phase}]
+var _audio = null                     # LevelAudio helper (scene-local loops + cues)
 var _art_lib: Script = null
 var _art_mats: Script = null
 var _art_atmo: Script = null
@@ -52,6 +75,8 @@ var _art_atmo: Script = null
 
 func _ready() -> void:
 	_ensure_art()
+	_audio = LEVEL_AUDIO.new()
+	_audio.attach(self)
 	_build_palette()
 	_world_root = Node3D.new()
 	_world_root.name = "World"
@@ -72,11 +97,100 @@ func _ready() -> void:
 	_build_terminals()
 	_build_spawn_points()
 
+	# Scene-local ambience beds (parented under the hub root) + deterministic sparse metal groans.
+	_audio.start_default_loop("amb_hub_hum_loop")
+	_audio.start_default_loop("amb_electrical_buzz_loop")
+	_audio.arm_ambience(HUB_AMBIENCE_SEED, 0, "hub", HUB_AMBIENCE_MIN_GAP, HUB_AMBIENCE_MAX_GAP)
+
 	GameSession.register_scene(self, spawn_points)
 
 
+func _exit_tree() -> void:
+	if _audio != null:
+		_audio.shutdown()
+
+
+func get_level_audio():
+	return _audio
+
+
 func _process(delta: float) -> void:
-	if _flicker_lights.is_empty():
+	_animate_world(delta)
+	_animate_flicker(delta)
+	_update_ambient_audio(delta)
+
+
+## Sparse deterministic hub ambience: an occasional low-volume spatial metal groan from a fixed
+## perimeter point every 18-35 s (seeded; own RNG, never touches gameplay/plan RNGs).
+func _update_ambient_audio(delta: float) -> void:
+	if _audio == null or _audio.is_shutdown():
+		return
+	var due: int = _audio.tick_ambience(delta)
+	for _i in due:
+		var idx: int = _audio.next_ambient_int(HUB_AMBIENT_POINTS.size())
+		var pos: Vector3 = HUB_AMBIENT_POINTS[idx]
+		var id: String = _audio.next_ambient_variant("amb_metal_groan", 3)
+		var pitch: float = _audio.next_ambient_range(0.94, 1.04)
+		_audio.play_spatial_cue(id, pos, -12.0, pitch, 24.0, 4.0)
+
+
+## Deterministic world motion (M6.5): mainframe tape reels / status LEDs, signal dish scan,
+## generator flywheels and the descent-lift arch ring/beacons. Purely visual, local time only;
+## no colliders, lights or labels are added/removed. Delta <= 0 frames are ignored.
+func _animate_world(delta: float) -> void:
+	if delta <= 0.0 or is_nan(delta) or is_inf(delta):
+		return
+	_anim_time += delta
+	for e_v in _reels:
+		var e: Dictionary = e_v
+		var n_v: Variant = e["node"]
+		if n_v == null or not is_instance_valid(n_v):
+			continue
+		var n: Node3D = n_v as Node3D
+		var idx: int = int(e["index"])
+		var ang: float = WORLD_ANIM.spin_step(float(e["angle"]), WORLD_ANIM.reel_omega(idx, _anim_time), delta)
+		e["angle"] = ang
+		var base: Vector3 = e["base"]
+		n.rotation = Vector3(base.x, base.y, base.z + ang)
+	for m_v in _mf_mats:
+		var m: Dictionary = m_v
+		var mat_v: Variant = m["mat"]
+		if mat_v == null or not is_instance_valid(mat_v):
+			continue
+		var mat: StandardMaterial3D = mat_v as StandardMaterial3D
+		var f: float = 1.0 + float(m["amp"]) * sin(_anim_time * float(m["speed"]) + float(m["phase"]))
+		mat.emission_energy_multiplier = float(m["base"]) * f
+	if _dish_rotor != null and is_instance_valid(_dish_rotor):
+		_dish_rotor.rotation = Vector3(
+			_dish_base.x + WORLD_ANIM.dish_pitch(_anim_time),
+			_dish_base.y + WORLD_ANIM.dish_yaw(_anim_time),
+			_dish_base.z)
+	for e_v in _flywheels:
+		var e: Dictionary = e_v
+		var n_v: Variant = e["node"]
+		if n_v == null or not is_instance_valid(n_v):
+			continue
+		var n: Node3D = n_v as Node3D
+		var idx: int = int(e["index"])
+		var ang: float = WORLD_ANIM.spin_step(float(e["angle"]), WORLD_ANIM.flywheel_omega(idx, _anim_time), delta)
+		e["angle"] = ang
+		var base: Vector3 = e["base"]
+		n.rotation = Vector3(base.x + ang, base.y, base.z)
+	if _lift_arch_ring != null and is_instance_valid(_lift_arch_ring):
+		_lift_ring_ang = WORLD_ANIM.spin_step(_lift_ring_ang, WORLD_ANIM.lift_ring_omega(false, false), delta)
+		_lift_arch_ring.rotation = Vector3(_lift_arch_ring_base.x, _lift_arch_ring_base.y, _lift_arch_ring_base.z + _lift_ring_ang)
+	for b_v in _lift_arch_beacons:
+		var b: Dictionary = b_v
+		var bn_v: Variant = b["node"]
+		if bn_v == null or not is_instance_valid(bn_v):
+			continue
+		var bn: Node3D = bn_v as Node3D
+		var sc: Vector3 = b["base"]
+		bn.scale = sc * WORLD_ANIM.pulse_factor(_anim_time, 1.35, float(b["phase"]), 0.05)
+
+
+func _animate_flicker(delta: float) -> void:
+	if _flicker_lights.is_empty() or delta <= 0.0:
 		return
 	_fx_time += delta
 	for e_v in _flicker_lights:
@@ -352,6 +466,39 @@ func _register_flicker(light: Light3D, base_energy: float, intensity: float, see
 	_flicker_lights.append({"node": light, "base": base_energy, "intensity": intensity, "seed": seed_v})
 
 
+func _add_mf_mat(mat: StandardMaterial3D, base_energy: float, amp: float, speed: float, phase: float) -> void:
+	_mf_mats.append({"mat": mat, "base": base_energy, "amp": amp, "speed": speed, "phase": phase})
+
+
+## Collect the 12 mainframe tape-reel rig pivots (`TapeReel_0..11`, rest transforms intact).
+func _collect_mainframe_reels(art: Node) -> void:
+	_reels.clear()
+	for k in WORLD_ANIM.REEL_COUNT:
+		var reel: Node = art.find_child("TapeReel_%d" % k, true, false)
+		if reel is Node3D:
+			var rn: Node3D = reel as Node3D
+			_reels.append({"index": k, "node": rn, "base": rn.rotation, "angle": 0.0})
+
+
+func _collect_lift_arch_anim(arch: Node) -> void:
+	_lift_arch_ring = null
+	_lift_arch_beacons.clear()
+	_lift_ring_ang = 0.0
+	if arch == null:
+		return
+	var ring: Node = arch.find_child("Elevator_Ring", true, false)
+	if ring is Node3D:
+		_lift_arch_ring = ring as Node3D
+		_lift_arch_ring_base = _lift_arch_ring.rotation
+	var bi := 0
+	for nm in ["Elevator_Beacon_L", "Elevator_Beacon_R"]:
+		var b: Node = arch.find_child(str(nm), true, false)
+		if b is Node3D:
+			var bn: Node3D = b as Node3D
+			_lift_arch_beacons.append({"node": bn, "base": bn.scale, "phase": float(bi) * PI})
+			bi += 1
+
+
 func _art_model(id: String) -> Node3D:
 	if _art_lib == null:
 		return null
@@ -548,14 +695,31 @@ func _build_mainframe() -> void:
 	var art := _add_art(_world_root, "hub_round_computer", Vector3.ZERO, 0.0, 1.0, "Mainframe")
 	if art != null:
 		# Per-instance emissive overrides keep the imported model dim / old-CRT (shared import untouched).
-		_replace_model_mat(art, "Screen", _mats["crt_teal"])
-		_replace_model_mat(art, "E_Teal", _make_mat(Color(0.03, 0.10, 0.08), 0.4, 0.0, Color(0.30, 0.58, 0.46), 0.5))
-		_replace_model_mat(art, "E_Cyan", _make_mat(Color(0.03, 0.10, 0.08), 0.4, 0.0, Color(0.30, 0.58, 0.46), 0.5))
-		_replace_model_mat(art, "E_Warm", _make_mat(Color(0.16, 0.10, 0.03), 0.4, 0.0, Color(0.94, 0.66, 0.36), 0.55))
-		_replace_model_mat(art, "E_Amber", _make_mat(Color(0.16, 0.10, 0.03), 0.4, 0.0, ACCENT_AMBER, 0.55))
-		_replace_model_mat(art, "E_Green", _make_mat(Color(0.05, 0.16, 0.06), 0.4, 0.0, Color(0.42, 0.78, 0.38), 0.5))
-		_replace_model_mat(art, "E_Red", _make_mat(Color(0.14, 0.03, 0.02), 0.4, 0.0, Color(0.80, 0.16, 0.10), 0.38))
+		# The per-instance materials registered with _add_mf_mat get a very gentle deterministic
+		# shimmer (existing nodes only; no new lights/labels) so the old mainframe reads as alive.
+		var mf_screen := _make_mat(Color(0.03, 0.10, 0.08), 0.35, 0.0, Color(0.30, 0.64, 0.48), 0.8)
+		_replace_model_mat(art, "Screen", mf_screen)
+		_add_mf_mat(mf_screen, 0.8, 0.08, 1.25, 0.0)
+		var mf_teal := _make_mat(Color(0.03, 0.10, 0.08), 0.4, 0.0, Color(0.30, 0.58, 0.46), 0.5)
+		_replace_model_mat(art, "E_Teal", mf_teal)
+		_add_mf_mat(mf_teal, 0.5, 0.10, 0.9, 0.6)
+		var mf_cyan := _make_mat(Color(0.03, 0.10, 0.08), 0.4, 0.0, Color(0.30, 0.58, 0.46), 0.5)
+		_replace_model_mat(art, "E_Cyan", mf_cyan)
+		_add_mf_mat(mf_cyan, 0.5, 0.10, 0.8, 2.1)
+		var mf_warm := _make_mat(Color(0.16, 0.10, 0.03), 0.4, 0.0, Color(0.94, 0.66, 0.36), 0.55)
+		_replace_model_mat(art, "E_Warm", mf_warm)
+		_add_mf_mat(mf_warm, 0.55, 0.07, 0.7, 1.3)
+		var mf_amber := _make_mat(Color(0.16, 0.10, 0.03), 0.4, 0.0, ACCENT_AMBER, 0.55)
+		_replace_model_mat(art, "E_Amber", mf_amber)
+		_add_mf_mat(mf_amber, 0.55, 0.08, 1.6, 0.2)
+		var mf_green := _make_mat(Color(0.05, 0.16, 0.06), 0.4, 0.0, Color(0.42, 0.78, 0.38), 0.5)
+		_replace_model_mat(art, "E_Green", mf_green)
+		_add_mf_mat(mf_green, 0.5, 0.14, 1.9, 0.9)
+		var mf_red := _make_mat(Color(0.14, 0.03, 0.02), 0.4, 0.0, Color(0.80, 0.16, 0.10), 0.38)
+		_replace_model_mat(art, "E_Red", mf_red)
+		_add_mf_mat(mf_red, 0.38, 0.16, 1.4, 2.4)
 		_replace_model_mat(art, "E_White", _mats["lens_dead"])
+		_collect_mainframe_reels(art)
 	else:
 		_build_primitive_mainframe()
 	# Old industrial ceiling junction (riveted plenum housing + collar flanges + four diagonal
@@ -565,9 +729,11 @@ func _build_mainframe() -> void:
 	# Subtle practicals so the tall spire, cable drops and CRT ring read in the dark without
 	# brightening the hall: two low ceiling spot pools outside the tower footprint, four small old
 	# work-lamps on the desk ring (warm amber / CRT-teal) and two dim upper spire bulkhead washes.
-	_add_spot_pool(_world_root, Vector3(3.7, 5.15, 2.3), Vector3(2.0, 1.0, 1.25), Color(0.86, 0.74, 0.52), 1.3, 8.0, 42.0, "MainframePoolA")
+	var mf_pool_a := _add_spot_pool(_world_root, Vector3(3.7, 5.15, 2.3), Vector3(2.0, 1.0, 1.25), Color(0.86, 0.74, 0.52), 1.3, 8.0, 42.0, "MainframePoolA")
+	_register_flicker(mf_pool_a, 1.3, 0.08, 931)
 	_add_pool_fixture(Vector3(3.7, HALL_HEIGHT, 2.3), Color(0.86, 0.74, 0.52))
-	_add_spot_pool(_world_root, Vector3(-3.7, 5.15, -2.3), Vector3(-2.0, 1.0, -1.25), Color(0.48, 0.68, 0.62), 1.2, 8.0, 42.0, "MainframePoolB")
+	var mf_pool_b := _add_spot_pool(_world_root, Vector3(-3.7, 5.15, -2.3), Vector3(-2.0, 1.0, -1.25), Color(0.48, 0.68, 0.62), 1.2, 8.0, 42.0, "MainframePoolB")
+	_register_flicker(mf_pool_b, 1.2, 0.08, 932)
 	_add_pool_fixture(Vector3(-3.7, HALL_HEIGHT, -2.3), Color(0.48, 0.68, 0.62))
 	var lamp_angles: Array = [0.0, PI * 0.5, PI, PI * 1.5]
 	for li in 4:
@@ -901,6 +1067,7 @@ func _build_lift_lobby() -> void:
 		_replace_model_mat(arch, "E_Cyan", _make_mat(Color(0.04, 0.12, 0.11), 0.45, 0.0, Color(0.22, 0.52, 0.46), 0.42))
 		_replace_model_mat(arch, "E_Amber", _make_mat(Color(0.16, 0.09, 0.03), 0.45, 0.0, Color(0.92, 0.56, 0.20), 0.36))
 		_replace_model_mat(arch, "E_Red", _make_mat(Color(0.14, 0.03, 0.02), 0.45, 0.0, Color(0.80, 0.16, 0.10), 0.2))
+		_collect_lift_arch_anim(arch)
 		var door := _add_art(_world_root, "blast_door", Vector3(0, 1.42 * 0.8, z_wall + 0.5), PI, 0.8, "LiftDoor")
 		if door != null:
 			_replace_model_mat(door, "E_Red", _make_mat(Color(0.14, 0.03, 0.02), 0.45, 0.0, Color(0.80, 0.16, 0.10), 0.22))
@@ -925,6 +1092,11 @@ func _build_set_dressing() -> void:
 	var dish := _add_art(_world_root, "hub_signal_dish", Vector3(-12.1, 0, -9.2), -0.55, 1.05, "SignalDish")
 	if dish == null:
 		_add_box(_world_root, "DishFallback", Vector3(-12.1, 0.8, -9.2), Vector3(1.6, 1.6, 1.6), _mats["steel_dark"], false)
+	else:
+		var rotor: Node = dish.find_child("Dish_Rotor", true, false)
+		if rotor is Node3D:
+			_dish_rotor = rotor as Node3D
+			_dish_base = _dish_rotor.rotation
 	_add_blocker(_world_root, "DishBlock", Vector3(-12.1, 0.85, -9.2), Vector3(1.9, 1.7, 1.8))
 
 	# --- Command stations: hub_console_bank pair against the south wall ---
@@ -938,12 +1110,23 @@ func _build_set_dressing() -> void:
 		_add_blocker(_world_root, "BankBlock", bank_pos + Vector3(0, 0.85, 0), Vector3(2.55, 1.7, 1.1))
 
 	# --- Generator pair on the east wall (amber spill pool) ---
+	var gen_i := 0
 	for gz in [1.0, -2.6]:
 		var gpos := Vector3(13.62, 0.0, gz)
 		var gen := _add_art(_world_root, "hub_generator", gpos, -PI * 0.5, 1.0, "Generator")
 		if gen == null:
 			_add_box(_world_root, "GenFallback", gpos + Vector3(0, 0.83, 0), Vector3(1.3, 1.66, 2.0), _mats["steel_dark"], false)
+		else:
+			var fl: Node = gen.find_child("Generator_Flywheel_L", true, false)
+			if fl is Node3D:
+				var fln: Node3D = fl as Node3D
+				_flywheels.append({"index": gen_i * 2, "node": fln, "base": fln.rotation, "angle": 0.0})
+			var fr: Node = gen.find_child("Generator_Flywheel_R", true, false)
+			if fr is Node3D:
+				var frn: Node3D = fr as Node3D
+				_flywheels.append({"index": gen_i * 2 + 1, "node": frn, "base": frn.rotation, "angle": 0.0})
 		_add_blocker(_world_root, "GenBlock", gpos + Vector3(0, 0.83, 0), Vector3(1.3, 1.66, 2.05))
+		gen_i += 1
 
 	# --- Bunks along the east wall, south part ---
 	for bz in [5.4, 7.6]:
@@ -1107,6 +1290,7 @@ func _build_terminals() -> void:
 		var pos: Vector3 = def["pos"]
 		var term := HubTerminal.new()
 		term.name = "Terminal_%s" % str(def["type"])
+		term.audio_helper = _audio
 		term.setup(str(def["type"]), str(def["name"]), def["accent"] as Color)
 		var toward := Vector3(-pos.x, 0.0, -pos.z)
 		if toward.length_squared() < 0.001:

@@ -97,6 +97,10 @@ var _header_action_button: Button = null
 var _close_button: Button = null
 var _content: VBoxContainer = null
 var _crt_rect: ColorRect = null
+# --- Modal CRT power-open/close transition (deterministic, no Tweens) ---
+var _fx_kind: String = "idle"        # idle | opening | closing
+var _fx_t: float = 0.0
+var _fx_close_pending: bool = false
 
 # --- Mic calibration widgets ---
 var _mic_status_label: Label = null
@@ -184,6 +188,14 @@ func _ready() -> void:
 		add_to_group("hub_ui")
 	_ensure_built()
 	_connect_signals()
+	set_process(false)
+
+
+func _process(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_step_modal_fx(delta)
 
 
 func _exit_tree() -> void:
@@ -192,6 +204,9 @@ func _exit_tree() -> void:
 	_recording = false
 	_open = false
 	_current_type = ""
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	_fx_close_pending = false
 	if was_recording:
 		# Resolve via the main loop: autoload order during shutdown is not guaranteed.
 		var loop: MainLoop = Engine.get_main_loop()
@@ -211,6 +226,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not _open:
 		return
 	if event.is_action_pressed("ui_cancel") or event.is_action_pressed("pause"):
+		UIArt.play_ui_sfx(self, "ui_click")
 		close_modal()
 		if get_viewport() != null:
 			get_viewport().set_input_as_handled()
@@ -280,27 +296,123 @@ func open_terminal(terminal_type: String) -> bool:
 	return _open_modal(t)
 
 
-func close_modal() -> void:
+func close_modal(silent: bool = false) -> void:
 	if not _open:
 		return
 	var was_type: String = _current_type
 	var was_recording: bool = _recording
+	# Visibility / input / block semantics stay synchronous: is_modal_open() is false and
+	# the UI block is released on this call. Only the CRT power-off visual settles (~0.16 s)
+	# on the next frames before the layer is hidden and the content freed.
 	_open = false
 	_current_type = ""
 	_busy = false
 	_recording = false
-	if _modal_layer != null:
-		_modal_layer.visible = false
-		_modal_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if _root != null:
-		_root.visible = false
-	_clear_content()
+	_begin_modal_close_fx(not silent)
 	if was_type == "mic_calibration" and was_recording:
 		if VoiceService.has_method("cancel_calibration"):
 			VoiceService.cancel_calibration()
 	if _pushed_block:
 		_pushed_block = false
 		GameSession.pop_ui_block()
+
+
+# ---------------------------------------------------------------------------
+# Modal CRT power transition (deterministic; no Tween nodes, resets to idle)
+# ---------------------------------------------------------------------------
+
+func _start_modal_open_fx() -> void:
+	if _frame == null:
+		return
+	_fx_close_pending = false
+	_fx_kind = "opening"
+	_fx_t = 0.0
+	if _modal_layer != null:
+		UIArt.set_subtree_mouse_blocked(_modal_layer, false)
+		_modal_layer.mouse_filter = Control.MOUSE_FILTER_STOP
+	# CRT power-on chirp (one cue per transition; switching terminals uses a silent close).
+	UIArt.play_ui_sfx(self, "ui_modal_open")
+	UIArt.apply_modal_fx(_frame, 0.0, UIArt.MODAL_FX_DURATION, false)
+	set_process(true)
+
+
+func _begin_modal_close_fx(play_sound: bool = true) -> void:
+	if _frame == null or _modal_layer == null:
+		_finish_modal_close()
+		return
+	_fx_kind = "closing"
+	_fx_t = 0.0
+	_fx_close_pending = true
+	if play_sound:
+		UIArt.play_ui_sfx(self, "ui_modal_close")
+	UIArt.apply_modal_fx(_frame, 0.0, UIArt.MODAL_FX_DURATION, true)
+	# The fading frame is click-through immediately (no swallowed input, no stray button
+	# presses); the layer hides and content is freed when the settle finishes.
+	if _modal_layer != null:
+		UIArt.set_subtree_mouse_blocked(_modal_layer, true)
+		_modal_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_process(true)
+
+
+func _finish_modal_close() -> void:
+	_fx_close_pending = false
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	if _modal_layer != null:
+		UIArt.set_subtree_mouse_blocked(_modal_layer, false)
+		_modal_layer.visible = false
+		_modal_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if _root != null:
+		_root.visible = false
+	UIArt.reset_modal_fx(_frame)
+	_clear_content()
+	set_process(false)
+
+
+func _cancel_modal_fx() -> void:
+	if _fx_close_pending:
+		_finish_modal_close()
+	else:
+		_fx_kind = "idle"
+		_fx_t = 0.0
+		UIArt.reset_modal_fx(_frame)
+		set_process(false)
+
+
+## Steps the open/close transition by `delta` seconds (also driven by _process).
+func _step_modal_fx(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_fx_t += maxf(0.0, delta)
+	var closing: bool = _fx_kind == "closing"
+	var running: bool = UIArt.apply_modal_fx(_frame, _fx_t, UIArt.MODAL_FX_DURATION, closing)
+	if running:
+		return
+	if closing:
+		_finish_modal_close()
+	else:
+		_fx_kind = "idle"
+		_fx_t = 0.0
+		set_process(false)
+
+
+## Motion snapshot for tests / automation.
+func get_motion_state() -> Dictionary:
+	return {
+		"fx": _fx_kind,
+		"elapsed": _fx_t,
+		"duration": UIArt.MODAL_FX_DURATION,
+		"processing": is_processing(),
+		"open": _open,
+		"pending_close": _fx_close_pending,
+		"frame_visible": _frame != null and _frame.visible,
+		"frame_scale": _frame.scale if _frame != null else Vector2.ONE,
+		"frame_modulate": _frame.modulate if _frame != null else Color.WHITE,
+		"layer_visible": _modal_layer != null and _modal_layer.visible,
+		"root_visible": _root != null and _root.visible,
+		"content_children": _content.get_child_count() if _content != null else -1,
+	}
 
 
 ## Closes any open modal / host-settings panel (used by tests and scene teardown).
@@ -310,7 +422,7 @@ func close_all() -> void:
 		var panel: HostSettingsUI = _host_settings_panel
 		_host_settings_panel = null
 		if panel.has_method("close_panel"):
-			panel.call("close_panel")
+			panel.call("close_panel", true)
 		panel.queue_free()
 
 
@@ -439,6 +551,7 @@ func _on_scrim_gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			UIArt.play_ui_sfx(self, "ui_click")
 			close_modal()
 
 
@@ -452,11 +565,17 @@ func _open_modal(t: String) -> bool:
 		var hs: HostSettingsUI = _host_settings_panel
 		_host_settings_panel = null
 		if hs.has_method("close_panel"):
-			hs.call("close_panel")
+			hs.call("close_panel", true)
 		if is_instance_valid(hs):
 			hs.queue_free()
 	if _open:
-		close_modal()
+		# Switching terminals: close silently so only the new modal's open chirp plays.
+		close_modal(true)
+	# Any in-flight close fade is cancelled (its close chirp already played for that action).
+	_fx_close_pending = false
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	UIArt.reset_modal_fx(_frame)
 	_current_type = t
 	_open = true
 	_busy = false
@@ -469,6 +588,7 @@ func _open_modal(t: String) -> bool:
 		_pushed_block = true
 		GameSession.push_ui_block()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_start_modal_open_fx()
 	return true
 
 
@@ -572,9 +692,9 @@ func _update_manual_header_note() -> void:
 # ===========================================================================
 
 func _open_host_settings() -> void:
-	# HostSettingsUI manages its own single UI block, so drop ours first.
+	# HostSettingsUI manages its own single UI block, so drop ours first (silent: its own open chirp plays).
 	if _open:
-		close_modal()
+		close_modal(true)
 	if _host_settings_panel != null and is_instance_valid(_host_settings_panel):
 		if _host_settings_panel.has_method("open_panel"):
 			_host_settings_panel.call("open_panel")
@@ -727,6 +847,7 @@ func _build_mic_calibration() -> void:
 	UIArt.style_icon_button(_record_button, "mic", "RECORD 10 s", "primary")
 	UIArt.set_button_font_size(_record_button, 14)
 	_record_button.pressed.connect(_on_record_pressed)
+	UIArt.set_button_sfx(_record_button, "none")
 	btn_row.add_child(_record_button)
 	_cancel_button = _make_button("CANCEL RECORDING", "ghost", 13)
 	_cancel_button.name = "CancelRecordButton"
@@ -960,6 +1081,7 @@ func _on_record_pressed() -> void:
 		_last_calib_path = ""
 		_last_calib_message = "Voice service unavailable."
 		_update_calib_result_widgets()
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	if _calib_bar != null:
 		_calib_bar.max_value = CONST_CALIB_SECONDS
@@ -976,6 +1098,7 @@ func _on_record_pressed() -> void:
 		started = bool(ok_v)
 	if started:
 		_recording = true
+		UIArt.play_ui_sfx(self, "ui_confirm")
 		if _calib_state_label != null:
 			_calib_state_label.text = "● RECORDING — SPEAK NOW"
 			_calib_state_label.add_theme_color_override("font_color", Color(0.92, 0.54, 0.38, 1.0))
@@ -994,6 +1117,7 @@ func _on_record_pressed() -> void:
 			_last_calib_path = ""
 			_last_calib_message = "Could not start calibration. Check the microphone and try again."
 			_update_calib_result_widgets()
+			UIArt.play_ui_sfx(self, "ui_error")
 	_update_mic_widgets()
 
 
@@ -1050,6 +1174,7 @@ func _on_calibration_finished(ok: bool, path: String, message: String) -> void:
 	_last_calib_message = msg
 	if not _open or _current_type != "mic_calibration":
 		return
+	UIArt.play_ui_sfx(self, "ui_confirm" if ok else "ui_error")
 	if ok and _calib_bar != null:
 		_calib_bar.value = _calib_bar.max_value
 		if _calib_progress_label != null:
@@ -1168,6 +1293,7 @@ func _build_locker() -> void:
 		b.tooltip_text = "Armor paint: %s" % str(preset["name"])
 		b.pressed.connect(_on_locker_preset_pressed.bind(i))
 		color_row.add_child(b)
+		UIArt.attach_button_sfx(b)
 		_locker_swatches.append(b)
 	var cspacer := Control.new()
 	cspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1185,6 +1311,7 @@ func _build_locker() -> void:
 	_locker_picker.color = _locker_color
 	_locker_picker.color_changed.connect(_on_locker_color_changed)
 	color_row.add_child(_locker_picker)
+	UIArt.attach_button_sfx(_locker_picker)
 
 	# --- Feedback + Apply ---
 	_locker_feedback_label = _label("", 13, COL_MUTED, true)
@@ -1199,6 +1326,7 @@ func _build_locker() -> void:
 	UIArt.set_button_font_size(_locker_apply_button, 14)
 	_locker_apply_button.tooltip_text = "Save this chassis, face and paint job to your profile and broadcast it to the lobby."
 	_locker_apply_button.pressed.connect(_on_locker_apply_pressed)
+	UIArt.set_button_sfx(_locker_apply_button, "none")
 	act_row.add_child(_locker_apply_button)
 	var note := _label("Applied to your profile and broadcast to the lobby — every recon unit sees it immediately. So does anything copying them.", 11, COL_DIM, true)
 	note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1424,8 +1552,11 @@ func _on_locker_apply_pressed() -> void:
 		_locker_chassis = "recon" if valid_chassis.has("recon") or valid_chassis.is_empty() else valid_chassis[0]
 	var patch: Dictionary = {"chassis": _locker_chassis, "suit_color": _locker_color, "visor": _locker_visor}
 	_last_applied_patch = patch.duplicate(true)
+	var sent: bool = false
 	if NetworkManager != null and NetworkManager.has_method("update_profile"):
 		NetworkManager.update_profile(patch)
+		sent = true
+	UIArt.play_ui_sfx(self, "ui_confirm" if sent else "ui_error")
 	var prof: Dictionary = _read_profile()
 	_locker_profile_color = _color_from_profile(prof)
 	_locker_profile_visor = _visor_from_profile(prof)
@@ -1645,6 +1776,8 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary, newly_afford
 		UIArt.set_button_font_size(btn, 13)
 		btn.tooltip_text = "Spend %d Core Data to raise %s to level %d." % [cost, name_s, level + 1]
 		btn.pressed.connect(_on_meta_buy_pressed.bind(id))
+	# Outcome cue (confirm / error) is played by the handler, so no generic click cue.
+	UIArt.set_button_sfx(btn, "none")
 	right.add_child(btn)
 	return card
 
@@ -1683,6 +1816,7 @@ func _on_meta_buy_pressed(id: String) -> void:
 		_meta_feedback_text = "That upgrade is no longer available."
 		_meta_feedback_color = COL_WARN
 		_rebuild_meta_rows()
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	var name_s: String = str(def.get("name", id.capitalize()))
 	var max_level: int = int(def.get("max_level", 3))
@@ -1694,6 +1828,7 @@ func _on_meta_buy_pressed(id: String) -> void:
 		_meta_feedback_text = "%s is already at maximum level (%d / %d)." % [name_s, level, max_level]
 		_meta_feedback_color = COL_WARN
 		_rebuild_meta_rows()
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	var cost: int = int(costs[level]) if level < costs.size() else 0
 	var core: int = _core_data()
@@ -1701,6 +1836,7 @@ func _on_meta_buy_pressed(id: String) -> void:
 		_meta_feedback_text = "Not enough Core Data — %s level %d costs %d; you have %d. Earn more at the next Airlock." % [name_s, level + 1, cost, core]
 		_meta_feedback_color = COL_WARN
 		_rebuild_meta_rows()
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	var ok: bool = false
 	if NetworkManager != null and NetworkManager.has_method("purchase_meta_upgrade"):
@@ -1712,6 +1848,7 @@ func _on_meta_buy_pressed(id: String) -> void:
 	else:
 		_meta_feedback_text = "Purchase failed — Core Data or profile state changed. Try again."
 		_meta_feedback_color = COL_WARN
+	UIArt.play_ui_sfx(self, "ui_confirm" if ok else "ui_error")
 	_rebuild_meta_rows()
 
 
@@ -1767,6 +1904,7 @@ func _build_descent_elevator() -> void:
 		b.tooltip_text = "Select save slot %d." % slot
 		b.pressed.connect(_on_elevator_slot_pressed.bind(slot))
 		slot_row.add_child(b)
+		UIArt.attach_button_sfx(b)
 		_slot_buttons.append(b)
 
 	var detail_panel := _panel(COL_SUBPANEL, COL_CARD_BORDER, 16, 12)
@@ -1786,6 +1924,7 @@ func _build_descent_elevator() -> void:
 	UIArt.style_icon_button(_start_button, "elevator", "START NEW DESCENT", "primary")
 	UIArt.set_button_font_size(_start_button, 14)
 	_start_button.pressed.connect(_on_elevator_start_pressed)
+	UIArt.set_button_sfx(_start_button, "none")
 	act_row.add_child(_start_button)
 	_load_button = _make_button("LOAD SAVED RUN", "secondary", 14)
 	_load_button.name = "LoadSavedButton"
@@ -1793,6 +1932,7 @@ func _build_descent_elevator() -> void:
 	UIArt.style_icon_button(_load_button, "terminal", "LOAD SAVED RUN", "default")
 	UIArt.set_button_font_size(_load_button, 14)
 	_load_button.pressed.connect(_on_elevator_load_pressed)
+	UIArt.set_button_sfx(_load_button, "none")
 	act_row.add_child(_load_button)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1823,7 +1963,7 @@ func _build_elevator_host_only() -> void:
 	lrow.add_child(UIArt.icon_rect("warning", 24.0, COL_WARN))
 	lrow.add_child(_label("HOST ONLY", 22, COL_WARN, false, "display_bold"))
 	lb.add_child(_label("Only the Host can start or load a descent.", 15, COL_TEXT, true))
-	lb.add_child(_label("The elevator answers to the host's key. Stay close — when the doors open, every survivor rides down together. While you wait, use the other terminals to calibrate your microphone, repaint your suit, spend Core Data and study the Field Manual.", 13, COL_MUTED, true))
+	lb.add_child(_label("The elevator answers to the host's key. Stay close — when the doors open, every survivor rides down together. While you wait, use the other terminals to calibrate your microphone, repaint your chassis, spend Core Data and study the Field Manual.", 13, COL_MUTED, true))
 
 
 func _read_slot_infos() -> Array:
@@ -1993,6 +2133,7 @@ func _on_elevator_start_pressed() -> void:
 		_elevator_feedback_text = "Only the Host can start or load a descent."
 		_elevator_feedback_color = COL_WARN
 		_refresh_elevator_ui()
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	var slot: int = clampi(_selected_slot, 1, 3)
 	_busy = true
@@ -2010,6 +2151,10 @@ func _on_elevator_start_pressed() -> void:
 		_elevator_feedback_color = COL_DANGER
 		_slot_infos = _read_slot_infos()
 		_refresh_elevator_ui()
+		UIArt.play_ui_sfx(self, "ui_error")
+	else:
+		# Descending swaps the scene immediately: play the confirm on the persistent root.
+		UIArt.play_ui_sfx(get_tree().root if is_inside_tree() else self, "ui_confirm")
 
 
 func _on_elevator_load_pressed() -> void:
@@ -2019,6 +2164,7 @@ func _on_elevator_load_pressed() -> void:
 		_elevator_feedback_text = "Only the Host can start or load a descent."
 		_elevator_feedback_color = COL_WARN
 		_refresh_elevator_ui()
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	var slot: int = clampi(_selected_slot, 1, 3)
 	_slot_infos = _read_slot_infos()
@@ -2027,6 +2173,7 @@ func _on_elevator_load_pressed() -> void:
 		_elevator_feedback_text = "Slot %d has no valid saved run to load." % slot
 		_elevator_feedback_color = COL_WARN
 		_refresh_elevator_ui()
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	_busy = true
 	GameSession.active_slot = slot
@@ -2043,6 +2190,9 @@ func _on_elevator_load_pressed() -> void:
 		_elevator_feedback_color = COL_DANGER
 		_slot_infos = _read_slot_infos()
 		_refresh_elevator_ui()
+		UIArt.play_ui_sfx(self, "ui_error")
+	else:
+		UIArt.play_ui_sfx(get_tree().root if is_inside_tree() else self, "ui_confirm")
 
 
 # ===========================================================================
@@ -2197,6 +2347,7 @@ func _style_option(opt: OptionButton) -> void:
 	opt.add_theme_color_override("font_disabled_color", COL_DIM)
 	opt.add_theme_font_override("font", UIArt.font("mono"))
 	opt.add_theme_font_size_override("font_size", 13)
+	UIArt.attach_button_sfx(opt)
 
 
 func _label(text: String, font_size: int, color: Color, wrap: bool = false, font_kind: String = "display_regular") -> Label:

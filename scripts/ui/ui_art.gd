@@ -570,6 +570,8 @@ static func style_button(button: Button, variant: String = "default") -> void:
 		var size_v: Variant = button.get_meta("uiart_font_size")
 		if typeof(size_v) == TYPE_INT or typeof(size_v) == TYPE_FLOAT:
 			button.add_theme_font_size_override("font_size", int(size_v))
+	# Every styled button gets the soft hover cue + default click cue exactly once.
+	attach_button_sfx(button)
 
 
 ## Style a Button with an SVG icon (icon_name without "icon_" prefix). Unknown icons are skipped.
@@ -869,3 +871,318 @@ static func _fb_style_label(label: Label, variant: String) -> void:
 	label.add_theme_color_override("font_color", col)
 	label.add_theme_font_override("font", font(kind))
 	label.add_theme_font_size_override("font_size", size)
+
+
+# ===========================================================================
+# Motion / micro-feedback helpers (Milestone 6.5 - deterministic, no Tweens)
+# ===========================================================================
+## Shared blink timing for the CRT typewriter cursor (subtitle / notification / intro).
+const CURSOR_BLINK_PERIOD := 0.9
+const CURSOR_BLINK_ON := 0.55
+## CRT "power settle" duration for modal open / close transitions.
+const MODAL_FX_DURATION := 0.16
+## Hotbar selection / use / pickup pulse.
+const SLOT_PULSE_DURATION := 0.22
+## Battery / walkie chip change flash.
+const BATTERY_FLASH_DURATION := 0.18
+const RADIO_FLASH_DURATION := 0.20
+
+
+## True while the block cursor is lit for a local blink clock that starts at 0 when a
+## line begins typing: on for 0..0.55 s, off for 0.55..0.9 s, repeating every 0.9 s.
+static func cursor_blink_on(clock: float) -> bool:
+	return fposmod(clock, CURSOR_BLINK_PERIOD) < CURSOR_BLINK_ON
+
+
+## Normalised 0..1 bell used by short pulses/flashes (0 at both ends, 1 at the midpoint).
+static func pulse_bell(remaining: float, duration: float) -> float:
+	if remaining <= 0.0 or duration <= 0.0:
+		return 0.0
+	var k: float = clampf(1.0 - remaining / duration, 0.0, 1.0)
+	return sin(k * PI)
+
+
+## CRT power-on / power-off envelope for a modal frame. `elapsed` runs 0..duration.
+## Pure math snapshot for tests: {k, progress, alpha, scale_x, scale_y, brightness,
+## tint, glow, finished}.
+static func modal_fx_sample(elapsed: float, duration: float, closing: bool = false) -> Dictionary:
+	var dur: float = maxf(duration, 0.001)
+	var k: float = clampf(elapsed / dur, 0.0, 1.0)
+	var p: float = (1.0 - k) if closing else k      # 0 = collapsed/off, 1 = settled/open
+	var e: float = 1.0 - pow(1.0 - p, 3.0)          # ease-out cubic
+	var glow: float = sin(clampf(p, 0.0, 1.0) * PI) # soft CRT flare mid-transition
+	var brightness: float = lerpf(0.72, 1.0, e) + (0.20 if not closing else 0.12) * glow
+	var tint: Color = Color(0.80, 1.0, 0.86, 1.0).lerp(Color.WHITE, e)
+	var alpha_open: float = clampf(0.22 + 0.78 * e, 0.0, 1.0)
+	var alpha_close: float = clampf(0.15 + 0.85 * e, 0.0, 1.0)
+	return {
+		"k": k,
+		"progress": p,
+		"alpha": alpha_close if closing else alpha_open,
+		"scale_x": lerpf(0.972, 1.0, e),
+		"scale_y": lerpf(0.90, 1.0, e),
+		"brightness": brightness,
+		"tint": tint,
+		"glow": glow,
+		"finished": k >= 1.0,
+	}
+
+
+## Applies the CRT power envelope to a Control (scale around centre + tinted brightness).
+## Returns true while the transition is still running; at k >= 1.0 the control is reset
+## exactly to scale (1,1) / modulate white and false is returned (no permanent drift).
+static func apply_modal_fx(ctrl: Control, elapsed: float, duration: float, closing: bool = false) -> bool:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return false
+	var s: Dictionary = modal_fx_sample(elapsed, duration, closing)
+	if bool(s.get("finished", false)):
+		reset_modal_fx(ctrl)
+		return false
+	if ctrl.size.x > 1.0 and ctrl.size.y > 1.0:
+		ctrl.pivot_offset = ctrl.size * 0.5
+	ctrl.scale = Vector2(float(s.get("scale_x", 1.0)), float(s.get("scale_y", 1.0)))
+	var br: float = float(s.get("brightness", 1.0))
+	var tint: Color = s.get("tint", Color.WHITE) as Color
+	ctrl.modulate = Color(br * tint.r, br * tint.g, br * tint.b, float(s.get("alpha", 1.0)))
+	return true
+
+
+## Exact reset of a modal frame's transition transform / tint (idle state).
+static func reset_modal_fx(ctrl: Control) -> void:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return
+	ctrl.scale = Vector2.ONE
+	ctrl.modulate = Color.WHITE
+
+
+## Temporarily makes a Control subtree click-through (blocked = true) or restores every
+## node's original mouse_filter (blocked = false). Used while a modal's CRT power-off
+## fades so the closing frame never swallows clicks or re-fires its buttons; original
+## filters are kept in metadata, so restoring is exact and idempotent.
+static func set_subtree_mouse_blocked(root: Control, blocked: bool) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	if blocked:
+		if not root.has_meta("m65_mf"):
+			root.set_meta("m65_mf", root.mouse_filter)
+		root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	elif root.has_meta("m65_mf"):
+		var v: Variant = root.get_meta("m65_mf")
+		if typeof(v) == TYPE_INT:
+			root.mouse_filter = int(v)
+		root.remove_meta("m65_mf")
+	for ch in root.get_children():
+		if ch is Control:
+			set_subtree_mouse_blocked(ch as Control, blocked)
+
+
+# ===========================================================================
+# UI audio (Milestone 6.5 audio phase) - centralized UI cue routing via ArtAudio
+# ===========================================================================
+## The only sound ids the UI layer may play. Gameplay cues (item_pickup, item_equip, walkie_*,
+## chest_lamp_*, ...) belong to Gameplay and are rejected by play_ui_sfx() so the UI can never
+## duplicate them.
+const UI_SFX_IDS: Array[String] = [
+	"ui_hover", "ui_click", "ui_confirm", "ui_error", "ui_modal_open", "ui_modal_close",
+	"ui_typing_tick", "ui_ready_confirm",
+]
+## Mix trims (dB) per UI cue: quiet hover + typing ticks, firm confirm/ready, moderate modal chirps.
+const UI_SFX_DB := {
+	"ui_hover": -16.0,
+	"ui_click": -8.0,
+	"ui_confirm": -6.5,
+	"ui_error": -7.0,
+	"ui_modal_open": -8.5,
+	"ui_modal_close": -8.5,
+	"ui_typing_tick": -19.0,
+	"ui_ready_confirm": -5.5,
+}
+const UI_HOVER_GLOBAL_MIN_MSEC := 50
+const UI_HOVER_BUTTON_MIN_MSEC := 140
+
+static var _ui_sfx_counts: Dictionary = {}
+static var _ui_sfx_last: String = ""
+static var _ui_sfx_parent: Node = null
+static var _ui_hover_last_msec: int = -100000
+
+class _ButtonSfxRelay extends RefCounted:
+	func on_hover(btn: BaseButton) -> void:
+		UIArt._handle_button_hover(btn)
+
+	func on_pressed(btn: BaseButton) -> void:
+		UIArt._handle_button_pressed(btn)
+
+
+static func ui_sfx_ids() -> Array[String]:
+	return UI_SFX_IDS.duplicate()
+
+
+static func is_ui_sfx_id(id: String) -> bool:
+	return UI_SFX_IDS.has(id.strip_edges().to_lower())
+
+
+## Mix trim for a UI cue (unknown -> -8 dB).
+static func ui_sfx_db(id: String) -> float:
+	var key: String = id.strip_edges().to_lower()
+	if UI_SFX_DB.has(key):
+		return float(UI_SFX_DB[key])
+	return -8.0
+
+
+## True when the cue's WAV is available through ArtAudio.
+static func has_ui_sfx(id: String) -> bool:
+	if not is_ui_sfx_id(id):
+		return false
+	return ArtAudio.has_sound(id)
+
+
+## Central one-shot helper: plays one of UI_SFX_IDS on the UI bus through ArtAudio
+## (auto-freed on finished), parented under `parent`. `extra_db` is added to the per-id mix
+## trim. Unknown / non-UI ids (e.g. item_pickup, walkie_on) are ignored -> null, so the UI
+## can never duplicate gameplay cues. Safe with null / invalid / out-of-tree parents.
+## Stats: ui_sfx_count(id) / ui_sfx_last() / reset_ui_sfx_stats() (deterministic tests).
+static func play_ui_sfx(parent: Node, id: String, extra_db: float = 0.0, pitch: float = 1.0) -> AudioStreamPlayer:
+	var sid: String = id.strip_edges().to_lower()
+	if not UI_SFX_IDS.has(sid):
+		return null
+	if parent == null or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return null
+	if not ArtAudio.has_sound(sid):
+		return null
+	var db: float = clampf(ui_sfx_db(sid) + extra_db, -40.0, 0.0)
+	var p: AudioStreamPlayer = ArtAudio.play_one_shot(parent, sid, db, maxf(0.05, pitch), "UI")
+	if p == null:
+		return null
+	_ui_sfx_last = sid
+	_ui_sfx_parent = parent
+	_ui_sfx_counts[sid] = int(_ui_sfx_counts.get(sid, 0)) + 1
+	return p
+
+
+## Rate-limited hover cue: at most one ui_hover per button every UI_HOVER_BUTTON_MIN_MSEC and
+## never faster than UI_HOVER_GLOBAL_MIN_MSEC across the whole UI (no machine-gun hover).
+## `now_msec` (<0 = real clock) keeps tests deterministic.
+static func play_ui_hover(parent: Node, source: Control = null, now_msec: int = -1) -> AudioStreamPlayer:
+	var now: int = now_msec if now_msec >= 0 else Time.get_ticks_msec()
+	if parent == null or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return null
+	if source != null and is_instance_valid(source) and source.has_meta("ui_hover_msec"):
+		var prev_v: Variant = source.get_meta("ui_hover_msec")
+		if typeof(prev_v) == TYPE_INT or typeof(prev_v) == TYPE_FLOAT:
+			if now - int(prev_v) < UI_HOVER_BUTTON_MIN_MSEC:
+				return null
+	if _ui_hover_last_msec > -99999 and now - _ui_hover_last_msec < UI_HOVER_GLOBAL_MIN_MSEC:
+		return null
+	if source != null and is_instance_valid(source):
+		source.set_meta("ui_hover_msec", now)
+	_ui_hover_last_msec = now
+	return play_ui_sfx(parent, "ui_hover")
+
+
+## Typewriter tick cue (quiet, -19 dB, deterministic caller-side character/pitch cadence).
+static func play_ui_typing_tick(parent: Node, pitch: float = 1.0) -> AudioStreamPlayer:
+	return play_ui_sfx(parent, "ui_typing_tick", 0.0, pitch)
+
+
+static func ui_sfx_count(id: String) -> int:
+	return int(_ui_sfx_counts.get(id.strip_edges().to_lower(), 0))
+
+
+static func ui_sfx_last() -> String:
+	return _ui_sfx_last
+
+
+static func ui_sfx_last_parent() -> Node:
+	return _ui_sfx_parent if _ui_sfx_parent != null and is_instance_valid(_ui_sfx_parent) else null
+
+
+static func get_ui_sfx_stats() -> Dictionary:
+	return {"counts": _ui_sfx_counts.duplicate(), "last": _ui_sfx_last, "hover_last_msec": _ui_hover_last_msec}
+
+
+static func reset_ui_sfx_stats() -> void:
+	_ui_sfx_counts.clear()
+	_ui_sfx_last = ""
+	_ui_sfx_parent = null
+	_ui_hover_last_msec = -100000
+
+
+## Closest stable audio parent for a control: the enclosing CanvasLayer (HubUI / AirlockUI /
+## PauseMenu / HUD / IntroCutscene) or the top-level scene Control (MainMenu / HostSettings),
+## so cue players live and die with their UI layer and free on scene change.
+static func ui_audio_parent(node: Node) -> Node:
+	if node == null or not is_instance_valid(node) or not node.is_inside_tree():
+		return null
+	var tree: SceneTree = node.get_tree()
+	if tree == null:
+		return null
+	var n: Node = node
+	while n != null:
+		if n is CanvasLayer:
+			return n
+		var p: Node = n.get_parent()
+		if p == null or p == tree.root:
+			return n
+		n = p
+	return tree.root
+
+
+## Wires a button's hover + pressed cues once (idempotent). Called automatically by
+## style_button(); call manually for custom-styled buttons (slot plates, swatches, checks).
+static func attach_button_sfx(button: BaseButton) -> void:
+	if button == null or not is_instance_valid(button):
+		return
+	if button.has_meta("ui_sfx_wired"):
+		return
+	button.set_meta("ui_sfx_wired", true)
+	# Signal connections to a RefCounted method do NOT keep the object alive in Godot 4,
+	# so the relay is referenced from the button's metadata (freed together with it).
+	var relay := _ButtonSfxRelay.new()
+	button.set_meta("ui_sfx_relay", relay)
+	button.mouse_entered.connect(relay.on_hover.bind(button))
+	button.pressed.connect(relay.on_pressed.bind(button))
+
+
+## Per-button audio mapping: mode "click" (default), "confirm", "error", "ready_confirm" or
+## "none" (the handler plays its own outcome cue). `hover_enabled=false` silences hover only.
+static func set_button_sfx(button: BaseButton, mode: String = "click", hover_enabled: bool = true) -> void:
+	if button == null or not is_instance_valid(button):
+		return
+	button.set_meta("ui_sfx_mode", mode)
+	button.set_meta("ui_sfx_hover", hover_enabled)
+	attach_button_sfx(button)
+
+
+static func _handle_button_hover(btn: BaseButton) -> void:
+	if btn == null or not is_instance_valid(btn) or not btn.is_inside_tree():
+		return
+	if btn.has_meta("ui_sfx_hover") and not bool(btn.get_meta("ui_sfx_hover")):
+		return
+	var parent: Node = ui_audio_parent(btn)
+	if parent == null:
+		return
+	play_ui_hover(parent, btn as Control if btn is Control else null)
+
+
+static func _handle_button_pressed(btn: BaseButton) -> void:
+	if btn == null or not is_instance_valid(btn) or not btn.is_inside_tree() or btn.disabled:
+		return
+	var mode: String = "click"
+	if btn.has_meta("ui_sfx_mode"):
+		mode = str(btn.get_meta("ui_sfx_mode"))
+	var id: String = ""
+	match mode:
+		"click":
+			id = "ui_click"
+		"confirm":
+			id = "ui_confirm"
+		"error":
+			id = "ui_error"
+		"ready_confirm":
+			id = "ui_ready_confirm"
+		_:
+			return
+	var parent: Node = ui_audio_parent(btn)
+	if parent == null:
+		return
+	play_ui_sfx(parent, id)

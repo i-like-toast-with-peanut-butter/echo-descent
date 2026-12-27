@@ -136,6 +136,31 @@ var _last_noise_kind: String = ""
 ## Host-only countdown of the floor-start spawn grace (never ticks on clients).
 var _spawn_grace_left: float = 0.0
 
+# ---- Procedural animation / gait state (M6.5) --------------------------------
+## Metres travelled per full gait cycle (one stride = phase advance of TAU); subclasses tune it.
+@export var gait_stride_length: float = 1.35
+## Gait phase advances ONLY with real horizontal distance travelled (RigAnimator.advance_phase):
+## one full cycle = `gait_stride_length` metres. Host: authoritative; clients: advanced by their
+## own interpolated displacement and snapped to the host's replicated phase on big drift/teleports.
+var _gait_phase: float = 0.0
+## Smoothed horizontal speed (m/s): host measures actual displacement per tick (blocked/stunned/
+## dead => 0); clients derive it from the interpolated displacement each tick.
+var _anim_speed: float = 0.0
+## 0 = standing/rest pose, 1 = full gait blend (smoothed in _tick_anim_clock on all peers).
+var _gait_blend: float = 0.0
+## Local idle / pose clock (all peers, advanced in _process via _tick_anim_clock).
+var _anim_time: float = 0.0
+## Host-only: foot plants crossed so far (SFX / noise hook counter), incremented via _on_gait_step.
+var _gait_steps: int = 0
+## Last host position used to measure actual displacement.
+var _anim_last_pos: Vector3 = Vector3.ZERO
+## Clients: last gait snapshot from the host (authoritative phase + speed).
+var _net_gait_phase: float = 0.0
+var _net_gait_speed: float = 0.0
+var _gait_sync_count: int = 0
+## Cached rest transforms of animated rig parts: node -> {"pos": Vector3, "rot": Vector3}.
+var _rig_rest: Dictionary = {}
+
 
 # ===========================================================================
 # Lifecycle
@@ -185,6 +210,7 @@ func setup_enemy(new_enemy_id: String, spawn_floor_num: int) -> void:
 	_sidestep_goal = Vector3.ZERO
 	_sidestep_start_dist = 0.0
 	_sidestep_verify_timer = 0.0
+	_reset_gait_state()
 	_setup_done = false
 	if is_inside_tree():
 		home_position = global_position
@@ -215,6 +241,7 @@ func _ensure_initialized() -> void:
 		_net_target_pos = global_position
 		_yaw_target = rotation.y
 		_net_target_yaw = rotation.y
+		_reset_gait_state()
 		_host_mode = _compute_is_host()
 		_spawn_grace_left = maxf(0.0, spawn_grace_time)
 		net_flags = FLAG_VISIBLE
@@ -257,6 +284,7 @@ func _on_stunned(_duration: float) -> void:
 	_stun_time = maxf(_stun_time, _duration)
 	velocity.x = 0.0
 	velocity.z = 0.0
+	_anim_speed = 0.0
 	_set_state(STATE_STUNNED)
 
 
@@ -320,6 +348,8 @@ func _on_spawn_grace_tick(delta: float) -> void:
 	velocity.z = 0.0
 	_stuck_check_timer = 0.0
 	_stuck_time = 0.0
+	_gait_phase = 0.0
+	_anim_speed = 0.0
 	_apply_gravity_and_slide(delta)
 
 
@@ -396,6 +426,15 @@ func get_state_info() -> Dictionary:
 		"attack_cooldown_left": _attack_cd,
 		"spawn_grace_left": _spawn_grace_left,
 		"spawn_grace_time": spawn_grace_time,
+		"gait_phase": _gait_phase,
+		"anim_speed": _anim_speed,
+		"gait_stride": gait_stride_length,
+		"gait_blend": _gait_blend,
+		"stepping": _anim_speed > 0.05,
+		"gait_steps": _gait_steps,
+		"net_gait_phase": _net_gait_phase,
+		"net_gait_speed": _net_gait_speed,
+		"gait_sync_count": _gait_sync_count,
 	}
 
 
@@ -403,10 +442,150 @@ func set_net_visibility(visible_flag: bool) -> void:
 	## Host helper: reliably toggles visual visibility + collision on all peers.
 	if not _is_host_mode():
 		return
+	if not visible_flag:
+		# Hidden (e.g. Lurker in its hide spot): stop the gait so it re-emerges from a clean phase.
+		_gait_phase = 0.0
+		_anim_speed = 0.0
+		_gait_blend = 0.0
 	if _set_flag(FLAG_VISIBLE, visible_flag):
 		_broadcast_flags_reliable()
 		_state_dirty = true
 		_host_send_state()
+
+
+# ===========================================================================
+# Procedural animation / gait (M6.5) — shared by all enemies, host + clients
+# ===========================================================================
+
+func _reset_gait_state() -> void:
+	_gait_phase = 0.0
+	_anim_speed = 0.0
+	_gait_blend = 0.0
+	_gait_steps = 0
+	_net_gait_phase = 0.0
+	_net_gait_speed = 0.0
+	_anim_last_pos = global_position if is_inside_tree() else position
+
+
+func _on_gait_step(_count: int) -> void:
+	## Host virtual hook: one or more foot plants just landed (RigAnimator.step_crossed). Reserved
+	## for footstep SFX / noise in a later pass (audio is not wired yet); `_gait_steps` counts them.
+	pass
+
+
+func _update_host_gait(delta: float) -> void:
+	## Host: gait phase advances strictly with the real horizontal displacement of the body; the
+	## measured speed drives the gait blend. Teleports reset cleanly, stun/death hold the limbs.
+	if delta <= 0.0:
+		return
+	var pos: Vector3 = global_position
+	var moved: float = _flat_distance(pos, _anim_last_pos)
+	_anim_last_pos = pos
+	if moved > 2.5:
+		# Teleport / respawn / fall reset: face the new spot in the rest pose, no giant phase jump.
+		_gait_phase = 0.0
+		_anim_speed = 0.0
+		return
+	var inst_speed: float = clampf(moved / delta, 0.0, 14.0)
+	if _stun_time > 0.0 or not alive:
+		inst_speed = 0.0
+	_anim_speed = RigAnimator.damp(_anim_speed, inst_speed, 14.0, delta)
+	if inst_speed <= 0.0 and _anim_speed < 0.03:
+		_anim_speed = 0.0
+	var stride: float = maxf(0.2, gait_stride_length)
+	if inst_speed > 0.05:
+		var prev_phase: float = _gait_phase
+		# speed * delta == moved, so the phase advances by exactly TAU * moved / stride.
+		_gait_phase = RigAnimator.advance_phase(prev_phase, moved / delta, delta, stride)
+		var crossed: int = RigAnimator.step_crossed(prev_phase, _gait_phase)
+		if crossed > 0:
+			_gait_steps += crossed
+			_on_gait_step(crossed)
+
+
+func _update_client_gait(delta: float, prev_pos: Vector3) -> void:
+	## Client: derive movement speed from the interpolated position itself (no sliding, no
+	## moonwalking) and advance the same distance-driven phase; resync to the host's replicated
+	## phase only on large drift / teleports (or when both sides stand still).
+	if delta <= 0.0:
+		return
+	var moved: float = _flat_distance(global_position, prev_pos)
+	if moved > 2.5:
+		_gait_phase = _net_gait_phase
+		_anim_speed = 0.0
+		return
+	var inst_speed: float = clampf(moved / delta, 0.0, 14.0)
+	if _stun_time > 0.0 or not alive or state_id == STATE_STUNNED:
+		inst_speed = 0.0
+	_anim_speed = RigAnimator.damp(_anim_speed, inst_speed, 14.0, delta)
+	if inst_speed <= 0.0 and _anim_speed < 0.03:
+		_anim_speed = 0.0
+	var stride: float = maxf(0.2, gait_stride_length)
+	if inst_speed > 0.05:
+		# Foot-locked: the client phase advances by its OWN interpolated displacement. Normal
+		# interpolation lag makes the host phase run slightly ahead, so only a genuine desync
+		# (more than ~140 deg off, e.g. a missed respawn) snaps to the host's replicated phase.
+		_gait_phase = RigAnimator.advance_phase(_gait_phase, moved / delta, delta, stride)
+		var err: float = wrapf(_net_gait_phase - _gait_phase, -PI, PI)
+		if absf(err) > 2.4:
+			_gait_phase = _net_gait_phase
+	elif inst_speed <= 0.0 and _net_gait_speed <= 0.05:
+		# Standing still on both sides: hold the host's frozen phase.
+		_gait_phase = _net_gait_phase
+	elif _net_gait_speed > 0.05 and inst_speed <= 0.0:
+		# Host is already stepping but this client has not started interpolating yet: line up on the
+		# host's phase so the first step lands on the same foot.
+		_gait_phase = _net_gait_phase
+
+
+func _tick_anim_clock(delta: float) -> float:
+	## All peers (called from _process): advances the local pose clock and returns the smoothed
+	## gait blend in [0, 1] (0 = rest/idle when standing, 1 = full stride at walking speed+).
+	_anim_time += delta
+	var want: float = clampf(_anim_speed / 1.1, 0.0, 1.0)
+	if _stun_time > 0.0 or not alive or state_id == STATE_STUNNED:
+		want = 0.0
+	_gait_blend = RigAnimator.damp(_gait_blend, want, 9.0, delta)
+	if want <= 0.0 and _gait_blend < 0.01:
+		_gait_blend = 0.0
+	return _gait_blend
+
+
+func _rig_cache(part_name: String, art: Node3D) -> Node3D:
+	## Caches the rest (position, rotation) of an animated rig node found by name under `art` and
+	## returns it (null when absent, e.g. primitive fallback).
+	var n: Node3D = null
+	if art != null and is_instance_valid(art):
+		n = ArtLibrary.find_part(art, part_name)
+	if n != null:
+		_rig_rest[n] = {"pos": n.position, "rot": n.rotation}
+	return n
+
+
+func _rig_rest_rot(node: Node3D) -> Vector3:
+	if node != null and _rig_rest.has(node):
+		return (_rig_rest[node] as Dictionary).get("rot", Vector3.ZERO) as Vector3
+	return Vector3.ZERO
+
+
+func _rig_rest_pos(node: Node3D) -> Vector3:
+	if node != null and _rig_rest.has(node):
+		return (_rig_rest[node] as Dictionary).get("pos", Vector3.ZERO) as Vector3
+	return Vector3.ZERO
+
+
+func _rig_apply(node: Node3D, rot_off: Vector3 = Vector3.ZERO, pos_off: Vector3 = Vector3.ZERO) -> void:
+	## Sets a cached rig node to rest + additive offsets (rotation in radians, position in metres).
+	## Calling it every frame guarantees the limb returns to rest when the offset goes to zero.
+	if node == null or not is_instance_valid(node) or not _rig_rest.has(node):
+		return
+	var r: Dictionary = _rig_rest[node]
+	node.rotation = (r["rot"] as Vector3) + rot_off
+	node.position = (r["pos"] as Vector3) + pos_off
+
+
+func _rig_reset(node: Node3D) -> void:
+	_rig_apply(node, Vector3.ZERO, Vector3.ZERO)
 
 
 func _script_class_name() -> String:
@@ -462,6 +641,8 @@ func _host_tick(delta: float) -> void:
 	if _spawn_grace_left > 0.0:
 		_spawn_grace_left = maxf(0.0, _spawn_grace_left - delta)
 	_state_time += delta
+	# Gait: host measures real horizontal displacement this tick (also while stunned/dead -> speed 0).
+	_update_host_gait(delta)
 	if not alive:
 		_net_send_accum += delta
 		if _net_send_accum >= STATE_SEND_INTERVAL:
@@ -516,6 +697,7 @@ func _host_die(source_peer: int) -> void:
 	alive = false
 	health = 0.0
 	_stun_time = 0.0
+	_anim_speed = 0.0
 	_windup_reset_on_death()
 	_set_flag(FLAG_VISIBLE, false)
 	_set_flag(FLAG_AGGRESSIVE, false)
@@ -576,9 +758,11 @@ func _client_tick(delta: float) -> void:
 		_stun_time = maxf(0.0, _stun_time - delta)
 	if not _has_net_state:
 		return
+	var prev_pos: Vector3 = global_position
 	var t: float = clampf(delta * NET_INTERP_SPEED, 0.0, 1.0)
 	global_position = global_position.lerp(_net_target_pos, t)
 	rotation.y = lerp_angle(rotation.y, _net_target_yaw, clampf(delta * NET_YAW_INTERP_SPEED, 0.0, 1.0))
+	_update_client_gait(delta, prev_pos)
 
 
 func _on_net_state_changed(_new_state: int) -> void:
@@ -590,6 +774,10 @@ func _apply_net_flags(flags: int) -> void:
 	net_flags = flags
 	var vis: bool = (flags & FLAG_VISIBLE) != 0
 	if vis != _applied_visible:
+		if not vis:
+			# Hidden on every peer (hide spot / death): hold the rest phase for the next reveal.
+			_gait_phase = 0.0
+			_anim_speed = 0.0
 		_apply_all_flags()
 	elif changed:
 		_on_flags_applied()
@@ -636,6 +824,7 @@ func _handle_event(kind: String, data: Dictionary) -> void:
 			alive = false
 			health = 0.0
 			_stun_time = 0.0
+			_anim_speed = 0.0
 			velocity = Vector3.ZERO
 			_apply_all_flags()
 		_:
@@ -657,17 +846,40 @@ func _broadcast_flags_reliable() -> void:
 
 @rpc("authority", "call_remote", "unreliable_ordered")
 func _rpc_enemy_state(pos: Vector3, yaw: float, new_state: int, flags: int) -> void:
+	var jumped: bool = _has_net_state and _net_target_pos.distance_to(pos) > 3.0
 	_net_target_pos = pos
 	_net_target_yaw = yaw
 	if not _has_net_state and global_position.distance_to(pos) > 25.0:
 		global_position = pos
 		rotation.y = yaw
+		_gait_phase = _net_gait_phase
+		_anim_speed = 0.0
+	elif jumped:
+		# Teleport / repositioning snapshot: restart the gait from the host's phase (no moonwalk).
+		_gait_phase = _net_gait_phase
+		_anim_speed = 0.0
 	_has_net_state = true
 	if state_id != new_state:
 		state_id = new_state
 		_state_time = 0.0
+		if new_state == STATE_STUNNED or new_state == STATE_FEEDING:
+			_anim_speed = 0.0
 		_on_net_state_changed(new_state)
 	_apply_net_flags(flags)
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func _rpc_enemy_gait(phase: float, speed: float) -> void:
+	## Compact gait snapshot (10 Hz, 2 floats, unreliable-ordered): the host's distance-driven
+	## walk-cycle phase [0, TAU) and smoothed horizontal speed (m/s). Clients render their own
+	## foot-locked phase from interpolated displacement and only snap to this on large drift.
+	if not is_finite(phase) or not is_finite(speed):
+		return
+	_net_gait_phase = fposmod(phase, TAU)
+	_net_gait_speed = clampf(speed, 0.0, 14.0)
+	_gait_sync_count += 1
+	if not _has_net_state:
+		_gait_phase = _net_gait_phase
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -689,6 +901,8 @@ func _host_send_state() -> void:
 	if not _can_rpc():
 		return
 	rpc("_rpc_enemy_state", global_position, rotation.y, state_id, net_flags)
+	# Compact gait snapshot (2 floats) so clients stay in step without sliding.
+	rpc("_rpc_enemy_gait", _gait_phase, _anim_speed)
 
 
 # ===========================================================================

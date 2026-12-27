@@ -1,10 +1,17 @@
 """Operator (PlayerAvatar / Mimic): old autonomous recon robot (1970s-80s bunker tech).
 
-One combined GLB `operator_body.glb` with separately named top-level nodes:
-  operator_torso, operator_pelvis, operator_leg_l, operator_leg_r,
+One combined GLB `operator_body.glb` with separately named nodes (Milestone 6.5 Phase A adds the
+knee/elbow child bones; every legacy node name and pivot is preserved):
+  root children: operator_torso, operator_pelvis, operator_leg_l, operator_leg_r,
   operator_arm_l, operator_arm_r, operator_helmet, operator_backpack,
   operator_visor_standard, operator_visor_split, operator_visor_halo,
   operator_visor_veteran, operator_chest_lamp
+  articulated child bones (glTF children, inherit the parent bone transform):
+    operator_leg_l -> operator_shin_l      operator_leg_r -> operator_shin_r
+    operator_arm_l -> operator_forearm_l   operator_arm_r -> operator_forearm_r
+  (operator_leg_* is the hip-pivoted thigh segment - legacy name/pivot unchanged; operator_arm_* is
+  the shoulder-pivoted upper-arm segment - legacy name/pivot unchanged. Knee pivots (x0, 0.500,
+  -0.012) Godot; elbow pivots (+-0.393, 1.218, 0).)
 
 The unit is a rugged old military recon robot sent into the derelict lab/bunker to gather and
 transmit data before its power/parts fail; instructions are shown on its chest/screen hardware.
@@ -33,7 +40,16 @@ Blender coords: +Y front, +X right, +Z up. Godot: -Z front, +X right, +Y up.
 import math
 
 from lib_art import (PI, TAU, add_box as _art_box, add_clump, add_cyl as _art_cyl, add_sphere as _art_sphere,
-                     add_streak, add_torus as _art_torus, add_tube as _art_tube, bolts, finish_asset, join, reset)
+                     add_streak, add_torus as _art_torus, add_tube as _art_tube, bolts, finish_asset, join,
+                     parent_to, reset)
+
+# Articulated joint pivots (Blender coords: +Y front, +Z up; Godot pivot = (x, z, -y))
+OP_HIP_Z = 0.93        # hip servo axis height (operator_leg_l/r pivot)
+OP_KNEE_Z = 0.500      # knee servo axis (operator_shin_l/r pivot, at x0, y 0.012)
+OP_KNEE_Y = 0.012
+OP_SHOULDER_Z = 1.505  # shoulder servo axis (operator_arm_l/r pivot)
+OP_ELBOW_Z = 1.218     # elbow servo axis (operator_forearm_l/r pivot, at px + s*0.078, y 0.0)
+OP_ELBOW_DX = 0.078
 
 # Low-poly budget wrappers for this large multi-part robot: keep the old rugged silhouette but cap
 # segment counts / drop micro-bevels on tiny parts so the whole avatar stays inside the 22k tri budget.
@@ -143,16 +159,26 @@ def _cable(parts, name, pts, r, mat="M_Rubber", sides=7, samples=3):
 # ---------------------------------------------------------------------------
 
 def _leg(side):
+    """Leg split into two articulated nodes (child bones inherit the parent transform):
+
+    * `operator_leg_{l|r}`   - hip-pivoted pelvis/thigh assembly (hip servo, thigh truss/plates/armour,
+                               bellows, wear). Keeps the legacy node name + hip pivot (s*0.115, 0, 0.93).
+    * `operator_shin_{l|r}`  - child at the knee pivot (x0, 0.012, 0.500): knee servo/armour, shin frame,
+                               greave, calf hydraulics/hose, ankle servo, treaded boot, wear.
+
+    Returns (leg_obj, shin_obj).
+    """
     s = side
     tag = "l" if s < 0 else "r"
     x0 = 0.115 * s
     parts = []
-    # --- hip servo joint (ribbed cylinder along X + cap + bolts) ---
+    shin = []
+    # --- hip servo joint (ribbed cylinder along X + cap + bolts) -> operator_leg (thigh) ---
     parts.append(add_cyl("HipServo", 0.080, 0.125, (x0, 0.0, 0.925), "M_Steel_Dark", rot=(0.0, PI * 0.5, 0.0), segs=14, bevel=0.012))
     parts.append(add_cyl(f"HipServoCap{s}", 0.056, 0.030, (x0 + s * 0.078, 0.0, 0.925), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=12, bevel=0.006))
     parts.append(add_torus("HipBoot", 0.074, 0.014, (x0 - s * 0.045, 0.0, 0.925), "M_Rubber", rot=(0.0, PI * 0.5, 0.0), major_segs=14, minor_segs=5))
     _face_bolts(parts, f"HipCapBolts{s}", [(x0 + s * 0.094, 0.034, 0.925 + 0.0), (x0 + s * 0.094, -0.034, 0.925), (x0 + s * 0.094, 0.0, 0.925 + 0.034), (x0 + s * 0.094, 0.0, 0.925 - 0.034)], "X", 0.009, 0.012)
-    # --- thigh: dark inner truss + ribbed bellows + painted plates ---
+    # --- thigh: dark inner truss + ribbed bellows + painted plates -> operator_leg ---
     parts.append(add_box("ThighFrame", (0.090, 0.125, 0.315), (x0, -0.008, 0.745), "M_Steel_Dark", bevel=0.020))
     for k, z in enumerate((0.842, 0.812)):
         parts.append(add_torus(f"ThighBellows{k}", 0.070, 0.014, (x0, -0.004, z), "M_Rubber", major_segs=14, minor_segs=5))
@@ -163,50 +189,53 @@ def _leg(side):
     _face_bolts(parts, f"ThighBolts{s}", [(x0 + s * 0.132, y, z) for y in (-0.052, 0.052) for z in (0.66, 0.868)], "X", 0.010, 0.012)
     parts.append(add_box("ThighMarkA", (0.010, 0.006, 0.040), (x0 + s * 0.116, 0.052, 0.70), "M_White", bevel=0.0))
     parts.append(add_box("ThighMarkB", (0.026, 0.006, 0.010), (x0 + s * 0.106, 0.052, 0.712), "M_White", bevel=0.0))
-    # --- knee servo + armoured cap ---
-    parts.append(add_cyl("KneeServo", 0.074, 0.132, (x0, 0.012, 0.500), "M_Steel_Dark", rot=(0.0, PI * 0.5, 0.0), segs=14, bevel=0.012))
-    parts.append(add_cyl(f"KneeServoCap{s}", 0.050, 0.028, (x0 + s * 0.080, 0.012, 0.500), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=12, bevel=0.006))
-    _face_bolts(parts, f"KneeCapBolts{s}", [(x0 + s * 0.096, 0.012, 0.500), (x0 + s * 0.096, 0.036, 0.512), (x0 + s * 0.096, -0.012, 0.512)], "X", 0.008, 0.010)
-    parts.append(add_box("KneeArmor", (0.150, 0.085, 0.140), (x0, 0.090, 0.505), "Suit_Dark", rot=(-0.12, 0.0, 0.0), bevel=0.030))
-    parts.append(add_box("KneeCapPlate", (0.105, 0.026, 0.070), (x0, 0.135, 0.518), "M_Steel_Light", rot=(-0.12, 0.0, 0.0), bevel=0.012))
-    parts.append(add_box("KneeStripe", (0.075, 0.014, 0.022), (x0, 0.148, 0.462), "M_Amber", rot=(-0.12, 0.0, 0.0), bevel=0.004))
+    # --- knee servo + armoured cap -> operator_shin (knee pivot) ---
+    shin.append(add_cyl("KneeServo", 0.074, 0.132, (x0, 0.012, 0.500), "M_Steel_Dark", rot=(0.0, PI * 0.5, 0.0), segs=14, bevel=0.012))
+    shin.append(add_cyl(f"KneeServoCap{s}", 0.050, 0.028, (x0 + s * 0.080, 0.012, 0.500), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=12, bevel=0.006))
+    _face_bolts(shin, f"KneeCapBolts{s}", [(x0 + s * 0.096, 0.012, 0.500), (x0 + s * 0.096, 0.036, 0.512), (x0 + s * 0.096, -0.012, 0.512)], "X", 0.008, 0.010)
+    shin.append(add_box("KneeArmor", (0.150, 0.085, 0.140), (x0, 0.090, 0.505), "Suit_Dark", rot=(-0.12, 0.0, 0.0), bevel=0.030))
+    shin.append(add_box("KneeCapPlate", (0.105, 0.026, 0.070), (x0, 0.135, 0.518), "M_Steel_Light", rot=(-0.12, 0.0, 0.0), bevel=0.012))
+    shin.append(add_box("KneeStripe", (0.075, 0.014, 0.022), (x0, 0.148, 0.462), "M_Amber", rot=(-0.12, 0.0, 0.0), bevel=0.004))
     # --- shin: tibia frame, bellows, painted greave, hydraulic pistons/hose ---
-    parts.append(add_box("ShinFrame", (0.092, 0.095, 0.300), (x0, -0.008, 0.300), "M_Steel_Dark", bevel=0.020))
+    shin.append(add_box("ShinFrame", (0.092, 0.095, 0.300), (x0, -0.008, 0.300), "M_Steel_Dark", bevel=0.020))
     for k, z in enumerate((0.445, 0.414, 0.176)):
-        parts.append(add_torus(f"ShinBellows{k}", 0.066, 0.014, (x0, 0.0, z), "M_Rubber", major_segs=14, minor_segs=5))
-    parts.append(add_box("ShinArmor", (0.142, 0.080, 0.265), (x0, 0.056, 0.315), "Suit_Base", rot=(0.03, 0.0, 0.0), bevel=0.028))
-    parts.append(add_box("ShinSide", (0.036, 0.115, 0.190), (x0 + s * 0.086, 0.008, 0.305), "Suit_Dark", bevel=0.016))
-    parts.append(add_box("ShinBand", (0.118, 0.016, 0.028), (x0, 0.099, 0.400), "M_Amber", rot=(0.03, 0.0, 0.0), bevel=0.004))
-    _face_bolts(parts, f"ShinBolts{s}", [(x0 + s * 0.108, y, z) for y in (-0.036, 0.036) for z in (0.24, 0.36)], "X", 0.008, 0.010)
+        shin.append(add_torus(f"ShinBellows{k}", 0.066, 0.014, (x0, 0.0, z), "M_Rubber", major_segs=14, minor_segs=5))
+    shin.append(add_box("ShinArmor", (0.142, 0.080, 0.265), (x0, 0.056, 0.315), "Suit_Base", rot=(0.03, 0.0, 0.0), bevel=0.028))
+    shin.append(add_box("ShinSide", (0.036, 0.115, 0.190), (x0 + s * 0.086, 0.008, 0.305), "Suit_Dark", bevel=0.016))
+    shin.append(add_box("ShinBand", (0.118, 0.016, 0.028), (x0, 0.099, 0.400), "M_Amber", rot=(0.03, 0.0, 0.0), bevel=0.004))
+    _face_bolts(shin, f"ShinBolts{s}", [(x0 + s * 0.108, y, z) for y in (-0.036, 0.036) for z in (0.24, 0.36)], "X", 0.008, 0.010)
     # twin calf hydraulic pistons (housing + bright rod) + hose
-    parts.append(add_cyl("CalfHousing", 0.026, 0.170, (x0, -0.082, 0.285), "M_Steel_Dark", segs=10, bevel=0.006))
-    parts.append(add_cyl("CalfRod", 0.014, 0.180, (x0, -0.082, 0.430), "M_Steel_Light", segs=8))
-    parts.append(add_cyl("CalfHousingB", 0.019, 0.120, (x0 - s * 0.062, -0.042, 0.275), "M_Steel_Dark", segs=8, bevel=0.005))
-    parts.append(add_cyl("CalfRodB", 0.010, 0.150, (x0 - s * 0.062, -0.042, 0.395), "M_Steel_Light", segs=8))
-    _cable(parts, "CalfHose", [(x0 - s * 0.050, -0.070, 0.458), (x0 - s * 0.072, -0.085, 0.392), (x0 - s * 0.066, -0.098, 0.300), (x0 - s * 0.050, -0.090, 0.210)], 0.010, "M_Rubber")
+    shin.append(add_cyl("CalfHousing", 0.026, 0.170, (x0, -0.082, 0.285), "M_Steel_Dark", segs=10, bevel=0.006))
+    shin.append(add_cyl("CalfRod", 0.014, 0.180, (x0, -0.082, 0.430), "M_Steel_Light", segs=8))
+    shin.append(add_cyl("CalfHousingB", 0.019, 0.120, (x0 - s * 0.062, -0.042, 0.275), "M_Steel_Dark", segs=8, bevel=0.005))
+    shin.append(add_cyl("CalfRodB", 0.010, 0.150, (x0 - s * 0.062, -0.042, 0.395), "M_Steel_Light", segs=8))
+    _cable(shin, "CalfHose", [(x0 - s * 0.050, -0.070, 0.458), (x0 - s * 0.072, -0.085, 0.392), (x0 - s * 0.066, -0.098, 0.300), (x0 - s * 0.050, -0.090, 0.210)], 0.010, "M_Rubber")
     # --- ankle servo + boot ---
-    parts.append(add_cyl("AnkleServo", 0.062, 0.125, (x0, 0.0, 0.115), "M_Steel_Dark", rot=(0.0, PI * 0.5, 0.0), segs=12, bevel=0.010))
-    parts.append(add_cyl(f"AnkleCap{s}", 0.042, 0.026, (x0 + s * 0.076, 0.0, 0.115), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=10, bevel=0.006))
-    parts.append(add_box("BootBellows", (0.165, 0.215, 0.120), (x0, 0.012, 0.105), "M_Rubber", bevel=0.032))
-    parts.append(add_box("BootSole", (0.212, 0.365, 0.055), (x0, 0.048, 0.0275), "M_Steel_Dark", bevel=0.012))
+    shin.append(add_cyl("AnkleServo", 0.062, 0.125, (x0, 0.0, 0.115), "M_Steel_Dark", rot=(0.0, PI * 0.5, 0.0), segs=12, bevel=0.010))
+    shin.append(add_cyl(f"AnkleCap{s}", 0.042, 0.026, (x0 + s * 0.076, 0.0, 0.115), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=10, bevel=0.006))
+    shin.append(add_box("BootBellows", (0.165, 0.215, 0.120), (x0, 0.012, 0.105), "M_Rubber", bevel=0.032))
+    shin.append(add_box("BootSole", (0.212, 0.365, 0.055), (x0, 0.048, 0.0275), "M_Steel_Dark", bevel=0.012))
     for k, ty in enumerate((-0.085, 0.010, 0.105)):
-        parts.append(add_box(f"BootLug{k}", (0.214, 0.060, 0.026), (x0, ty, 0.013), "M_Rubber", bevel=0.004))
-    parts.append(add_box("BootToe", (0.190, 0.135, 0.095), (x0, 0.165, 0.086), "Suit_Base", bevel=0.028))
-    parts.append(add_box("BootToePlate", (0.125, 0.032, 0.048), (x0, 0.232, 0.088), "M_Steel_Light", bevel=0.010))
-    parts.append(add_box("BootHeel", (0.170, 0.070, 0.088), (x0, -0.092, 0.086), "Suit_Dark", bevel=0.022))
-    parts.append(add_box("BootInstep", (0.175, 0.140, 0.052), (x0, 0.052, 0.152), "Suit_Dark", rot=(-0.20, 0.0, 0.0), bevel=0.018))
-    parts.append(add_box("BootStrap", (0.188, 0.032, 0.026), (x0, 0.030, 0.160), "M_Amber", rot=(-0.18, 0.0, 0.0), bevel=0.005))
-    parts.append(add_box("BootRustPlate", (0.060, 0.014, 0.028), (x0 - s * 0.045, 0.170, 0.150), "M_Rust", rot=(-0.1, 0.0, s * 0.2), bevel=0.004))
-    _face_bolts(parts, f"BootBolts{s}", [(x0 + s * 0.075, 0.155, 0.105), (x0 - s * 0.075, 0.155, 0.105)], "Z", 0.009, 0.010)
+        shin.append(add_box(f"BootLug{k}", (0.214, 0.060, 0.026), (x0, ty, 0.013), "M_Rubber", bevel=0.004))
+    shin.append(add_box("BootToe", (0.190, 0.135, 0.095), (x0, 0.165, 0.086), "Suit_Base", bevel=0.028))
+    shin.append(add_box("BootToePlate", (0.125, 0.032, 0.048), (x0, 0.232, 0.088), "M_Steel_Light", bevel=0.010))
+    shin.append(add_box("BootHeel", (0.170, 0.070, 0.088), (x0, -0.092, 0.086), "Suit_Dark", bevel=0.022))
+    shin.append(add_box("BootInstep", (0.175, 0.140, 0.052), (x0, 0.052, 0.152), "Suit_Dark", rot=(-0.20, 0.0, 0.0), bevel=0.018))
+    shin.append(add_box("BootStrap", (0.188, 0.032, 0.026), (x0, 0.030, 0.160), "M_Amber", rot=(-0.18, 0.0, 0.0), bevel=0.005))
+    shin.append(add_box("BootRustPlate", (0.060, 0.014, 0.028), (x0 - s * 0.045, 0.170, 0.150), "M_Rust", rot=(-0.1, 0.0, s * 0.2), bevel=0.004))
+    _face_bolts(shin, f"BootBolts{s}", [(x0 + s * 0.075, 0.155, 0.105), (x0 - s * 0.075, 0.155, 0.105)], "Z", 0.009, 0.010)
     # --- wear: mud/moss, rust drips, chipped paint, khaki wrap tape ---
-    parts.append(add_clump("BootMud", (x0 + s * 0.030, 0.110, 0.150), (0.150, 0.160, 0.055), "M_Rust_Dark", seed=3 + int(s), blobs=3))
-    parts.append(add_clump("BootMoss", (x0 - s * 0.055, 0.015, 0.128), (0.085, 0.120, 0.045), "M_Moss_Dark", seed=7 + int(s), blobs=2))
-    parts.append(add_streak("GreaveRust", (x0 + s * 0.030, 0.099, 0.452), 0.17, width=0.045, thick=0.018, mat="M_Rust", seed=2))
-    parts.append(add_streak("GreaveRustB", (x0 - s * 0.038, 0.098, 0.400), 0.10, width=0.030, thick=0.016, mat="M_Rust_Dark", seed=5))
+    shin.append(add_clump("BootMud", (x0 + s * 0.030, 0.110, 0.150), (0.150, 0.160, 0.055), "M_Rust_Dark", seed=3 + int(s), blobs=3))
+    shin.append(add_clump("BootMoss", (x0 - s * 0.055, 0.015, 0.128), (0.085, 0.120, 0.045), "M_Moss_Dark", seed=7 + int(s), blobs=2))
+    shin.append(add_streak("GreaveRust", (x0 + s * 0.030, 0.099, 0.452), 0.17, width=0.045, thick=0.018, mat="M_Rust", seed=2))
+    shin.append(add_streak("GreaveRustB", (x0 - s * 0.038, 0.098, 0.400), 0.10, width=0.030, thick=0.016, mat="M_Rust_Dark", seed=5))
     parts.append(add_box("ThighTape", (0.120, 0.016, 0.050), (x0, 0.109, 0.678), "M_Khaki", rot=(-0.04, 0.0, s * 0.08), bevel=0.005))
-    parts.append(add_box("KneeScuff", (0.060, 0.010, 0.016), (x0 + s * 0.020, 0.152, 0.505), "M_Bare", rot=(-0.12, 0.0, s * 0.3), bevel=0.0))
+    shin.append(add_box("KneeScuff", (0.060, 0.010, 0.016), (x0 + s * 0.020, 0.152, 0.505), "M_Bare", rot=(-0.12, 0.0, s * 0.3), bevel=0.0))
     parts.append(add_clump("ThighChip", (x0 + s * 0.070, 0.088, 0.862), (0.045, 0.030, 0.030), "M_Bare", seed=8 + int(s), blobs=2))
-    return join(parts, f"operator_leg_{tag}", pivot=(x0, 0.0, HIP_Z))
+    leg_ob = join(parts, f"operator_leg_{tag}", pivot=(x0, 0.0, OP_HIP_Z))
+    shin_ob = join(shin, f"operator_shin_{tag}", pivot=(x0, OP_KNEE_Y, OP_KNEE_Z))
+    parent_to(shin_ob, leg_ob)
+    return leg_ob, shin_ob
 
 
 # ---------------------------------------------------------------------------
@@ -483,13 +512,24 @@ def _visor_veteran():
 # ---------------------------------------------------------------------------
 
 def _arm(side):
+    """Arm split into two articulated nodes (child bones inherit the parent transform):
+
+    * `operator_arm_{l|r}`       - shoulder-pivoted assembly (shoulder servo, pauldron armour, upper arm
+                                   frame/plates/piston, elbow servo/pad). Legacy name + shoulder pivot.
+    * `operator_forearm_{l|r}`   - child at the elbow pivot (px + s*0.078, 0, 1.218): forearm frame/armour,
+                                   wrist instrument, hand gripper. Note: the torso/chest lamp are NOT
+                                   parented to the arm.
+
+    Returns (arm_obj, forearm_obj).
+    """
     s = side
     tag = "l" if s < 0 else "r"
     parts = []
+    fore = []
     px = 0.315 * s
-    ex = px + s * 0.078
+    ex = px + s * OP_ELBOW_DX
     fx = px + s * 0.086
-    # shoulder servo (cylinder along X) + cap + rubber seal
+    # shoulder servo (cylinder along X) + cap + rubber seal -> operator_arm (shoulder pivot)
     parts.append(add_cyl("ShoulderServo", 0.084, 0.120, (px, 0.0, 1.495), "M_Steel_Dark", rot=(0.0, PI * 0.5, 0.0), segs=14, bevel=0.012))
     parts.append(add_cyl(f"ShoulderCap{s}", 0.058, 0.030, (px + s * 0.076, 0.0, 1.495), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=12, bevel=0.006))
     parts.append(add_torus(f"ShoulderSeal{s}", 0.078, 0.018, (px - s * 0.050, 0.0, 1.495), "M_Rubber", rot=(0.0, PI * 0.5, 0.0), major_segs=16, minor_segs=5))
@@ -509,50 +549,53 @@ def _arm(side):
     parts.append(add_box("UpperArmPlate", (0.112, 0.148, 0.175), (px + s * 0.060, 0.006, 1.372), "Suit_Base", rot=(0.0, s * 0.12, 0.0), bevel=0.026))
     parts.append(add_cyl("UpperPistonRod", 0.011, 0.170, (px + s * 0.046, -0.078, 1.368), "M_Steel_Light", rot=(0.0, s * 0.12, 0.0), segs=8))
     parts.append(add_cyl("UpperPistonHouse", 0.019, 0.085, (px + s * 0.040, -0.078, 1.310), "M_Steel_Dark", rot=(0.0, s * 0.12, 0.0), segs=10, bevel=0.004))
-    # elbow servo + pad
+    # elbow servo + pad (belongs to the upper arm; the forearm pivots on it at ex, 0, 1.218)
     parts.append(add_cyl("ElbowServo", 0.064, 0.122, (ex, 0.0, 1.218), "M_Steel_Dark", rot=(0.0, PI * 0.5, 0.0), segs=14, bevel=0.010))
     parts.append(add_cyl(f"ElbowCap{s}", 0.044, 0.026, (ex + s * 0.074, 0.0, 1.218), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=10, bevel=0.005))
     parts.append(add_box("ElbowPad", (0.108, 0.118, 0.098), (ex + s * 0.004, -0.030, 1.236), "Suit_Dark", bevel=0.026))
     parts.append(add_box("ElbowPlate", (0.072, 0.028, 0.052), (ex + s * 0.004, -0.092, 1.236), "M_Steel_Light", bevel=0.010))
     _face_bolts(parts, f"ElbowBolts{s}", [(ex + s * 0.090, 0.0, 1.218), (ex + s * 0.090, 0.032, 1.218), (ex + s * 0.090, -0.032, 1.218)], "X", 0.008, 0.010)
-    # forearm: dark actuator frame + painted armour shell + side plate + bands
-    parts.append(add_box("ForearmFrame", (0.100, 0.112, 0.255), (fx, 0.010, 1.076), "M_Steel_Dark", bevel=0.020))
-    parts.append(add_box("ForearmArmor", (0.142, 0.162, 0.205), (fx + s * 0.004, 0.012, 1.086), "Suit_Base", bevel=0.032))
-    parts.append(add_box("ForearmSide", (0.040, 0.145, 0.175), (fx + s * 0.082, 0.010, 1.084), "Suit_Dark", bevel=0.018))
-    parts.append(add_box("ForearmSideRim", (0.022, 0.130, 0.024), (fx + s * 0.096, 0.010, 1.168), "M_Steel_Light", bevel=0.004))
-    parts.append(add_cyl("ForearmBand", 0.079, 0.030, (fx, 0.012, 1.002), "M_Amber", segs=14, bevel=0.004))
-    parts.append(add_cyl("ForearmPistonRod", 0.011, 0.200, (fx, -0.078, 1.090), "M_Steel_Light", segs=8))
-    parts.append(add_cyl("ForearmPistonHouse", 0.019, 0.090, (fx, -0.078, 1.000), "M_Steel_Dark", segs=10, bevel=0.004))
-    _cable(parts, f"ForearmHose{s}", [(fx - s * 0.060, -0.060, 1.190), (fx - s * 0.088, -0.030, 1.150), (fx - s * 0.084, 0.020, 1.040), (fx - s * 0.060, 0.030, 0.965)], 0.011, "M_Rubber")
+    # forearm: dark actuator frame + painted armour shell + side plate + bands -> operator_forearm
+    fore.append(add_box("ForearmFrame", (0.100, 0.112, 0.255), (fx, 0.010, 1.076), "M_Steel_Dark", bevel=0.020))
+    fore.append(add_box("ForearmArmor", (0.142, 0.162, 0.205), (fx + s * 0.004, 0.012, 1.086), "Suit_Base", bevel=0.032))
+    fore.append(add_box("ForearmSide", (0.040, 0.145, 0.175), (fx + s * 0.082, 0.010, 1.084), "Suit_Dark", bevel=0.018))
+    fore.append(add_box("ForearmSideRim", (0.022, 0.130, 0.024), (fx + s * 0.096, 0.010, 1.168), "M_Steel_Light", bevel=0.004))
+    fore.append(add_cyl("ForearmBand", 0.079, 0.030, (fx, 0.012, 1.002), "M_Amber", segs=14, bevel=0.004))
+    fore.append(add_cyl("ForearmPistonRod", 0.011, 0.200, (fx, -0.078, 1.090), "M_Steel_Light", segs=8))
+    fore.append(add_cyl("ForearmPistonHouse", 0.019, 0.090, (fx, -0.078, 1.000), "M_Steel_Dark", segs=10, bevel=0.004))
+    _cable(fore, f"ForearmHose{s}", [(fx - s * 0.060, -0.060, 1.190), (fx - s * 0.088, -0.030, 1.150), (fx - s * 0.084, 0.020, 1.040), (fx - s * 0.060, 0.030, 0.965)], 0.011, "M_Rubber")
     for k, z in enumerate((0.988, 0.966)):
-        parts.append(add_torus(f"WristBellows{k}", 0.068, 0.016, (fx, 0.020, z), "M_Rubber", major_segs=14, minor_segs=5))
-    parts.append(add_cyl("WristCuff", 0.074, 0.052, (fx, 0.020, 0.938), "M_Steel_Light", segs=14, bevel=0.010))
-    _face_bolts(parts, f"ForearmBolts{s}", [(fx + s * 0.100, 0.010, 1.120), (fx + s * 0.100, 0.010, 1.040), (fx + s * 0.100, 0.080, 1.090), (fx + s * 0.100, -0.050, 1.090)], "X", 0.009, 0.012)
-    parts.append(add_box("ForearmTape", (0.055, 0.118, 0.045), (fx - s * 0.072, 0.012, 1.110), "M_Khaki", bevel=0.006))
+        fore.append(add_torus(f"WristBellows{k}", 0.068, 0.016, (fx, 0.020, z), "M_Rubber", major_segs=14, minor_segs=5))
+    fore.append(add_cyl("WristCuff", 0.074, 0.052, (fx, 0.020, 0.938), "M_Steel_Light", segs=14, bevel=0.010))
+    _face_bolts(fore, f"ForearmBolts{s}", [(fx + s * 0.100, 0.010, 1.120), (fx + s * 0.100, 0.010, 1.040), (fx + s * 0.100, 0.080, 1.090), (fx + s * 0.100, -0.050, 1.090)], "X", 0.009, 0.012)
+    fore.append(add_box("ForearmTape", (0.055, 0.118, 0.045), (fx - s * 0.072, 0.012, 1.110), "M_Khaki", bevel=0.006))
     if s < 0:
         # old wrist instrument on the left arm (dim CRT read-out, E_Cyan)
-        parts.append(add_box("WristComp", (0.060, 0.090, 0.105), (fx - 0.088, 0.040, 1.085), "M_Gunmetal", rot=(0.0, 0.18, 0.0), bevel=0.014))
-        parts.append(add_box("WristCompScreen", (0.020, 0.055, 0.062), (fx - 0.114, 0.047, 1.090), "E_Cyan", rot=(0.0, 0.18, 0.0), bevel=0.004))
-        parts.append(add_box("WristCompRim", (0.024, 0.065, 0.016), (fx - 0.112, 0.045, 1.132), "M_Steel_Light", rot=(0.0, 0.18, 0.0), bevel=0.003))
+        fore.append(add_box("WristComp", (0.060, 0.090, 0.105), (fx - 0.088, 0.040, 1.085), "M_Gunmetal", rot=(0.0, 0.18, 0.0), bevel=0.014))
+        fore.append(add_box("WristCompScreen", (0.020, 0.055, 0.062), (fx - 0.114, 0.047, 1.090), "E_Cyan", rot=(0.0, 0.18, 0.0), bevel=0.004))
+        fore.append(add_box("WristCompRim", (0.024, 0.065, 0.016), (fx - 0.112, 0.045, 1.132), "M_Steel_Light", rot=(0.0, 0.18, 0.0), bevel=0.003))
     # mechanical manipulator hand (steel gripper + rubber pads)
-    parts.append(add_box("GripperPalm", (0.108, 0.118, 0.095), (fx, 0.026, 0.868), "M_Steel_Dark", bevel=0.026))
-    parts.append(add_box("GripperBackPlate", (0.098, 0.042, 0.078), (fx, 0.088, 0.878), "Suit_Dark", bevel=0.018))
-    parts.append(add_box("GripperPalmPad", (0.086, 0.030, 0.066), (fx, 0.050, 0.822), "M_Rubber", bevel=0.010))
-    parts.append(add_cyl("GripperKnucklePin", 0.018, 0.108, (fx, 0.048, 0.808), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=8, bevel=0.004))
-    _face_bolts(parts, f"HandBolts{s}", [(fx - s * 0.036, 0.104, 0.894), (fx + s * 0.036, 0.104, 0.894)], "Y", 0.008, 0.010)
+    fore.append(add_box("GripperPalm", (0.108, 0.118, 0.095), (fx, 0.026, 0.868), "M_Steel_Dark", bevel=0.026))
+    fore.append(add_box("GripperBackPlate", (0.098, 0.042, 0.078), (fx, 0.088, 0.878), "Suit_Dark", bevel=0.018))
+    fore.append(add_box("GripperPalmPad", (0.086, 0.030, 0.066), (fx, 0.050, 0.822), "M_Rubber", bevel=0.010))
+    fore.append(add_cyl("GripperKnucklePin", 0.018, 0.108, (fx, 0.048, 0.808), "M_Steel_Light", rot=(0.0, PI * 0.5, 0.0), segs=8, bevel=0.004))
+    _face_bolts(fore, f"HandBolts{s}", [(fx - s * 0.036, 0.104, 0.894), (fx + s * 0.036, 0.104, 0.894)], "Y", 0.008, 0.010)
     for k, xo in enumerate((-0.039, -0.013, 0.013, 0.039)):
-        parts.append(add_box(f"GripperFingerA{k}", (0.024, 0.032, 0.070), (fx + xo, 0.044, 0.770), "M_Steel_Dark", rot=(-0.22, 0.0, 0.0), bevel=0.008))
-        parts.append(add_box(f"GripperFingerB{k}", (0.022, 0.028, 0.062), (fx + xo, 0.072, 0.716), "M_Steel_Light", rot=(-0.55, 0.0, 0.0), bevel=0.007))
-        parts.append(add_box(f"GripperPad{k}", (0.020, 0.014, 0.040), (fx + xo, 0.058, 0.728), "M_Rubber", rot=(-0.55, 0.0, 0.0), bevel=0.004))
-    parts.append(add_box("GripperThumbA", (0.032, 0.040, 0.062), (fx - s * 0.062, 0.070, 0.852), "M_Steel_Dark", rot=(0.35, 0.0, s * 0.25), bevel=0.009))
-    parts.append(add_box("GripperThumbB", (0.026, 0.034, 0.052), (fx - s * 0.076, 0.100, 0.806), "M_Steel_Light", rot=(0.55, 0.0, -s * 0.35), bevel=0.008))
-    parts.append(add_box("GripperThumbPad", (0.020, 0.014, 0.034), (fx - s * 0.060, 0.112, 0.816), "M_Rubber", rot=(0.55, 0.0, -s * 0.35), bevel=0.004))
+        fore.append(add_box(f"GripperFingerA{k}", (0.024, 0.032, 0.070), (fx + xo, 0.044, 0.770), "M_Steel_Dark", rot=(-0.22, 0.0, 0.0), bevel=0.008))
+        fore.append(add_box(f"GripperFingerB{k}", (0.022, 0.028, 0.062), (fx + xo, 0.072, 0.716), "M_Steel_Light", rot=(-0.55, 0.0, 0.0), bevel=0.007))
+        fore.append(add_box(f"GripperPad{k}", (0.020, 0.014, 0.040), (fx + xo, 0.058, 0.728), "M_Rubber", rot=(-0.55, 0.0, 0.0), bevel=0.004))
+    fore.append(add_box("GripperThumbA", (0.032, 0.040, 0.062), (fx - s * 0.062, 0.070, 0.852), "M_Steel_Dark", rot=(0.35, 0.0, s * 0.25), bevel=0.009))
+    fore.append(add_box("GripperThumbB", (0.026, 0.034, 0.052), (fx - s * 0.076, 0.100, 0.806), "M_Steel_Light", rot=(0.55, 0.0, -s * 0.35), bevel=0.008))
+    fore.append(add_box("GripperThumbPad", (0.020, 0.014, 0.034), (fx - s * 0.060, 0.112, 0.816), "M_Rubber", rot=(0.55, 0.0, -s * 0.35), bevel=0.004))
     # --- wear: rust drip, scuffs, moss on pauldron, chips ---
-    parts.append(add_streak("GauntletRust", (px + s * 0.060, 0.100, 1.148), 0.11, width=0.040, thick=0.016, mat="M_Rust", seed=4))
+    fore.append(add_streak("GauntletRust", (px + s * 0.060, 0.100, 1.148), 0.11, width=0.040, thick=0.016, mat="M_Rust", seed=4))
     parts.append(add_clump("PauldronMoss", (px + s * 0.112, -0.030, 1.622), (0.080, 0.110, 0.028), "M_Moss_Dark", seed=13 + int(s), blobs=2))
     parts.append(add_box("PauldronScuff", (0.055, 0.012, 0.016), (px + s * 0.100, 0.048, 1.606), "M_Bare", rot=(0.0, 0.3 * s, 0.3), bevel=0.0))
     parts.append(add_clump("ArmChip", (ex + s * 0.060, -0.070, 1.278), (0.040, 0.035, 0.028), "M_Bare", seed=15 + int(s), blobs=2))
-    return join(parts, f"operator_arm_{tag}", pivot=(px, 0.0, SHOULDER_Z))
+    arm_ob = join(parts, f"operator_arm_{tag}", pivot=(px, 0.0, OP_SHOULDER_Z))
+    fore_ob = join(fore, f"operator_forearm_{tag}", pivot=(ex, 0.0, OP_ELBOW_Z))
+    parent_to(fore_ob, arm_ob)
+    return arm_ob, fore_ob
 
 
 # ---------------------------------------------------------------------------
@@ -710,11 +753,17 @@ def build():
         "height_m": 1.90,
         "notes": "Root origin between feet. Story: autonomous recon robots sent into the derelict lab/bunker "
                  "to gather and transmit data before failing. Part pivots unchanged: hips, shoulders, neck, "
-                 "visor socket, pack mount, chest lamp mount (Godot 0.0, 1.37, -0.19). Chest lamp lens front "
-                 "centre local (Godot) (0.0, 0.0, -0.035) -> rest-pose root space (0.0, 1.37, -0.225), "
-                 "facing -Z; caged assembly protrudes ~4 cm in front of the chest plate (z ~ -0.196). "
+                 "visor socket, pack mount, chest lamp mount (Godot 0.0, 1.37, -0.19). Articulated child "
+                 "bones (Phase A): operator_shin_l/r under operator_leg_l/r at knee pivots (-/+0.115, 0.500, "
+                 "-0.012) Godot (knee servo/armour + shin + boot); operator_forearm_l/r under operator_arm_l/r "
+                 "at elbow pivots (-/+0.393, 1.218, 0.0) Godot (forearm + wrist instrument + gripper hand). "
+                 "operator_leg_l/r stays the hip-pivoted thigh mesh (legacy name) and operator_arm_l/r the "
+                 "shoulder-pivoted upper-arm mesh (legacy name), both still direct root children. Chest lamp "
+                 "lens front centre local (Godot) (0.0, 0.0, -0.035) -> rest-pose root space (0.0, 1.37, "
+                 "-0.225), facing -Z; caged assembly protrudes ~4 cm in front of the chest plate (z ~ -0.196). "
                  "Facing -Z in Godot. Antenna tip reaches Godot y ~ 2.02.",
     })
+    # legs: operator_leg_l/r (hip pivot, thigh) with child operator_shin_l/r (knee pivot, shin + boot)
     _leg(-1.0)
     _leg(1.0)
     _pelvis()

@@ -23,7 +23,7 @@ var _suite_done: bool = false
 
 func _initialize() -> void:
 	# Watchdog: a runtime error inside an awaited probe would otherwise leave the tree running.
-	create_timer(240.0).timeout.connect(func() -> void:
+	create_timer(300.0).timeout.connect(func() -> void:
 		if not _suite_done:
 			print("test_ui_save: WATCHDOG TIMEOUT — aborting")
 			quit(4)
@@ -40,6 +40,8 @@ func _initialize() -> void:
 	await _probe_battery_percent()
 	await _probe_intro_cutscene()
 	await _probe_m5_saves_rewards_vending()
+	await _probe_motion_polish()
+	await _probe_ui_audio()
 	_suite_done = true
 	print("")
 	print("test_ui_save: %d passed, %d failed" % [_passed, _failed])
@@ -1956,8 +1958,11 @@ func _probe_vending(aui: Node, gs: Node) -> void:
 	var buy_sp_aff: Button = _find(aui, "Buy_suit_plating") as Button
 	_check(buy_sp_aff != null and buy_sp_aff.icon != null and _sb_bg(buy_sp_aff, "normal").is_equal_approx(UIArt.AMBER_BG), "M3.5 airlock: affordable Buy button switches to the amber primary plate")
 	# Buy Suit Plating (50)
+	var sfx_conf0: int = UIArt.ui_sfx_count("ui_confirm")
+	var sfx_click0: int = UIArt.ui_sfx_count("ui_click")
 	await _press(aui, "Buy_suit_plating")
 	await _frames(3)
+	_check(UIArt.ui_sfx_count("ui_confirm") == sfx_conf0 + 1 and UIArt.ui_sfx_count("ui_click") == sfx_click0, "M6.5 audio live: a successful vending purchase plays ui_confirm once (no generic click cue)")
 	var ups: Dictionary = gs.get("run_upgrades") as Dictionary
 	_check(int(ups.get("suit_plating", 0)) == 1, "M2 vending: buying Suit Plating raises run_upgrades.suit_plating to 1")
 	_check(int(gs.get("research_total")) == 150, "M2 vending: Research deducted 200 -> 150 (got %d)" % int(gs.get("research_total")))
@@ -2002,8 +2007,11 @@ func _probe_ready_check(aui: Node, gs: Node) -> void:
 	var row_txt: String = _collect_labels(rows)
 	_check(rows != null and rows.get_child_count() == 1 and row_txt.contains("WAITING"), "M2 ready: survivor list shows the local survivor waiting ('%s')" % row_txt)
 	_check(not bool(gs.call("is_local_ready")), "M2 ready: local survivor starts not ready")
+	var rdy_conf0: int = UIArt.ui_sfx_count("ui_ready_confirm")
+	var rdy_click0: int = UIArt.ui_sfx_count("ui_click")
 	await _press(aui, "ReadyToggleButton")
 	await _frames(4)
+	_check(UIArt.ui_sfx_count("ui_ready_confirm") == rdy_conf0 + 1 and UIArt.ui_sfx_count("ui_click") == rdy_click0, "M6.5 audio live: toggling ready ON plays ui_ready_confirm once (no generic click cue)")
 	_check(bool(gs.call("is_local_ready")), "M2 ready: toggle calls GameSession.request_ready_toggle (now ready)")
 	_check(_btn_text(aui, "ReadyToggleButton").begins_with("CANCEL READY"), "M2 ready: toggle flips to CANCEL READY ('%s')" % _btn_text(aui, "ReadyToggleButton"))
 	var rdy_btn2: Button = _find(aui, "ReadyToggleButton") as Button
@@ -2016,8 +2024,11 @@ func _probe_ready_check(aui: Node, gs: Node) -> void:
 	var cd: float = float(st_count.get("countdown", 0.0))
 	_check(cd > 0.0 and cd <= 3.0, "M2 ready: 3-second countdown is running (%.2f s)" % cd)
 	# Cancel before the countdown expires.
+	var rdy_cancel_click0: int = UIArt.ui_sfx_count("ui_click")
+	var rdy_conf1: int = UIArt.ui_sfx_count("ui_ready_confirm")
 	await _press(aui, "ReadyToggleButton")
 	await _frames(4)
+	_check(UIArt.ui_sfx_count("ui_click") == rdy_cancel_click0 + 1 and UIArt.ui_sfx_count("ui_ready_confirm") == rdy_conf1, "M6.5 audio live: cancelling ready plays ui_click (no ready_confirm)")
 	_check(not bool(gs.call("is_local_ready")), "M2 ready: toggling again cancels ready")
 	_check(float((gs.call("get_airlock_status") as Dictionary).get("countdown", 0.0)) == 0.0, "M2 ready: cancelling stops the countdown")
 	banner = _label_text(aui, "ReadyBannerLabel")
@@ -2351,6 +2362,9 @@ func _probe_art_theme_m35() -> void:
 		]
 		var fp := _FakePlayer.new()
 		fp.inventory = inv
+		# Drive the hotbar directly here; freeze the HUD's own 10 Hz poll so the (null)
+		# GameSession.local_player of this standalone probe cannot overwrite the fake slots.
+		thud.set_process(false)
 		thud.call("_update_hotbar", fp)
 		await _frames(1)
 		var ic1: TextureRect = _find(thud, "SlotIcon1") as TextureRect
@@ -3273,8 +3287,11 @@ func _probe_host_settings_m4() -> void:
 		leak = true
 	_check(not leak, "M4 settings: configured secret values never appear in labels, tooltips or the mode summary")
 	_check(acc_edit != null and acc_edit.text == "acct-demo" and cf_edit != null and cf_edit.text == SENT_CF and llm_key_edit != null and llm_key_edit.text == SENT_LLM and tts_key_edit != null and tts_key_edit.text == SENT_TTS, "M4 settings: fields are loaded from saved settings (masked inputs still hold values for save)")
+	var hs_conf0: int = UIArt.ui_sfx_count("ui_confirm")
+	var hs_click0: int = UIArt.ui_sfx_count("ui_click")
 	await _press(hs, "SaveButton")
 	await _frames(2)
+	_check(UIArt.ui_sfx_count("ui_confirm") == hs_conf0 + 1 and UIArt.ui_sfx_count("ui_click") == hs_click0, "M6.5 audio live: HostSettings Save plays ui_confirm once (no generic click)")
 	var status_txt: String = status_lbl.text if status_lbl != null else ""
 	_check(status_txt.begins_with("Settings saved to user://host_settings.cfg") and not status_txt.contains("SENTINEL"), "M4 settings: Save status message confirms persistence without echoing any secret ('%s')" % status_txt)
 	# (4) Enabled flags off with keys saved -> badges + summary reflect the flags.
@@ -4463,3 +4480,954 @@ func _probe_m5_saves_rewards_vending() -> void:
 		if int(mu_after.get(mk, 0)) != int(mu_orig.get(mk, 0)):
 			mu_ok = false
 	_check(mu_ok and _slot_file_text(sm, 1) == str((slot_snap[0] as Dictionary).get("text", "")) and _slot_file_text(sm, 2) == str((slot_snap[1] as Dictionary).get("text", "")) and _slot_file_text(sm, 3) == str((slot_snap[2] as Dictionary).get("text", "")), "M5 cleanup: meta upgrades and all three save slots restored to their original values")
+
+
+# ===========================================================================
+# M6.5: motion / micro-feedback polish probe (deterministic, headless-safe, no Tweens)
+# ===========================================================================
+
+func _probe_motion_polish() -> void:
+	print("[test_ui_save] M6.5 motion polish probe (modal CRT settle, hotbar pulses, chip flashes, cursor blink, pause reset)")
+	var gs: Node = _autoload_node("GameSession")
+	if gs == null:
+		_check(false, "M6.5 motion: GameSession autoload required")
+		return
+	var saved_lp: Node = gs.get("local_player") as Node
+	_check(_block_count(gs) == 0, "M6.5 motion: probe starts with 0 UI blocks")
+
+	# --- 0) Placeholder / stale-copy audit (source checks over the owned UI scripts) ---
+	var ui_files: Array[String] = ["hud.gd", "hub_ui.gd", "airlock_ui.gd", "main_menu.gd", "pause_menu.gd", "host_settings_ui.gd", "field_manual.gd", "bestiary.gd", "intro_cutscene.gd", "ui_art.gd"]
+	var ui_all: String = ""
+	for fn in ui_files:
+		ui_all += FileAccess.get_file_as_string("res://scripts/ui/" + fn)
+	var hud_src: String = FileAccess.get_file_as_string("res://scripts/ui/hud.gd")
+	var hub_src: String = FileAccess.get_file_as_string("res://scripts/ui/hub_ui.gd")
+	var pause_src: String = FileAccess.get_file_as_string("res://scripts/ui/pause_menu.gd")
+	var menu_src: String = FileAccess.get_file_as_string("res://scripts/ui/main_menu.gd")
+	var copy_audit_ok: bool = not ui_all.contains("repaint your suit") and not ui_all.contains("[\"F\", \"Flashlight\"]") and not ui_all.contains("\"flashlight\": \"power\"") and not ui_all.contains("F lamp") and hub_src.contains("repaint your chassis") and hud_src.contains("F chest lamp") and hud_src.contains("[\"F\", \"Toggle chest lamp\"]") and pause_src.contains("[\"F\", \"Toggle chest lamp\"]") and menu_src.contains("[\"F\", \"Toggle chest lamp\"]")
+	_check(copy_audit_ok, "M6.5 copy audit: no stale handheld-flashlight item icon/copy or 'repaint your suit' text; chest-lamp control copy is consistent (F chest lamp / Toggle chest lamp)")
+	var ui_low: String = ui_all.to_lower()
+	_check(not ui_low.contains("coming soon") and not ui_low.contains("lorem ipsum") and not ui_low.contains("placeholder visual") and not ui_low.contains("todo:") and not ui_low.contains("fixme"), "M6.5 placeholder audit: owned UI scripts contain no TODO/FIXME markers, lorem ipsum or 'coming soon' filler copy")
+
+	# --- 1) Shared pure helpers (UIArt) ---
+	var blink_seq: Array = [UIArt.cursor_blink_on(0.0), UIArt.cursor_blink_on(0.2), UIArt.cursor_blink_on(0.549), UIArt.cursor_blink_on(0.551), UIArt.cursor_blink_on(0.899), UIArt.cursor_blink_on(0.9), UIArt.cursor_blink_on(1.45), UIArt.cursor_blink_on(1.46)]
+	_check(blink_seq == [true, true, true, false, false, true, true, false], "M6.5 cursor: UIArt.cursor_blink_on() is steady/deterministic - on for 0..0.55 s, off 0.55..0.9 s, repeating every 0.9 s (%s)" % str(blink_seq))
+	var o0: Dictionary = UIArt.modal_fx_sample(0.0, UIArt.MODAL_FX_DURATION, false)
+	var o_mid: Dictionary = UIArt.modal_fx_sample(UIArt.MODAL_FX_DURATION * 0.5, UIArt.MODAL_FX_DURATION, false)
+	var o_end: Dictionary = UIArt.modal_fx_sample(UIArt.MODAL_FX_DURATION, UIArt.MODAL_FX_DURATION, false)
+	var c0: Dictionary = UIArt.modal_fx_sample(0.0, UIArt.MODAL_FX_DURATION, true)
+	var c_end: Dictionary = UIArt.modal_fx_sample(UIArt.MODAL_FX_DURATION, UIArt.MODAL_FX_DURATION, true)
+	var fx_dur_ok: bool = UIArt.MODAL_FX_DURATION >= 0.12 and UIArt.MODAL_FX_DURATION <= 0.18
+	var open_curve_ok: bool = float(o0.get("scale_y", 1.0)) < 0.95 and float(o0.get("alpha", 1.0)) < 0.5 and float(o0.get("brightness", 1.0)) < 0.8 and float(o_mid.get("scale_y", 0.0)) > float(o0.get("scale_y", 0.0)) and float(o_mid.get("scale_y", 0.0)) < 1.0 and float(o_mid.get("brightness", 0.0)) >= 1.0 and absf(float(o_end.get("scale_y", 0.0)) - 1.0) < 0.0001 and absf(float(o_end.get("alpha", 0.0)) - 1.0) < 0.0001 and bool(o_end.get("finished", false))
+	var close_curve_ok: bool = float(c0.get("scale_y", 0.0)) >= 0.999 and float(c0.get("alpha", 0.0)) >= 0.999 and float(c_end.get("scale_y", 1.0)) < 0.92 and bool(c_end.get("finished", false))
+	_check(fx_dur_ok and open_curve_ok and close_curve_ok, "M6.5 modal fx: open eases scale_y %.2f -> %.2f -> 1.00 with a brief CRT tint/flare, close collapses 1.00 -> %.2f; duration %.2f s (within 0.12-0.18 s)" % [float(o0.get("scale_y", 0.0)), float(o_mid.get("scale_y", 0.0)), float(c_end.get("scale_y", 0.0)), UIArt.MODAL_FX_DURATION])
+	var dummy := Control.new()
+	dummy.size = Vector2(400, 200)
+	var running0: bool = UIArt.apply_modal_fx(dummy, 0.05, UIArt.MODAL_FX_DURATION, false)
+	var mid_changed: bool = running0 and dummy.scale.y < 1.0 and dummy.scale.y > float(o0.get("scale_y", 0.0)) and dummy.modulate != Color.WHITE
+	var running_end: bool = UIArt.apply_modal_fx(dummy, UIArt.MODAL_FX_DURATION + 0.01, UIArt.MODAL_FX_DURATION, false)
+	_check(mid_changed and not running_end and dummy.scale == Vector2.ONE and dummy.modulate == Color.WHITE, "M6.5 modal fx: apply_modal_fx() animates frame scale/modulate then resets exactly to (1,1) / white (no drift)")
+	UIArt.reset_modal_fx(dummy)
+	UIArt.reset_modal_fx(null)
+	dummy.free()
+	# Click-through helper: blocks a whole subtree then restores every original mouse_filter exactly.
+	var blk_root := Control.new()
+	blk_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	var blk_child := Button.new()
+	blk_child.mouse_filter = Control.MOUSE_FILTER_STOP
+	var blk_ignore := Label.new()
+	blk_ignore.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	blk_root.add_child(blk_child)
+	blk_root.add_child(blk_ignore)
+	UIArt.set_subtree_mouse_blocked(blk_root, true)
+	var blk_on: bool = blk_root.mouse_filter == Control.MOUSE_FILTER_IGNORE and blk_child.mouse_filter == Control.MOUSE_FILTER_IGNORE and blk_ignore.mouse_filter == Control.MOUSE_FILTER_IGNORE
+	UIArt.set_subtree_mouse_blocked(blk_root, false)
+	var blk_off: bool = blk_root.mouse_filter == Control.MOUSE_FILTER_STOP and blk_child.mouse_filter == Control.MOUSE_FILTER_STOP and blk_ignore.mouse_filter == Control.MOUSE_FILTER_IGNORE and not blk_root.has_meta("m65_mf") and not blk_child.has_meta("m65_mf")
+	UIArt.set_subtree_mouse_blocked(null, true)
+	_check(blk_on and blk_off, "M6.5 click-through: UIArt.set_subtree_mouse_blocked() ignores a whole control subtree then restores each original mouse_filter (STOP/IGNORE) with no leftover metadata")
+	blk_root.free()
+
+	# --- 2) HubUI modal open/close settle ---
+	var hub_script: Script = load("res://scripts/ui/hub_ui.gd") as Script
+	var hub: CanvasLayer = hub_script.new() as CanvasLayer if hub_script != null else null
+	if hub == null:
+		_check(false, "M6.5 hub modal: hub_ui.gd instantiable")
+	else:
+		hub.name = "M65HubUI"
+		root.add_child(hub)
+		await _frames(2)
+		var h_idle: Dictionary = hub.call("get_motion_state") as Dictionary
+		_check(str(h_idle.get("fx", "")) == "idle" and not bool(h_idle.get("processing", true)), "M6.5 hub modal: starts idle with the transition processor off")
+		var opened_h: bool = bool(hub.call("open_terminal", "locker"))
+		var st_o: Dictionary = hub.call("get_motion_state") as Dictionary
+		var frame_h: Control = hub.call("get_modal_frame") as Control
+		var open_sync_ok: bool = opened_h and bool(hub.call("is_modal_open")) and _block_count(gs) == 1 and str(st_o.get("fx", "")) == "opening" and bool(st_o.get("processing", false)) and bool(st_o.get("frame_visible", false)) and frame_h != null and frame_h.visible and frame_h.scale.y < 1.0 and frame_h.modulate != Color.WHITE
+		_check(open_sync_ok, "M6.5 hub modal: open is synchronous + visible immediately (open=true, 1 UI block) while the frame starts the CRT power settle (scale_y=%.2f alpha=%.2f)" % [frame_h.scale.y if frame_h != null else -1.0, frame_h.modulate.a if frame_h != null else -1.0])
+		hub.set_process(false)
+		hub.call("_step_modal_fx", UIArt.MODAL_FX_DURATION * 0.5)
+		var st_m: Dictionary = hub.call("get_motion_state") as Dictionary
+		var mid_scale_h: float = (st_m.get("frame_scale", Vector2.ZERO) as Vector2).y
+		hub.call("_step_modal_fx", UIArt.MODAL_FX_DURATION)
+		var st_done: Dictionary = hub.call("get_motion_state") as Dictionary
+		var frame_h2: Control = hub.call("get_modal_frame") as Control
+		_check(mid_scale_h > float(o0.get("scale_y", 0.0)) and mid_scale_h < 1.0 and str(st_done.get("fx", "")) == "idle" and not bool(st_done.get("processing", true)) and frame_h2 != null and frame_h2.scale == Vector2.ONE and frame_h2.modulate == Color.WHITE and bool(hub.call("is_modal_open")) and _block_count(gs) == 1, "M6.5 hub modal: settle reaches idle at %.2f s, resets the frame to (1,1)/white and stops processing (no tween/leak)" % UIArt.MODAL_FX_DURATION)
+		hub.call("close_modal")
+		var st_c0: Dictionary = hub.call("get_motion_state") as Dictionary
+		_check(not bool(hub.call("is_modal_open")) and _block_count(gs) == 0 and str(st_c0.get("fx", "")) == "closing" and bool(st_c0.get("frame_visible", false)) and bool(st_c0.get("layer_visible", false)) and bool(st_c0.get("root_visible", false)), "M6.5 hub modal: close_modal() flips is_modal_open=false and pops the block synchronously while the CRT power-off starts (frame still visible)")
+		var hub_close_btn: Button = _find(hub, "ModalCloseButton") as Button
+		var hub_layer: Control = hub.get("_modal_layer") as Control
+		var hub_frame_c: Control = hub.call("get_modal_frame") as Control
+		_check(hub_close_btn != null and hub_layer != null and hub_layer.mouse_filter == Control.MOUSE_FILTER_IGNORE and hub_frame_c != null and hub_frame_c.mouse_filter == Control.MOUSE_FILTER_IGNORE and hub_close_btn.mouse_filter == Control.MOUSE_FILTER_IGNORE, "M6.5 hub modal: the fading power-off frame is click-through immediately (layer/frame/buttons ignore the mouse) so closing never blocks input or re-fires buttons")
+		hub.set_process(false)
+		hub.call("_step_modal_fx", UIArt.MODAL_FX_DURATION * 0.5)
+		var st_cm: Dictionary = hub.call("get_motion_state") as Dictionary
+		var c_scale_h: float = (st_cm.get("frame_scale", Vector2.ONE) as Vector2).y
+		hub.call("_step_modal_fx", UIArt.MODAL_FX_DURATION)
+		var st_cd: Dictionary = hub.call("get_motion_state") as Dictionary
+		var close_done_ok: bool = c_scale_h < 1.0 and c_scale_h > 0.9 and str(st_cd.get("fx", "")) == "idle" and not bool(st_cd.get("processing", true)) and not bool(st_cd.get("layer_visible", true)) and not bool(st_cd.get("root_visible", true)) and int(st_cd.get("content_children", -1)) == 0 and (st_cd.get("frame_scale", Vector2.ZERO) as Vector2) == Vector2.ONE and (st_cd.get("frame_modulate", Color.BLACK) as Color) == Color.WHITE
+		_check(close_done_ok, "M6.5 hub modal: power-off collapses (scale_y=%.2f mid) then hides the layer, clears content and resets transform/tint (children=0)" % c_scale_h)
+		# Re-open during an in-flight close: cancels cleanly, no stale content/transform.
+		hub.call("open_terminal", "meta_progression")
+		hub.set_process(false)
+		hub.call("close_modal")
+		var reopened: bool = bool(hub.call("open_terminal", "locker"))
+		var st_re: Dictionary = hub.call("get_motion_state") as Dictionary
+		var frame_h3: Control = hub.call("get_modal_frame") as Control
+		_check(reopened and bool(hub.call("is_modal_open")) and str(st_re.get("fx", "")) == "opening" and bool(st_re.get("layer_visible", false)) and _block_count(gs) == 1 and _find(hub, "LockerApplyButton") != null and frame_h3 != null and frame_h3.modulate.a < 1.0, "M6.5 hub modal: opening another terminal during a close fade cancels the fade, rebuilds content and keeps exactly 1 UI block")
+		_check(frame_h3 != null and frame_h3.mouse_filter == Control.MOUSE_FILTER_STOP and hub_layer != null and hub_layer.mouse_filter == Control.MOUSE_FILTER_STOP and (_find(hub, "ModalCloseButton") as Button) != null and (_find(hub, "ModalCloseButton") as Button).mouse_filter == Control.MOUSE_FILTER_STOP, "M6.5 hub modal: reopening restores input blocking (layer + frame + close button STOP) after the cancelled close fade")
+		hub.set_process(false)
+		hub.call("_step_modal_fx", 0.5)
+		hub.call("close_modal")
+		hub.set_process(false)
+		hub.call("_step_modal_fx", 0.5)
+		root.remove_child(hub)
+		hub.free()
+		await _frames(1)
+		_check(_block_count(gs) == 0, "M6.5 hub modal: standalone probes leave 0 UI blocks")
+
+	# --- 3) AirlockUI modal open/close settle ---
+	var aui_script: Script = load("res://scripts/ui/airlock_ui.gd") as Script
+	var a_ui: CanvasLayer = aui_script.new() as CanvasLayer if aui_script != null else null
+	if a_ui == null:
+		_check(false, "M6.5 airlock modal: airlock_ui.gd instantiable")
+	else:
+		a_ui.name = "M65AirlockUI"
+		root.add_child(a_ui)
+		await _frames(2)
+		var a_opened: bool = bool(a_ui.call("open_terminal", "vending"))
+		var a_st0: Dictionary = a_ui.call("get_motion_state") as Dictionary
+		var a_frame: Control = a_ui.call("get_modal_frame") as Control
+		_check(a_opened and bool(a_ui.call("is_modal_open")) and str(a_st0.get("fx", "")) == "opening" and a_frame != null and a_frame.scale.y < 1.0 and _block_count(gs) == 1, "M6.5 airlock modal: vending opens synchronously with the CRT power settle (1 UI block, scale_y=%.2f)" % (a_frame.scale.y if a_frame != null else -1.0))
+		a_ui.set_process(false)
+		a_ui.call("_step_modal_fx", 0.5)
+		var a_st1: Dictionary = a_ui.call("get_motion_state") as Dictionary
+		_check(str(a_st1.get("fx", "")) == "idle" and not bool(a_st1.get("processing", true)) and (a_st1.get("frame_scale", Vector2.ZERO) as Vector2) == Vector2.ONE and (a_st1.get("frame_modulate", Color.BLACK) as Color) == Color.WHITE and bool(a_ui.call("is_modal_open")), "M6.5 airlock modal: open settle completes cleanly and stays open/testable")
+		a_ui.call("close_modal")
+		var a_c0: Dictionary = a_ui.call("get_motion_state") as Dictionary
+		var a_btn: Button = _find(a_ui, "Buy_med_gel") as Button
+		var a_layer: Control = a_ui.get("_modal_layer") as Control
+		var a_frame_c: Control = a_ui.call("get_modal_frame") as Control
+		_check(a_layer != null and a_layer.mouse_filter == Control.MOUSE_FILTER_IGNORE and a_frame_c != null and a_frame_c.mouse_filter == Control.MOUSE_FILTER_IGNORE and a_btn != null and a_btn.mouse_filter == Control.MOUSE_FILTER_IGNORE, "M6.5 airlock modal: the fading power-off vending frame is click-through immediately (buttons disabled for clicks while fading)")
+		a_ui.set_process(false)
+		a_ui.call("_step_modal_fx", 0.5)
+		var a_c1: Dictionary = a_ui.call("get_motion_state") as Dictionary
+		var a_close_ok: bool = not bool(a_ui.call("is_modal_open")) and _block_count(gs) == 0 and str(a_c0.get("fx", "")) == "closing" and bool(a_c0.get("frame_visible", false)) and str(a_c1.get("fx", "")) == "idle" and not bool(a_c1.get("layer_visible", true)) and not bool(a_c1.get("root_visible", true)) and int(a_c1.get("content_children", -1)) == 0 and not bool(a_c1.get("processing", true)) and (a_c1.get("frame_scale", Vector2.ZERO) as Vector2) == Vector2.ONE and (a_c1.get("frame_modulate", Color.BLACK) as Color) == Color.WHITE
+		_check(a_close_ok, "M6.5 airlock modal: close pops the block synchronously, plays the power-off settle, hides the layer, clears content and resets (no drift)")
+		root.remove_child(a_ui)
+		a_ui.free()
+		await _frames(1)
+		_check(_block_count(gs) == 0, "M6.5 airlock modal: standalone probe leaves 0 UI blocks")
+
+	# --- 4) PauseMenu open/close settle ---
+	var pm_script: Script = load("res://scripts/ui/pause_menu.gd") as Script
+	var pm: CanvasLayer = pm_script.new() as CanvasLayer if pm_script != null else null
+	if pm == null:
+		_check(false, "M6.5 pause: pause_menu.gd instantiable")
+	else:
+		pm.name = "M65PauseMenu"
+		root.add_child(pm)
+		await _frames(2)
+		pm.call("open_menu")
+		var p_o: Dictionary = pm.call("get_motion_state") as Dictionary
+		var p_frame: Control = _find(pm, "PauseFrame") as Control
+		_check(bool(pm.call("is_open")) and _block_count(gs) == 1 and str(p_o.get("fx", "")) == "opening" and bool(p_o.get("root_visible", false)) and p_frame != null and p_frame.scale.y < 1.0 and p_frame.modulate != Color.WHITE, "M6.5 pause: open_menu() shows the root + takes 1 UI block synchronously and starts the CRT settle (scale_y=%.2f)" % (p_frame.scale.y if p_frame != null else -1.0))
+		pm.set_process(false)
+		pm.call("_step_panel_fx", 0.5)
+		var p_d: Dictionary = pm.call("get_motion_state") as Dictionary
+		_check(str(p_d.get("fx", "")) == "idle" and not bool(p_d.get("processing", true)) and (p_d.get("frame_scale", Vector2.ZERO) as Vector2) == Vector2.ONE and (p_d.get("frame_modulate", Color.BLACK) as Color) == Color.WHITE, "M6.5 pause: settle reaches idle and resets the frame exactly")
+		pm.call("close_menu")
+		var p_c0: Dictionary = pm.call("get_motion_state") as Dictionary
+		_check(not bool(pm.call("is_open")) and _block_count(gs) == 0 and str(p_c0.get("fx", "")) == "closing" and bool(p_c0.get("root_visible", false)), "M6.5 pause: close_menu() releases the UI block immediately while the panel fades out")
+		var p_resume: Button = _find(pm, "ResumeButton") as Button
+		var p_root_c: Control = pm.get_node_or_null("PauseRoot") as Control
+		var p_frame_c: Control = _find(pm, "PauseFrame") as Control
+		_check(p_root_c != null and p_root_c.mouse_filter == Control.MOUSE_FILTER_IGNORE and p_frame_c != null and p_frame_c.mouse_filter == Control.MOUSE_FILTER_IGNORE and p_resume != null and p_resume.mouse_filter == Control.MOUSE_FILTER_IGNORE, "M6.5 pause: the fading pause panel is click-through immediately (root/frame/Resume ignore the mouse) so resuming never eats the next click")
+		pm.set_process(false)
+		pm.call("_step_panel_fx", 0.5)
+		var p_c1: Dictionary = pm.call("get_motion_state") as Dictionary
+		_check(str(p_c1.get("fx", "")) == "idle" and not bool(p_c1.get("processing", true)) and not bool(p_c1.get("root_visible", true)) and (p_c1.get("frame_scale", Vector2.ZERO) as Vector2) == Vector2.ONE and (p_c1.get("frame_modulate", Color.BLACK) as Color) == Color.WHITE, "M6.5 pause: power-off finishes with root hidden, frame reset and processing stopped")
+		pm.call("open_menu")
+		pm.set_process(false)
+		pm.call("close_menu")
+		pm.call("open_menu")
+		var p_r: Dictionary = pm.call("get_motion_state") as Dictionary
+		_check(bool(pm.call("is_open")) and _block_count(gs) == 1 and str(p_r.get("fx", "")) == "opening" and bool(p_r.get("root_visible", false)), "M6.5 pause: reopening during the close fade cancels it and restores 1 UI block")
+		_check(p_root_c != null and p_root_c.mouse_filter == Control.MOUSE_FILTER_STOP and p_frame_c != null and p_frame_c.mouse_filter == Control.MOUSE_FILTER_STOP and p_resume != null and p_resume.mouse_filter == Control.MOUSE_FILTER_STOP and not p_resume.disabled, "M6.5 pause: reopening restores interactive mouse filters on the root, frame and Resume button")
+		pm.set_process(false)
+		pm.call("_step_panel_fx", 0.5)
+		pm.call("close_menu")
+		pm.set_process(false)
+		pm.call("_step_panel_fx", 0.5)
+		root.remove_child(pm)
+		pm.free()
+		await _frames(1)
+		_check(_block_count(gs) == 0, "M6.5 pause: standalone probe leaves 0 UI blocks")
+
+	# --- 5) HostSettingsUI open settle (close hides synchronously) ---
+	var hs_script: Script = load("res://scripts/ui/host_settings_ui.gd") as Script
+	var hs: Control = hs_script.new() as Control if hs_script != null else null
+	if hs == null:
+		_check(false, "M6.5 host settings: host_settings_ui.gd instantiable")
+	else:
+		hs.name = "M65HostSettings"
+		root.add_child(hs)
+		await _frames(2)
+		hs.call("open_panel")
+		var h_o: Dictionary = hs.call("get_motion_state") as Dictionary
+		var hs_frame: Control = _find(hs, "SettingsFrame") as Control
+		_check(bool(hs.call("is_open")) and hs.visible and _block_count(gs) == 1 and str(h_o.get("fx", "")) == "opening" and hs_frame != null and hs_frame.scale.y < 1.0 and hs_frame.modulate != Color.WHITE, "M6.5 host settings: open_panel() is visible + takes 1 UI block immediately and settles in (scale_y=%.2f)" % (hs_frame.scale.y if hs_frame != null else -1.0))
+		hs.set_process(false)
+		hs.call("_step_panel_fx", 0.5)
+		var h_d: Dictionary = hs.call("get_motion_state") as Dictionary
+		_check(str(h_d.get("fx", "")) == "idle" and not bool(h_d.get("processing", true)) and (h_d.get("frame_scale", Vector2.ZERO) as Vector2) == Vector2.ONE and (h_d.get("frame_modulate", Color.BLACK) as Color) == Color.WHITE, "M6.5 host settings: settle resets the frame to (1,1)/white and stops processing")
+		# Close mid-settle: hidden immediately, transform reset, block popped, no drift.
+		hs.call("open_panel")
+		hs.set_process(false)
+		hs.call("close_panel")
+		var h_c: Dictionary = hs.call("get_motion_state") as Dictionary
+		_check(not bool(hs.call("is_open")) and not hs.visible and _block_count(gs) == 0 and str(h_c.get("fx", "")) == "idle" and not bool(h_c.get("processing", true)) and (h_c.get("frame_scale", Vector2.ZERO) as Vector2) == Vector2.ONE and (h_c.get("frame_modulate", Color.BLACK) as Color) == Color.WHITE, "M6.5 host settings: close_panel() hides immediately (compatible with has_host_settings_open) and resets any in-flight settle")
+		root.remove_child(hs)
+		hs.free()
+		await _frames(1)
+		_check(_block_count(gs) == 0, "M6.5 host settings: standalone probe leaves 0 UI blocks")
+
+	# --- 6) Intro cutscene cursor uses the shared blink helper ---
+	var ic_script: Script = load("res://scripts/ui/intro_cutscene.gd") as Script
+	var ic: CanvasLayer = ic_script.new() as CanvasLayer if ic_script != null else null
+	if ic == null:
+		_check(false, "M6.5 cursor: intro_cutscene.gd instantiable")
+	else:
+		ic.name = "M65IntroCursorProbe"
+		root.add_child(ic)
+		await _frames(2)
+		ic.set_process(false)
+		ic.set("_cursor_clock", 0.0)
+		var ic0: bool = absf(float(ic.call("get_cursor_clock"))) < 0.0001 and bool(ic.call("is_cursor_blink_on"))
+		ic.call("_process", 0.6)
+		var ic1: bool = not bool(ic.call("is_cursor_blink_on"))
+		ic.call("_process", 0.35)
+		var ic2: bool = bool(ic.call("is_cursor_blink_on")) and absf(float(ic.call("get_cursor_clock")) - 0.95) < 0.001
+		_check(ic0 and ic1 and ic2, "M6.5 cursor: intro cutscene cursor uses the shared blink helper (on at 0.0 s, off at 0.6 s, on again after the 0.9 s period at 0.95 s)")
+		root.remove_child(ic)
+		ic.free()
+		await _frames(1)
+
+	# --- 7) HUD micro-feedback (standalone HUD + fake player doubles) ---
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer if hud_script != null else null
+	if thud == null:
+		_check(false, "M6.5 HUD motion: hud.gd instantiable")
+	else:
+		thud.name = "M65MotionHUD"
+		root.add_child(thud)
+		await _frames(2)
+		var fp := _FakePlayer.new()
+		fp.name = "M65MotionPlayer"
+		var inv := _FakeInventory.new()
+		inv.slots = [{"id": "walkie_talkie", "count": 1}, null, null, null]
+		fp.inventory = inv
+		fp.walkie_on = false
+		fp.walkie_charge = 100.0
+		root.add_child(fp)
+		gs.set("local_player", fp)
+		thud.set_process(false)
+		thud.call("_poll_state")
+		var m0: Dictionary = thud.call("get_motion_state") as Dictionary
+		_check(bool(m0.get("hotbar_primed", false)) and (m0.get("slot_pulse", []) as Array) == [0.0, 0.0, 0.0, 0.0] and float(m0.get("battery_flash", 9.0)) == 0.0 and float(m0.get("radio_flash", 9.0)) == 0.0, "M6.5 HUD motion: first bind/poll primes the trackers without pulsing or flashing (no spawn flicker)")
+		# Select/equip slot 2 (empty) -> pulse on slot 2 only.
+		fp.selected_slot = 1
+		thud.call("_update_hotbar", fp)
+		var ms1: Dictionary = thud.call("get_motion_state") as Dictionary
+		var p1: Array = ms1.get("slot_pulse", []) as Array
+		_check(float(p1[0]) == 0.0 and float(p1[1]) == UIArt.SLOT_PULSE_DURATION and float(p1[2]) == 0.0 and float(p1[3]) == 0.0, "M6.5 HUD motion: selecting/equipping slot 2 starts a %.2f s pulse on that slot only (%s)" % [UIArt.SLOT_PULSE_DURATION, str(p1)])
+		thud.call("_update_motion_fx", 0.11)
+		var ms2: Dictionary = thud.call("get_motion_state") as Dictionary
+		var sc2: Array = ms2.get("slot_scales", []) as Array
+		var md2: Array = ms2.get("slot_modulates", []) as Array
+		var s2: Vector2 = sc2[1] as Vector2
+		var c2: Color = md2[1] as Color
+		_check(s2.x > 1.0 and s2.y > 1.0 and s2.x <= 1.05 and c2.r > 1.0 and c2.g > 1.0 and c2.b > 1.0 and (sc2[0] as Vector2) == Vector2.ONE and (md2[0] as Color) == Color.WHITE, "M6.5 HUD motion: mid-pulse slot 2 is slightly scaled (%.3f) and brightened (modulate %.2f/%.2f/%.2f) while other slots stay untouched" % [s2.x, c2.r, c2.g, c2.b])
+		thud.call("_update_motion_fx", 0.12)
+		var ms3: Dictionary = thud.call("get_motion_state") as Dictionary
+		var sc3: Array = ms3.get("slot_scales", []) as Array
+		var md3: Array = ms3.get("slot_modulates", []) as Array
+		_check(float((ms3.get("slot_pulse", []) as Array)[1]) == 0.0 and (sc3[1] as Vector2) == Vector2.ONE and (md3[1] as Color) == Color.WHITE, "M6.5 HUD motion: the pulse ends exactly at scale (1,1) / white with the timer at 0 (no drift)")
+		# Pickup / use pulse the affected slot even when the selection is unchanged.
+		inv.slots = [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, null, null]
+		thud.call("_update_hotbar", fp)
+		var p2: Array = (thud.call("get_motion_state") as Dictionary).get("slot_pulse", []) as Array
+		_check(float(p2[1]) == UIArt.SLOT_PULSE_DURATION and float(p2[0]) == 0.0, "M6.5 HUD motion: picking up an item pulses its slot (slot 2)")
+		thud.call("_update_motion_fx", 0.5)
+		inv.slots = [{"id": "walkie_talkie", "count": 1}, null, null, null]
+		thud.call("_update_hotbar", fp)
+		var p3: Array = (thud.call("get_motion_state") as Dictionary).get("slot_pulse", []) as Array
+		_check(float(p3[1]) == UIArt.SLOT_PULSE_DURATION and float(p3[0]) == 0.0, "M6.5 HUD motion: using the last item in a slot pulses it as the slot empties")
+		thud.call("_update_motion_fx", 0.5)
+		thud.call("_update_hotbar", fp)
+		var p4: Array = (thud.call("get_motion_state") as Dictionary).get("slot_pulse", []) as Array
+		_check(float(p4[1]) == 0.0, "M6.5 HUD motion: unchanged inventory/selection does not retrigger pulses")
+		# Battery bar flash on ratio change (battery-capable fake player).
+		gs.set("local_player", null)
+		thud.call("_poll_state")
+		var bp := _BatteryPlainPlayer.new()
+		bp.name = "M65BatteryPlayer"
+		bp.max_battery = 120.0
+		bp.flashlight_battery = 120.0
+		root.add_child(bp)
+		gs.set("local_player", bp)
+		thud.call("_poll_state")
+		var b0: Dictionary = thud.call("get_motion_state") as Dictionary
+		var bat_idle: bool = float(b0.get("battery_flash", 9.0)) == 0.0 and (b0.get("battery_modulate", Color.BLACK) as Color) == Color.WHITE
+		bp.flashlight_battery = 60.0
+		thud.call("_poll_state")
+		var b1: Dictionary = thud.call("get_motion_state") as Dictionary
+		thud.call("_update_motion_fx", 0.09)
+		var b2: Dictionary = thud.call("get_motion_state") as Dictionary
+		var bm: Color = b2.get("battery_modulate", Color.BLACK) as Color
+		thud.call("_update_motion_fx", 0.2)
+		var b3: Dictionary = thud.call("get_motion_state") as Dictionary
+		var bat_lbl_txt: String = (thud.get("_val_battery") as Label).text if thud.get("_val_battery") != null else "<missing>"
+		_check(bat_idle and float(b1.get("battery_flash", 0.0)) > 0.0 and float(b1.get("battery_flash", 0.0)) <= UIArt.BATTERY_FLASH_DURATION and bm.r > 1.0 and bm.g > 1.0 and float(b3.get("battery_flash", 1.0)) == 0.0 and (b3.get("battery_modulate", Color.BLACK) as Color) == Color.WHITE and bat_lbl_txt == "50%", "M6.5 HUD motion: battery ratio change (120/120 -> 60/120) flashes the bar briefly then resets to white (label '%s', mid modulate %.2f)" % [bat_lbl_txt, bm.r])
+		root.remove_child(bp)
+		bp.free()
+		# Walkie chip flash on power/charge change.
+		gs.set("local_player", fp)
+		fp.selected_slot = 0
+		fp.walkie_on = true
+		fp.walkie_charge = 100.0
+		thud.call("_poll_state")
+		var r0: Dictionary = thud.call("get_motion_state") as Dictionary
+		var radio_idle: bool = float(r0.get("radio_flash", 9.0)) == 0.0
+		fp.walkie_charge = 64.0
+		thud.call("_poll_state")
+		var r1: Dictionary = thud.call("get_motion_state") as Dictionary
+		thud.call("_update_overlays", 0.10)
+		var r2: Dictionary = thud.call("get_motion_state") as Dictionary
+		var rm_p: Color = r2.get("radio_panel_modulate", Color.BLACK) as Color
+		var rm_l: Color = r2.get("radio_label_modulate", Color.BLACK) as Color
+		thud.call("_update_overlays", 0.3)
+		var r3: Dictionary = thud.call("get_motion_state") as Dictionary
+		var rm3_p: Color = r3.get("radio_panel_modulate", Color.BLACK) as Color
+		var r_state: String = str(thud.call("get_radio_indicator_state"))
+		_check(radio_idle and float(r1.get("radio_flash", 0.0)) > 0.0 and rm_p.r > 1.0 and rm_p.g > 1.0 and rm_l.r > 1.0 and float(r3.get("radio_flash", 1.0)) == 0.0 and absf(rm3_p.r - 1.0) < 0.0001 and absf(rm3_p.g - 1.0) < 0.0001 and absf(rm3_p.b - 1.0) < 0.0001 and (r_state == "ready" or r_state == "monitoring"), "M6.5 HUD motion: walkie charge change (100%% -> 64%%) flashes the chip briefly then clears the tint exactly (state=%s mid modulate %.2f)" % [r_state, rm_p.r])
+
+		# --- HUD interaction prompt still works alongside the motion pass ---
+		fp.current_prompt = "[E] Use the terminal"
+		thud.call("_poll_state")
+		var pp: Control = thud.get("_prompt_panel") as Control
+		var pl: Label = thud.get("_prompt_label") as Label
+		var prompt_on: bool = pp != null and pp.visible and pl != null and pl.text.to_lower().contains("terminal")
+		fp.current_prompt = ""
+		thud.call("_poll_state")
+		var prompt_off: bool = pp != null and not pp.visible
+		fp.current_prompt = "[E] Use the terminal"
+		thud.call("_poll_state")
+		_check(prompt_on and prompt_off, "M6.5 HUD prompt: interaction prompt strip shows the formatted prompt and hides again when cleared ('%s')" % (pl.text if pl != null else "<missing>"))
+
+		# --- Typewriter cursor blink (subtitle + notification) ---
+		thud.call("show_subtitle", "Mimic", "Cursor blink test line.", 5.0)
+		thud.call("_update_subtitles", 0.0)
+		var c_a: Dictionary = thud.call("get_subtitle_state") as Dictionary
+		var sub_text_l: Label = _find(thud, "SubtitleText") as Label
+		thud.set("_sub_blink", 0.30)
+		thud.call("_update_subtitles", 0.0)
+		var c_on: Dictionary = thud.call("get_subtitle_state") as Dictionary
+		var txt_on: String = sub_text_l.text
+		thud.set("_sub_blink", 0.60)
+		thud.call("_update_subtitles", 0.0)
+		var c_off: Dictionary = thud.call("get_subtitle_state") as Dictionary
+		var txt_off: String = sub_text_l.text
+		thud.set("_sub_blink", 0.92)
+		thud.call("_update_subtitles", 0.0)
+		var c_on2: Dictionary = thud.call("get_subtitle_state") as Dictionary
+		_check(bool(c_a.get("cursor", false)) and absf(float(c_a.get("cursor_clock", -1.0))) < 0.0001 and bool(c_on.get("cursor", false)) and txt_on.ends_with("_") and not bool(c_off.get("cursor", true)) and not txt_off.ends_with("_") and txt_off == str(c_off.get("visible_text", "?")) and bool(c_on2.get("cursor", false)) and sub_text_l.text.ends_with("_"), "M6.5 cursor: subtitle cursor blinks on 0..0.55 s / off 0.55..0.9 s / on again at 0.9 s, matching the rendered text ('%s' / '%s')" % [txt_on, txt_off])
+		thud.call("clear_transient_messages")
+		thud.call("post_notification", "Cursor blink check.")
+		thud.call("_update_notifications", 0.0)
+		thud.set("_notif_clock", 0.30)
+		thud.call("_render_notification_text")
+		var n_on: Dictionary = thud.call("get_notification_state") as Dictionary
+		var n_lbl: Label = _find(thud, "NotificationText") as Label
+		var n_txt_on: String = n_lbl.text
+		thud.set("_notif_clock", 0.60)
+		thud.call("_render_notification_text")
+		var n_off: Dictionary = thud.call("get_notification_state") as Dictionary
+		var n_txt_off: String = n_lbl.text
+		_check(bool(n_on.get("cursor", false)) and n_txt_on.ends_with("_") and absf(float(n_on.get("cursor_clock", -1.0)) - 0.3) < 0.0001 and not bool(n_off.get("cursor", true)) and not n_txt_off.ends_with("_") and n_txt_off == str(n_off.get("visible_text", "?")), "M6.5 cursor: notification typing cursor uses the same deterministic blink phases and clock ('%s' / '%s')" % [n_txt_on, n_txt_off])
+
+		# --- Pause overlay: motion reset + typewriter freeze + clean resume ---
+		thud.call("clear_transient_messages")
+		thud.call("show_subtitle", "Mimic", "Paused while typing this line stays frozen.", 6.0)
+		thud.call("_update_subtitles", 0.05)
+		var typed_before_pause: int = int((thud.call("get_subtitle_state") as Dictionary).get("typed", -1))
+		thud.call("_trigger_slot_pulse", 0)
+		thud.call("_trigger_slot_pulse", 1)
+		thud.call("_update_motion_fx", 0.05)
+		var mid_sc: Vector2 = (((thud.call("get_motion_state") as Dictionary).get("slot_scales", []) as Array)[0] as Vector2)
+		thud.call("_handle_pause_pressed")
+		var paused_state: bool = bool(thud.call("is_pause_open")) and bool((thud.call("get_motion_state") as Dictionary).get("paused", false))
+		thud.set_process(true)
+		await _wait(0.16)
+		var m_paused: Dictionary = thud.call("get_motion_state") as Dictionary
+		var st_paused: Dictionary = thud.call("get_subtitle_state") as Dictionary
+		var pulse_zero: bool = true
+		for pv in (m_paused.get("slot_pulse", []) as Array):
+			if float(pv) > 0.0:
+				pulse_zero = false
+		var scales_reset: bool = true
+		for sv in (m_paused.get("slot_scales", []) as Array):
+			if (sv as Vector2) != Vector2.ONE:
+				scales_reset = false
+		_check(paused_state and pulse_zero and scales_reset and float(m_paused.get("battery_flash", 1.0)) == 0.0 and float(m_paused.get("radio_flash", 1.0)) == 0.0, "M6.5 pause reset: opening the pause overlay zeroes slot pulses/chip flashes and resets every slot to scale (1,1)/white (mid-pulse scale was %.3f)" % mid_sc.x)
+		_check(int(st_paused.get("typed", -2)) == typed_before_pause and not bool(st_paused.get("cursor", true)) and str(st_paused.get("phase", "")) == "typing", "M6.5 pause reset: the typewriter freezes (typed stays %d) and the cursor stops while paused" % typed_before_pause)
+		thud.set_process(false)
+		thud.call("_handle_pause_pressed")
+		await _frames(2)
+		var resumed: bool = not bool(thud.call("is_pause_open"))
+		thud.call("_update_subtitles", 0.05)
+		var st_resumed: Dictionary = thud.call("get_subtitle_state") as Dictionary
+		_check(resumed and _block_count(gs) == 0 and int(st_resumed.get("typed", -2)) > typed_before_pause and bool(st_resumed.get("cursor", false)) and absf(float(st_resumed.get("cursor_clock", -1.0)) - 0.05) < 0.001, "M6.5 pause reset: resuming releases the block, resumes typing (%d -> %d) and restarts the cursor visible (clock %.2f)" % [typed_before_pause, int(st_resumed.get("typed", -2)), float(st_resumed.get("cursor_clock", -1.0))])
+		thud.call("clear_transient_messages")
+
+		# Restore tree.
+		gs.set("local_player", saved_lp)
+		root.remove_child(fp)
+		fp.free()
+		thud.queue_free()
+		await _frames(2)
+		_check(gs.get("local_player") == saved_lp and _block_count(gs) == 0, "M6.5 motion: probe restored GameSession.local_player and left 0 UI blocks")
+
+
+# ===========================================================================
+# M6.5 audio phase: UI SFX probe (ArtAudio routing, modal chirps, button cues,
+# typewriter ticks, pause/skip stops, no gameplay-cue duplication, cleanup)
+# ===========================================================================
+
+func _count_audio_players_under(node: Node) -> int:
+	if node == null or not is_instance_valid(node):
+		return 0
+	var n: int = 0
+	for ch in node.find_children("*", "AudioStreamPlayer", true, false):
+		if ch is AudioStreamPlayer:
+			n += 1
+	return n
+
+
+## Deterministic cleanup / leak check: every AudioStreamPlayer under `node` must have its
+## auto-free `finished` signal wired; emitting it frees the player (headless-safe).
+## Returns the player count, or a negative number when a player lacks the auto-free hook.
+func _drain_sfx_under(node: Node) -> int:
+	if node == null or not is_instance_valid(node):
+		return 0
+	var players: Array[Node] = node.find_children("*", "AudioStreamPlayer", true, false)
+	var bad: int = 0
+	for ch in players:
+		var p: AudioStreamPlayer = ch as AudioStreamPlayer
+		if p == null:
+			continue
+		if p.finished.get_connections().size() <= 0:
+			bad += 1
+			continue
+		p.finished.emit()
+	if bad > 0:
+		return -bad
+	return players.size()
+
+
+func _probe_ui_audio() -> void:
+	print("[test_ui_save] M6.5 UI audio probe (ArtAudio routing, modal chirps, button cues, typewriter ticks, cleanup)")
+	var gs: Node = _autoload_node("GameSession")
+	var nm: Node = _autoload_node("NetworkManager")
+	if gs == null or nm == null:
+		_check(false, "M6.5 audio: GameSession + NetworkManager autoloads required")
+		return
+	var saved_lp: Node = gs.get("local_player") as Node
+	# Snapshot profile.cfg + in-memory profile (meta purchase / locker Apply semantic checks mutate it).
+	var prof_path: String = "user://profile.cfg"
+	var prof_had: bool = FileAccess.file_exists(prof_path)
+	var prof_backup: String = FileAccess.get_file_as_string(prof_path) if prof_had else ""
+	nm.call("get_profile")
+	var prof_mem: Dictionary = {}
+	var pv: Dictionary = nm.get("profile") as Dictionary
+	prof_mem = pv.duplicate(true)
+	UIArt.reset_ui_sfx_stats()
+	_check(_block_count(gs) == 0, "M6.5 audio: probe starts with 0 UI blocks")
+
+	# --- 1) Registry / helpers (8 UI ids, UI bus, mix trims) ---
+	var want_ids: Array[String] = ["ui_hover", "ui_click", "ui_confirm", "ui_error", "ui_modal_open", "ui_modal_close", "ui_typing_tick", "ui_ready_confirm"]
+	var ids_ok: bool = UIArt.ui_sfx_ids().size() == 8
+	for wid in want_ids:
+		if not UIArt.ui_sfx_ids().has(wid) or not UIArt.is_ui_sfx_id(wid) or not UIArt.has_ui_sfx(wid) or ArtAudio.category(wid) != "ui" or ArtAudio.bus_for(wid) != "UI" or ArtAudio.resolve_bus(wid, "UI") != "UI" or not is_equal_approx(ArtAudio.default_volume_db(wid), -8.0):
+			ids_ok = false
+	var ui_cat: PackedStringArray = ArtAudio.category_ids("ui")
+	_check(ids_ok and ui_cat.size() == 8, "M6.5 audio: the 8 UI ids exist in ArtAudio (category 'ui', bus 'UI', default -8 dB) and match ArtAudio.category_ids('ui') (%d)" % ui_cat.size())
+	var db_ok: bool = UIArt.ui_sfx_db("ui_hover") <= -14.0 and UIArt.ui_sfx_db("ui_typing_tick") >= -20.0 and UIArt.ui_sfx_db("ui_typing_tick") <= -16.0 and UIArt.ui_sfx_db("ui_click") <= -7.0 and UIArt.ui_sfx_db("ui_click") >= -10.0 and UIArt.ui_sfx_db("ui_confirm") <= -5.0 and UIArt.ui_sfx_db("ui_confirm") >= -8.0 and UIArt.ui_sfx_db("ui_ready_confirm") <= -5.0 and UIArt.ui_sfx_db("ui_ready_confirm") >= -8.0 and UIArt.ui_sfx_db("ui_modal_open") <= -7.0 and UIArt.ui_sfx_db("ui_modal_open") >= -10.0 and UIArt.ui_sfx_db("ui_modal_close") == UIArt.ui_sfx_db("ui_modal_open") and UIArt.ui_sfx_db("ui_error") <= -6.0 and UIArt.ui_sfx_db("ui_error") >= -9.0
+	_check(db_ok, "M6.5 audio: mix trims are quiet and balanced (hover %.0f / click %.1f / confirm %.1f / error %.1f / modal %.1f / tick %.0f / ready %.1f dB)" % [UIArt.ui_sfx_db("ui_hover"), UIArt.ui_sfx_db("ui_click"), UIArt.ui_sfx_db("ui_confirm"), UIArt.ui_sfx_db("ui_error"), UIArt.ui_sfx_db("ui_modal_open"), UIArt.ui_sfx_db("ui_typing_tick"), UIArt.ui_sfx_db("ui_ready_confirm")])
+
+	var host := CanvasLayer.new()
+	host.name = "M65AudioHost"
+	root.add_child(host)
+	await _frames(1)
+	UIArt.reset_ui_sfx_stats()
+	var p_click: AudioStreamPlayer = UIArt.play_ui_sfx(host, "ui_click")
+	var click_ok: bool = p_click != null and p_click.get_parent() == host and p_click.bus == "UI" and is_equal_approx(p_click.volume_db, UIArt.ui_sfx_db("ui_click")) and p_click.finished.get_connections().size() >= 1 and UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_last() == "ui_click" and UIArt.ui_sfx_last_parent() == host
+	_check(click_ok, "M6.5 audio: play_ui_sfx() parents ArtSfx_<id> under the given UI layer, routes it to the UI bus at the cue trim (-8 dB for ui_click) and wires auto-free on finished")
+	var p_conf: AudioStreamPlayer = UIArt.play_ui_sfx(host, "ui_confirm", 1.5, 1.1)
+	_check(p_conf != null and is_equal_approx(p_conf.volume_db, UIArt.ui_sfx_db("ui_confirm") + 1.5) and is_equal_approx(p_conf.pitch_scale, 1.1) and p_conf.bus == "UI" and UIArt.ui_sfx_count("ui_confirm") == 1, "M6.5 audio: play_ui_sfx() applies extra dB trim + pitch and counts the cue")
+	var rejected: Array = []
+	for bad_id in ["item_pickup", "item_equip", "item_drop", "item_swap", "walkie_on", "walkie_off", "chest_lamp_on", "robot_hurt", "no_such_sound", ""]:
+		if UIArt.play_ui_sfx(host, str(bad_id)) != null:
+			rejected.append(bad_id)
+	_check(rejected.is_empty() and UIArt.ui_sfx_count("item_pickup") == 0 and UIArt.ui_sfx_count("walkie_on") == 0 and UIArt.ui_sfx_count("item_equip") == 0 and UIArt.ui_sfx_last() == "ui_confirm", "M6.5 audio: play_ui_sfx() rejects gameplay / unknown ids (item_pickup, item_equip, item_drop, walkie_on/off, chest_lamp_on, robots...) so the UI never duplicates pickup / equip / walkie cues")
+	var det := Control.new()
+	_check(UIArt.play_ui_sfx(null, "ui_click") == null and UIArt.play_ui_sfx(det, "ui_click") == null, "M6.5 audio: play_ui_sfx() is safe for null / out-of-tree parents (returns null, no player created)")
+	det.free()
+	var drained0: int = _drain_sfx_under(host)
+	await _frames(2)
+	_check(drained0 == 2 and _count_audio_players_under(host) == 0, "M6.5 audio: helper players auto-free on finished (drained %d, %d left)" % [drained0, _count_audio_players_under(host)])
+
+	# --- Hover: per-button (140 ms) + global (50 ms) rate limit, deterministic clock ---
+	UIArt.reset_ui_sfx_stats()
+	var hb_a := Button.new()
+	hb_a.name = "HoverA"
+	var hb_b := Button.new()
+	hb_b.name = "HoverB"
+	host.add_child(hb_a)
+	host.add_child(hb_b)
+	var h1: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_a, 1000)
+	var h2: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_b, 1040)
+	var h3: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_a, 1070)
+	var h4: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_b, 1070)
+	var h5: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_b, 1120)
+	var h6: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_b, 1220)
+	var h7: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_a, 1225)
+	var h8: AudioStreamPlayer = UIArt.play_ui_hover(host, hb_a, 1280)
+	_check(h1 != null and h2 == null and h3 == null and h4 != null and h5 == null and h6 != null and h7 == null and h8 != null and UIArt.ui_sfx_count("ui_hover") == 4 and is_equal_approx(h1.volume_db, UIArt.ui_sfx_db("ui_hover")) and h1.bus == "UI", "M6.5 audio: hover is rate-limited per button (140 ms) and globally (50 ms) - 4 of 8 calls allowed, quiet %.0f dB on the UI bus" % UIArt.ui_sfx_db("ui_hover"))
+	var drained1: int = _drain_sfx_under(host)
+	await _frames(2)
+
+	# --- Button wiring: style_button() auto attach, modes, hover opt-out, ui_audio_parent ---
+	UIArt.reset_ui_sfx_stats()
+	var b_host := Control.new()
+	b_host.name = "M65ButtonHost"
+	b_host.size = Vector2(320, 120)
+	root.add_child(b_host)
+	await _frames(1)
+	var btn := Button.new()
+	btn.name = "WiredButton"
+	btn.text = "GO"
+	b_host.add_child(btn)
+	UIArt.style_button(btn, "primary")
+	_check(btn.has_meta("ui_sfx_wired"), "M6.5 audio: style_button() wires button cues once (ui_sfx_wired)")
+	btn.mouse_entered.emit()
+	var hv1: int = UIArt.ui_sfx_count("ui_hover")
+	btn.mouse_entered.emit()
+	var hv2: int = UIArt.ui_sfx_count("ui_hover")
+	_check(hv1 == 1 and hv2 == 1, "M6.5 audio: button hover plays ui_hover once and suppresses immediate repeats (count %d -> %d)" % [hv1, hv2])
+	btn.pressed.emit()
+	_check(UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_last() == "ui_click" and UIArt.ui_sfx_last_parent() == b_host, "M6.5 audio: default button press plays ui_click, parented to the top-level UI control")
+	UIArt.set_button_sfx(btn, "none")
+	btn.pressed.emit()
+	_check(UIArt.ui_sfx_count("ui_click") == 1, "M6.5 audio: set_button_sfx(btn, 'none') suppresses the generic click so handlers can play the outcome cue")
+	UIArt.set_button_sfx(btn, "confirm")
+	btn.pressed.emit()
+	UIArt.set_button_sfx(btn, "error")
+	btn.pressed.emit()
+	UIArt.set_button_sfx(btn, "ready_confirm")
+	btn.pressed.emit()
+	var modes_ok: bool = UIArt.ui_sfx_count("ui_confirm") == 1 and UIArt.ui_sfx_count("ui_error") == 1 and UIArt.ui_sfx_count("ui_ready_confirm") == 1 and UIArt.ui_sfx_count("ui_click") == 1
+	_check(modes_ok, "M6.5 audio: set_button_sfx() maps confirm / error / ready_confirm modes to ui_confirm / ui_error / ui_ready_confirm without extra clicks")
+	btn.disabled = true
+	UIArt.set_button_sfx(btn, "click")
+	btn.pressed.emit()
+	_check(UIArt.ui_sfx_count("ui_click") == 1, "M6.5 audio: a disabled button never emits a click cue")
+	btn.disabled = false
+	UIArt.reset_ui_sfx_stats()
+	var btn2 := Button.new()
+	btn2.name = "QuietHover"
+	b_host.add_child(btn2)
+	UIArt.style_button(btn2, "default")
+	UIArt.set_button_sfx(btn2, "click", false)
+	btn2.mouse_entered.emit()
+	_check(UIArt.ui_sfx_count("ui_hover") == 0, "M6.5 audio: set_button_sfx(btn, mode, false) disables hover only (0 hover cues)")
+	var cl := CanvasLayer.new()
+	b_host.add_child(cl)
+	var inner := Button.new()
+	cl.add_child(inner)
+	var par_ok: bool = UIArt.ui_audio_parent(inner) == cl and UIArt.ui_audio_parent(btn) == b_host and UIArt.ui_audio_parent(null) == null
+	_check(par_ok, "M6.5 audio: ui_audio_parent() prefers the enclosing CanvasLayer and falls back to the top-level scene control")
+	var dr_b: int = _drain_sfx_under(b_host)
+	await _frames(2)
+	_check(dr_b >= 0 and _count_audio_players_under(b_host) == 0, "M6.5 audio: button cue players are freed deterministically on finished (%d drained, %d left)" % [dr_b, _count_audio_players_under(b_host)])
+	root.remove_child(b_host)
+	b_host.free()
+	await _frames(1)
+
+	# --- 2) HubUI modal chirps, silent terminal switches, cancel-on-reopen, Esc/scrim clicks ---
+	var hub_script: Script = load("res://scripts/ui/hub_ui.gd") as Script
+	var hub: CanvasLayer = hub_script.new() as CanvasLayer
+	hub.name = "M65AudioHubUI"
+	root.add_child(hub)
+	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
+	hub.call("open_terminal", "locker")
+	var hub_open_ok: bool = UIArt.ui_sfx_count("ui_modal_open") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 0 and UIArt.ui_sfx_last() == "ui_modal_open" and UIArt.ui_sfx_last_parent() == hub and _count_audio_players_under(hub) >= 1
+	_check(hub_open_ok, "M6.5 audio: HubUI modal open plays ui_modal_open once, parented to the HubUI layer")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	hub.call("close_modal")
+	var hub_close_ok: bool = UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_count("ui_modal_open") == 1 and UIArt.ui_sfx_last() == "ui_modal_close" and UIArt.ui_sfx_last_parent() == hub
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	var hub_dr: int = _drain_sfx_under(hub)
+	await _frames(2)
+	_check(hub_close_ok and hub_dr >= 0 and _count_audio_players_under(hub) == 0 and not bool(hub.call("is_modal_open")) and _block_count(gs) == 0, "M6.5 audio: HubUI modal close plays ui_modal_close once and leaves no orphan AudioStreamPlayer after the fade (%d drained)" % hub_dr)
+	# Switching terminals while open: silent close + open chirp for the new terminal.
+	UIArt.reset_ui_sfx_stats()
+	hub.call("open_terminal", "locker")
+	hub.call("open_terminal", "meta_progression")
+	_check(UIArt.ui_sfx_count("ui_modal_open") == 2 and UIArt.ui_sfx_count("ui_modal_close") == 0, "M6.5 audio: switching hub terminals while a modal is open plays only open chirps (silent close, no double cue)")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	# Cancel-on-reopen: close cue once, reopening during the fade adds only the open cue.
+	UIArt.reset_ui_sfx_stats()
+	hub.call("close_modal")
+	hub.call("open_terminal", "locker")
+	_check(UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_count("ui_modal_open") == 1 and bool(hub.call("is_modal_open")) and _block_count(gs) == 1, "M6.5 audio: cancelling a close fade by reopening another terminal keeps exactly one close cue + one open cue (no double-close)")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	# Esc close = ui_click + one ui_modal_close.
+	UIArt.reset_ui_sfx_stats()
+	root.gui_release_focus()
+	for n in root.find_children("*", "", true, false):
+		if n.is_processing_input() or n.is_processing_unhandled_input():
+			var extra: String = ""
+			if n.has_method("is_open"):
+				extra += " is_open=" + str(n.call("is_open"))
+			if n.has_method("is_playing"):
+				extra += " is_playing=" + str(n.call("is_playing"))
+			if n.has_method("is_modal_open"):
+				extra += " is_modal_open=" + str(n.call("is_modal_open"))
+			if "visible" in n:
+				extra += " visible=" + str(n.get("visible"))
+			print("[dbg] input node: ", n.get_path(), " (", n.get_class(), ") in=", n.is_processing_input(), " unhandled=", n.is_processing_unhandled_input(), extra)
+	var dbg_mm: Node = root.get_node_or_null("MainMenu")
+	print("[dbg] MainMenu busy=", dbg_mm.get("_busy") if dbg_mm != null else "<none>", " paused=", paused, " root_children=", root.get_child_count())
+	await _push_escape()
+	print("[dbg] after esc: MainMenu busy=", dbg_mm.get("_busy") if dbg_mm != null else "<none>", " modal=", hub.call("is_modal_open"))
+	_check(UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_count("ui_modal_open") == 0 and not bool(hub.call("is_modal_open")) and _block_count(gs) == 0, "M6.5 audio: Esc-closing a hub modal plays ui_click + one ui_modal_close (click=%d close=%d open=%d modal=%s blocks=%d)" % [UIArt.ui_sfx_count("ui_click"), UIArt.ui_sfx_count("ui_modal_close"), UIArt.ui_sfx_count("ui_modal_open"), str(hub.call("is_modal_open")), _block_count(gs)])
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	# Scrim click close = ui_click + one ui_modal_close.
+	hub.call("open_terminal", "locker")
+	UIArt.reset_ui_sfx_stats()
+	var scrim: Control = hub.find_child("Scrim", true, false) as Control
+	if scrim != null:
+		var mb := InputEventMouseButton.new()
+		mb.button_index = MOUSE_BUTTON_LEFT
+		mb.pressed = true
+		scrim.gui_input.emit(mb)
+	await _frames(1)
+	_check(scrim != null and UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 1 and not bool(hub.call("is_modal_open")), "M6.5 audio: clicking the scrim plays ui_click + ui_modal_close and closes the modal")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+
+	# Semantic cues: meta archive error + confirm, locker Apply confirm, preset/chassis clicks.
+	UIArt.reset_ui_sfx_stats()
+	var prof_now: Dictionary = nm.get("profile") as Dictionary
+	prof_now["core_data"] = 0
+	prof_now["meta_upgrades"] = {"vitality": 0, "battery": 0, "stamina": 0}
+	nm.emit_signal("profile_updated", nm.call("get_profile"))
+	hub.call("open_terminal", "meta_progression")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	UIArt.reset_ui_sfx_stats()
+	await _press(hub, "MetaBuy_vitality")
+	await _frames(2)
+	_check(UIArt.ui_sfx_count("ui_error") == 1 and UIArt.ui_sfx_count("ui_confirm") == 0 and UIArt.ui_sfx_count("ui_click") == 0, "M6.5 audio: insufficient Core Data on a meta purchase plays ui_error only (no generic click)")
+	prof_now = nm.get("profile") as Dictionary
+	prof_now["core_data"] = 100
+	nm.emit_signal("profile_updated", nm.call("get_profile"))
+	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
+	await _press(hub, "MetaBuy_vitality")
+	await _frames(2)
+	_check(UIArt.ui_sfx_count("ui_confirm") == 1 and UIArt.ui_sfx_count("ui_error") == 0 and UIArt.ui_sfx_count("ui_click") == 0 and int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 1, "M6.5 audio: a successful meta purchase plays ui_confirm only (no click/error) and upgrades the profile")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	hub.call("open_terminal", "locker")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	UIArt.reset_ui_sfx_stats()
+	await _press(hub, "LockerApplyButton")
+	await _frames(2)
+	_check(UIArt.ui_sfx_count("ui_confirm") == 1 and UIArt.ui_sfx_count("ui_click") == 0 and UIArt.ui_sfx_count("ui_error") == 0, "M6.5 audio: applying the locker look plays ui_confirm only (no generic click)")
+	UIArt.reset_ui_sfx_stats()
+	await _press(hub, "ChassisButton_bulwark")
+	await _press(hub, "SuitPreset1")
+	await _frames(1)
+	_check(UIArt.ui_sfx_count("ui_click") == 2 and UIArt.ui_sfx_count("ui_confirm") == 0 and UIArt.ui_sfx_count("ui_error") == 0, "M6.5 audio: locker chassis / paint preset buttons play ordinary ui_click cues (click=%d confirm=%d error=%d)" % [UIArt.ui_sfx_count("ui_click"), UIArt.ui_sfx_count("ui_confirm"), UIArt.ui_sfx_count("ui_error")])
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	hub.call("close_modal")
+	hub.set_process(false)
+	hub.call("_step_modal_fx", 0.5)
+	var hub_dr2: int = _drain_sfx_under(hub)
+	await _frames(2)
+	root.remove_child(hub)
+	hub.free()
+	await _frames(1)
+	_check(hub_dr2 >= 0 and _block_count(gs) == 0, "M6.5 audio: hub semantic / modal audio probe left no players and 0 UI blocks")
+
+	# --- 3) AirlockUI modal chirps ---
+	var aui_script: Script = load("res://scripts/ui/airlock_ui.gd") as Script
+	var aui: CanvasLayer = aui_script.new() as CanvasLayer
+	aui.name = "M65AudioAirlockUI"
+	root.add_child(aui)
+	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
+	aui.call("open_terminal", "vending")
+	var a_open_ok: bool = UIArt.ui_sfx_count("ui_modal_open") == 1 and UIArt.ui_sfx_last_parent() == aui
+	aui.call("open_terminal", "ready_check")
+	var a_switch_ok: bool = UIArt.ui_sfx_count("ui_modal_open") == 2 and UIArt.ui_sfx_count("ui_modal_close") == 0
+	aui.set_process(false)
+	aui.call("_step_modal_fx", 0.5)
+	aui.call("close_modal")
+	var a_close_ok: bool = UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_last_parent() == aui
+	aui.set_process(false)
+	aui.call("_step_modal_fx", 0.5)
+	var a_dr: int = _drain_sfx_under(aui)
+	await _frames(2)
+	_check(a_open_ok and a_switch_ok and a_close_ok and a_dr >= 0 and _count_audio_players_under(aui) == 0 and _block_count(gs) == 0, "M6.5 audio: AirlockUI plays ui_modal_open on open / silent switch and ui_modal_close once on close, leaving no orphan players")
+	root.remove_child(aui)
+	aui.free()
+	await _frames(1)
+
+	# --- 4) PauseMenu chirps + click; HostSettings open/close (explicit only) ---
+	var pm_script: Script = load("res://scripts/ui/pause_menu.gd") as Script
+	var pm: CanvasLayer = pm_script.new() as CanvasLayer
+	pm.name = "M65AudioPause"
+	root.add_child(pm)
+	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
+	pm.call("open_menu")
+	var pm_open_ok: bool = UIArt.ui_sfx_count("ui_modal_open") == 1 and UIArt.ui_sfx_last_parent() == pm
+	pm.set_process(false)
+	pm.call("_step_panel_fx", 0.5)
+	UIArt.reset_ui_sfx_stats()
+	await _press(pm, "ControlsButton")
+	var pm_click_ok: bool = UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 0
+	pm.call("close_menu")
+	var pm_close_ok: bool = UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_last_parent() == pm
+	pm.set_process(false)
+	pm.call("_step_panel_fx", 0.5)
+	UIArt.reset_ui_sfx_stats()
+	pm.call("open_menu")
+	pm.set_process(false)
+	pm.call("_step_panel_fx", 0.5)
+	pm.call("close_menu")
+	pm.call("open_menu")
+	_check(UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_count("ui_modal_open") == 2 and bool(pm.call("is_open")) and _block_count(gs) == 1, "M6.5 audio: pause close/reopen keeps one close cue + one open cue per transition (no double-close)")
+	pm.set_process(false)
+	pm.call("_step_panel_fx", 0.5)
+	pm.call("close_menu")
+	pm.set_process(false)
+	pm.call("_step_panel_fx", 0.5)
+	var pm_dr: int = _drain_sfx_under(pm)
+	await _frames(2)
+	_check(pm_open_ok and pm_click_ok and pm_close_ok and pm_dr >= 0 and _count_audio_players_under(pm) == 0 and _block_count(gs) == 0, "M6.5 audio: PauseMenu plays ui_modal_open / ui_click / ui_modal_close on its own layer with no orphan players (open=%s click=%s close=%s drained=%d left=%d blocks=%d)" % [str(pm_open_ok), str(pm_click_ok), str(pm_close_ok), pm_dr, _count_audio_players_under(pm), _block_count(gs)])
+	root.remove_child(pm)
+	pm.free()
+	await _frames(1)
+
+	var hs_script: Script = load("res://scripts/ui/host_settings_ui.gd") as Script
+	var hs: Control = hs_script.new() as Control
+	hs.name = "M65AudioHostSettings"
+	root.add_child(hs)
+	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
+	hs.call("open_panel")
+	var hs_o1: int = UIArt.ui_sfx_count("ui_modal_open")
+	hs.call("open_panel")
+	var hs_o2: int = UIArt.ui_sfx_count("ui_modal_open")
+	var hs_parent_ok: bool = UIArt.ui_sfx_last_parent() == hs
+	hs.call("close_panel")
+	var hs_c1: int = UIArt.ui_sfx_count("ui_modal_close")
+	hs.call("open_panel")
+	hs.call("close_panel", true)
+	var hs_c2: int = UIArt.ui_sfx_count("ui_modal_close")
+	var hs_dr: int = _drain_sfx_under(hs)
+	await _frames(2)
+	_check(hs_o1 == 1 and hs_o2 == 1 and hs_parent_ok and hs_c1 == 1 and hs_c2 == 1 and hs_dr >= 0 and _count_audio_players_under(hs) == 0 and not hs.visible and _block_count(gs) == 0, "M6.5 audio: HostSettingsUI plays one open chirp (duplicate open_panel is silent) and one close chirp (silent switch close stays quiet); no orphan players")
+	root.remove_child(hs)
+	hs.free()
+	await _frames(1)
+
+	# --- 5) HUD typewriter ticks: subtitles + notifications, pause freeze, stop on completion ---
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "M65AudioHUD"
+	root.add_child(thud)
+	await _frames(2)
+	var fp := _FakePlayer.new()
+	fp.name = "M65AudioPlayer"
+	var inv := _FakeInventory.new()
+	inv.slots = [{"id": "walkie_talkie", "count": 1}, null, null, null]
+	fp.inventory = inv
+	fp.walkie_on = false
+	fp.walkie_charge = 100.0
+	root.add_child(fp)
+	gs.set("local_player", fp)
+	thud.set_process(false)
+	thud.call("_poll_state")
+	UIArt.reset_ui_sfx_stats()
+	thud.call("show_subtitle", "Mimic", "The corridor breathes behind you while the mimic practices your name again and again.", 6.0)
+	thud.call("_update_subtitles", 0.0)
+	var tick0: int = UIArt.ui_sfx_count("ui_typing_tick")
+	for i in range(10):
+		thud.call("_update_subtitles", 0.0)
+	var tick_cursor_only: int = UIArt.ui_sfx_count("ui_typing_tick")
+	for i in range(16):
+		thud.call("_update_subtitles", 0.05)
+	var tick_typing: int = UIArt.ui_sfx_count("ui_typing_tick")
+	var st_t: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	var typed_t: int = int(st_t.get("typed", 0))
+	_check(tick0 == 0 and tick_cursor_only == 0 and tick_typing >= 6 and tick_typing <= int(typed_t / 4) + 1, "M6.5 audio: HUD subtitle typing ticks only for newly revealed characters (0 during cursor-only frames, %d ticks after %d chars = 1 per ~4 chars)" % [tick_typing, typed_t])
+	var tick_player_ok: bool = false
+	var last_p: AudioStreamPlayer = null
+	for ch in thud.find_children("*", "AudioStreamPlayer", true, false):
+		last_p = ch as AudioStreamPlayer
+	if last_p != null:
+		tick_player_ok = last_p.volume_db <= -16.0 and last_p.volume_db >= -20.0 and last_p.bus == "UI" and last_p.pitch_scale >= 0.96 and last_p.pitch_scale <= 1.04 and last_p.finished.get_connections().size() >= 1
+	_check(tick_player_ok or _count_audio_players_under(thud) == 0, "M6.5 audio: subtitle ticks are quiet (-19 dB, UI bus, deterministic pitch 0.97-1.03) with auto-free wired")
+	thud.set("_sub_typed", float(int(st_t.get("total", 0))) + 1.0)
+	thud.call("_update_subtitles", 0.0)
+	thud.call("_update_subtitles", 0.0)
+	var tick_after_complete: int = UIArt.ui_sfx_count("ui_typing_tick")
+	for i in range(8):
+		thud.call("_update_subtitles", 0.05)
+	var tick_hold: int = UIArt.ui_sfx_count("ui_typing_tick")
+	_check(tick_hold == tick_after_complete and tick_hold <= tick_typing + 1 and str((thud.call("get_subtitle_state") as Dictionary).get("phase", "")) == "holding", "M6.5 audio: subtitle ticks stop as soon as the line completes (typing %d -> complete %d -> holding %d)" % [tick_typing, tick_after_complete, tick_hold])
+	thud.call("clear_transient_messages")
+	UIArt.reset_ui_sfx_stats()
+	thud.call("post_notification", "Recorder pack at 82% — telemetry archived and still transmitting.")
+	thud.call("_update_notifications", 0.0)
+	var nt0: int = UIArt.ui_sfx_count("ui_typing_tick")
+	for i in range(14):
+		thud.call("_update_notifications", 0.04)
+	var nt1: int = UIArt.ui_sfx_count("ui_typing_tick")
+	thud.set("_notif_typed", 999.0)
+	thud.call("_update_notifications", 0.0)
+	var nt2: int = UIArt.ui_sfx_count("ui_typing_tick")
+	for i in range(8):
+		thud.call("_update_notifications", 0.05)
+	var nt3: int = UIArt.ui_sfx_count("ui_typing_tick")
+	_check(nt0 == 0 and nt1 >= 6 and nt3 == nt2 and str((thud.call("get_notification_state") as Dictionary).get("phase", "")) == "holding", "M6.5 audio: HUD notification typing ticks with the same cadence (%d ticks) and stops at completion (hold %d -> %d)" % [nt1, nt2, nt3])
+	thud.call("clear_transient_messages")
+	# Pause: no ticks while paused; ticking resumes after resume.
+	UIArt.reset_ui_sfx_stats()
+	thud.call("show_subtitle", "Radio", "Paused while typing stays frozen on screen until resumed.", 6.0)
+	for i in range(8):
+		thud.call("_update_subtitles", 0.05)
+	var tick_before_pause: int = UIArt.ui_sfx_count("ui_typing_tick")
+	thud.call("_handle_pause_pressed")
+	thud.set_process(true)
+	await _wait(0.16)
+	var tick_paused: int = UIArt.ui_sfx_count("ui_typing_tick")
+	var st_paused: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	thud.set_process(false)
+	thud.call("_handle_pause_pressed")
+	await _frames(2)
+	for i in range(6):
+		thud.call("_update_subtitles", 0.05)
+	var tick_resumed: int = UIArt.ui_sfx_count("ui_typing_tick")
+	_check(tick_before_pause >= 1 and tick_paused == tick_before_pause and not bool(st_paused.get("cursor", true)) and str(st_paused.get("phase", "")) == "typing" and tick_resumed > tick_before_pause, "M6.5 audio: no typewriter ticks (and cursor stops) while paused; ticking resumes after the pause closes (before %d -> paused %d -> resumed %d)" % [tick_before_pause, tick_paused, tick_resumed])
+	thud.call("clear_transient_messages")
+	# Hotbar pulse / battery flash / walkie flash stay visual-only: no gameplay cue ids from the UI.
+	UIArt.reset_ui_sfx_stats()
+	inv.slots = [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, null, null]
+	fp.selected_slot = 1
+	thud.call("_update_hotbar", fp)
+	fp.walkie_charge = 64.0
+	fp.walkie_on = true
+	thud.call("_poll_state")
+	await _frames(1)
+	var keys_after: Dictionary = (UIArt.get_ui_sfx_stats() as Dictionary).get("counts", {}) as Dictionary
+	var dup_ok: bool = keys_after.is_empty()
+	for dup_id in ["item_pickup", "item_equip", "item_drop", "item_swap", "walkie_on", "walkie_off", "chest_lamp_on"]:
+		if UIArt.ui_sfx_count(dup_id) != 0 or keys_after.has(dup_id):
+			dup_ok = false
+	for ch in thud.find_children("*", "AudioStreamPlayer", true, false):
+		var nm_s: String = str(ch.name)
+		if nm_s.contains("item_") or nm_s.contains("walkie_") or nm_s.contains("chest_lamp"):
+			dup_ok = false
+	_check(dup_ok, "M6.5 audio: HUD hotbar pulse / battery flash / walkie chip flash triggers play no gameplay cues (item_pickup, item_equip, item_drop, walkie_on/off, chest_lamp_on stay at 0 and no such players exist)")
+	var thud_dr: int = _drain_sfx_under(thud)
+	await _frames(2)
+	var thud_left: int = _count_audio_players_under(thud)
+	gs.set("local_player", saved_lp)
+	root.remove_child(fp)
+	fp.free()
+	root.remove_child(thud)
+	thud.free()
+	await _frames(2)
+	_check(thud_dr >= 0 and thud_left == 0 and _block_count(gs) == 0, "M6.5 audio: HUD probe leaves 0 UI blocks and no orphan SFX players (%d drained)" % thud_dr)
+
+	# --- 6) IntroCutscene typed lines: ui_typing_tick cadence + skip stops ticks immediately ---
+	var ic_script: Script = load("res://scripts/ui/intro_cutscene.gd") as Script
+	var ic: CanvasLayer = ic_script.new() as CanvasLayer
+	ic.name = "M65AudioIntro"
+	root.add_child(ic)
+	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
+	ic.set("fast_mode", false)
+	ic.call("play_intro", false, true)
+	var boot_wait: bool = await _poll_until(_intro_phase_is.bind(ic, "boot_commands"), 3.0, 0.02)
+	await _wait(0.55)
+	var ic_ticks1: int = UIArt.ui_sfx_count("ui_typing_tick")
+	var ic_played1: Array = ic.call("get_played_sound_ids") as Array
+	var ic_boot_ok: bool = ic_ticks1 >= 4 and ic_played1.has("boot_relay_click") and ic_played1.has("boot_fan_spinup") and not ic_played1.has("ui_typing_tick")
+	_check(boot_wait and ic_boot_ok, "M6.5 audio: IntroCutscene typed boot commands tick through ui_typing_tick (%d ticks in 0.55 s) while the boot sound ids stay unchanged" % ic_ticks1)
+	ic.call("skip")
+	var ic_done: bool = await _poll_until(_intro_not_playing.bind(ic), 3.0, 0.02)
+	var ic_ticks_after_skip: int = UIArt.ui_sfx_count("ui_typing_tick")
+	await _wait(0.3)
+	var ic_ticks_later: int = UIArt.ui_sfx_count("ui_typing_tick")
+	_check(ic_done and ic_ticks_later == ic_ticks_after_skip and _count_audio_players_under(ic) == 0, "M6.5 audio: skipping the intro stops typewriter ticks immediately and frees every boot/UI player (%d -> %d ticks after 0.3 s, %d players left)" % [ic_ticks_after_skip, ic_ticks_later, _count_audio_players_under(ic)])
+	root.remove_child(ic)
+	ic.free()
+	await _frames(2)
+
+	# --- Cleanup: restore the profile snapshot ---
+	if prof_had:
+		var pf: FileAccess = FileAccess.open(prof_path, FileAccess.WRITE)
+		if pf != null:
+			pf.store_string(prof_backup)
+			pf.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(prof_path))
+	if not prof_mem.is_empty():
+		nm.set("profile", prof_mem.duplicate(true))
+	UIArt.reset_ui_sfx_stats()
+	await _frames(2)
+	_check(_block_count(gs) == 0 and str(gs.get("phase")) == "menu" and not bool(nm.call("is_online")), "M6.5 audio: probe finished cleanly on the menu with 0 UI blocks and networking offline")

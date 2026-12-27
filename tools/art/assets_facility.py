@@ -5,7 +5,7 @@ the manifest / docstring notes a wall or hinge pivot. See finish_asset()/asset_m
 """
 import math
 
-from lib_art import (PI, TAU, add_box, add_clump, add_cyl, add_prism, add_puddle, add_raw,
+from lib_art import (parent_to, add_group, PI, TAU, add_box, add_clump, add_cyl, add_prism, add_puddle, add_raw,
                      add_sphere, add_streak, add_torus, add_tube, bake_local, bolts, finish_asset,
                      join, reset, set_pivot)
 from mathutils import Matrix, Vector
@@ -75,9 +75,16 @@ def _elevator_arch():
                        "2.25 m clear doorway, riveted steel pylons with chipped hazard paint, caged "
                        "amber beacons + dim red lamps, pitted teal status ring (E_Cyan) on header, "
                        "worn painted floor chevrons, moss/rust/puddles. Origin floor centre of doorway.",
-        "notes": "Recolour E_Cyan status ring to green when unlocked; pulse E_Amber beacons (dim practicals).",
+        "notes": "Articulated nodes (world pivots Godot): Elevator_Arch (static portal frame) with children "
+                 "Elevator_Ring (pivot (0, 2.55, -0.43) = status ring centre; RingBack, StatusRingOuter "
+                 "E_Cyan, StatusRingInner, RingGlyphV/H, RingCore; spin about local Z) and Elevator_Beacon_L/R "
+                 "(beacon pivots (-/+1.24, 2.735, -0.405); base + amber dome E_Amber + cages). Recolour E_Cyan "
+                 "status ring to green when unlocked; pulse E_Amber beacons (dim practicals). No gate slabs "
+                 "in this GLB (blast_door is placed separately by Level).",
     })
     p = []
+    ring = []
+    beacons = {-1.0: [], 1.0: []}
     # pylons
     for s in (-1.0, 1.0):
         cx = s * 1.31
@@ -108,12 +115,12 @@ def _elevator_arch():
         # inner beacon on pillar face
         p.append(add_cyl(f"RedBeaconBase{s}", 0.05, 0.05, (s * 0.985, 0.22, 2.06), "M_Steel_Dark", rot=(0, PI * 0.5, 0), segs=10))
         p.append(add_sphere(f"RedBeacon{s}", 0.042, (s * 0.958, 0.22, 2.06), "E_Red", subdiv=2))
-        # top amber beacon with cage
+        # top amber beacon with cage -> Elevator_Beacon_L/R (pivot at the dome centre)
         bx, by, bz = s * 1.24, 0.36, 2.735
-        p.append(add_cyl(f"BeaconBase{s}", 0.075, 0.06, (bx, by, bz), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=12, bevel=0.01))
-        p.append(add_sphere(f"BeaconDome{s}", 0.064, (bx, by + 0.045, bz), "E_Amber", scale=(1.0, 0.9, 1.0), subdiv=2))
-        p.append(add_torus(f"BeaconCageA{s}", 0.07, 0.009, (bx, by + 0.04, bz), "M_Steel_Dark", rot=(0.0, 0.0, 0.0), major_segs=14, minor_segs=5))
-        p.append(add_torus(f"BeaconCageB{s}", 0.07, 0.009, (bx, by + 0.04, bz), "M_Steel_Dark", rot=(PI * 0.5, 0.0, 0.0), major_segs=14, minor_segs=5))
+        beacons[s].append(add_cyl(f"BeaconBase{s}", 0.075, 0.06, (bx, by, bz), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=12, bevel=0.01))
+        beacons[s].append(add_sphere(f"BeaconDome{s}", 0.064, (bx, by + 0.045, bz), "E_Amber", scale=(1.0, 0.9, 1.0), subdiv=2))
+        beacons[s].append(add_torus(f"BeaconCageA{s}", 0.07, 0.009, (bx, by + 0.04, bz), "M_Steel_Dark", rot=(0.0, 0.0, 0.0), major_segs=14, minor_segs=5))
+        beacons[s].append(add_torus(f"BeaconCageB{s}", 0.07, 0.009, (bx, by + 0.04, bz), "M_Steel_Dark", rot=(PI * 0.5, 0.0, 0.0), major_segs=14, minor_segs=5))
     # header / lintel
     p.append(add_box("Header", (3.2, 0.78, 0.62), (0, 0, 2.53), "M_Steel_Dark", bevel=0.06))
     p.append(add_box("LintelBeam", (2.06, 0.72, 0.10), (0, 0, 2.26), "M_Steel_Light", bevel=0.02))
@@ -123,14 +130,14 @@ def _elevator_arch():
     p.append(add_box("HeaderRustR", (0.30, 0.04, 0.44), (1.28, 0.41, 2.54), "M_Rust", bevel=0.014))
     _hazard(p, "HeaderHazard", 0.92, 1.44, 0.435, 2.54, n=4, w=0.06, h=0.30, tilt=0.62)
     _hazard(p, "HeaderHazardL", -1.44, -0.92, 0.435, 2.54, n=4, w=0.06, h=0.30, tilt=0.62)
-    # status ring
+    # status ring -> Elevator_Ring (child of Elevator_Arch, pivot at ring centre; spin about local Z)
     rc = Vector((0.0, 0.43, 2.55))
-    p.append(add_cyl("RingBack", 0.30, 0.05, rc, "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=24, bevel=0.012))
-    p.append(add_torus("StatusRingOuter", 0.245, 0.042, rc + Vector((0, 0.045, 0)), "E_Cyan", rot=(PI * 0.5, 0, 0), major_segs=28, minor_segs=8))
-    p.append(add_torus("StatusRingInner", 0.165, 0.022, rc + Vector((0, 0.055, 0)), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), major_segs=24, minor_segs=6))
-    p.append(add_box("RingGlyphV", (0.045, 0.03, 0.17), rc + Vector((0, 0.05, 0)), "E_Cyan", bevel=0.008))
-    p.append(add_box("RingGlyphH", (0.13, 0.03, 0.04), rc + Vector((0, 0.05, 0.0)), "E_Cyan", bevel=0.008))
-    p.append(add_sphere("RingCore", 0.035, rc + Vector((0, 0.06, 0)), "M_Steel_Light", subdiv=2))
+    ring.append(add_cyl("RingBack", 0.30, 0.05, rc, "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=24, bevel=0.012))
+    ring.append(add_torus("StatusRingOuter", 0.245, 0.042, rc + Vector((0, 0.045, 0)), "E_Cyan", rot=(PI * 0.5, 0, 0), major_segs=28, minor_segs=8))
+    ring.append(add_torus("StatusRingInner", 0.165, 0.022, rc + Vector((0, 0.055, 0)), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), major_segs=24, minor_segs=6))
+    ring.append(add_box("RingGlyphV", (0.045, 0.03, 0.17), rc + Vector((0, 0.05, 0)), "E_Cyan", bevel=0.008))
+    ring.append(add_box("RingGlyphH", (0.13, 0.03, 0.04), rc + Vector((0, 0.05, 0.0)), "E_Cyan", bevel=0.008))
+    ring.append(add_sphere("RingCore", 0.035, rc + Vector((0, 0.06, 0)), "M_Steel_Light", subdiv=2))
     # header top vents + conduit
     for i in range(3):
         p.append(add_box(f"HeaderVent{i}", (0.42, 0.03, 0.03), (-0.72, 0.30, 2.80 + 0.0 - i * 0.0), "M_Black")) if False else None
@@ -168,7 +175,12 @@ def _elevator_arch():
     p.append(add_streak("PylonRustLow", (-1.52, 0.43, 1.10), 0.46, width=0.06, thick=0.024, mat="M_Rust_Dark", seed=88))
     p.append(add_puddle("DoorPuddle", (0.12, 0.26, 0.03), 0.56, 0.20, "M_Puddle", seed=89))
     p.append(add_puddle("DoorSlime", (-0.34, 0.08, 0.031), 0.32, 0.16, "M_Slime", seed=91))
-    join(p, "Elevator_Arch", pivot=(0.0, 0.0, 0.0))
+    arch_ob = join(p, "Elevator_Arch", pivot=(0.0, 0.0, 0.0))
+    ring_ob = join(ring, "Elevator_Ring", pivot=tuple(rc))
+    parent_to(ring_ob, arch_ob)
+    for s, side in ((-1.0, "L"), (1.0, "R")):
+        b_ob = join(beacons[s], f"Elevator_Beacon_{side}", pivot=(s * 1.24, 0.405, 2.735))
+        parent_to(b_ob, arch_ob)
     return finish_asset()
 
 
@@ -183,9 +195,13 @@ def _blast_door():
                        "high x 0.39 m deep. Origin at slab centre (Godot (0, 1.42, 0)); front -Z. Chipped "
                        "ochre hazard stripes, oxide-red bands, dim red strips (E_Red), locking pins, "
                        "double-sided ribs, moss/rust streaks.",
-        "notes": "Slide along +X/-X for opening animation; tint E_Red for lockdown/alarm states.",
+        "notes": "Articulated nodes (world pivots Godot): Blast_Door (slab + plates + ribs + beacons, pivot "
+                 "(0, 1.42, 0); slide along +X/-X for opening animation) with children BlastDoor_Bolt_L and "
+                 "BlastDoor_Bolt_R (locking pin stacks, pivots (-/+1.455, 1.42, 0.0); translate along local X "
+                 "to slam/lock in or out). No hydraulic arms in this GLB. Tint E_Red for lockdown/alarm states.",
     })
     p = []
+    bolts_parts = {-1.0: [], 1.0: []}
     zc = 1.42
     # slab + roller seals
     p.append(add_box("Slab", (2.96, 0.20, 2.74), (0, 0, zc), "M_Steel_Dark", bevel=0.04))
@@ -215,11 +231,11 @@ def _blast_door():
         # vertical side ribs
         for z in (0.32, 1.02, 1.86, 2.52):
             p.append(add_box(f"SideRib{s}_{z}", (0.09, 0.05, 0.54), (s * 1.40, 0.155, z), "M_Steel_Dark", bevel=0.018)) if z in (0.32, 2.52) else None
-        # locking pins on outer edges
+        # locking pins on outer edges -> BlastDoor_Bolt_L/R (pivot at the middle pin centre)
         for z in (0.78, 1.42, 2.06):
-            p.append(add_cyl(f"LockPin{s}_{z}", 0.055, 0.11, (s * 1.455, 0.0, z), "M_Steel_Light", rot=(0, PI * 0.5, 0),
-                             segs=10, bevel=0.012))
-            p.append(add_cyl(f"LockPinGlow{s}_{z}", 0.028, 0.02, (s * 1.462, 0.0, z), "E_Amber", rot=(0, PI * 0.5, 0), segs=8))
+            bolts_parts[s].append(add_cyl(f"LockPin{s}_{z}", 0.055, 0.11, (s * 1.455, 0.0, z), "M_Steel_Light", rot=(0, PI * 0.5, 0),
+                                          segs=10, bevel=0.012))
+            bolts_parts[s].append(add_cyl(f"LockPinGlow{s}_{z}", 0.028, 0.02, (s * 1.462, 0.0, z), "E_Amber", rot=(0, PI * 0.5, 0), segs=8))
     # central spine + warning emblem
     p.append(add_box("CenterSpine", (0.46, 0.10, 2.72), (0, 0.13, zc), "M_Steel", bevel=0.03))
     p.append(add_box("CenterGroove", (0.035, 0.03, 2.50), (0, 0.186, zc), "M_Black", bevel=0.008))
@@ -258,7 +274,10 @@ def _blast_door():
     p.append(add_clump("DoorMossR", (1.18, 0.175, 0.21), (0.18, 0.10, 0.20), "M_Moss", seed=95, blobs=3))
     p.append(add_clump("DoorMossTop", (-1.05, 0.14, 2.58), (0.22, 0.08, 0.14), "M_Moss_Dark", seed=97, blobs=3))
     p.append(add_box("DoorPatch", (0.30, 0.03, 0.22), (0.62, 0.175, 0.92), "M_Rust", rot=(0.0, 0.08, 0.0), bevel=0.02))
-    join(p, "Blast_Door", pivot=(0.0, 0.0, zc))
+    slab_ob = join(p, "Blast_Door", pivot=(0.0, 0.0, zc))
+    for s, side in ((-1.0, "L"), (1.0, "R")):
+        bolt_ob = join(bolts_parts[s], f"BlastDoor_Bolt_{side}", pivot=(s * 1.455, 0.0, zc))
+        parent_to(bolt_ob, slab_ob)
     return finish_asset()
 
 
@@ -951,25 +970,37 @@ def _vent_grate():
         "category": "facility_kit",
         "description": "Vent grille 0.72 x 0.72 x 0.075 m, flat in the XY plane (top at Godot y=+0.035, "
                        "back cavity at y=-0.04). Origin at plate centre. Louvred slats, frame, bolts.",
-        "notes": "For floor place at y=0.04; rotate 90 deg about X to mount on walls (front faces out).",
+        "notes": "Articulated nodes (world pivots Godot): Vent_Grate (static frame/cavity/bolts/moss, origin "
+                 "centre) -> Vent_Louvers (group node at origin) -> Vent_Louver_0..8 (one mesh per slat, "
+                 "pivot at the slat centre (0, 0.008, -y); rotate each about local X to open, or hide/move "
+                 "the Vent_Louvers group for a gas burst). For floor place at y=0.04; rotate 90 deg about X "
+                 "to mount on walls (front faces out).",
     })
     p = []
+    louvers = []
     p.append(add_box("Cavity", (0.66, 0.66, 0.03), (0, 0, -0.022), "M_Black", bevel=0.006))
     for s in (-1.0, 1.0):
         p.append(add_box(f"FrameY{s}", (0.74, 0.07, 0.065), (0, s * 0.335, 0.0), "M_Steel_Dark", bevel=0.016))
         p.append(add_box(f"FrameX{s}", (0.07, 0.60, 0.065), (s * 0.335, 0, 0.0), "M_Steel_Dark", bevel=0.016))
         for sy in (-1.0, 1.0):
             p.append(add_cyl(f"Bolt{s}_{sy}", 0.026, 0.022, (s * 0.335, sy * 0.335, 0.04), "M_Steel_Light", segs=6, bevel=0.004))
+    louver_ys = []
     for i in range(9):
         y = -0.27 + i * 0.0675
-        p.append(add_box(f"Slat{i}", (0.60, 0.06, 0.018), (0, y, 0.008), "M_Steel", rot=(0.55, 0, 0), bevel=0.006))
+        louver_ys.append(y)
+        louvers.append(add_box(f"Slat{i}", (0.60, 0.06, 0.018), (0, y, 0.008), "M_Steel", rot=(0.55, 0, 0), bevel=0.006))
     p.append(add_box("CrossBar", (0.05, 0.62, 0.03), (0, 0, 0.022), "M_Steel_Dark", bevel=0.008))
     # bunker growth: moss creeping in through the grille edges, rust eating one corner
     p.append(add_clump("GrateMossA", (-0.30, 0.335, 0.035), (0.15, 0.20, 0.045), "M_Moss_Dark", seed=241, blobs=4))
     p.append(add_clump("GrateMossB", (0.18, -0.34, 0.035), (0.22, 0.10, 0.04), "M_Moss", seed=242, blobs=3))
     p.append(add_clump("GrateRustA", (0.30, 0.08, 0.035), (0.08, 0.26, 0.035), "M_Rust", seed=243, blobs=3))
     p.append(add_clump("GrateMossC", (0.24, 0.16, 0.04), (0.10, 0.14, 0.045), "M_Moss_Dark", seed=244, blobs=2))
-    join(p, "Vent_Grate", pivot=(0.0, 0.0, 0.0))
+    grate_ob = join(p, "Vent_Grate", pivot=(0.0, 0.0, 0.0))
+    louver_grp = add_group("Vent_Louvers", pivot=(0.0, 0.0, 0.0))
+    parent_to(louver_grp, grate_ob)
+    for i, slat in enumerate(louvers):
+        slat_ob = join([slat], f"Vent_Louver_{i}", pivot=(0.0, louver_ys[i], 0.008))
+        parent_to(slat_ob, louver_grp)
     return finish_asset()
 
 
@@ -983,9 +1014,15 @@ def _tripwire_emitter():
         "description": "Laser tripwire emitter post ~1.24 m: weighted base with amber band, cable-wrapped "
                        "post, gimbal head with barrel + red lens (LaserLens) facing Godot -Z at "
                        "local (0, 1.02, -0.27). Origin floor centre.",
-        "notes": "Beam start approx local (0, 1.02, -0.27) Godot; aim barrel at partner post.",
+        "notes": "Beam start approx local (0, 1.02, -0.27) Godot; aim barrel at partner post. Articulated "
+                 "nodes (world pivots Godot): Tripwire_Emitter (static base/post/gimbal ball/yoke/coil, "
+                 "origin floor centre) -> Emitter_Rotor (yaw pivot (0, 0.94, 0.0) at the gimbal ball centre; "
+                 "head housing, armor, LEDs, fins, antenna, rust) -> Emitter_Lens (pitch/spin pivot "
+                 "(0, 1.025, -0.275) at the lens centre; barrel, muzzle, LaserLens lens + core).",
     })
     p = []
+    rot = []
+    lens_parts = []
     p.append(add_box("Base", (0.40, 0.40, 0.07), (0, 0, 0.035), "M_Steel_Dark", bevel=0.022))
     for s in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
@@ -1009,21 +1046,22 @@ def _tripwire_emitter():
     for s in (-1.0, 1.0):
         p.append(add_box(f"YokeArm{s}", (0.035, 0.10, 0.20), (s * 0.12, 0.02, 1.0), "M_Steel_Dark", bevel=0.012))
     p.append(add_sphere("YokeCross", 0.04, (0, 0.02, 1.02), "M_Steel_Light", subdiv=1)) if False else None
-    p.append(add_box("Head", (0.21, 0.30, 0.155), (0, 0.03, 1.025), "M_Steel_Dark", bevel=0.032))
-    p.append(add_cyl("Barrel", 0.065, 0.14, (0, 0.165, 1.025), "M_Steel_Light", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.012))
-    p.append(add_cyl("Muzzle", 0.078, 0.05, (0, 0.245, 1.025), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.01))
-    p.append(add_cyl("Lens", 0.056, 0.028, (0, 0.275, 1.025), "LaserLens", rot=(PI * 0.5, 0, 0), segs=14))
-    p.append(add_sphere("LensCore", 0.03, (0, 0.288, 1.025), "LaserLens", subdiv=2))
+    # --- head assembly -> Emitter_Rotor (yaw at the gimbal ball) -> Emitter_Lens (barrel + lens) ---
+    rot.append(add_box("Head", (0.21, 0.30, 0.155), (0, 0.03, 1.025), "M_Steel_Dark", bevel=0.032))
+    lens_parts.append(add_cyl("Barrel", 0.065, 0.14, (0, 0.165, 1.025), "M_Steel_Light", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.012))
+    lens_parts.append(add_cyl("Muzzle", 0.078, 0.05, (0, 0.245, 1.025), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.01))
+    lens_parts.append(add_cyl("Lens", 0.056, 0.028, (0, 0.275, 1.025), "LaserLens", rot=(PI * 0.5, 0, 0), segs=14))
+    lens_parts.append(add_sphere("LensCore", 0.03, (0, 0.288, 1.025), "LaserLens", subdiv=2))
     # head armor, warning strip, side sensor pods, antenna
-    p.append(add_box("HeadTopPlate", (0.19, 0.24, 0.03), (0, 0.02, 1.112), "M_Steel", bevel=0.01))
-    p.append(add_box("HeadAmberStrip", (0.13, 0.025, 0.03), (0, 0.19, 1.108), "M_Amber", bevel=0.008))
+    rot.append(add_box("HeadTopPlate", (0.19, 0.24, 0.03), (0, 0.02, 1.112), "M_Steel", bevel=0.01))
+    rot.append(add_box("HeadAmberStrip", (0.13, 0.025, 0.03), (0, 0.19, 1.108), "M_Amber", bevel=0.008))
     for s in (-1.0, 1.0):
-        p.append(add_cyl(f"SidePod{s}", 0.038, 0.055, (s * 0.128, 0.03, 1.04), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=10, bevel=0.008))
-        p.append(add_sphere(f"SideLed{s}", 0.014, (s * 0.158, 0.03, 1.055), "E_Amber", subdiv=1))
+        rot.append(add_cyl(f"SidePod{s}", 0.038, 0.055, (s * 0.128, 0.03, 1.04), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=10, bevel=0.008))
+        rot.append(add_sphere(f"SideLed{s}", 0.014, (s * 0.158, 0.03, 1.055), "E_Amber", subdiv=1))
     for i in range(3):
-        p.append(add_box(f"RearFin{i}", (0.012, 0.035, 0.12), (-0.05 + i * 0.05, -0.125, 1.035), "M_Steel", bevel=0.003))
-    p.append(add_cyl("Antenna", 0.011, 0.18, (-0.08, -0.07, 1.19), "M_Steel_Light", segs=6))
-    p.append(add_sphere("AntennaTip", 0.02, (-0.08, -0.07, 1.285), "E_Red", subdiv=1))
+        rot.append(add_box(f"RearFin{i}", (0.012, 0.035, 0.12), (-0.05 + i * 0.05, -0.125, 1.035), "M_Steel", bevel=0.003))
+    rot.append(add_cyl("Antenna", 0.011, 0.18, (-0.08, -0.07, 1.19), "M_Steel_Light", segs=6))
+    rot.append(add_sphere("AntennaTip", 0.02, (-0.08, -0.07, 1.285), "E_Red", subdiv=1))
     p.append(add_tube("HeadCable", [(0.09, -0.11, 0.97), (0.12, -0.16, 0.88), (0.08, -0.1, 0.76), (0.05, -0.03, 0.66)],
                       0.016, "M_Rubber", sides=6, samples=3))
     # abandoned tripwire post: moss at the base, rust streaks on post and gimbal head, mud
@@ -1031,9 +1069,13 @@ def _tripwire_emitter():
     p.append(add_clump("EmitMossB", (0.14, -0.10, 0.095), (0.12, 0.14, 0.06), "M_Moss", seed=254, blobs=3))
     p.append(add_streak("PostRust", (0.022, 0.044, 0.86), 0.32, width=0.035, thick=0.02, mat="M_Rust", seed=252))
     p.append(add_streak("PostRustB", (-0.02, -0.04, 0.62), 0.24, width=0.03, thick=0.018, mat="M_Rust_Dark", seed=255))
-    p.append(add_clump("HeadRust", (0.045, 0.06, 1.13), (0.15, 0.20, 0.03), "M_Rust", seed=253, blobs=3))
+    rot.append(add_clump("HeadRust", (0.045, 0.06, 1.13), (0.15, 0.20, 0.03), "M_Rust", seed=253, blobs=3))
     p.append(add_puddle("EmitPuddle", (-0.06, 0.18, 0.004), 0.20, 0.12, "M_Slime", seed=256))
-    join(p, "Tripwire_Emitter", pivot=(0.0, 0.0, 0.0))
+    emit_ob = join(p, "Tripwire_Emitter", pivot=(0.0, 0.0, 0.0))
+    rotor_ob = join(rot, "Emitter_Rotor", pivot=(0.0, 0.0, 0.94))
+    lens_ob = join(lens_parts, "Emitter_Lens", pivot=(0.0, 0.275, 1.025))
+    parent_to(rotor_ob, emit_ob)
+    parent_to(lens_ob, rotor_ob)
     return finish_asset()
 
 

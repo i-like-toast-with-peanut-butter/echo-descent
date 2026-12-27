@@ -11,7 +11,7 @@ E_Teal, E_Red, E_Green, ...) so ArtLibrary tinting / ArtMaterials.restyle keep w
 import math
 
 from lib_art import (PI, TAU, add_box, add_clump, add_cyl, add_puddle, add_sphere, add_streak, add_torus,
-                     add_tube, bolts, finish_asset, join, reset)
+                     add_tube, bolts, finish_asset, join, parent_to, reset)
 from old_hw import (coil_cord, crt, front_handle, gauge, handset, key_bank, knob, lamp, louvers, panel_rivets,
                     pn, rect_rivets, rivet_list, rx, sevenseg, side_handle, spread, stencil_row, tape_reel, toggle,
                     toggle_guard)
@@ -468,8 +468,10 @@ def build_supply_cache():
                        "hazard chevrons, steel banding over the hinged lid, side grab handles. Nodes: "
                        "Cache_Body (origin floor centre) and Cache_Lid (pivot at rear hinge, Godot "
                        "(0, 0.665, 0.405)).",
-        "notes": "Rotate Cache_Lid.rotation.x to -1.25 rad to open. Beacon E_Amber, reader E_Cyan, inner "
-                 "E_Green plate revealed when opened, tiny E_Green lock lamp.",
+        "notes": "Hierarchy: Cache_Body (origin floor centre) -> child Cache_Lid (rear-top hinge pivot Godot "
+                 "(0, 0.665, 0.405); parent-relative local transform same value since Cache_Body is at the "
+                 "origin). Rotate Cache_Lid.rotation.x to -1.25 rad to open. Beacon E_Amber, reader E_Cyan, "
+                 "inner E_Green plate revealed when opened, tiny E_Green lock lamp.",
     })
     body, lid = [], []
     # ---- body -------------------------------------------------------------
@@ -576,8 +578,9 @@ def build_supply_cache():
     lid.append(add_clump("LidMoss", (-0.30, 0.22, 0.780), (0.20, 0.16, 0.035), "M_Moss_Dark", seed=78, blobs=3))
     _drip(lid, "LidRust", (0.20, 0.405, 0.740), 0.10, width=0.045, thick=0.016, mat="M_Rust", seed=79)
     _chip(lid, "ChipLidEdge", (0.47, 0.28, 0.728), (0.03, 0.08, 0.035), "M_Bare", seed=80, blobs=2)
-    join(body, "Cache_Body", pivot=(0.0, 0.0, 0.0))
-    join(lid, "Cache_Lid", pivot=(0.0, -0.405, 0.665))
+    body_ob = join(body, "Cache_Body", pivot=(0.0, 0.0, 0.0))
+    lid_ob = join(lid, "Cache_Lid", pivot=(0.0, -0.405, 0.665))
+    parent_to(lid_ob, body_ob)
     return finish_asset()
 
 

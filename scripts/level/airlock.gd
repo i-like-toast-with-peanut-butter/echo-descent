@@ -22,6 +22,12 @@ const COL_OVERRIDE := Color(0.95, 0.55, 0.20)   # amber when the host overrides
 const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
 const ART_MATS_PATH := "res://scripts/art/material_library.gd"
 const ART_ATMO_PATH := "res://scripts/art/atmosphere.gd"
+const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
+const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
+const AIRLOCK_AMBIENCE_SEED := 20261227
+const AIRLOCK_BEACON_MIN_GAP := 4.0
+const AIRLOCK_BEACON_MAX_GAP := 6.0
+const AIRLOCK_HATCH_POS := Vector3(0.0, 2.5, -ROOM_HALF_Z + 0.25)
 
 const TERMINAL_DEFS := [
 	{"type": "vending", "name": "Vending Terminal", "pos": Vector3(-6.45, 0.0, -0.55), "accent": Color(0.90, 0.55, 0.22, 1.0)},
@@ -54,7 +60,20 @@ var _state_light_base: float = 0.42
 var _pad_ring_mats: Array[StandardMaterial3D] = []
 var _panel_mat: StandardMaterial3D = null
 var _status_glow_mat: StandardMaterial3D = null
+var _status_glow_base: float = 0.42
+# M6.5 exit-hatch rig motion: spinning state ring + breathing beacon lenses (rest poses kept).
+var _hatch_ring: Node3D = null
+var _hatch_ring_base: Vector3 = Vector3.ZERO
+var _hatch_ring_ang: float = 0.0
+var _hatch_ring_speed: float = 0.20
+var _hatch_departing: bool = false
+var _hatch_beacons: Array = []   # [{node: Node3D, base: Vector3, phase: float}]
 var _tint_amber: StandardMaterial3D = null
+# M6.5 audio: scene-local loops (hum + relief bed), beacon ticks, countdown/departure cues.
+var _audio = null
+var _hatch_countdown: float = 0.0
+var _last_countdown_tick: int = -1
+var _depart_sfx_started: bool = false
 var _tint_red_dim: StandardMaterial3D = null
 var _dead_lens: StandardMaterial3D = null
 var _crt_teal: StandardMaterial3D = null
@@ -62,6 +81,8 @@ var _crt_teal: StandardMaterial3D = null
 
 func _ready() -> void:
 	_ensure_art()
+	_audio = LEVEL_AUDIO.new()
+	_audio.attach(self)
 	_build_palette()
 	_world_root = Node3D.new()
 	_world_root.name = "World"
@@ -81,9 +102,23 @@ func _ready() -> void:
 	_build_terminals()
 	_build_spawn_points()
 
+	# Scene-local ambience beds (hum + quiet relief bed on Music bus) + seeded beacon timer.
+	_audio.start_default_loop("amb_airlock_hum_loop")
+	_audio.start_default_loop("amb_airlock_relief_loop")
+	_audio.arm_ambience(AIRLOCK_AMBIENCE_SEED, maxi(1, int(GameSession.floor_depth)), "airlock", AIRLOCK_BEACON_MIN_GAP, AIRLOCK_BEACON_MAX_GAP)
+
 	GameSession.register_scene(self, spawn_points)
 	_update_status_label()
 	_refresh_door_state()
+
+
+func _exit_tree() -> void:
+	if _audio != null:
+		_audio.shutdown()
+
+
+func get_level_audio():
+	return _audio
 
 
 func _process(delta: float) -> void:
@@ -103,11 +138,54 @@ func _process(delta: float) -> void:
 	for m in _pad_ring_mats:
 		# Dim worn marker strips (barely-glowing equipment paint), not neon pod rings.
 		m.emission_energy_multiplier = 0.12 + 0.06 * pad_wave
+	# Art rig: hatch ring spin (state-dependent speed: idle -> ready -> departing) + beacons.
+	if _hatch_ring != null and is_instance_valid(_hatch_ring):
+		_hatch_ring_ang = WORLD_ANIM.spin_step(_hatch_ring_ang, _hatch_ring_speed, delta)
+		_hatch_ring.rotation = Vector3(_hatch_ring_base.x, _hatch_ring_base.y, _hatch_ring_base.z + _hatch_ring_ang)
+	if not _hatch_beacons.is_empty():
+		var bspeed: float = 3.2 if _hatch_departing else (2.1 if _last_door_state == "ready" else (1.7 if _last_door_state == "override" else 1.35))
+		for b_v in _hatch_beacons:
+			var b: Dictionary = b_v
+			var bn: Node3D = b["node"] as Node3D
+			if bn != null and is_instance_valid(bn):
+				var base_sc: Vector3 = b["base"]
+				bn.scale = base_sc * WORLD_ANIM.pulse_factor(_time, bspeed, float(b["phase"]), 0.07)
+	if _status_glow_mat != null:
+		# Status panel edge: gentle instrument-grade breathing (never neon).
+		_status_glow_mat.emission_energy_multiplier = _status_glow_base * (1.0 + 0.08 * sin(_time * 1.1))
 	_status_accum += delta
 	if _status_accum >= 0.2:
 		_status_accum = 0.0
 		_update_status_label()
 		_refresh_door_state()
+	_update_ambient_audio(delta)
+	_update_countdown_audio()
+
+
+## Seeded sparse beacon ticks (every 4-6 s) at the hatch beacons, alternating left/right.
+func _update_ambient_audio(delta: float) -> void:
+	if _audio == null or _audio.is_shutdown():
+		return
+	var due: int = _audio.tick_ambience(delta)
+	for _i in due:
+		var side: int = _audio.next_ambient_int(2)
+		var bx: float = -2.32 if side == 0 else 2.32
+		var pitch: float = _audio.next_ambient_range(0.96, 1.04)
+		_audio.play_spatial_cue("amb_beacon_tick", Vector3(bx, 2.72, -ROOM_HALF_Z + 0.2), -11.0, pitch, 16.0, 3.0)
+
+
+## Final 3-second ready countdown: one subtly pitched beacon tick per second near the hatch.
+func _update_countdown_audio() -> void:
+	if _audio == null or _audio.is_shutdown():
+		return
+	if _hatch_countdown > 0.0:
+		var sec: int = int(ceil(_hatch_countdown))
+		if sec >= 1 and sec <= 3 and sec != _last_countdown_tick:
+			_last_countdown_tick = sec
+			var pitch: float = 1.08 + 0.04 * float(3 - sec)
+			_audio.play_spatial_cue("amb_beacon_tick", AIRLOCK_HATCH_POS, -9.0, pitch, 16.0, 3.0)
+	else:
+		_last_countdown_tick = -1
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +277,8 @@ func _build_palette() -> void:
 	_beacon_mat = _make_mat(Color(0.2, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.9)
 	_ring_mat = _make_mat(Color(0.2, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.9)
 	_panel_mat = _make_mat(Color(0.035, 0.05, 0.055), 0.55, 0.35, Color(0.05, 0.14, 0.12), 0.35)
-	_status_glow_mat = _make_mat(Color(0.03, 0.12, 0.11), 0.4, 0.0, Color(0.22, 0.62, 0.54), 0.42)
+	_status_glow_base = 0.42
+	_status_glow_mat = _make_mat(Color(0.03, 0.12, 0.11), 0.4, 0.0, Color(0.22, 0.62, 0.54), _status_glow_base)
 	_tint_amber = _make_mat(Color(0.18, 0.1, 0.03), 0.35, 0.0, COL_OVERRIDE, 0.8)
 	_tint_red_dim = _make_mat(Color(0.15, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.42)
 	_dead_lens = _make_mat(Color(0.055, 0.06, 0.055), 0.45, 0.1)
@@ -478,6 +557,7 @@ func _build_exit_hatch() -> void:
 		_replace_model_mat(arch, "E_Cyan", _ring_mat)
 		_replace_model_mat(arch, "E_Amber", _tint_amber)
 		_replace_model_mat(arch, "E_Red", _tint_red_dim)
+		_collect_hatch_art(arch)
 	if door != null:
 		_replace_model_mat(door, "E_Red", _tint_red_dim)
 		_replace_model_mat(door, "E_Amber", _tint_amber)
@@ -505,6 +585,25 @@ func _build_exit_hatch() -> void:
 		_beacons.append(bl)
 	# Door stencil above the hatch.
 	_add_label(_world_root, "RECON DEPLOYMENT HATCH  ·  SEALED", Vector3(0, 3.32, z_wall + 0.14), 0.0, 34, 0.0058, Color(0.72, 0.68, 0.56, 1.0), 12, "HatchSign")
+
+
+func _collect_hatch_art(arch: Node) -> void:
+	_hatch_ring = null
+	_hatch_beacons.clear()
+	_hatch_ring_ang = 0.0
+	if arch == null:
+		return
+	var ring: Node = arch.find_child("Elevator_Ring", true, false)
+	if ring is Node3D:
+		_hatch_ring = ring as Node3D
+		_hatch_ring_base = _hatch_ring.rotation
+	var bi := 0
+	for nm in ["Elevator_Beacon_L", "Elevator_Beacon_R"]:
+		var b: Node = arch.find_child(str(nm), true, false)
+		if b is Node3D:
+			var bn: Node3D = b as Node3D
+			_hatch_beacons.append({"node": bn, "base": bn.scale, "phase": float(bi) * PI})
+			bi += 1
 
 
 # ---------------------------------------------------------------------------
@@ -678,6 +777,7 @@ func _build_terminals() -> void:
 		var pos: Vector3 = def["pos"]
 		var term := HubTerminal.new()
 		term.name = "Terminal_%s" % str(def["type"])
+		term.audio_helper = _audio
 		term.setup(str(def["type"]), str(def["name"]), def["accent"] as Color)
 		var toward := Vector3(-pos.x, 0.0, -pos.z)
 		if toward.length_squared() < 0.001:
@@ -758,6 +858,10 @@ func _refresh_door_state() -> void:
 		state = "ready"
 	elif override_used:
 		state = "override"
+	_hatch_countdown = countdown
+	_hatch_departing = countdown > 0.0
+	_hatch_ring_speed = WORLD_ANIM.hatch_ring_omega(state, _hatch_departing)
+	_update_door_state_audio(state, countdown)
 	if state == _last_door_state:
 		return
 	_last_door_state = state
@@ -779,6 +883,23 @@ func _refresh_door_state() -> void:
 	for bl in _beacons:
 		if is_instance_valid(bl):
 			bl.light_color = col
+
+
+## Ready-complete confirmation + departure hatch/motor cues. Guards keep repeated 0.2 s status
+## refreshes from re-triggering (play_spatial_cue_once + _depart_sfx_started).
+func _update_door_state_audio(state: String, countdown: float) -> void:
+	if _audio == null or _audio.is_shutdown():
+		return
+	if countdown > 0.0:
+		if not _depart_sfx_started:
+			_depart_sfx_started = true
+			_audio.play_spatial_cue_once("airlock:depart_door", "elevator_door_open", Vector3(0.0, 1.5, -ROOM_HALF_Z + 1.2), -3.0, 1.0, 28.0, 5.0)
+			_audio.start_default_loop("elevator_motor_loop")
+	elif _depart_sfx_started:
+		_depart_sfx_started = false
+		_audio.stop_loop("elevator_motor_loop")
+	if state == "ready" and countdown <= 0.0 and _last_door_state != "ready":
+		_audio.play_spatial_cue_once("airlock:ready_complete", "console_sync_confirm", Vector3(0.0, 2.0, -ROOM_HALF_Z + 1.4), -8.0, 1.0, 18.0, 3.5)
 
 
 func get_spawn_points() -> Array[Transform3D]:

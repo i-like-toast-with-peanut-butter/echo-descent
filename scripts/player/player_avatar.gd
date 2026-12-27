@@ -57,6 +57,58 @@ const FP_TORSO_SCALE := Vector3(0.92, 1.0, 0.88)
 ## (get_current_lamp_position) follows both the offset and the tilt.
 const FP_LAMP_OFFSET := Vector3(0.0, -0.02, -0.20)
 const FP_LAMP_TILT_DEG := 50.0
+
+## ---- Procedural locomotion (Milestone 6.5 Animation Pass - grounded robot gait) -----------------
+## Deterministic, headless-safe gait driven by ACTUAL horizontal displacement (distance -> phase,
+## never wall-clock time) via the pure math helpers in scripts/art/rig_animator.gd. Every output is
+## a bounded offset on top of the part's cached rest transform (never rest == 0 assumptions).
+const LOCO_WALK_STRIDE := 1.25          # metres per full walk cycle (1.15-1.35)
+const LOCO_SPRINT_STRIDE := 1.85        # metres per full sprint cycle (1.6-2.0)
+const LOCO_CROUCH_STRIDE := 0.95        # shorter crouch-walk steps
+const LOCO_SPEED_EPS := 0.08            # below this (m/s) the robot stands: phase frozen, no skating
+const LOCO_SPRINT_MIN_SPEED := 5.0      # auto sprint detection (walk 4.0 / sprint 6.4 m/s)
+const LOCO_TELEPORT_DIST := 1.5         # one-step displacement above this = teleport/respawn (no lunge)
+const LOCO_MOVE_FADE_RATE := 9.0        # ease idle <-> moving limb amplitude
+const LOCO_SPRINT_BLEND_RATE := 6.0     # ease walk <-> sprint amplitude/lean
+const LOCO_CROUCH_BLEND_SPEED := 4.5    # RigAnimator.crouch_amount units/s (~0.22 s full crouch)
+const LOCO_TURN_LEAN_RATE := 12.0       # ease of the applied turn lean
+const LOCO_TURN_LEAN_GAIN := 0.55       # turn_lean gain (walk); sprint multiplies it
+# Walk amplitudes
+const LOCO_HIP_WALK := 0.48             # hip swing (rad, +/-)
+const LOCO_KNEE_WALK := 0.85            # knee lift bend (rad, shin rotation.x non-positive)
+const LOCO_ARM_WALK := 0.32             # opposite arm swing (rad, +/-)
+const LOCO_ELBOW_WALK := 0.26           # slight elbow bend (rad)
+const LOCO_ELBOW_SWING := 0.06          # extra elbow flex on the forward swing
+const LOCO_BOB_WALK := 0.022            # pelvis vertical bob (m, double frequency)
+const LOCO_SHIFT_WALK := 0.015          # lateral weight shift (m)
+const LOCO_TORSO_LEAN_WALK := 0.05      # forward torso lean (rad)
+const LOCO_TORSO_YAW_WALK := 0.06       # torso counter-rotation (rad)
+const LOCO_TORSO_ROLL_WALK := 0.025     # torso roll with the weight shift (rad)
+const LOCO_BACKPACK_SWAY := 0.07        # backpack lag sway (rad)
+# Sprint: bigger swing / knee / arm, more lean, bob and turn roll
+const LOCO_SPRINT_AMP := 1.35
+const LOCO_SPRINT_KNEE_MULT := 1.45
+const LOCO_SPRINT_ARM_MULT := 1.3
+const LOCO_SPRINT_BOB := 0.03
+const LOCO_SPRINT_LEAN := 0.14
+const LOCO_SPRINT_ELBOW := 0.75
+const LOCO_SPRINT_TURN_MULT := 1.6
+const LOCO_SPRINT_YAW_MULT := 1.4
+# Crouch pose offsets (multiplied by the smooth crouch blend)
+const LOCO_CROUCH_PELVIS_DROP := 0.18   # pelvis lowered (0.16-0.22 m)
+const LOCO_CROUCH_TORSO_DROP := 0.10
+const LOCO_CROUCH_HIP_FLEX := 0.50      # hips flexed forward
+const LOCO_CROUCH_KNEE_BEND := 1.05     # knees bent (shin rotation.x negative)
+const LOCO_CROUCH_TORSO_PITCH := 0.16   # torso pitched forward
+const LOCO_CROUCH_ARM_TUCK := 0.12
+const LOCO_CROUCH_ELBOW := 0.55
+const LOCO_CROUCH_AMP := 0.62           # crouch-walk amplitude scale
+# Idle: servo breathing + head micro-sway (phase stays frozen)
+const LOCO_IDLE_TORSO_BREATH := 0.014
+const LOCO_IDLE_BREATH_RATE := 1.2
+const LOCO_IDLE_BOB := 0.003
+const LOCO_IDLE_HEAD_YAW := 0.028
+const LOCO_IDLE_HEAD_ROLL := 0.012
 ## Worn dark olive-grey palette for the local first-person body (per-instance albedo overrides only,
 ## never shared): stops the visible jacket / torso reading as a pale smooth mass under the nearby
 ## camera fill light. Materials missing from the asset are skipped by ArtMaterials.restyle.
@@ -244,12 +296,52 @@ var _lamp_lens_pos: Vector3 = ART_CHEST_LAMP_LENS_REST
 var _lamp_lens_in_lamp: Vector3 = ART_CHEST_LAMP_LENS_LOCAL   # lens centre in lamp-node local space
 var _lamp_source: String = "fallback"
 
+# Locomotion state (Milestone 6.5 procedural gait; see advance_locomotion / _apply_locomotion_pose)
+var _loc_rig: Dictionary = {}            # part name -> Node3D (operator_leg_l ... operator_forearm_r)
+var _loc_rest_pos: Dictionary = {}       # part name -> Vector3 rest position (chassis-specific)
+var _loc_rest_rot: Dictionary = {}       # part name -> Vector3 rest rotation (never assumed zero)
+var _loc_has_rig: bool = false           # true when the art rig's articulated parts were cached
+var _loc_phase: float = 0.0              # gait phase [0, TAU): advances ONLY with distance
+var _loc_speed: float = 0.0              # last measured/override horizontal speed (m/s)
+var _loc_move_amt: float = 0.0           # eased gait weight (0 idle .. 1 moving)
+var _loc_sprint_amt: float = 0.0         # eased sprint blend (0 walk .. 1 sprint)
+var _loc_sprint_target: bool = false     # sprint state of the last update
+var _loc_crouch_b: float = 0.0           # eased crouch blend (RigAnimator.crouch_amount)
+var _loc_time: float = 0.0               # animation clock (idle breathing / head micro-sway)
+var _loc_idle_time: float = 0.0          # seconds standing still (phase frozen)
+var _loc_prev_pos: Vector3 = Vector3.ZERO
+var _loc_prev_yaw: float = 0.0
+var _loc_has_prev: bool = false
+var _loc_turn_lean: float = 0.0          # turn_lean target measured from the yaw change
+var _loc_lean_applied: float = 0.0       # eased applied turn roll
+var _loc_step_events: int = 0            # undrained foot-plant events (step_crossed)
+var _loc_step_events_total: int = 0
+var _loc_last_events: int = 0            # plants raised by the last update
+var _loc_last_step_side: int = -1
+var _loc_override_active: bool = false
+var _loc_override_speed: float = 0.0
+var _loc_override_sprint: bool = false
+var _loc_override_crouched: bool = false
+var _loc_active: bool = false
+var _loc_last_teleport: bool = false
+var _loc_helm_sway_y: float = 0.0
+var _loc_helm_sway_z: float = 0.0
+var _loc_helm_offset: Vector3 = Vector3.ZERO
+
 
 func _ready() -> void:
 	_ensure_built()
+	_reset_locomotion(false)
 	_apply_all()
+	_anchor_locomotion()
 	if _render_layer != 0 and _body != null:
 		_set_layers_recursive(_body, _render_layer)
+
+
+func _physics_process(delta: float) -> void:
+	if not _built:
+		return
+	advance_locomotion(delta)
 
 
 # ---------------------------------------------------------------------------
@@ -419,12 +511,18 @@ func set_first_person(hidden: bool) -> void:
 	if _built:
 		_apply_suit()
 		_apply_pose()
+		_apply_locomotion_pose(0.0)
 		_apply_visibility()
 
 
 func set_alive(alive: bool) -> void:
+	var was: bool = _alive
 	_alive = alive
 	if _built:
+		if alive != was or not alive:
+			# Death / revive: stop the gait, drop to idle and settle the limbs at rest.
+			_reset_locomotion(false)
+			_apply_locomotion_pose(0.0)
 		_apply_visibility()
 
 
@@ -453,6 +551,7 @@ func set_first_person_view(enabled: bool) -> void:
 		_apply_visor()  # re-show the selected visor (fp view hides every visor mesh)
 	_apply_suit()       # worn FP palette while in body view; suit colour again on exit
 	_apply_pose()
+	_apply_locomotion_pose(0.0)
 	_apply_visibility()
 	_apply_head_pitch()
 
@@ -685,6 +784,7 @@ func _rebuild_body_art() -> bool:
 	if not _built or _body == null:
 		return false
 	_free_body_visual_children()
+	_reset_locomotion(false)
 	_art_root = _create_art_body()
 	if _art_root != null:
 		_build_art_rig()
@@ -692,6 +792,7 @@ func _rebuild_body_art() -> bool:
 		_art_model_id = ""
 		_build_primitive_body()
 	_apply_all()
+	_anchor_locomotion()
 	# Fresh meshes default to render layer 1; restore the local first-person layer (2) when the
 	# avatar is a local FP body so the new chassis is still lit by the camera fill light only.
 	if _render_layer != 0:
@@ -730,6 +831,14 @@ func _free_body_visual_children() -> void:
 	_lens_mi = null
 	_radio_mi = null
 	_shadows_off = false
+	# The articulated art parts belonged to the freed root: drop the cached locomotion rig.
+	_loc_rig.clear()
+	_loc_rest_pos.clear()
+	_loc_rest_rot.clear()
+	_loc_has_rig = false
+	_loc_helm_sway_y = 0.0
+	_loc_helm_sway_z = 0.0
+	_loc_helm_offset = Vector3.ZERO
 
 
 ## Ensures `_light` is a child of `parent` at `local_pos` with identity rotation (reused across
@@ -1321,6 +1430,9 @@ func _build_art_rig() -> void:
 	# and owns the camera-aimed beam from the same chest lens. `_light` is created once and reused
 	# across live chassis rebuilds.
 	_attach_light_to(_body, _lamp_lens_pos)
+	# Cache the articulated locomotion parts (legs + shin knees, arms + forearm elbows, torso,
+	# pelvis, helmet, backpack) with their per-chassis rest transforms.
+	_cache_locomotion_rig(lib)
 
 
 ## FP-only domed lens cap on the chest lamp. In first-person body view the real `LampLens` disc
@@ -1482,6 +1594,7 @@ func _apply_all() -> void:
 	_apply_callsign()
 	_apply_visor()
 	_apply_pose()
+	_apply_locomotion_pose(0.0)
 	_apply_flashlight()
 	_apply_radio()
 	_apply_visibility()
@@ -1600,6 +1713,345 @@ func _apply_visor() -> void:
 			_add_box(_visor_container, Vector3(0.27, 0.022, 0.065), Vector3(0.0, 0.055, -0.142), _trim_mat, Vector3.ZERO, "VisorFrame")
 
 
+# ---------------------------------------------------------------------------
+# Procedural locomotion (Milestone 6.5): grounded gait from actual displacement
+# ---------------------------------------------------------------------------
+
+## Caches the articulated rig parts + their chassis-specific rest transforms for the current art
+## root (legs + knee shins, arms + elbow forearms, torso, pelvis, helmet, backpack).
+func _cache_locomotion_rig(lib: Script) -> void:
+	_loc_rig.clear()
+	_loc_rest_pos.clear()
+	_loc_rest_rot.clear()
+	_loc_has_rig = false
+	if _art_root == null or not is_instance_valid(_art_root):
+		return
+	var names: Array[String] = [
+		"operator_leg_l", "operator_leg_r", "operator_shin_l", "operator_shin_r",
+		"operator_arm_l", "operator_arm_r", "operator_forearm_l", "operator_forearm_r",
+		"operator_torso", "operator_pelvis", "operator_helmet", "operator_backpack",
+	]
+	for nm in names:
+		var n: Node3D = null
+		if lib != null and lib.has_method("find_part"):
+			var raw: Variant = lib.find_part(_art_root, nm)
+			if raw is Node3D:
+				n = raw as Node3D
+		else:
+			n = _art_root.find_child(nm, true, false) as Node3D
+		if n != null:
+			_loc_rig[nm] = n
+			_loc_rest_pos[nm] = n.position
+			_loc_rest_rot[nm] = n.rotation
+	_loc_has_rig = _loc_rig.has("operator_leg_l") and _loc_rig.has("operator_pelvis") and _loc_rig.has("operator_torso")
+
+
+func _world_yaw() -> float:
+	if is_inside_tree():
+		return global_rotation.y
+	return rotation.y
+
+
+func _anchor_locomotion() -> void:
+	_loc_prev_pos = global_position if is_inside_tree() else position
+	_loc_prev_yaw = _world_yaw()
+	_loc_has_prev = true
+
+
+## Resets the gait state to idle. `keep_blends = true` (teleport / death) keeps the current crouch
+## blend; false (revive / chassis rebuild / reset) snaps the crouch blend to the crouch target.
+func _reset_locomotion(keep_blends: bool = false) -> void:
+	_loc_phase = 0.0
+	_loc_speed = 0.0
+	_loc_move_amt = 0.0
+	_loc_sprint_amt = 0.0
+	_loc_sprint_target = false
+	_loc_turn_lean = 0.0
+	_loc_lean_applied = 0.0
+	_loc_step_events = 0
+	_loc_step_events_total = 0
+	_loc_last_events = 0
+	_loc_last_step_side = -1
+	_loc_idle_time = 0.0
+	_loc_has_prev = false
+	_loc_last_teleport = false
+	if not keep_blends:
+		var target_crouch: bool = _loc_override_crouched if _loc_override_active else _crouched
+		_loc_crouch_b = 1.0 if target_crouch else 0.0
+
+
+## Public: reset the gait to idle immediately (boot stand-up, respawn / revive helpers).
+func reset_locomotion(keep_crouch: bool = false) -> void:
+	if not _built:
+		return
+	_reset_locomotion(keep_crouch)
+	_apply_locomotion_pose(0.0)
+	_anchor_locomotion()
+
+
+## Explicit gait override for tests / Mimic status feed: drives the locomotion state directly
+## instead of measuring world displacement. `phase >= 0` sets the gait phase explicitly (e.g. to
+## sample a specific point of the cycle). Auto mode (actual displacement) is the default; call
+## `clear_locomotion_override()` to return to it.
+func set_locomotion_override(speed: float, sprinting: bool = false, crouched: bool = false, phase: float = -1.0) -> void:
+	if not _loc_override_active:
+		_loc_has_prev = false   # re-anchor on the first override tick (no automatic lunge)
+	_loc_override_active = true
+	_loc_override_speed = maxf(0.0, speed) if is_finite(speed) else 0.0
+	_loc_override_sprint = sprinting
+	_loc_override_crouched = crouched
+	if phase >= 0.0 and is_finite(phase):
+		_loc_phase = RigAnimator.wrap_phase(phase)
+
+
+func clear_locomotion_override() -> void:
+	if not _loc_override_active:
+		return
+	_loc_override_active = false
+	_loc_override_speed = 0.0
+	_loc_override_sprint = false
+	_loc_override_crouched = false
+	_loc_has_prev = false   # re-anchor at the live transform on the next update (no jump)
+
+
+func is_locomotion_override_active() -> bool:
+	return _loc_override_active
+
+
+## Current gait phase in [0, TAU). Advances only with distance travelled.
+func get_anim_phase() -> float:
+	return _loc_phase
+
+
+## Undrained foot-plant (touch-down) events since the last reset / drain.
+func get_step_events() -> int:
+	return _loc_step_events
+
+
+## Total foot-plant events since the last reset (for diagnostics / tests).
+func get_step_events_total() -> int:
+	return _loc_step_events_total
+
+
+## Drains and returns the pending foot-plant events (for later footstep SFX sync).
+func get_and_clear_step_events() -> int:
+	var n: int = _loc_step_events
+	_loc_step_events = 0
+	return n
+
+
+## Read-only locomotion snapshot (tests / HUD / Mimic integration).
+func get_locomotion_state() -> Dictionary:
+	var moving: bool = _loc_speed >= LOCO_SPEED_EPS
+	var crouched_flag: bool = _loc_override_crouched if _loc_override_active else _crouched
+	return {
+		"phase": _loc_phase,
+		"speed": _loc_speed,
+		"stride": _loc_stride_for(_loc_sprint_amt, _loc_crouch_b),
+		"walk_stride": LOCO_WALK_STRIDE,
+		"sprint_stride": LOCO_SPRINT_STRIDE,
+		"crouch_stride": LOCO_CROUCH_STRIDE,
+		"moving": moving,
+		"crouched": crouched_flag,
+		"crouch": _loc_crouch_b,
+		"sprinting": _loc_sprint_target and moving,
+		"sprint": _loc_sprint_amt,
+		"move": _loc_move_amt,
+		"turn_lean": _loc_lean_applied,
+		"step_events": _loc_step_events,
+		"step_events_total": _loc_step_events_total,
+		"last_step_events": _loc_last_events,
+		"last_step_side": _loc_last_step_side,
+		"active": _loc_active,
+		"rig": _loc_has_rig,
+		"parts": _loc_rig.size(),
+		"override": _loc_override_active,
+		"idle_time": _loc_idle_time,
+		"teleport": _loc_last_teleport,
+	}
+
+
+## Current stride length for the given sprint / crouch blends (metres per full cycle).
+func _loc_stride_for(sprint_amt: float, crouch_b: float) -> float:
+	var s: float = lerpf(LOCO_WALK_STRIDE, LOCO_SPRINT_STRIDE, clampf(sprint_amt, 0.0, 1.0))
+	s = lerpf(s, LOCO_CROUCH_STRIDE, clampf(crouch_b, 0.0, 1.0))
+	return maxf(0.3, s)
+
+
+## Advances the procedural gait by `delta` seconds (called every physics tick; tests may call it
+## directly with fixed steps for deterministic checks). Auto mode measures the horizontal
+## displacement since the previous update; override mode uses the fed speed/sprint/crouch.
+func advance_locomotion(delta: float = 1.0 / 60.0) -> void:
+	if not _built or not is_finite(delta) or delta <= 0.0:
+		return
+	_loc_last_teleport = false
+	_loc_last_events = 0
+	_loc_time += delta
+	if not _alive:
+		# Dead: hold idle (no gait, no phase advance), ease the limbs to rest and the crouch out.
+		_loc_speed = 0.0
+		_loc_crouch_b = RigAnimator.crouch_amount(_loc_crouch_b, 1.0 if _crouched else 0.0, LOCO_CROUCH_BLEND_SPEED, delta)
+		_loc_move_amt = RigAnimator.damp(_loc_move_amt, 0.0, LOCO_MOVE_FADE_RATE, delta)
+		_loc_sprint_amt = RigAnimator.damp(_loc_sprint_amt, 0.0, LOCO_SPRINT_BLEND_RATE, delta)
+		_loc_sprint_target = false
+		_loc_turn_lean = 0.0
+		_apply_locomotion_pose(delta)
+		return
+	var yaw: float = _world_yaw()
+	var speed: float = 0.0
+	var sprinting_v: bool = false
+	var crouch_target: bool = _crouched
+	if _loc_override_active:
+		speed = _loc_override_speed
+		sprinting_v = _loc_override_sprint
+		crouch_target = _loc_override_crouched
+		if _loc_has_prev:
+			_loc_turn_lean = RigAnimator.turn_lean(_loc_prev_yaw, yaw, delta, LOCO_TURN_LEAN_GAIN)
+		else:
+			_loc_turn_lean = 0.0
+		_loc_prev_yaw = yaw
+		_loc_prev_pos = global_position if is_inside_tree() else position
+		_loc_has_prev = true
+	else:
+		var cur_pos: Vector3 = global_position if is_inside_tree() else position
+		if not _loc_has_prev:
+			_loc_prev_pos = cur_pos
+			_loc_prev_yaw = yaw
+			_loc_has_prev = true
+		var dx: float = cur_pos.x - _loc_prev_pos.x
+		var dz: float = cur_pos.z - _loc_prev_pos.z
+		var moved: float = sqrt(dx * dx + dz * dz)
+		if not is_finite(moved) or moved > LOCO_TELEPORT_DIST:
+			# Teleport / respawn: never lunge. Drop the gait to idle and re-anchor.
+			_reset_locomotion(true)
+			_anchor_locomotion()
+			_loc_last_teleport = true
+			_apply_locomotion_pose(delta)
+			return
+		speed = moved / delta
+		_loc_turn_lean = RigAnimator.turn_lean(_loc_prev_yaw, yaw, delta, LOCO_TURN_LEAN_GAIN)
+		_loc_prev_pos = cur_pos
+		_loc_prev_yaw = yaw
+		sprinting_v = (speed >= LOCO_SPRINT_MIN_SPEED) and not crouch_target
+	_loc_speed = speed
+	# --- Blends (deterministic exponential / constant-speed easing) ---
+	_loc_crouch_b = RigAnimator.crouch_amount(_loc_crouch_b, 1.0 if crouch_target else 0.0, LOCO_CROUCH_BLEND_SPEED, delta)
+	_loc_sprint_target = sprinting_v and not crouch_target
+	_loc_sprint_amt = RigAnimator.damp(_loc_sprint_amt, 1.0 if _loc_sprint_target else 0.0, LOCO_SPRINT_BLEND_RATE, delta)
+	var moving: bool = speed >= LOCO_SPEED_EPS
+	_loc_move_amt = RigAnimator.damp(_loc_move_amt, 1.0 if moving else 0.0, LOCO_MOVE_FADE_RATE, delta)
+	# --- Phase: strictly distance-proportional while moving; frozen while standing ---
+	if moving:
+		var stride: float = _loc_stride_for(_loc_sprint_amt, _loc_crouch_b)
+		var prev_phase: float = _loc_phase
+		# advance_phase = wrap(phase + TAU * speed * delta / stride): speed * delta = distance moved.
+		_loc_phase = RigAnimator.advance_phase(_loc_phase, speed, delta, stride)
+		var crossed: int = RigAnimator.step_crossed(prev_phase, _loc_phase)
+		if crossed > 0:
+			_loc_step_events += crossed
+			_loc_step_events_total += crossed
+			_loc_last_events = crossed
+			_loc_last_step_side = 0 if (int(floor(_loc_phase / PI)) % 2) == 0 else 1
+		_loc_idle_time = 0.0
+	else:
+		_loc_idle_time += delta
+	_apply_locomotion_pose(delta)
+
+
+func _loc_part(part_name: String) -> Node3D:
+	var raw: Variant = _loc_rig.get(part_name, null)
+	if raw != null and is_instance_valid(raw as Object):
+		return raw as Node3D
+	return null
+
+
+## Sets a rig part's rotation to its cached rest rotation + the gait offset (never assumes rest 0).
+func _set_loc_rot(part_name: String, anim_euler: Vector3) -> void:
+	var n: Node3D = _loc_part(part_name)
+	if n == null:
+		return
+	var rest: Vector3 = _loc_rest_rot.get(part_name, Vector3.ZERO) as Vector3
+	n.rotation = rest + anim_euler
+
+
+## Sets a rig part's position to its cached rest position + the gait offset.
+func _set_loc_pos(part_name: String, offset: Vector3) -> void:
+	var n: Node3D = _loc_part(part_name)
+	if n == null:
+		return
+	var rest: Vector3 = _loc_rest_pos.get(part_name, Vector3.ZERO) as Vector3
+	n.position = rest + offset
+
+
+## Applies the procedural pose for the current locomotion state on top of the cached rest
+## transforms: walk / sprint / crouch gait, idle servo breathing + head micro-sway, turn lean.
+func _apply_locomotion_pose(delta: float) -> void:
+	_loc_active = false
+	if _art_root == null or not _loc_has_rig:
+		# No articulated rig (primitive fallback): no sway offsets, keep the plain look pitch.
+		_loc_helm_sway_y = 0.0
+		_loc_helm_sway_z = 0.0
+		_loc_helm_offset = Vector3.ZERO
+		_apply_head_pitch()
+		return
+	var g: float = clampf(_loc_move_amt, 0.0, 1.0)
+	var c: float = clampf(_loc_crouch_b, 0.0, 1.0)
+	var sp: float = clampf(_loc_sprint_amt, 0.0, 1.0)
+	var idle_w: float = 1.0 - g
+	var amp_mul: float = g * lerpf(1.0, LOCO_CROUCH_AMP, c)
+	var ph: float = _loc_phase
+	# Turn lean eased toward the measured yaw-rate roll (stronger while sprinting).
+	var lean_k: float = 1.0 if delta <= 0.0 else (1.0 - exp(-LOCO_TURN_LEAN_RATE * delta))
+	_loc_lean_applied = _loc_lean_applied + (_loc_turn_lean - _loc_lean_applied) * lean_k
+	var turn_roll: float = clampf(_loc_lean_applied * lerpf(1.0, LOCO_SPRINT_TURN_MULT, sp), -RigAnimator.MAX_TURN_LEAN, RigAnimator.MAX_TURN_LEAN)
+	# Shared curves: vertical bob (lowest at foot plants), lateral weight shift, forward lean.
+	var bob_y: float = RigAnimator.bob(ph, lerpf(LOCO_BOB_WALK, LOCO_SPRINT_BOB, sp) * amp_mul)
+	var shift_x: float = RigAnimator.weight_shift(ph, LOCO_SHIFT_WALK * amp_mul)
+	var lean_fwd: float = lerpf(LOCO_TORSO_LEAN_WALK, LOCO_SPRINT_LEAN, sp) * g + LOCO_CROUCH_TORSO_PITCH * c
+	var breath: float = RigAnimator.idle_breath(_loc_time, LOCO_IDLE_TORSO_BREATH, LOCO_IDLE_BREATH_RATE) * idle_w
+	var idle_bob: float = RigAnimator.idle_breath(_loc_time, LOCO_IDLE_BOB, LOCO_IDLE_BREATH_RATE) * idle_w
+	# --- Legs: alternating hip swing + crouch hip flexion; knees bend only on the lift half ---
+	var hip_amp: float = LOCO_HIP_WALK * lerpf(1.0, LOCO_SPRINT_AMP, sp) * amp_mul
+	var knee_amp: float = LOCO_KNEE_WALK * lerpf(1.0, LOCO_SPRINT_KNEE_MULT, sp) * amp_mul
+	_set_loc_rot("operator_leg_l", Vector3(RigAnimator.step_swing(ph, 0, hip_amp) + LOCO_CROUCH_HIP_FLEX * c, 0.0, 0.0))
+	_set_loc_rot("operator_leg_r", Vector3(RigAnimator.step_swing(ph, 1, hip_amp) + LOCO_CROUCH_HIP_FLEX * c, 0.0, 0.0))
+	_set_loc_rot("operator_shin_l", Vector3(-(RigAnimator.step_lift(ph, 0, knee_amp) + LOCO_CROUCH_KNEE_BEND * c), 0.0, 0.0))
+	_set_loc_rot("operator_shin_r", Vector3(-(RigAnimator.step_lift(ph, 1, knee_amp) + LOCO_CROUCH_KNEE_BEND * c), 0.0, 0.0))
+	# --- Arms: opposite the same-side leg (arm_l opposite leg_l, arm_r opposite leg_r) + elbows ---
+	var arm_amp: float = LOCO_ARM_WALK * lerpf(1.0, LOCO_SPRINT_ARM_MULT, sp) * amp_mul
+	_set_loc_rot("operator_arm_l", Vector3(RigAnimator.step_swing(ph, 1, arm_amp) + LOCO_CROUCH_ARM_TUCK * c, 0.0, 0.0))
+	_set_loc_rot("operator_arm_r", Vector3(RigAnimator.step_swing(ph, 0, arm_amp) + LOCO_CROUCH_ARM_TUCK * c, 0.0, 0.0))
+	var elbow: float = lerpf(LOCO_ELBOW_WALK, LOCO_SPRINT_ELBOW, sp) * g + LOCO_CROUCH_ELBOW * c
+	_set_loc_rot("operator_forearm_l", Vector3(elbow + LOCO_ELBOW_SWING * RigAnimator.step_lift(ph, 1, 1.0) * g, 0.0, 0.0))
+	_set_loc_rot("operator_forearm_r", Vector3(elbow + LOCO_ELBOW_SWING * RigAnimator.step_lift(ph, 0, 1.0) * g, 0.0, 0.0))
+	# --- Pelvis: bob + lateral weight shift + crouch lowering, slight roll with the turn ---
+	_set_loc_pos("operator_pelvis", Vector3(shift_x, bob_y - LOCO_CROUCH_PELVIS_DROP * c, 0.0))
+	_set_loc_rot("operator_pelvis", Vector3(0.0, 0.0, RigAnimator.weight_shift(ph, LOCO_TORSO_ROLL_WALK * 0.6 * amp_mul) + turn_roll * 0.35))
+	# --- Torso: forward lean (speed / sprint / crouch), counter-yaw, roll + turn lean, breathing ---
+	var torso_yaw: float = RigAnimator.step_swing(ph, 0, LOCO_TORSO_YAW_WALK * lerpf(1.0, LOCO_SPRINT_YAW_MULT, sp) * amp_mul)
+	var torso_roll: float = -RigAnimator.weight_shift(ph, LOCO_TORSO_ROLL_WALK * amp_mul) + turn_roll
+	_set_loc_rot("operator_torso", Vector3(-lean_fwd + breath, torso_yaw, torso_roll))
+	_set_loc_pos("operator_torso", Vector3(shift_x * 0.55, bob_y * 0.9 - LOCO_CROUCH_TORSO_DROP * c + idle_bob, 0.0))
+	# --- Backpack: rides the torso bob with a slightly delayed sway ---
+	_set_loc_rot("operator_backpack", Vector3(
+		lean_fwd * 0.9 + sin(ph * 2.0 - 0.9) * LOCO_BACKPACK_SWAY * 0.45 * amp_mul,
+		torso_yaw * 0.5,
+		sin(ph - 0.6) * LOCO_BACKPACK_SWAY * 0.5 * amp_mul + turn_roll * 0.5))
+	_set_loc_pos("operator_backpack", Vector3(shift_x * 0.45, bob_y * 0.95 - LOCO_CROUCH_TORSO_DROP * c, 0.0))
+	# --- Helmet: micro sway (idle yaw/roll, counter-yaw + turn roll while moving) via head pitch ---
+	_loc_helm_sway_y = sin(_loc_time * 0.6) * LOCO_IDLE_HEAD_YAW * idle_w - torso_yaw * 0.45
+	_loc_helm_sway_z = sin(_loc_time * 0.85 + 1.1) * LOCO_IDLE_HEAD_ROLL * idle_w + turn_roll * 0.55
+	_loc_helm_offset = Vector3(shift_x * 0.35, bob_y * 0.9 - LOCO_CROUCH_TORSO_DROP * c + idle_bob, 0.0)
+	_apply_head_pitch()
+	# --- Chest lamp stays attached: follows the chest bob / crouch drop, keeps its FP tilt/stand-off ---
+	if _art_lamp != null and is_instance_valid(_art_lamp) and _lamp_source == ART_CHEST_LAMP:
+		var base_pos: Vector3 = _art_lamp_rest.origin
+		if _fp_body_view and not _first_person:
+			base_pos += FP_LAMP_OFFSET
+		_art_lamp.position = base_pos + Vector3(0.0, bob_y * 0.85 - LOCO_CROUCH_TORSO_DROP * c, 0.0)
+	_loc_active = (g > 0.01) or (c > 0.01) or (absf(turn_roll) > 0.005) or (absf(lean_fwd) > 0.005)
+
+
 func _apply_pose() -> void:
 	if _body == null:
 		return
@@ -1639,16 +2091,19 @@ func _apply_head_pitch() -> void:
 		return
 	var a: float = _look_pitch * 0.6
 	if _art_root != null:
+		# Head pitch about X (look), composed YXZ with the locomotion micro sway (yaw / roll) so the
+		# helmet's rotation.x stays exactly the look pitch at idle and its rest position is kept.
 		var rx := Basis(Vector3.RIGHT, a)
+		var rb: Basis = Basis(Vector3.UP, _loc_helm_sway_y) * rx * Basis(Vector3.BACK, _loc_helm_sway_z)
 		if _art_helmet != null and is_instance_valid(_art_helmet):
-			_art_helmet.transform = Transform3D(rx * _art_helmet_rest.basis, _art_helmet_rest.origin)
+			_art_helmet.transform = Transform3D(rb * _art_helmet_rest.basis, _art_helmet_rest.origin + _loc_helm_offset)
 		for key in _art_visor_nodes.keys():
 			var v: Node3D = _art_visor_nodes[key] as Node3D
 			if v == null or not is_instance_valid(v):
 				continue
 			var rest: Transform3D = _art_visor_rest.get(key, v.transform)
 			var pivot: Vector3 = ART_NECK_PIVOT
-			v.transform = Transform3D(rx * rest.basis, pivot + rx * (rest.origin - pivot))
+			v.transform = Transform3D(rb * rest.basis, pivot + rb * (rest.origin - pivot) + _loc_helm_offset)
 		return
 	if _head_pivot != null and is_instance_valid(_head_pivot):
 		_head_pivot.rotation.x = a

@@ -31,6 +31,10 @@ var _open: bool = false
 var _pushed_block: bool = false
 var _leave_armed: bool = false
 var _built: bool = false
+# --- Panel CRT power settle (deterministic, no Tweens) ---
+var _fx_kind: String = "idle"       # idle | opening | closing
+var _fx_t: float = 0.0
+var _fx_close_pending: bool = false
 
 var _root: Control = null
 var _frame: PanelContainer = null
@@ -54,10 +58,21 @@ func _ready() -> void:
 	_ensure_built()
 	if _root != null:
 		_root.visible = _open
+	set_process(false)
+
+
+func _process(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_step_panel_fx(delta)
 
 
 func _exit_tree() -> void:
 	# Never leak a UI block if torn down while open (scene change, host disconnect...).
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	_fx_close_pending = false
 	if _pushed_block:
 		_pushed_block = false
 		if is_instance_valid(GameSession) and GameSession.has_method("pop_ui_block"):
@@ -88,26 +103,103 @@ func open_menu() -> void:
 	_apply_button_kind(_leave_button, "default")
 	_set_confirm("", false)
 	_root.visible = true
+	UIArt.set_subtree_mouse_blocked(_root, false)
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	if not _pushed_block:
 		GameSession.push_ui_block()
 		_pushed_block = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_start_panel_open_fx()
 
 
 func close_menu() -> void:
 	if not _open:
 		return
+	# is_open() becomes false and the UI block pops immediately; the panel itself settles
+	# out over ~0.16 s (CRT power-off) before the root hides.
 	_open = false
 	_leave_armed = false
-	if _root != null:
-		_root.visible = false
-		_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_begin_panel_close_fx()
 	if _pushed_block:
 		_pushed_block = false
 		GameSession.pop_ui_block()
 	if GameSession.local_player != null and is_instance_valid(GameSession.local_player) and not GameSession.is_ui_blocked():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+# ---------------------------------------------------------------------------
+# Panel CRT power transition (deterministic; no Tween nodes, resets to idle)
+# ---------------------------------------------------------------------------
+
+func _start_panel_open_fx() -> void:
+	if _frame == null:
+		return
+	_fx_close_pending = false
+	_fx_kind = "opening"
+	_fx_t = 0.0
+	UIArt.play_ui_sfx(self, "ui_modal_open")
+	UIArt.apply_modal_fx(_frame, 0.0, UIArt.MODAL_FX_DURATION, false)
+	set_process(true)
+
+
+func _begin_panel_close_fx() -> void:
+	if _frame == null or _root == null:
+		_finish_panel_close()
+		return
+	_fx_kind = "closing"
+	_fx_t = 0.0
+	_fx_close_pending = true
+	UIArt.play_ui_sfx(self, "ui_modal_close")
+	UIArt.apply_modal_fx(_frame, 0.0, UIArt.MODAL_FX_DURATION, true)
+	# Click-through immediately: resuming never eats the next click / button press.
+	UIArt.set_subtree_mouse_blocked(_root, true)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_process(true)
+
+
+func _finish_panel_close() -> void:
+	_fx_close_pending = false
+	_fx_kind = "idle"
+	_fx_t = 0.0
+	if _root != null:
+		UIArt.set_subtree_mouse_blocked(_root, false)
+		_root.visible = false
+		_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UIArt.reset_modal_fx(_frame)
+	set_process(false)
+
+
+func _step_panel_fx(delta: float) -> void:
+	if _fx_kind == "idle":
+		set_process(false)
+		return
+	_fx_t += maxf(0.0, delta)
+	var closing: bool = _fx_kind == "closing"
+	var running: bool = UIArt.apply_modal_fx(_frame, _fx_t, UIArt.MODAL_FX_DURATION, closing)
+	if running:
+		return
+	if closing:
+		_finish_panel_close()
+	else:
+		_fx_kind = "idle"
+		_fx_t = 0.0
+		set_process(false)
+
+
+## Motion snapshot for tests / automation.
+func get_motion_state() -> Dictionary:
+	return {
+		"fx": _fx_kind,
+		"elapsed": _fx_t,
+		"duration": UIArt.MODAL_FX_DURATION,
+		"processing": is_processing(),
+		"open": _open,
+		"pending_close": _fx_close_pending,
+		"frame_visible": _frame != null and _frame.visible,
+		"frame_scale": _frame.scale if _frame != null else Vector2.ONE,
+		"frame_modulate": _frame.modulate if _frame != null else Color.WHITE,
+		"root_visible": _root != null and _root.visible,
+	}
 
 
 func toggle() -> void:

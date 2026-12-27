@@ -260,6 +260,7 @@ func _on_host_pressed() -> void:
 	var port: int = int(_host_port.value)
 	if port < 1024 or port > 65535:
 		_set_status("Choose a host port between 1024 and 65535.", COL_DANGER)
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	_last_signal_error = ""
 	_set_busy("host")
@@ -274,6 +275,10 @@ func _on_host_pressed() -> void:
 			_set_status("Host failed: %s" % _last_signal_error, COL_DANGER)
 		else:
 			_set_status("Host failed — port %d may already be in use. Try another port." % port, COL_DANGER)
+		UIArt.play_ui_sfx(self, "ui_error")
+	else:
+		# Lobby opens straight into the Hub (scene swap): cue confirm on the persistent root.
+		UIArt.play_ui_sfx(get_tree().root if is_inside_tree() else self, "ui_confirm")
 
 
 func _on_join_pressed() -> void:
@@ -291,6 +296,7 @@ func _on_join_pressed() -> void:
 	var port: int = _parse_port(_join_port.text)
 	if port < 0:
 		_set_status("Enter a valid port (1–65535) to join.", COL_DANGER)
+		UIArt.play_ui_sfx(self, "ui_error")
 		return
 	_last_signal_error = ""
 	_set_busy("join")
@@ -305,10 +311,14 @@ func _on_join_pressed() -> void:
 			_set_status("Join failed: %s" % _last_signal_error, COL_DANGER)
 		else:
 			_set_status("Could not connect to %s:%d — check the address and that the host is running." % [ip, port], COL_DANGER)
+		UIArt.play_ui_sfx(self, "ui_error")
+	else:
+		UIArt.play_ui_sfx(self, "ui_confirm")
 
 
 func _cancel_join() -> void:
 	# leave_game() while NetworkManager is still "connecting" simply tears the attempt down.
+	UIArt.play_ui_sfx(self, "ui_click")
 	if NetworkManager.has_method("leave_game"):
 		NetworkManager.call("leave_game")
 	_last_signal_error = ""
@@ -753,6 +763,7 @@ func _build_host_panel() -> PanelContainer:
 	_host_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_host_button.tooltip_text = "Open a lobby as host and enter the Surface Command Hub."
 	_host_button.pressed.connect(_on_host_pressed)
+	UIArt.set_button_sfx(_host_button, "none")
 	row.add_child(_host_button)
 
 	var hint := _label("You run the Surface Command uplink, AI Director and saves. Forward UDP %d on your router for units outside your network." % GameConfig.DEFAULT_PORT, 11, COL_DIM, true)
@@ -830,6 +841,7 @@ func _build_join_panel() -> PanelContainer:
 	_join_button.custom_minimum_size = Vector2(168, 38)
 	_join_button.tooltip_text = "Connect to the host. You will enter when the host starts or syncs the scene."
 	_join_button.pressed.connect(_on_join_pressed)
+	UIArt.set_button_sfx(_join_button, "none")
 	row2.add_child(_join_button)
 
 	var hint := _label("Clients need no API keys — the Surface Command uplink handles AI, voice and saves. Once connected, wait; the host deploys everyone into the bunker.", 11, COL_DIM, true)

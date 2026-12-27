@@ -82,6 +82,25 @@ var _art_claws: Node3D = null
 var _art_glow_mat: StandardMaterial3D = null
 var _art_time: float = 0.0
 var _fx_swing: float = 0.0
+## Phase A articulated rig nodes (cached rest transforms in BaseEnemy._rig_rest).
+var _art_body: Node3D = null
+var _art_head: Node3D = null
+var _rig_ear_l: Node3D = null
+var _rig_ear_r: Node3D = null
+var _rig_leg_l: Node3D = null
+var _rig_leg_r: Node3D = null
+var _rig_shin_l: Node3D = null
+var _rig_shin_r: Node3D = null
+var _rig_arm_l: Node3D = null
+var _rig_arm_r: Node3D = null
+var _rig_forearm_l: Node3D = null
+var _rig_forearm_r: Node3D = null
+var _rig_claw_l: Node3D = null
+var _rig_claw_r: Node3D = null
+## Smoothed wind-up coil weight (0 = normal, 1 = full telegraph coil: arms drawn back, crouched).
+var _windup_pose: float = 0.0
+## Client-side wind-up timer fed by the reliable "windup" event (host uses `_windup_remaining`).
+var _fx_windup: float = 0.0
 
 
 func _init() -> void:
@@ -92,6 +111,7 @@ func _init() -> void:
 	attack_range = ATTACK_RANGE
 	attack_cooldown = ATTACK_COOLDOWN
 	stun_duration = 5.0
+	gait_stride_length = 1.45
 
 
 # ===========================================================================
@@ -117,6 +137,7 @@ func _setup_enemy() -> void:
 	_windup_remaining = -1.0
 	_windup_target_peer = 0
 	_fx_swing = 0.0
+	_windup_pose = 0.0
 	target_peer = 0
 	if _is_host_mode():
 		_set_state(STATE_PATROL)
@@ -149,6 +170,23 @@ func _build_visuals(root: Node3D) -> void:
 			_art_glow_mat.emission = ART_GAZE_COLOR
 			_art_glow_mat.emission_energy_multiplier = ART_GAZE_BASE_ENERGY
 		_style_art_organic(art)
+		# Phase A articulated rig (cached rest transforms): torso hub, head + ears + eyes, walking
+		# legs + shins, and the claw group -> arm -> forearm -> claw chains.
+		_art_body = _rig_cache("Watcher_Body", art)
+		_art_head = _rig_cache("Watcher_Head", art)
+		_rig_ear_l = _rig_cache("Watcher_Ear_L", art)
+		_rig_ear_r = _rig_cache("Watcher_Ear_R", art)
+		_rig_cache("Watcher_Eyes", art)
+		_rig_leg_l = _rig_cache("Watcher_Leg_L", art)
+		_rig_leg_r = _rig_cache("Watcher_Leg_R", art)
+		_rig_shin_l = _rig_cache("Watcher_Shin_L", art)
+		_rig_shin_r = _rig_cache("Watcher_Shin_R", art)
+		_rig_arm_l = _rig_cache("Watcher_Arm_L", art)
+		_rig_arm_r = _rig_cache("Watcher_Arm_R", art)
+		_rig_forearm_l = _rig_cache("Watcher_Forearm_L", art)
+		_rig_forearm_r = _rig_cache("Watcher_Forearm_R", art)
+		_rig_claw_l = _rig_cache("Watcher_Claw_L", art)
+		_rig_claw_r = _rig_cache("Watcher_Claw_R", art)
 	else:
 		_build_primitive_visuals(root)
 	# No world-space nameplate / floating tag on the Watcher (identity is visual-only).
@@ -203,12 +241,102 @@ func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMateri
 
 
 func _process(delta: float) -> void:
+	# Visual-only animation (host and clients): gait, state poses, lunge/maul, glow.
 	if _fx_swing > 0.0:
 		_fx_swing = maxf(0.0, _fx_swing - delta)
-	if _visual_root != null and is_instance_valid(_visual_root):
-		var target_rot: float = -0.36 * clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
-		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+	if _fx_windup > 0.0:
+		_fx_windup = maxf(0.0, _fx_windup - delta)
+	var blend: float = _tick_anim_clock(delta)
+	var windup_target: float = 1.0 if ((_windup_remaining >= 0.0 or _fx_windup > 0.0) and alive and _stun_time <= 0.0) else 0.0
+	_windup_pose = RigAnimator.damp(_windup_pose, windup_target, 16.0, delta)
+	_apply_watcher_pose(delta, blend)
 	_update_art_life(delta)
+
+
+func _apply_watcher_pose(delta: float, blend: float) -> void:
+	## Procedural Watcher stalker pose (all peers): alternating legs + knee lifts, opposite arm /
+	## forearm / claw swing, body bob + forward lean (lower/faster in a chase), head scan/track,
+	## ear twitch, wind-up coil (arms drawn back, crouched), maul lunge (arms/forearms/claws thrown
+	## forward on the attack event + root lunge), stun droop/shake, death collapse, idle breathing.
+	## Every rig node is driven from its cached rest transform each frame -> clean resets.
+	var t: float = _anim_time
+	var phase: float = _gait_phase
+	var k_swing: float = clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
+	var stunned: bool = (_stun_time > 0.0 or state_id == STATE_STUNNED) and alive
+	var dead: bool = not alive
+	var chasing: bool = state_id == STATE_CHASE or state_id == STATE_ATTACK or _windup_remaining >= 0.0
+	var idle_amt: float = clampf(1.0 - blend, 0.0, 1.0)
+	# ---- root: maul lunge only (forward pitch around the feet origin) ----
+	if _visual_root != null and is_instance_valid(_visual_root):
+		var target_rot: float = -0.36 * k_swing
+		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+		_visual_root.rotation.z = 0.0
+		_visual_root.position = Vector3.ZERO
+	# ---- torso hub: bob, lean, roll, crouch ----
+	var bob_y: float = RigAnimator.bob(phase, 0.04 * blend)
+	var pitch: float = -0.05 * blend - (0.10 * blend if chasing else 0.0)
+	pitch += 0.10 * _windup_pose          # coil back slightly before the maul
+	bob_y -= 0.10 * _windup_pose
+	bob_y -= 0.08 * blend if chasing else 0.0
+	var roll: float = RigAnimator.weight_shift(phase, 0.04) * blend
+	pitch += RigAnimator.idle_breath(t, 0.018, 1.05) * idle_amt
+	bob_y += RigAnimator.idle_breath(t, 0.012, 1.05) * idle_amt
+	if stunned:
+		bob_y -= 0.17
+		pitch += 0.26
+		roll += 0.03 * sin(t * 31.0)
+	if dead:
+		bob_y -= 0.46
+		pitch -= 0.62
+		roll += 0.22
+	_rig_apply(_art_body, Vector3(pitch, 0.0, roll), Vector3(0.0, bob_y, 0.0))
+	# ---- head: idle scanning, tracking while chasing, droop when stunned/dead ----
+	var head_yaw: float = 0.0
+	if chasing:
+		head_yaw = 0.05 * sin(t * 3.1) + 0.04 * sin(phase) * blend
+	else:
+		head_yaw = 0.24 * sin(t * 0.7) + 0.06 * sin(t * 1.9 + 0.8) + 0.04 * sin(phase) * blend
+	var head_pitch: float = RigAnimator.idle_breath(t + 0.5, 0.035, 1.1) * idle_amt
+	head_pitch += 0.10 * _windup_pose - 0.16 * k_swing
+	if stunned:
+		head_pitch += 0.34
+		head_yaw += 0.12 * sin(t * 26.0)
+	if dead:
+		head_pitch += 0.48
+	_rig_apply(_art_head, Vector3(head_pitch, head_yaw, 0.03 * roll))
+	# ---- ears: fan twitch, flare on wind-up ----
+	var twitch_l: float = 0.06 * sin(t * 7.3 + 0.4) + 0.05 * sin(t * 1.7)
+	var twitch_r: float = 0.06 * sin(t * 6.9 + 1.1) + 0.05 * sin(t * 1.9 + 0.6)
+	_rig_apply(_rig_ear_l, Vector3(-0.14 * _windup_pose - 0.10 * k_swing, 0.0, twitch_l))
+	_rig_apply(_rig_ear_r, Vector3(-0.14 * _windup_pose - 0.10 * k_swing, 0.0, -twitch_r))
+	# ---- legs + shins: alternating stalker stride, knee bend/lift, coil crouch ----
+	var hip_amp: float = 0.50 * blend
+	var knee_amp: float = 0.80 * blend
+	var crouch: float = 0.20 * _windup_pose + (0.28 if stunned else 0.0) + (0.50 if dead else 0.0)
+	_rig_apply(_rig_leg_l, Vector3(RigAnimator.step_swing(phase, 0, hip_amp) + crouch * 0.6, 0.0, 0.02 * blend))
+	_rig_apply(_rig_leg_r, Vector3(RigAnimator.step_swing(phase, 1, hip_amp) + crouch * 0.6, 0.0, -0.02 * blend))
+	_rig_apply(_rig_shin_l, Vector3(-RigAnimator.step_lift(phase, 0, knee_amp) - crouch * 1.2, 0.0, 0.0))
+	_rig_apply(_rig_shin_r, Vector3(-RigAnimator.step_lift(phase, 1, knee_amp) - crouch * 1.2, 0.0, 0.0))
+	# ---- arms: swing opposite the legs; wind-up draws them back; the maul throws them forward ----
+	var arm_amp: float = 0.34 * blend
+	var arm_swing_l: float = RigAnimator.step_swing(phase, 1, arm_amp)     # opposite left leg
+	var arm_swing_r: float = RigAnimator.step_swing(phase, 0, arm_amp)     # opposite right leg
+	var fore_swing_l: float = RigAnimator.step_swing(phase, 1, 0.18 * blend) - 0.10 * blend
+	var fore_swing_r: float = RigAnimator.step_swing(phase, 0, 0.18 * blend) - 0.10 * blend
+	var idle_arm: float = RigAnimator.idle_breath(t, 0.04, 1.2) * idle_amt
+	var coil: float = -0.58 * _windup_pose
+	var maul: float = 0.64 * k_swing
+	var droop: float = 0.16 * (1.0 if stunned else 0.0) + 0.32 * (1.0 if dead else 0.0)
+	_rig_apply(_rig_arm_l, Vector3(arm_swing_l + coil + maul + droop + idle_arm, 0.0, -0.05 * _windup_pose - 0.06 * k_swing))
+	_rig_apply(_rig_arm_r, Vector3(arm_swing_r + coil + maul + droop - idle_arm * 0.6, 0.0, 0.05 * _windup_pose + 0.06 * k_swing))
+	_rig_apply(_rig_forearm_l, Vector3(fore_swing_l - 0.36 * _windup_pose + 0.46 * k_swing + droop, 0.0, 0.0))
+	_rig_apply(_rig_forearm_r, Vector3(fore_swing_r - 0.36 * _windup_pose + 0.46 * k_swing + droop, 0.0, 0.0))
+	_rig_apply(_rig_claw_l, Vector3(0.05 * sin(phase) * blend - 0.34 * _windup_pose - 0.48 * k_swing + 0.20 * droop, 0.0, 0.0))
+	_rig_apply(_rig_claw_r, Vector3(0.05 * sin(phase + PI) * blend - 0.34 * _windup_pose - 0.48 * k_swing + 0.20 * droop, 0.0, 0.0))
+	# Claw group (holds both arm chains): small wind-up tuck / maul thrust on the group as well.
+	if _art_claws != null and is_instance_valid(_art_claws):
+		_art_claws.position = Vector3.ZERO + Vector3(0.0, 0.03 * k_swing, -0.07 * k_swing)
+		_art_claws.rotation = Vector3(-0.08 * _windup_pose - 0.06 * k_swing, 0.0, 0.0)
 
 
 func _update_art_life(delta: float) -> void:
@@ -596,9 +724,21 @@ func _windup_reset_on_death() -> void:
 	_fx_swing = 0.0
 
 
-func _on_enemy_event(kind: String, _data: Dictionary) -> void:
-	if kind == "attack":
-		_fx_swing = 0.28
+func _on_enemy_event(kind: String, data: Dictionary) -> void:
+	match kind:
+		"windup":
+			_fx_windup = maxf(0.05, _as_float(data.get("duration", WINDUP_TIME), WINDUP_TIME))
+		"attack":
+			_fx_windup = 0.0
+			_fx_swing = 0.28
+		"stunned":
+			_fx_windup = 0.0
+			_fx_swing = 0.0
+		"death":
+			_fx_windup = 0.0
+			_fx_swing = 0.0
+		_:
+			pass
 
 
 # ===========================================================================
@@ -616,6 +756,8 @@ func get_state_info() -> Dictionary:
 	info["searching"] = _searching
 	info["search_timer"] = _search_timer
 	info["windup_remaining"] = _windup_remaining
+	info["windup_pose"] = _windup_pose
+	info["art_rig"] = _art_body != null and _rig_leg_l != null and _rig_arm_l != null and _art_head != null
 	return info
 
 

@@ -6,7 +6,7 @@ import math
 
 from lib_art import (PI, TAU, add_box, add_clump, add_cyl, add_prism, add_puddle, add_raw,
                      add_sphere, add_streak, add_torus, add_tube, bake_group, bolts, finish_asset,
-                     join, reset)
+                     join, parent_to, reset)
 from assets_facility import _hazard, _keys, _rx
 
 DISH_R = 0.94
@@ -23,7 +23,12 @@ def _hub_signal_dish():
                        "reflector (M_White front, steel ribs) aimed up-forward, feed horn with E_Cyan "
                        "receiver, rim warning beacon (E_Amber), operator console. ~2.0 x 1.9 x 2.44 m, "
                        "origin floor centre, front -Z.",
-        "notes": "Hero landmark for the hub; place in a corner / podium. Pulse E_Cyan feed + E_Amber beacon.",
+        "notes": "Hero landmark for the hub; place in a corner / podium. Pulse E_Cyan feed + E_Amber beacon. "
+                 "Articulated nodes (world pivots Godot): Hub_Signal_Dish (static base, pedestal, turntable, "
+                 "yoke arms/axles, counterweight, cables, console, moss/puddle) -> child Dish_Rotor (pivot "
+                 "(0, 1.63, 0) at the yoke axle / dish apex; whole tilted reflector dish, ribs, hub, feed "
+                 "struts/horn/lens, rim beacon, rim moss). Rotate Dish_Rotor.rotation.x to pitch the dish "
+                 "(elevation); rotation.y yaws it about the vertical axis through the axle.",
     })
     p = []
     # base plinth
@@ -137,7 +142,7 @@ def _hub_signal_dish():
     tilt = -0.55
     apex = (0.0, 0.03, 1.64)
     bake_group(d, loc=apex, rot=(tilt, 0.0, 0.0))
-    p.extend(d)
+    # dish parts stay in `d`; joined below as the child node Dish_Rotor (pitches around the yoke axle)
     # cables from pedestal up to yoke + dish hub
     p.append(add_tube("CableA", [(-0.22, -0.26, 0.92), (-0.36, -0.36, 1.16), (-0.34, -0.34, 1.48), (-0.28, -0.24, 1.64)],
                       0.03, "M_Rubber", sides=8, samples=4))
@@ -158,9 +163,11 @@ def _hub_signal_dish():
     p.append(add_clump("DishRustPlinth", (0.36, 0.52, 0.30), (0.26, 0.06, 0.15), "M_Rust", seed=303, blobs=3))
     p.append(add_streak("DishPedRust", (0.05, 0.385, 0.66), 0.24, width=0.06, thick=0.03, mat="M_Rust", seed=304))
     p.append(add_streak("DishYokeRust", (-0.39, 0.05, 1.38), 0.34, width=0.06, thick=0.03, mat="M_Rust_Dark", seed=307))
-    p.append(add_clump("DishRimMoss", (0.22, -0.72, 2.29), (0.22, 0.13, 0.055), "M_Moss_Dark", seed=308, blobs=3))
+    d.append(add_clump("DishRimMoss", (0.22, -0.72, 2.29), (0.22, 0.13, 0.055), "M_Moss_Dark", seed=308, blobs=3))
     p.append(add_puddle("DishPuddle", (0.30, 0.64, 0.004), 0.50, 0.24, "M_Slime", seed=305))
-    join(p, "Hub_Signal_Dish", pivot=(0.0, 0.0, 0.0))
+    dish_ob = join(d, "Dish_Rotor", pivot=(0.0, 0.0, 1.63))
+    body_ob = join(p, "Hub_Signal_Dish", pivot=(0.0, 0.0, 0.0))
+    parent_to(dish_ob, body_ob)
     return finish_asset()
 
 
@@ -171,9 +178,13 @@ def _hub_generator():
                        "rusted steel ribs, twin finned turbine drums (dim E_Amber heat strips), central "
                        "exhaust stack, coolant pipes, slanted analog control pedestal with CRT 'Screen', "
                        "caged amber warning beacon, moss/rust/puddle.",
-        "notes": "Hero hub prop; pulse E_Amber heat strips/beacon; 'Screen' tintable.",
+        "notes": "Hero hub prop; pulse E_Amber heat strips/beacon; 'Screen' tintable. Articulated nodes "
+                 "(world pivots Godot): Hub_Generator (static skid, block, stack, coolant pipes, pedestal, "
+                 "moss/puddle) -> child Generator_Flywheel_L/R (pivots (-/+0.43, 1.17, 0.02) at the twin "
+                 "turbine drum centres; drum, fins, end caps, hub). Spin about local X (drum axis).",
     })
     p = []
+    drums = {-1.0: [], 1.0: []}
     # skid + hazard band
     p.append(add_box("Skid", (2.04, 1.0, 0.10), (0, 0, 0.05), "M_Steel_Dark", bevel=0.028))
     for s in (-1.0, 1.0):
@@ -202,16 +213,17 @@ def _hub_generator():
         p.append(add_box(f"SidePanelStripe{s}", (0.025, 0.40, 0.05), (s * 0.90, -0.02, 0.80), "M_Amber", bevel=0.008))
         for i in range(3):
             p.append(add_box(f"SideVent{s}_{i}", (0.02, 0.36, 0.028), (s * 0.90, -0.02, 0.52 + i * 0.05), "M_Black", bevel=0.006))
-    # twin turbine drums on top
+    # twin turbine drums on top -> Generator_Flywheel_L/R (spinning about the X drum axis)
     for s in (-1.0, 1.0):
         cx = s * 0.43
-        p.append(add_cyl(f"Drum{s}", 0.255, 0.52, (cx, -0.02, 1.17), "M_Steel_Dark", rot=(0, PI * 0.5, 0), segs=18, bevel=0.02))
+        dr = drums[s]
+        dr.append(add_cyl(f"Drum{s}", 0.255, 0.52, (cx, -0.02, 1.17), "M_Steel_Dark", rot=(0, PI * 0.5, 0), segs=18, bevel=0.02))
         for k in range(5):
-            p.append(add_torus(f"DrumFin{s}_{k}", 0.262, 0.022, (cx - 0.19 + k * 0.095, -0.02, 1.17), "M_Steel",
-                               rot=(0, PI * 0.5, 0), major_segs=20, minor_segs=6))
-        p.append(add_cyl(f"DrumEndIn{s}", 0.275, 0.055, (cx - s * 0.285, -0.02, 1.17), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=18, bevel=0.012))
-        p.append(add_cyl(f"DrumEndOut{s}", 0.275, 0.055, (cx + s * 0.285, -0.02, 1.17), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=18, bevel=0.012))
-        p.append(add_sphere(f"DrumHub{s}", 0.085, (cx + s * 0.325, -0.02, 1.17), "M_Steel_Dark", scale=(0.55, 1.0, 1.0), subdiv=2))
+            dr.append(add_torus(f"DrumFin{s}_{k}", 0.262, 0.022, (cx - 0.19 + k * 0.095, -0.02, 1.17), "M_Steel",
+                                rot=(0, PI * 0.5, 0), major_segs=20, minor_segs=6))
+        dr.append(add_cyl(f"DrumEndIn{s}", 0.275, 0.055, (cx - s * 0.285, -0.02, 1.17), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=18, bevel=0.012))
+        dr.append(add_cyl(f"DrumEndOut{s}", 0.275, 0.055, (cx + s * 0.285, -0.02, 1.17), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=18, bevel=0.012))
+        dr.append(add_sphere(f"DrumHub{s}", 0.085, (cx + s * 0.325, -0.02, 1.17), "M_Steel_Dark", scale=(0.55, 1.0, 1.0), subdiv=2))
         # glowing heat strip on front tangent of each drum
         p.append(add_box(f"HeatStrip{s}", (0.32, 0.03, 0.036), (cx, 0.238, 1.20), "E_Amber", rot=(-0.22, 0, 0), bevel=0.008))
         p.append(add_box(f"HeatStripLow{s}", (0.24, 0.03, 0.03), (cx, 0.245, 1.07), "E_Amber", rot=(-0.22, 0, 0), bevel=0.008))
@@ -264,7 +276,10 @@ def _hub_generator():
     p.append(add_streak("GenRustR", (0.70, 0.436, 0.60), 0.24, width=0.055, thick=0.022, mat="M_Rust", seed=318))
     p.append(add_box("GenTape", (0.28, 0.03, 0.055), (-0.12, 0.437, 0.86), "M_Khaki", rot=(0.0, 0.06, 0.0), bevel=0.008))
     p.append(add_puddle("GenPuddle", (0.30, 0.56, 0.004), 0.42, 0.17, "M_Slime", seed=315))
-    join(p, "Hub_Generator", pivot=(0.0, 0.0, 0.0))
+    gen_ob = join(p, "Hub_Generator", pivot=(0.0, 0.0, 0.0))
+    for s, side in ((-1.0, "L"), (1.0, "R")):
+        dr_ob = join(drums[s], f"Generator_Flywheel_{side}", pivot=(s * 0.43, -0.02, 1.17))
+        parent_to(dr_ob, gen_ob)
     return finish_asset()
 
 

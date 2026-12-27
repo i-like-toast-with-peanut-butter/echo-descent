@@ -112,6 +112,15 @@ PALETTE = {
     # --- Watcher (sighted hunter, Expansion M1): prominent amber gaze + dark pupils ---
     "E_Gaze_Amber": ((0.24, 0.13, 0.03), 0.0, 0.30, (1.0, 0.58, 0.16), 2.6, 1.0),
     "Eye_Dark": ((0.012, 0.014, 0.013), 0.0, 0.22, None, 0.0, 1.0),
+    # --- The Gloam (Milestone 6.5 roster expansion): charcoal-black darkness stalker ---
+    # Near-black hides (#0b0d0d-#14181a territory), high roughness so almost no specular in the dark;
+    # only E_Gloam is emissive (low base 0.15; the game raises it to ~2.8 when the chest lamp reveals it).
+    "Gloam_Hide": ((0.030, 0.036, 0.040), 0.0, 0.96, None, 0.0, 1.0),
+    "Gloam_Rag": ((0.017, 0.020, 0.023), 0.0, 0.98, None, 0.0, 1.0),
+    "Gloam_Ash": ((0.052, 0.055, 0.057), 0.0, 0.99, None, 0.0, 1.0),
+    "Gloam_Bone": ((0.080, 0.095, 0.112), 0.12, 0.62, None, 0.0, 1.0),
+    "Gloam_Claw": ((0.022, 0.027, 0.032), 0.18, 0.40, None, 0.0, 1.0),
+    "E_Gloam": ((0.40, 0.43, 0.41), 0.0, 0.28, (0.80, 0.90, 0.82), 0.15, 1.0),
 }
 
 
@@ -120,6 +129,9 @@ class _Asset:
         self.id = asset_id
         self.objects = []
         self.pivots = {}
+        self.parents = {}      # child node name -> parent node name (glTF hierarchy)
+        self.orients = {}      # node name -> world rotation about Blender Z (radians; = Godot Y rotation)
+        self.groups = set()    # names of empty group nodes (no mesh)
         self.meta = {}
 
 
@@ -452,6 +464,10 @@ def join(objs, name, pivot=(0.0, 0.0, 0.0)):
         if ob in _asset.objects:
             _asset.objects.remove(ob)
         _asset.pivots.pop(ob.name, None)
+        _asset.groups.discard(ob.name)
+        if ob.name != name:
+            _asset.parents.pop(ob.name, None)
+            _asset.orients.pop(ob.name, None)
         old = ob.data
         bpy.data.objects.remove(ob, do_unlink=True)
         if old.users == 0:
@@ -465,6 +481,43 @@ def join(objs, name, pivot=(0.0, 0.0, 0.0)):
 
 def set_pivot(ob, pivot):
     _asset.pivots[ob.name] = tuple(pivot)
+    return ob
+
+
+def _node_name(ob_or_name):
+    return ob_or_name if isinstance(ob_or_name, str) else ob_or_name.name
+
+
+def parent_to(child, parent):
+    """Declare `child` as a glTF child node of `parent` (both objects or node names).
+
+    Pivots stay world-space: the exporter converts them into parent-relative local transforms.
+    """
+    cname, pname = _node_name(child), _node_name(parent)
+    if cname == pname:
+        raise ValueError("parent_to: node cannot parent itself: %s" % cname)
+    _asset.parents[cname] = pname
+    return child
+
+
+def set_orient(ob_or_name, rot_z=0.0):
+    """World orientation of a node about Blender Z (= Godot Y) in radians; identity by default.
+
+    Mesh data stays authored in world space - finish_asset bakes the inverse rotation into the
+    mesh so the node basis carries the rotation (used for reel nodes whose local Z is the spin axis).
+    """
+    _asset.orients[_node_name(ob_or_name)] = float(rot_z)
+    return ob_or_name
+
+
+def add_group(name, pivot=(0.0, 0.0, 0.0)):
+    """Create an empty group node (exported as a Node3D with no mesh) at world `pivot`."""
+    ob = bpy.data.objects.new(name, None)
+    ob.empty_display_size = 0.15
+    bpy.context.scene.collection.objects.link(ob)
+    _asset.objects.append(ob)
+    _asset.pivots[name] = tuple(pivot)
+    _asset.groups.add(name)
     return ob
 
 
@@ -601,24 +654,74 @@ def finish_asset(export=True, out_dir=None):
     objs = list(_asset.objects)
     if not objs:
         raise RuntimeError(f"Asset {_asset.id} has no objects")
+    byname = {ob.name: ob for ob in objs}
+    # ---- world matrices: W = T(pivot) @ Rz(orient); mesh data is authored in world space ----
+    world = {}
+    pivs = {}
     for ob in objs:
         pivot = Vector(_asset.pivots.get(ob.name, (0.0, 0.0, 0.0)))
-        if pivot.length > 1e-9:
-            ob.data.transform(Matrix.Translation(-pivot))
-            ob.location = pivot
+        rz = float(_asset.orients.get(ob.name, 0.0))
+        rot = Matrix.Rotation(rz, 4, "Z") if abs(rz) > 1e-9 else Matrix.Identity(4)
+        pivs[ob.name] = pivot
+        world[ob.name] = Matrix.Translation(pivot) @ rot
+    parent_of = {}
+    children = {ob.name: [] for ob in objs}
+    for ob in objs:
+        par = _asset.parents.get(ob.name)
+        if par and par in byname and par != ob.name:
+            parent_of[ob.name] = par
+            children[par].append(ob.name)
+    # guard against parent cycles
+    for nm in list(parent_of.keys()):
+        seen = {nm}
+        cur = parent_of.get(nm)
+        while cur:
+            if cur in seen:
+                raise RuntimeError(f"parent cycle in {_asset.id} at {nm}")
+            seen.add(cur)
+            cur = parent_of.get(cur)
+    # ---- bake inverse world transform into mesh data, then set local transforms ----
+    for ob in objs:
+        if ob.type == "MESH":
+            ob.data.transform(world[ob.name].inverted())
+    for ob in objs:
+        ob.parent = None
+        ob.matrix_parent_inverse = Matrix.Identity(4)
+        ob.rotation_mode = "XYZ"
+    for ob in objs:
+        par = parent_of.get(ob.name)
+        if par:
+            ob.parent = byname[par]
+            ob.matrix_parent_inverse = Matrix.Identity(4)
+    for ob in objs:
+        par = parent_of.get(ob.name)
+        if par:
+            local = world[par].inverted() @ world[ob.name]
+            loc, rot_q, _scl = local.decompose()
+            ob.location = loc
+            ob.rotation_euler = rot_q.to_euler("XYZ")
+        else:
+            loc, rot_q, _scl = world[ob.name].decompose()
+            ob.location = loc
+            ob.rotation_euler = rot_q.to_euler("XYZ")
     bpy.context.view_layer.update()
 
     stats = {
         "id": _asset.id, "file": f"assets/models/{_asset.id}.glb",
         "tris": 0, "verts": 0, "objects": [], "materials": [],
         "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
+        "hierarchy": "objects[].parent gives the glTF parent node (None = root child); objects[].pivot_godot is the WORLD pivot",
         "meta": dict(_asset.meta),
         "size_bytes": 0,
     }
     gmin = [1e9, 1e9, 1e9]
     gmax = [-1e9, -1e9, -1e9]
     all_mats = []
+    own = {}
     for ob in objs:
+        if ob.type != "MESH":
+            own[ob.name] = None
+            continue
         me = ob.data
         me.calc_loop_triangles()
         tris = len(me.loop_triangles)
@@ -645,15 +748,67 @@ def finish_asset(export=True, out_dir=None):
         for k in range(3):
             gmin[k] = min(gmin[k], g_omin[k])
             gmax[k] = max(gmax[k], g_omax[k])
-        piv = _asset.pivots.get(ob.name, (0.0, 0.0, 0.0))
-        stats["objects"].append({
+        own[ob.name] = (tris, len(me.vertices), used, g_omin, g_omax)
+    # aggregate subtree tris / bounds (bottom-up over the hierarchy)
+    sub_tris = {}
+    sub_bounds = {}
+
+    def _subtree(name):
+        if name in sub_bounds:
+            return sub_tris[name][0], sub_tris[name][1], sub_bounds[name]
+        tris = 0
+        verts = 0
+        bmin = None
+        bmax = None
+        if own.get(name) is not None:
+            t, vc, _u, gmin_o, gmax_o = own[name]
+            tris += t
+            verts += vc
+            bmin = list(gmin_o)
+            bmax = list(gmax_o)
+        for ch in children[name]:
+            ct, cv, cb = _subtree(ch)
+            tris += ct
+            verts += cv
+            if cb is not None:
+                if bmin is None:
+                    bmin, bmax = list(cb[0]), list(cb[1])
+                else:
+                    for k in range(3):
+                        bmin[k] = min(bmin[k], cb[0][k])
+                        bmax[k] = max(bmax[k], cb[1][k])
+        sub_tris[name] = (tris, verts)
+        sub_bounds[name] = None if bmin is None else (bmin, bmax)
+        return tris, verts, sub_bounds[name]
+
+    for ob in objs:
+        _subtree(ob.name)
+    for ob in objs:
+        piv = pivs[ob.name]
+        entry = {
             "name": ob.name,
-            "tris": tris,
-            "verts": len(me.vertices),
+            "kind": "group" if own.get(ob.name) is None else "mesh",
+            "parent": parent_of.get(ob.name),
+            "children": list(children[ob.name]),
+            "tris": own[ob.name][0] if own.get(ob.name) is not None else 0,
+            "subtree_tris": sub_tris[ob.name][0],
+            "verts": own[ob.name][1] if own.get(ob.name) is not None else 0,
             "pivot_godot": _bl_to_godot(Vector(piv)),
-            "materials": sorted(used),
-            "bounds_godot_min": [round(x, 3) for x in g_omin],
-            "bounds_godot_max": [round(x, 3) for x in g_omax],
+            "orient_z_deg": round(math.degrees(_asset.orients.get(ob.name, 0.0)), 3),
+            "materials": sorted(own[ob.name][2]) if own.get(ob.name) is not None else [],
+        }
+        sb = sub_bounds.get(ob.name)
+        if own.get(ob.name) is not None:
+            entry["bounds_godot_min"] = [round(x, 3) for x in own[ob.name][3]]
+            entry["bounds_godot_max"] = [round(x, 3) for x in own[ob.name][4]]
+        if sb is not None:
+            entry["subtree_bounds_godot_min"] = [round(x, 3) for x in sb[0]]
+            entry["subtree_bounds_godot_max"] = [round(x, 3) for x in sb[1]]
+        stats["objects"].append({
+            k: entry[k] for k in ("name", "kind", "parent", "children", "tris", "subtree_tris", "verts",
+                                  "pivot_godot", "orient_z_deg", "materials", "bounds_godot_min",
+                                  "bounds_godot_max", "subtree_bounds_godot_min", "subtree_bounds_godot_max")
+            if k in entry
         })
     stats["materials"] = all_mats
     stats["bounds_godot"] = {
@@ -666,7 +821,8 @@ def finish_asset(export=True, out_dir=None):
         bpy.ops.object.select_all(action="DESELECT")
         for ob in objs:
             ob.select_set(True)
-        bpy.context.view_layer.objects.active = objs[0]
+        active = next((o for o in objs if o.type == "MESH"), objs[0])
+        bpy.context.view_layer.objects.active = active
         bpy.ops.export_scene.gltf(
             filepath=fp, export_format="GLB", use_selection=True, export_apply=True,
             export_yup=True, export_materials="EXPORT", export_image_format="NONE",

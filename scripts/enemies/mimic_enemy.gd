@@ -485,6 +485,9 @@ func _apply_disguise(info: Dictionary) -> void:
 			_avatar.call("set_alive", true)
 		if _avatar.has_method("set_radio_indicator"):
 			_avatar.call("set_radio_indicator", _has_flag(FLAG_RADIO_HIJACK))
+		if _avatar.has_method("set_crouched"):
+			# The Mimic never crouches: keep the copied robot's legs in the standing stance.
+			_avatar.call("set_crouched", false)
 		# Chest lamp + additive cone come from PlayerAvatar.set_flashlight(on, range).
 		_apply_lamp_visual()
 	elif _fallback_suit_mat != null:
@@ -1177,6 +1180,8 @@ func _process(delta: float) -> void:
 		_fx_windup = maxf(0.0, _fx_windup - delta)
 	if _fx_lunge > 0.0:
 		_fx_lunge = maxf(0.0, _fx_lunge - delta)
+	# Gait clock (base): distance-driven phase + speed measured from the Mimic's real movement.
+	var blend: float = _tick_anim_clock(delta)
 	if _avatar_anchor == null or not is_instance_valid(_avatar_anchor):
 		return
 	var target_rot_x: float = 0.0
@@ -1192,6 +1197,18 @@ func _process(delta: float) -> void:
 	var bob: float = 0.0
 	if _speaking_remaining > 0.0:
 		bob = sin(float(Time.get_ticks_msec()) * 0.008) * 0.015
+	# The disguised Mimic is a Gameplay PlayerAvatar: when that avatar drives its own grounded robot
+	# gait from world movement (get_locomotion_state()/set_locomotion_override()), leave locomotion
+	# to it. Older avatars without a gait get an additive step bob/roll/lean from the Mimic's own
+	# distance-driven phase so it never glides.
+	var avatar_has_gait: bool = _avatar != null and is_instance_valid(_avatar) and _avatar.has_method("get_locomotion_state")
+	if not avatar_has_gait:
+		bob += RigAnimator.bob(_gait_phase, 0.028) * blend
+		_avatar_anchor.rotation.z = lerp_angle(_avatar_anchor.rotation.z, RigAnimator.weight_shift(_gait_phase, 0.035) * blend, clampf(delta * 12.0, 0.0, 1.0))
+		if _fx_lunge <= 0.0:
+			_avatar_anchor.rotation.x = lerp_angle(_avatar_anchor.rotation.x, -0.05 * blend, clampf(delta * 10.0, 0.0, 1.0))
+	else:
+		_avatar_anchor.rotation.z = lerp_angle(_avatar_anchor.rotation.z, 0.0, clampf(delta * 12.0, 0.0, 1.0))
 	_avatar_anchor.position.y = lerp(_avatar_anchor.position.y, bob, clampf(delta * 10.0, 0.0, 1.0))
 
 
