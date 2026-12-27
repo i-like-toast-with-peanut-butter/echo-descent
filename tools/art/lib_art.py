@@ -106,6 +106,12 @@ PALETTE = {
     "Eye_Green": ((0.05, 0.18, 0.06), 0.0, 0.25, (0.36, 0.86, 0.38), 1.6, 1.0),
     "Eye_Violet": ((0.14, 0.05, 0.22), 0.0, 0.25, (0.56, 0.26, 0.76), 1.75, 1.0),
     "Bone_White": ((0.52, 0.48, 0.38), 0.0, 0.38, None, 0.0, 1.0),
+    # --- Tympanum Listener (Expansion M1 original design): wet blue-grey hide + green-black veins ---
+    "Hide_Blue": ((0.24, 0.31, 0.35), 0.08, 0.48, None, 0.0, 1.0),
+    "Vein_Green": ((0.05, 0.11, 0.07), 0.0, 0.45, (0.14, 0.30, 0.14), 0.35, 1.0),
+    # --- Watcher (sighted hunter, Expansion M1): prominent amber gaze + dark pupils ---
+    "E_Gaze_Amber": ((0.24, 0.13, 0.03), 0.0, 0.30, (1.0, 0.58, 0.16), 2.6, 1.0),
+    "Eye_Dark": ((0.012, 0.014, 0.013), 0.0, 0.22, None, 0.0, 1.0),
 }
 
 

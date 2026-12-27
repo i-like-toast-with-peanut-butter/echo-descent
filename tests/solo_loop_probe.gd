@@ -171,7 +171,8 @@ class ProbeWorker extends Node:
 		var hub_player: Node = GameSession.local_player
 		_check("Hub player is inside tree", hub_player != null and hub_player.is_inside_tree())
 		var hub_inv = hub_player.get("inventory")
-		_check("Starting kit: flashlight + walkie-talkie", hub_inv != null and hub_inv.has_item("flashlight") and hub_inv.has_item("walkie_talkie"))
+		_check("Starting kit: walkie-talkie only (no handheld flashlight)", hub_inv != null and hub_inv.has_item("walkie_talkie") and not hub_inv.has_item("flashlight"))
+		_check("Chest lamp available without handheld light", hub_player.get("flashlight") != null)
 
 		# Hub terminals open the appropriate UI modal.
 		if hub_ui != null and hub_ui.has_method("get_open_terminal_type"):
@@ -216,7 +217,7 @@ class ProbeWorker extends Node:
 		_check("Floor 1 plan has 3 traps", traps.size() == 3, "traps=%d" % traps.size())
 		_check("Mimic is registered", get_tree().get_nodes_in_group("mimics").size() >= 1)
 		var inv_f1 = player.get("inventory")
-		_check("Inventory persisted Hub -> Facility", inv_f1 != null and inv_f1.has_item("flashlight") and inv_f1.has_item("walkie_talkie"))
+		_check("Inventory persisted Hub -> Facility", inv_f1 != null and inv_f1.has_item("walkie_talkie") and not inv_f1.has_item("flashlight"))
 		# Freeze roaming enemies so the deterministic scripted interactions are not interrupted.
 		for e in get_tree().get_nodes_in_group("enemies"):
 			if e is Node:
@@ -291,7 +292,7 @@ class ProbeWorker extends Node:
 		var core_after_airlock: int = NetworkManager.get_core_data()
 		_check("Core Data awarded (+30 for floor 1)", core_after_airlock - _core_before == 30, "delta=%d" % (core_after_airlock - _core_before))
 		var inv_air = air_player.get("inventory")
-		_check("Inventory restored at Airlock", inv_air != null and inv_air.has_item("flashlight") and inv_air.has_item("walkie_talkie"))
+		_check("Inventory restored at Airlock", inv_air != null and inv_air.has_item("walkie_talkie") and not inv_air.has_item("flashlight"))
 		_check("All players revived alive at Airlock", bool(NetworkManager.get_player(NetworkManager.get_local_peer_id()).get("alive", false)))
 		_check("Elevator transition cleared old facility", not is_instance_valid(fac) or fac.is_queued_for_deletion())
 
@@ -323,7 +324,7 @@ class ProbeWorker extends Node:
 		_check("Autosave includes local player state", saved_players.has(my_uuid))
 		if saved_players.has(my_uuid):
 			var my_saved: Dictionary = saved_players[my_uuid]
-			_check("Autosave inventory carries flashlight", JSON.stringify(my_saved.get("inventory", [])).find("flashlight") != -1)
+			_check("Autosave inventory carries walkie-talkie (no handheld flashlight)", JSON.stringify(my_saved.get("inventory", [])).find("walkie_talkie") != -1 and JSON.stringify(my_saved.get("inventory", [])).find("flashlight") == -1)
 
 		# Vending purchases (cache loot may already have banked some research/scrap).
 		var base_research: int = GameSession.research_total
@@ -360,7 +361,7 @@ class ProbeWorker extends Node:
 			return
 		var f2_player: Node = GameSession.local_player
 		var inv_f2 = f2_player.get("inventory")
-		_check("Floor 2 inventory carried over", inv_f2 != null and inv_f2.has_item("flashlight") and inv_f2.has_item("walkie_talkie"))
+		_check("Floor 2 inventory carried over", inv_f2 != null and inv_f2.has_item("walkie_talkie") and not inv_f2.has_item("flashlight"))
 		_check("Run upgrades carried to floor 2", int(GameSession.run_upgrades.get("suit_plating", 0)) == 1 and is_equal_approx(float(f2_player.call("get_max_health")), old_max_health + 30.0))
 		_check("Economy carried to floor 2", GameSession.research_total == base_research + 37 and GameSession.scrap_total == base_scrap, "research=%d scrap=%d" % [GameSession.research_total, GameSession.scrap_total])
 		var seed_f2: int = GameSession.run_seed
@@ -393,7 +394,7 @@ class ProbeWorker extends Node:
 			_check("Floor 3 preserves upgrades/economy", int(GameSession.run_upgrades.get("suit_plating", 0)) == 1 and GameSession.research_total == base_research + 37 and GameSession.scrap_total == base_scrap, "research=%d scrap=%d" % [GameSession.research_total, GameSession.scrap_total])
 			_check("Floor 3 seed differs from floor 2", GameSession.run_seed != seed_f2)
 			var f3_player: Node = GameSession.local_player
-			_check("Floor 3 local player alive with restored inventory", bool(f3_player.get("alive")) and f3_player.get("inventory").has_item("flashlight"))
+			_check("Floor 3 local player alive with restored inventory", bool(f3_player.get("alive")) and f3_player.get("inventory").has_item("walkie_talkie"))
 
 		# Return to main menu and verify cleanup.
 		_section("5. Return to menu + load saved Airlock run")
@@ -424,7 +425,7 @@ class ProbeWorker extends Node:
 			var lp: Node = GameSession.local_player
 			_check("Loaded run keeps suit_plating upgrade", int(GameSession.run_upgrades.get("suit_plating", 0)) == 1)
 			_check("Loaded run keeps economy", GameSession.research_total == base_research + 37 and GameSession.scrap_total == base_scrap, "research=%d scrap=%d" % [GameSession.research_total, GameSession.scrap_total])
-			_check("Loaded run restores inventory", lp.get("inventory").has_item("flashlight") and lp.get("inventory").has_item("walkie_talkie"))
+			_check("Loaded run restores inventory", lp.get("inventory").has_item("walkie_talkie") and not lp.get("inventory").has_item("flashlight"))
 			_check("Loaded run restores health bonus", is_equal_approx(float(lp.call("get_max_health")), old_max_health + 30.0), "max_hp=%.1f expected=%.1f" % [float(lp.call("get_max_health")), old_max_health + 30.0])
 			_check("Loaded airlock did not re-award Core Data", NetworkManager.get_core_data() - _core_before == 70, "delta=%d" % (NetworkManager.get_core_data() - _core_before))
 			_check("Loaded airlock has UI overlays", get_tree().get_first_node_in_group("hud") != null and get_tree().get_first_node_in_group("airlock_ui") != null)

@@ -25,7 +25,6 @@ var _t: float = 0.0
 var _beacon_mat: StandardMaterial3D = null
 var _lock_mat: StandardMaterial3D = null
 var _light: OmniLight3D = null
-var _label: Label3D = null
 var _lid_pivot: Node3D = null
 var _glow_plate_mat: StandardMaterial3D = null
 var _art_node: Node3D = null
@@ -63,7 +62,7 @@ func _process(delta: float) -> void:
 	if not opened:
 		var wave: float = sin(_t * 2.6 + float(cache_id) * 1.7)
 		if _light != null:
-			_light.light_energy = 0.62 + 0.14 * wave
+			_light.light_energy = 0.50 + 0.06 * wave
 		if _art_led_mat != null:
 			_art_led_mat.emission_energy_multiplier = 1.0 + 0.3 * wave
 		if _beacon_mat != null:
@@ -232,28 +231,16 @@ func _build_visuals() -> void:
 	else:
 		_build_primitive_crate(root)
 
-	# Floating label.
-	_label = Label3D.new()
-	_label.name = "CacheLabel"
-	_label.text = "SUPPLY CACHE\nKEYCARD REQUIRED"
-	_label.font_size = 44
-	_label.pixel_size = 0.0036
-	_label.modulate = Color(0.95, 0.72, 0.38, 1.0)
-	_label.outline_size = 14
-	_label.outline_modulate = Color(0.03, 0.028, 0.02, 1.0)
-	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.no_depth_test = true
-	_label.shaded = false
-	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.position = Vector3(0, 1.38, 0)
-	root.add_child(_label)
+	# No floating world tag: the crate, reader LEDs, lid and local glow identify the cache;
+	# get_interact_prompt / set_opened carry its state text.
 
-	# Weak amber keycard glow.
+	# Weak amber keycard glow: small local glow (0.5 energy, 3.2 m) so the cache stays findable in
+	# the darker facility without lighting the room.
 	_light = OmniLight3D.new()
 	_light.name = "CacheLight"
 	_light.light_color = COL_AMBER
-	_light.light_energy = 0.62
-	_light.omni_range = 3.6
+	_light.light_energy = 0.5
+	_light.omni_range = 3.2
 	_light.omni_attenuation = 1.8
 	_light.shadow_enabled = false
 	_light.position = Vector3(0, 1.0, -0.3)
@@ -304,9 +291,6 @@ func _apply_opened_visuals() -> void:
 		if _light != null:
 			_light.light_color = COL_MOSS
 			_light.light_energy = 0.28
-		if _label != null:
-			_label.text = "SUPPLY CACHE\nOPENED"
-			_label.modulate = Color(0.58, 0.66, 0.55, 0.95)
 		if _lid_node != null:
 			if not is_processing():
 				_lid_node.rotation.x = -1.25
@@ -325,8 +309,5 @@ func _apply_opened_visuals() -> void:
 	if _light != null:
 		_light.light_color = COL_MOSS
 		_light.light_energy = 0.28
-	if _label != null:
-		_label.text = "SUPPLY CACHE\nOPENED"
-		_label.modulate = Color(0.58, 0.66, 0.55, 0.95)
 	if _glow_plate_mat != null:
 		_glow_plate_mat.emission_energy_multiplier = 0.8

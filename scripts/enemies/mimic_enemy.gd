@@ -10,14 +10,32 @@ extends BaseEnemy
 const PLAYER_AVATAR_SCRIPT := "res://scripts/player/player_avatar.gd"
 
 const SHADOW_MIN_DISTANCE := 5.5
-const SHADOW_MAX_DISTANCE := 8.5
+## M5 fairness: the stalking band is tighter (5.5-7.0 m, was 5.5-8.5) and the solo isolation
+## commit takes ~10 s (was 7 s) so a fresh player gets time to react.
+const SHADOW_MAX_DISTANCE := 7.0
 const SHADOW_FAR_DISTANCE := 14.0
 const LURE_DISTANCE := 3.2
-const ISOLATION_COMMIT_TIME := 7.0
+const ISOLATION_COMMIT_TIME := 10.0
 const AGGRESSION_CALM_TIME := 4.0
 const PREY_REFRESH_TIME := 1.0
 const WINDUP_TIME := 0.55
 const WINDUP_REACH_SLACK := 0.9
+## Lethality retune: a normal claw hits for 40 (3 hits kill a fresh 100 HP player) every 2.1 s.
+const CLAW_DAMAGE := 40.0
+const ATTACK_COOLDOWN := 2.1
+## Execution: when a strike is committed from stalking / an ambush order against a target with no
+## other living player within EXECUTION_ISOLATION_RADIUS, the blow is lethal (9999). A teammate
+## inside the ring at wind-up start OR at strike resolution, or any stun/damage interrupting the
+## wind-up, turns it back into a normal 40-damage claw.
+const EXECUTION_DAMAGE := 9999.0
+const EXECUTION_ISOLATION_RADIUS := 9.5
+## Expansion M1 sighted awareness: a chest-lamp-lit player with clear line of sight is conspicuous
+## out to LAMP_SIGHT_RANGE and gets a scoring bonus in prey selection (lamp off = unchanged).
+const LAMP_SIGHT_RANGE := 13.0
+const LAMP_ALERT_BONUS := 12.0
+const DEFAULT_LAMP_RANGE := 12.0
+## Copied chest-lamp state is re-read from the copied living player this often (host only).
+const LAMP_SYNC_INTERVAL := 0.1
 const DIRECTIVE_GRACE := 4.0
 const ORBIT_SPEED := 0.9
 const FX_LUNGE_TIME := 0.28
@@ -33,7 +51,8 @@ const CHASSIS_STYLES: Array[String] = ["recon", "bulwark", "searcher"]
 
 @export var mimic_hearing_range: float = GameConfig.MIMIC_HEARING_RANGE
 
-## Disguise snapshot: {name, callsign, suit_color, visor, peer_id, flashlight, voice_uuid}.
+## Disguise snapshot: {name, callsign, suit_color, visor, chassis, peer_id, flashlight, light_range,
+## voice_uuid}. `flashlight` / `light_range` mirror the copied player's real chest-lamp state.
 var disguise_info: Dictionary = {}
 var copied_uuid: String = ""
 var voice_uuid: String = ""
@@ -42,9 +61,14 @@ var _avatar: Node3D = null
 var _avatar_anchor: Node3D = null
 var _voice_anchor: Marker3D = null
 var _fallback_suit_mat: StandardMaterial3D = null
-var _fallback_label: Label3D = null
 var _disguise_peer: int = 0
 var _disguise_for_id: String = ""
+## Replicated chest-lamp parity state (Expansion M1). `_lamp_on` is the effective lamp state (also
+## carried by FLAG_LAMP_ON); `_lamp_range` rides the reliable "lamp" event + the disguise payload.
+var _lamp_on: bool = false
+var _lamp_range: float = DEFAULT_LAMP_RANGE
+var _lamp_sync_timer: float = 0.0
+var _lamp_syncs: int = 0
 
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
@@ -65,6 +89,12 @@ var _noise_events: int = 0
 # Attack wind-up
 var _windup_remaining: float = -1.0
 var _windup_peer: int = 0
+## True when the active wind-up is an execution strike (isolated target, committed from stalk /
+## ambush) — re-checked at resolution; cancelled by a stun, damage or a teammate arriving.
+var _windup_lethal: bool = false
+## Set when the Mimic is interrupted (stun / damage) during an ambush commitment: the rest of that
+## commitment resolves as normal claws; a fresh commitment / ambush order re-arms executions.
+var _execution_disarmed: bool = false
 
 # Director action / hijack state
 var _directive_type: String = "silent"
@@ -91,9 +121,11 @@ func _init() -> void:
 	display_name = "Mimic"
 	max_health = 120.0
 	move_speed = 3.3
-	attack_damage = 22.0
+	# Lethality retune: normal claw = 40 (3 hits at 100 HP) every 2.1 s; the 0.55 s wind-up stays
+	# the telegraph. Isolated targets taken from stalk / ambush are executed instead (9999).
+	attack_damage = CLAW_DAMAGE
 	attack_range = 2.0
-	attack_cooldown = 1.6
+	attack_cooldown = ATTACK_COOLDOWN
 	stun_duration = 5.0
 
 
@@ -150,6 +182,9 @@ func _setup_enemy() -> void:
 	_rng.seed = hash(enemy_id + "_mimic") + spawn_floor * 3571
 	_windup_remaining = -1.0
 	_windup_peer = 0
+	_windup_lethal = false
+	_execution_disarmed = false
+	_lamp_sync_timer = 0.0
 	_prey_node = null
 	_prey_peer = 0
 	_prey_refresh = 0.0
@@ -338,6 +373,14 @@ func _host_make_disguise(peer_id: int, entry: Dictionary, pnode: Node) -> Dictio
 	visor = visor.strip_edges().to_lower()
 	if visor == "":
 		visor = "standard"
+	# Expansion M1 chest-lamp parity: the copied lamp mirrors the target's real chest lamp (a
+	# living copied player's on/off + charge state and beam range). A destroyed/absent target's
+	# lamp is off, and battery-0 counts as off.
+	var lamp_on: bool = false
+	var lamp_range: float = DEFAULT_LAMP_RANGE
+	if pnode != null and is_instance_valid(pnode):
+		lamp_on = _player_lamp_active(pnode)
+		lamp_range = _player_lamp_range(pnode, DEFAULT_LAMP_RANGE)
 	return {
 		"name": call_name,
 		"callsign": call_name,
@@ -345,7 +388,8 @@ func _host_make_disguise(peer_id: int, entry: Dictionary, pnode: Node) -> Dictio
 		"visor": visor,
 		"chassis": chassis,
 		"peer_id": peer_id,
-		"flashlight": true,
+		"flashlight": lamp_on,
+		"light_range": lamp_range,
 		"voice_uuid": uuid,
 	}
 
@@ -411,7 +455,8 @@ func _apply_disguise(info: Dictionary) -> void:
 	var visor: String = _as_string(disguise_info.get("visor", "standard"), "standard")
 	if visor == "":
 		visor = "standard"
-	var fl_on: bool = _as_bool(disguise_info.get("flashlight", true), true)
+	var fl_on: bool = _as_bool(disguise_info.get("flashlight", false), false)
+	var fl_range: float = clampf(_as_float(disguise_info.get("light_range", DEFAULT_LAMP_RANGE), DEFAULT_LAMP_RANGE), 1.0, 60.0)
 	# Legacy disguise payloads (or an older host) may omit "chassis": default to recon.
 	var chassis: String = _sanitize_chassis(disguise_info.get("chassis", DEFAULT_CHASSIS))
 	disguise_info["callsign"] = call_name
@@ -420,9 +465,14 @@ func _apply_disguise(info: Dictionary) -> void:
 	disguise_info["visor"] = visor
 	disguise_info["chassis"] = chassis
 	disguise_info["flashlight"] = fl_on
+	disguise_info["light_range"] = fl_range
 	copied_uuid = _as_string(disguise_info.get("voice_uuid", ""), "")
 	voice_uuid = copied_uuid
 	_disguise_peer = _as_int(disguise_info.get("peer_id", 0), 0)
+	_lamp_on = fl_on and alive
+	_lamp_range = fl_range
+	if _is_host_mode():
+		_set_flag(FLAG_LAMP_ON, _lamp_on)
 	if _avatar != null and is_instance_valid(_avatar):
 		if _avatar.has_method("configure"):
 			_avatar.call("configure", {"name": call_name, "suit_color": suit, "visor": visor, "chassis": chassis, "alive": true})
@@ -432,14 +482,77 @@ func _apply_disguise(info: Dictionary) -> void:
 			_avatar.call("set_first_person", false)
 		if _avatar.has_method("set_alive"):
 			_avatar.call("set_alive", true)
-		if _avatar.has_method("set_flashlight"):
-			_avatar.call("set_flashlight", fl_on, 12.0)
 		if _avatar.has_method("set_radio_indicator"):
 			_avatar.call("set_radio_indicator", _has_flag(FLAG_RADIO_HIJACK))
+		# Chest lamp + additive cone come from PlayerAvatar.set_flashlight(on, range).
+		_apply_lamp_visual()
 	elif _fallback_suit_mat != null:
 		_fallback_suit_mat.albedo_color = suit
 		if _fallback_label != null:
 			_fallback_label.text = call_name
+
+
+# ===========================================================================
+# Chest-lamp parity (Expansion M1)
+# ===========================================================================
+
+func _apply_lamp_visual() -> void:
+	## Applies the copied chest-lamp state to the disguise avatar (PlayerAvatar owns the lamp lens,
+	## SpotLight3D and additive beam cone; `set_flashlight(on, range)` updates all three). Dead
+	## Mimics force the lamp off.
+	var on: bool = _lamp_on and alive
+	if _avatar != null and is_instance_valid(_avatar) and _avatar.has_method("set_flashlight"):
+		_avatar.call("set_flashlight", on, _lamp_range)
+	if not disguise_info.is_empty():
+		disguise_info["flashlight"] = on
+		disguise_info["light_range"] = _lamp_range
+
+
+func _find_lamp_source() -> Node:
+	## The living player whose real chest lamp the Mimic mirrors: the copied unit (uuid first, then
+	## disguise peer). Dead / destroyed / absent -> null (lamp off).
+	if copied_uuid != "":
+		for p in _get_living_players():
+			if _as_string(p.get("player_uuid"), "") == copied_uuid:
+				return p
+	if _disguise_peer > 0:
+		var by_peer: Node = _get_player_by_peer(_disguise_peer)
+		if by_peer != null and _is_player_alive(by_peer):
+			return by_peer
+	return null
+
+
+func _host_sync_lamp(delta: float) -> void:
+	## Host-only: keep the Mimic's chest lamp/cone mirrored from the copied target's real chest lamp
+	## (on/off, battery dead -> off, range via get_light_range()). Changes are replicated through
+	## the FLAG_LAMP_ON bit + a reliable "lamp" event (clients call set_flashlight(on, range)).
+	_lamp_sync_timer -= delta
+	if _lamp_sync_timer > 0.0:
+		return
+	_lamp_sync_timer = LAMP_SYNC_INTERVAL
+	var src: Node = _find_lamp_source() if alive else null
+	var want_on: bool = alive and src != null and _player_lamp_active(src)
+	var want_range: float = _player_lamp_range(src, _lamp_range) if src != null else _lamp_range
+	if want_on == _lamp_on and absf(want_range - _lamp_range) <= 0.05:
+		return
+	_lamp_on = want_on
+	_lamp_range = want_range
+	_lamp_syncs += 1
+	_set_flag(FLAG_LAMP_ON, _lamp_on)
+	_host_event("lamp", {"on": _lamp_on, "range": _lamp_range})
+	_apply_lamp_visual()
+	if net_flags != _reliable_flags_sent:
+		_broadcast_flags_reliable()
+	_state_dirty = true
+
+
+func _host_force_lamp_off(broadcast: bool = true) -> void:
+	_lamp_on = false
+	_apply_lamp_visual()
+	if _is_host_mode():
+		_set_flag(FLAG_LAMP_ON, false)
+		if broadcast:
+			_host_event("lamp", {"on": false, "range": _lamp_range})
 
 
 func _client_request_disguise() -> void:
@@ -563,11 +676,14 @@ func receive_director_action(action: Dictionary) -> void:
 			_directive_type = "ambush"
 			_directive_target_peer = target_peer
 			_directive_remaining = maxf(duration + 6.0, 12.0)
-			_ambush_commit = true
+			# Floor-start grace suppresses the ambush commit: the order stays pending and commits
+			# once the grace expires (if the directive is still running).
+			_ambush_commit = not _in_spawn_grace()
+			_execution_disarmed = false
 			_isolated_time = 0.0
 			_calm_time = 0.0
 			# Aggressive goes out with this action frame (not one AI tick later).
-			_set_flag(FLAG_AGGRESSIVE, true)
+			_set_flag(FLAG_AGGRESSIVE, not _in_spawn_grace())
 		"radio_hijack", "speak", _:
 			_directive_type = "radio_hijack" if type_s == "radio_hijack" else "speak"
 			_directive_target_peer = target_peer
@@ -599,11 +715,45 @@ func receive_director_action(action: Dictionary) -> void:
 	_host_event("director", {"type": type_s, "mode": mode_s, "target_peer": target_peer, "duration": duration})
 
 
+func _on_spawn_grace_tick(delta: float) -> void:
+	## Floor-start grace: no prey acquisition, no ambush commit, no attack. Director/radio timers
+	## still tick so an order or hijack window issued during the grace expires normally; an ambush
+	## order stays pending and commits when the grace ends.
+	if _noise_time > 0.0:
+		_noise_time = maxf(0.0, _noise_time - delta)
+	if _directive_remaining > 0.0:
+		_directive_remaining = maxf(0.0, _directive_remaining - delta)
+		if _directive_remaining <= 0.0:
+			_directive_type = "silent"
+			_directive_target_peer = 0
+	if _radio_hijack_remaining > 0.0:
+		_radio_hijack_remaining = maxf(0.0, _radio_hijack_remaining - delta)
+	if _speaking_remaining > 0.0:
+		_speaking_remaining = maxf(0.0, _speaking_remaining - delta)
+	_set_flag(FLAG_RADIO_HIJACK, _radio_hijack_remaining > 0.0)
+	_set_flag(FLAG_SPEAKING, _speaking_remaining > 0.0)
+	_ambush_commit = false
+	_prey_node = null
+	_prey_peer = 0
+	_windup_remaining = -1.0
+	_windup_peer = 0
+	_windup_lethal = false
+	# Visual parity only (not targeting): the copied chest lamp still mirrors its owner in grace.
+	_host_sync_lamp(delta)
+	super._on_spawn_grace_tick(delta)
+
+
 func get_state_info() -> Dictionary:
 	var info: Dictionary = super.get_state_info()
 	info["prey_peer"] = _prey_peer
 	info["disguise"] = disguise_info.duplicate(true)
 	info["copied_uuid"] = copied_uuid
+	info["lamp_on"] = _lamp_on and alive
+	info["lamp_range"] = _lamp_range
+	info["lamp_syncs"] = _lamp_syncs
+	info["windup_lethal"] = _windup_lethal and _windup_remaining >= 0.0
+	info["executing"] = _windup_lethal and _windup_remaining >= 0.0
+	info["execution_isolation_radius"] = EXECUTION_ISOLATION_RADIUS
 	info["radio_hijacking"] = is_radio_hijacking()
 	info["director_type"] = _directive_type
 	info["director_mode"] = _directive_mode
@@ -652,6 +802,7 @@ func _ai_tick(delta: float) -> void:
 	var speaking: bool = _speaking_remaining > 0.0
 	_set_flag(FLAG_RADIO_HIJACK, hijacking)
 	_set_flag(FLAG_SPEAKING, speaking)
+	_host_sync_lamp(delta)
 
 	# ---- attack wind-up in progress ----
 	if _windup_remaining >= 0.0:
@@ -678,6 +829,7 @@ func _ai_tick(delta: float) -> void:
 			_isolated_time = 0.0
 			_calm_time = 0.0
 			_ambush_commit = _directive_type == "ambush" and _directive_remaining > 0.0
+			_execution_disarmed = false
 			_disengage_timer = 0.0
 			_orbit_flip = 0.0
 	var prey: Node = _prey_node
@@ -710,6 +862,7 @@ func _ai_tick(delta: float) -> void:
 		return
 
 	# ---- ambush commitment (director ambush or extended isolation) ----
+	var was_committed: bool = _ambush_commit
 	if _directive_type == "ambush" and _directive_remaining > 0.0:
 		_ambush_commit = true
 		_calm_time = 0.0
@@ -730,6 +883,9 @@ func _ai_tick(delta: float) -> void:
 		if _isolated_time >= ISOLATION_COMMIT_TIME:
 			_ambush_commit = true
 			_calm_time = 0.0
+	if _ambush_commit and not was_committed:
+		# A fresh commitment (new isolation ambush / new order) re-arms executions.
+		_execution_disarmed = false
 	var aggressive: bool = _ambush_commit
 	_set_flag(FLAG_AGGRESSIVE, aggressive)
 
@@ -773,10 +929,29 @@ func _host_select_prey() -> Node:
 			score -= 7.0
 		if _noise_peer == pid and _noise_time > 0.0:
 			score -= 5.0
+		# Expansion M1 sighted awareness: a chest-lamp-lit player in clear line of sight is
+		# conspicuous out to LAMP_SIGHT_RANGE (picked over a closer dark target). Lamp off: unchanged.
+		if _is_lamp_lit_visible(p):
+			score -= LAMP_ALERT_BONUS
 		if score < best_score:
 			best_score = score
 			best = p
 	return best
+
+
+func _is_lamp_lit_visible(p: Node) -> bool:
+	## True when `p` is a living player whose chest lamp is active, within LAMP_SIGHT_RANGE of the
+	## Mimic, with a clear world-LOS ray from the Mimic's head to the player's chest lamp.
+	if p == null or not is_instance_valid(p) or not (p is Node3D):
+		return false
+	if not _player_lamp_active(p):
+		return false
+	var ppos: Vector3 = (p as Node3D).global_position
+	if _flat_distance(global_position, ppos) > LAMP_SIGHT_RANGE:
+		return false
+	var from: Vector3 = global_position + Vector3(0.0, 1.5, 0.0)
+	var chest: Vector3 = _player_chest_pos(p, _is_player_crouched(p))
+	return _has_clear_los(from, chest)
 
 
 func _on_noise_heard(world_pos: Vector3, loudness: float, source_peer: int, kind: String) -> void:
@@ -868,6 +1043,7 @@ func _tick_aggressive(prey: Node, prey_pos: Vector3, dist: float, delta: float) 
 func _begin_windup(prey: Node) -> void:
 	_windup_remaining = WINDUP_TIME
 	_windup_peer = _peer_of(prey)
+	_windup_lethal = _should_execute(prey)
 	_attack_cd = attack_cooldown
 	velocity.x = 0.0
 	velocity.z = 0.0
@@ -876,44 +1052,96 @@ func _begin_windup(prey: Node) -> void:
 	if prey is Node3D:
 		_face_point((prey as Node3D).global_position)
 	_set_state(STATE_ATTACK)
-	_host_event("windup", {"target_peer": _windup_peer, "duration": WINDUP_TIME})
+	_host_event("windup", {"target_peer": _windup_peer, "duration": WINDUP_TIME, "lethal": _windup_lethal})
+
+
+func _should_execute(prey: Node) -> bool:
+	## Lethality: an execution strike requires a commitment made from stalking / an ambush order
+	## AND a genuinely isolated target (no other living player within EXECUTION_ISOLATION_RADIUS).
+	## A reveal (stun / damage) cancels `_ambush_commit`, so later swings stay normal claws.
+	if _execution_disarmed:
+		return false
+	if not _ambush_commit:
+		return false
+	if prey == null or not is_instance_valid(prey):
+		return false
+	return _is_player_isolated(prey, EXECUTION_ISOLATION_RADIUS)
 
 
 func _resolve_windup(wt: Node) -> void:
 	var hit: bool = false
+	var lethal: bool = false
 	if wt != null and is_instance_valid(wt) and _is_player_alive(wt) and wt is Node3D:
 		var ppos: Vector3 = (wt as Node3D).global_position
 		if _flat_distance(global_position, ppos) <= attack_range + WINDUP_REACH_SLACK:
+			# Execution only lands if the target is STILL isolated at strike resolution; a teammate
+			# arriving inside the ring downgrades the blow to the normal claw.
+			lethal = _windup_lethal and _is_player_isolated(wt, EXECUTION_ISOLATION_RADIUS)
+			_windup_lethal = false
+			var dmg: float = EXECUTION_DAMAGE if lethal else attack_damage
 			if wt.has_method("apply_damage_from_host"):
-				wt.call("apply_damage_from_host", attack_damage, display_name)
+				wt.call("apply_damage_from_host", dmg, display_name)
 				hit = true
-	_host_event("attack", {"target_peer": _windup_peer, "hit": hit, "damage": attack_damage})
+			_host_event("attack", {"target_peer": _windup_peer, "hit": hit, "damage": dmg, "lethal": lethal})
+			_set_state(STATE_CHASE)
+			return
+	_windup_lethal = false
+	_host_event("attack", {"target_peer": _windup_peer, "hit": hit, "damage": attack_damage, "lethal": false})
 	_set_state(STATE_CHASE)
 
 
 # ---- Hooks -----------------------------------------------------------------
 
+func apply_damage_from_host(amount: float, source_peer: int = 0) -> void:
+	## Taking damage during a claw wind-up interrupts it: the strike is cancelled (no hit lands)
+	## and the ambush commitment is disarmed — the rest of it resolves as normal 40-damage claws.
+	var was_winding: bool = _windup_remaining >= 0.0
+	super.apply_damage_from_host(amount, source_peer)
+	if not alive:
+		return
+	if was_winding:
+		_windup_remaining = -1.0
+		_windup_peer = 0
+		_windup_lethal = false
+		_set_state(STATE_CHASE)
+	if was_winding or _ambush_commit:
+		_execution_disarmed = true
+
+
 func _on_stunned(duration: float) -> void:
-	# A stun interrupts an in-progress claw wind-up.
+	# A stun interrupts an in-progress claw wind-up (and disarms an execution strike).
 	_windup_remaining = -1.0
 	_windup_peer = 0
+	if _windup_lethal or _ambush_commit:
+		_windup_lethal = false
+		_execution_disarmed = true
 	super._on_stunned(duration)
 
 
 func _on_flags_applied() -> void:
 	if _avatar != null and is_instance_valid(_avatar) and _avatar.has_method("set_radio_indicator"):
 		_avatar.call("set_radio_indicator", _has_flag(FLAG_RADIO_HIJACK))
+	# Keep the copied chest lamp in step with the replicated FLAG_LAMP_ON bit (snapshots/events).
+	var flag_on: bool = _has_flag(FLAG_LAMP_ON) and alive
+	if flag_on != _lamp_on:
+		_lamp_on = flag_on
+	if _avatar != null and is_instance_valid(_avatar):
+		_apply_lamp_visual()
 
 
 func _windup_reset_on_death() -> void:
 	_windup_remaining = -1.0
 	_windup_peer = 0
+	_windup_lethal = false
 	_radio_hijack_remaining = 0.0
 	_speaking_remaining = 0.0
 	_fx_windup = 0.0
 	_fx_lunge = 0.0
+	_lamp_on = false
+	_set_flag(FLAG_LAMP_ON, false)
 	if _avatar != null and is_instance_valid(_avatar) and _avatar.has_method("set_radio_indicator"):
 		_avatar.call("set_radio_indicator", false)
+	_apply_lamp_visual()
 
 
 func _on_enemy_event(kind: String, data: Dictionary) -> void:
@@ -923,11 +1151,18 @@ func _on_enemy_event(kind: String, data: Dictionary) -> void:
 		"attack":
 			_fx_windup = 0.0
 			_fx_lunge = FX_LUNGE_TIME
+		"lamp":
+			# Reliable chest-lamp parity update (host local + clients): on/off + beam range.
+			_lamp_on = _as_bool(data.get("on", false), false) and alive
+			_lamp_range = clampf(_as_float(data.get("range", _lamp_range), _lamp_range), 1.0, 60.0)
+			_apply_lamp_visual()
 		"death":
 			_fx_windup = 0.0
 			_fx_lunge = 0.0
 			_radio_hijack_remaining = 0.0
 			_speaking_remaining = 0.0
+			_lamp_on = false
+			_apply_lamp_visual()
 		_:
 			pass
 
@@ -1113,11 +1348,11 @@ static func get_bestiary_entry() -> Dictionary:
 		"Verify squadmates visually, not just by callsign: check the chassis armor paint, optic visor and chest lamp up close, then confirm by radio.",
 		"Beware radio lures: a hijacked Walkie-Talkie can throw a familiar voice at you from anywhere on the floor - never walk toward a radio voice while isolated.",
 		"Count your squad: destroyed units' voices can be mimicked from their recorded voice pool - a callsign that answers after its owner was destroyed is not your teammate.",
-		"Stay close to teammates: the Mimic only commits to an isolated unit, and sprinting well clear of it for a few seconds makes it fall back to stalking.",
+		"Stay grouped with teammates: its claw hits for 40 (three hits kill), but on a truly isolated target - no living teammate within ten metres - taken from the shadows or an ambush order, the first strike is a lethal execution. A teammate inside that ring turns it back into a normal hit.",
 	]
 	return {
 		"name": "Mimic",
 		"category": "enemy",
-		"lore": "It rebuilds itself from a recon robot's remains: the chassis and armor paint, the optic face and visor, the stencilled callsign, a chest-mounted lamp burning at the same angle, and the recorded voice pool tied to that unit's persistent player_uuid. It prefers the voices of destroyed units, speaking to you up close over proximity or hijacking the Walkie-Talkie radio channel in the dead unit's voice. The roster says they are destroyed; the figure at the edge of your flashlight says otherwise, and it shadows isolated stragglers from just outside comfortable range before closing in for the kill.",
+		"lore": "It rebuilds itself from a recon robot's remains: the chassis and armor paint, the optic face and visor, the stencilled callsign, a chest-mounted lamp burning at the same angle, and the recorded voice pool tied to that unit's persistent player_uuid. It prefers the voices of destroyed units, speaking to you up close over proximity or hijacking the Walkie-Talkie radio channel in the dead unit's voice. The roster says they are destroyed; the figure at the edge of your chest lamp says otherwise, and it shadows isolated stragglers from just outside comfortable range before closing in. Its claw hits for 40, and a unit caught truly alone - no teammate within ten metres - is executed by the first strike out of the shadows. Stay grouped and it is only a heavy hit.",
 		"survival_tips": tips,
 	}

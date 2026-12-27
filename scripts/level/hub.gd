@@ -3,13 +3,27 @@ extends Node3D
 ## A dim, cavernous derelict-bunker staging hall: wet concrete floor, stained concrete walls,
 ## rusted steel beams/columns, art-pack set dressing (hub_signal_dish, hub_console_bank,
 ## hub_generator, lift arch + blast door, lockers, crates, bunks, racks) and localized light
-## pools around the six terminals. Everything else sits in deep shadow — the hub is safe,
-## not bright. Terminals, spawn points, colliders and register_scene stay contract-compatible.
+## pools around the six terminals. At the centre stands an old round mainframe computer ring
+## (`hub_round_computer` GLB with a primitive old-metal fallback) instead of any glowing sci-fi
+## pedestal: worn painted floor markings, cable trunks and moss replace the old neon rings.
+## Everything else sits in deep shadow — the hub is safe, not bright. Terminals, spawn points,
+## colliders and register_scene stay contract-compatible.
 
 const HALL_HALF_X := 15.0
 const HALL_HALF_Z := 12.0
 const HALL_HEIGHT := 5.6
 const WALL_T := 0.5
+
+# Central round mainframe (old computer ring) + spawn ring. Values live in FacilityGenerator
+# (single source asserted by tests/test_level.gd); SPAWN_RING_RADIUS - MAINFRAME_DESK_RADIUS =
+# 2.7 m clear walk ring outside the desk collider.
+const MAINFRAME_DESK_RADIUS := FacilityGenerator.HUB_MAINFRAME_DESK_RADIUS
+const MAINFRAME_DESK_HEIGHT := FacilityGenerator.HUB_MAINFRAME_DESK_HEIGHT
+const MAINFRAME_CORE_RADIUS := FacilityGenerator.HUB_MAINFRAME_CORE_RADIUS
+const MAINFRAME_CORE_HEIGHT := FacilityGenerator.HUB_MAINFRAME_CORE_HEIGHT
+const MAINFRAME_MODEL_HEIGHT := FacilityGenerator.HUB_MAINFRAME_MODEL_HEIGHT
+const SPAWN_RING_RADIUS := FacilityGenerator.HUB_SPAWN_RING_RADIUS
+const SPAWN_RING_COUNT := FacilityGenerator.HUB_SPAWN_RING_COUNT
 
 const ACCENT_AMBER := Color(0.92, 0.56, 0.20, 1.0)
 const ACCENT_TEAL := Color(0.22, 0.62, 0.44, 1.0)
@@ -20,14 +34,7 @@ const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
 const ART_MATS_PATH := "res://scripts/art/material_library.gd"
 const ART_ATMO_PATH := "res://scripts/art/atmosphere.gd"
 
-const TERMINAL_DEFS := [
-	{"type": "mic_calibration", "name": "Mic Calibration", "pos": Vector3(-11.4, 0.0, -5.2), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
-	{"type": "locker", "name": "Chassis & Optic Locker", "pos": Vector3(-11.4, 0.0, 5.2), "accent": Color(0.92, 0.56, 0.20, 1.0), "pool": Color(0.86, 0.80, 0.64)},
-	{"type": "meta_progression", "name": "Meta-Progression", "pos": Vector3(11.4, 0.0, -5.2), "accent": Color(0.92, 0.56, 0.20, 1.0), "pool": Color(0.86, 0.80, 0.64)},
-	{"type": "field_manual", "name": "Field Manual", "pos": Vector3(11.4, 0.0, 5.2), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
-	{"type": "descent_elevator", "name": "Descent Elevator", "pos": Vector3(0.0, 0.0, -10.7), "accent": Color(0.95, 0.58, 0.24, 1.0), "pool": Color(0.86, 0.80, 0.64)},
-	{"type": "host_settings", "name": "Host Console", "pos": Vector3(7.6, 0.0, -10.7), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
-]
+const TERMINAL_DEFS := FacilityGenerator.HUB_TERMINAL_DEFS
 
 var spawn_points: Array[Transform3D] = []
 var terminals: Array[HubTerminal] = []
@@ -56,7 +63,7 @@ func _ready() -> void:
 	_build_environment()
 	_build_shell()
 	_build_roof_structure()
-	_build_platform()
+	_build_mainframe()
 	_build_floor_markings()
 	_build_lift_lobby()
 	_build_set_dressing()
@@ -197,12 +204,18 @@ func _build_palette() -> void:
 		_mats["concrete"] = pm2
 	else:
 		_mats["concrete"] = cp_v
-	# Dim emissives (practical markers only — never neon).
-	_mats["glow_amber"] = _make_mat(Color(0.22, 0.12, 0.025), 0.4, 0.0, ACCENT_AMBER, 0.85)
-	_mats["glow_teal"] = _make_mat(Color(0.03, 0.13, 0.11), 0.4, 0.0, Color(0.20, 0.60, 0.50), 0.75)
-	_mats["glow_red"] = _make_mat(Color(0.2, 0.03, 0.02), 0.4, 0.0, Color(0.88, 0.14, 0.08), 0.9)
+	# Old-hardware emissives only: dim amber/teal CRT phosphor faces and tiny indicator LEDs
+	# (no glowing rings, neon strips or big emissive bars).
+	_mats["crt_amber"] = _make_mat(Color(0.16, 0.10, 0.03), 0.35, 0.0, Color(0.96, 0.60, 0.24), 0.9)
+	_mats["crt_teal"] = _make_mat(Color(0.03, 0.10, 0.08), 0.35, 0.0, Color(0.30, 0.64, 0.48), 0.8)
+	_mats["led_amber"] = _make_mat(Color(0.22, 0.12, 0.03), 0.4, 0.0, ACCENT_AMBER, 0.9)
+	_mats["led_green"] = _make_mat(Color(0.05, 0.16, 0.06), 0.4, 0.0, Color(0.42, 0.78, 0.38), 0.8)
 	_mats["lens_dead"] = _make_mat(Color(0.07, 0.075, 0.07), 0.45, 0.1)
-	_mats["teal_panel"] = _make_mat(Color(0.03, 0.09, 0.09), 0.5, 0.35, Color(0.16, 0.46, 0.38), 0.42)
+	# Worn, non-emissive industrial paint + old hardware surfaces.
+	_mats["paint_amber"] = _make_mat(Color(0.34, 0.25, 0.09), 0.92, 0.0)
+	_mats["paint_teal"] = _make_mat(Color(0.13, 0.20, 0.17), 0.92, 0.0)
+	_mats["gauge_face"] = _make_mat(Color(0.50, 0.47, 0.38), 0.55, 0.05)
+	_mats["copper"] = _palette_mat("copper", Color(0.31, 0.20, 0.12), 0.55, 0.6)
 
 
 # ---------------------------------------------------------------------------
@@ -488,8 +501,9 @@ func _build_shell() -> void:
 
 
 func _build_roof_structure() -> void:
-	# Exposed rusted roof trusses (dark silhouettes high above the pools).
-	for tz in [-8.4, -4.2, 0.0, 4.2, 8.4]:
+	# Exposed rusted roof trusses (dark silhouettes high above the pools). No truss or tie crosses
+	# the hall centre (z = 0): the mainframe spire meets its ceiling junction there.
+	for tz in [-8.4, -4.2, 4.2, 8.4]:
 		_add_box(_world_root, "Truss", Vector3(0, HALL_HEIGHT - 0.24, tz), Vector3(HALL_HALF_X * 2.0 - 0.5, 0.34, 0.24), _mats["steel_dark"], false)
 		# Shorter / gentler ties: they keep the diagonal roof-truss silhouette but their dipped ends
 		# stay clear of the wall stencils, wall pipes and banners.
@@ -503,46 +517,357 @@ func _build_roof_structure() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Central dais (dim, not brightly lit)
+# Central round mainframe computer (old-metal ring; replaces the old sci-fi dais)
 # ---------------------------------------------------------------------------
 
-func _build_platform() -> void:
-	_add_mesh(_world_root, _cyl_mesh(3.7, 0.1, 40), Vector3(0, 0.05, 0), _mats["steel_dark"], "Platform")
-	_add_mesh(_world_root, _cyl_mesh(3.45, 0.02, 40), Vector3(0, 0.111, 0), _mats["concrete"], "PlatformInlay")
-	_add_mesh(_world_root, _torus_mesh(3.5, 3.62), Vector3(0, 0.115, 0), _mats["glow_teal"], "PlatformRingOuter")
-	_add_mesh(_world_root, _torus_mesh(2.15, 2.24), Vector3(0, 0.115, 0), _mats["glow_amber"], "PlatformRingInner")
-	# Dead uplink mast / beacon pedestal at the centre (visual only + small blocker).
-	_add_mesh(_world_root, _cyl_mesh(0.62, 0.16, 22), Vector3(0, 0.18, 0), _mats["steel_rust"], "PedestalBase")
-	_add_mesh(_world_root, _cyl_mesh(0.4, 1.5, 18), Vector3(0, 1.0, 0), _mats["steel_dark"], "PedestalColumn")
-	_add_mesh(_world_root, _cyl_mesh(0.56, 0.1, 22), Vector3(0, 1.8, 0), _mats["steel_rust"], "PedestalCap")
-	_add_mesh(_world_root, _torus_mesh(0.46, 0.52), Vector3(0, 1.86, 0), _mats["steel"], "PedestalRing")
-	_add_mesh(_world_root, _sphere_mesh(0.13), Vector3(0, 2.08, 0), _mats["glow_red"], "BeaconOrb")
-	_add_box(_world_root, "AntennaMast", Vector3(0, 2.72, 0), Vector3(0.06, 1.15, 0.06), _mats["steel_dark"], false)
-	_add_blocker(_world_root, "PedestalBlock", Vector3(0, 0.9, 0), Vector3(0.95, 1.8, 0.95))
+func _add_cylinder_blocker(parent: Node3D, base_name: String, pos: Vector3, radius: float, height: float) -> StaticBody3D:
+	var sb := StaticBody3D.new()
+	sb.name = "%s_%03d" % [base_name, _next_seq()]
+	sb.position = pos
+	sb.collision_layer = GameConfig.COLLISION_WORLD
+	sb.collision_mask = 0
+	var cs := CollisionShape3D.new()
+	cs.name = "Shape"
+	var cyl := CylinderShape3D.new()
+	cyl.radius = radius
+	cyl.height = height
+	cs.shape = cyl
+	sb.add_child(cs)
+	parent.add_child(sb)
+	return sb
+
+
+func _build_mainframe() -> void:
+	# Static collision (layer 1): round desk ring (2.5 m radius x 1.2 m) + floor-to-ceiling central
+	# spire column (1.15 m radius x 5.6 m = hub ceiling). With the 8 spawns on SPAWN_RING_RADIUS
+	# (5.2 m) this leaves a 2.7 m clear walk ring outside the desk collider.
+	_add_cylinder_blocker(_world_root, "MainframeDeskBlock", Vector3(0.0, MAINFRAME_DESK_HEIGHT * 0.5, 0.0), MAINFRAME_DESK_RADIUS, MAINFRAME_DESK_HEIGHT)
+	_add_cylinder_blocker(_world_root, "MainframeCoreBlock", Vector3(0.0, MAINFRAME_CORE_HEIGHT * 0.5, 0.0), MAINFRAME_CORE_RADIUS, MAINFRAME_CORE_HEIGHT)
+	# Preferred visual: art pack GLB `hub_round_computer` (~5.0 m tower; loaded dynamically so a
+	# missing / not-yet-imported asset falls back to the primitive old-mainframe tower below).
+	var art := _add_art(_world_root, "hub_round_computer", Vector3.ZERO, 0.0, 1.0, "Mainframe")
+	if art != null:
+		# Per-instance emissive overrides keep the imported model dim / old-CRT (shared import untouched).
+		_replace_model_mat(art, "Screen", _mats["crt_teal"])
+		_replace_model_mat(art, "E_Teal", _make_mat(Color(0.03, 0.10, 0.08), 0.4, 0.0, Color(0.30, 0.58, 0.46), 0.5))
+		_replace_model_mat(art, "E_Cyan", _make_mat(Color(0.03, 0.10, 0.08), 0.4, 0.0, Color(0.30, 0.58, 0.46), 0.5))
+		_replace_model_mat(art, "E_Warm", _make_mat(Color(0.16, 0.10, 0.03), 0.4, 0.0, Color(0.94, 0.66, 0.36), 0.55))
+		_replace_model_mat(art, "E_Amber", _make_mat(Color(0.16, 0.10, 0.03), 0.4, 0.0, ACCENT_AMBER, 0.55))
+		_replace_model_mat(art, "E_Green", _make_mat(Color(0.05, 0.16, 0.06), 0.4, 0.0, Color(0.42, 0.78, 0.38), 0.5))
+		_replace_model_mat(art, "E_Red", _make_mat(Color(0.14, 0.03, 0.02), 0.4, 0.0, Color(0.80, 0.16, 0.10), 0.38))
+		_replace_model_mat(art, "E_White", _mats["lens_dead"])
+	else:
+		_build_primitive_mainframe()
+	# Old industrial ceiling junction (riveted plenum housing + collar flanges + four diagonal
+	# cable-tray arms + plaques) bridging the ~5.0 m model top to the 5.6 m ceiling slab, so the
+	# tower visibly meets the roof from every spawn side.
+	_build_mainframe_ceiling_cap()
+	# Subtle practicals so the tall spire, cable drops and CRT ring read in the dark without
+	# brightening the hall: two low ceiling spot pools outside the tower footprint, four small old
+	# work-lamps on the desk ring (warm amber / CRT-teal) and two dim upper spire bulkhead washes.
+	_add_spot_pool(_world_root, Vector3(3.7, 5.15, 2.3), Vector3(2.0, 1.0, 1.25), Color(0.86, 0.74, 0.52), 1.3, 8.0, 42.0, "MainframePoolA")
+	_add_pool_fixture(Vector3(3.7, HALL_HEIGHT, 2.3), Color(0.86, 0.74, 0.52))
+	_add_spot_pool(_world_root, Vector3(-3.7, 5.15, -2.3), Vector3(-2.0, 1.0, -1.25), Color(0.48, 0.68, 0.62), 1.2, 8.0, 42.0, "MainframePoolB")
+	_add_pool_fixture(Vector3(-3.7, HALL_HEIGHT, -2.3), Color(0.48, 0.68, 0.62))
+	var lamp_angles: Array = [0.0, PI * 0.5, PI, PI * 1.5]
+	for li in 4:
+		var la: float = float(lamp_angles[li])
+		var ldir := Vector3(cos(la), 0.0, sin(la))
+		var lpos: Vector3 = ldir * 2.2
+		var warm_l: bool = li % 2 == 0
+		var lcol: Color = Color(0.94, 0.66, 0.36) if warm_l else Color(0.36, 0.64, 0.54)
+		var lens_mat: Material = _mats["led_amber"] if warm_l else _mats["led_green"]
+		_add_box_mesh(_world_root, Vector3(0.06, 0.34, 0.06), Vector3(lpos.x, 1.28, lpos.z), _mats["steel_dark"], "DeskLampPost")
+		_add_box_mesh(_world_root, Vector3(0.2, 0.1, 0.2), Vector3(lpos.x, 1.49, lpos.z), _mats["steel_rust"], "DeskLampHead")
+		_add_box_mesh(_world_root, Vector3(0.13, 0.05, 0.13), Vector3(lpos.x, 1.43, lpos.z), lens_mat, "DeskLampLens")
+		var l_en: float = 0.52 if warm_l else 0.44
+		var ll := _add_light(_world_root, Vector3(lpos.x, 1.58, lpos.z), lcol, l_en, 5.4 if warm_l else 5.0, "MainframeLamp", 1.7)
+		_register_flicker(ll, l_en, 0.2 + 0.05 * float(li), 911 + li)
+	# Two small bulkhead lamps on the spire (warm low, cool-teal high) wash the upper column/cables.
+	var spire_lamps: Array = [[0.85, 3.35, 0.5, true, 921], [-1.85, 3.95, -1.15, false, 922]]
+	for sl_v in spire_lamps:
+		var sl: Array = sl_v
+		var slp := Vector3(float(sl[0]), float(sl[1]), float(sl[2]))
+		var sl_warm: bool = bool(sl[3])
+		var sl_ang: float = atan2(slp.z, slp.x)
+		var sl_dir := Vector3(cos(sl_ang), 0.0, sin(sl_ang))
+		var sl_col: Color = Color(0.94, 0.68, 0.38) if sl_warm else Color(0.38, 0.64, 0.54)
+		var sl_en: float = 0.6 if sl_warm else 0.5
+		_add_box_mesh(_world_root, Vector3(0.16, 0.12, 0.06), sl_dir * 0.52 + Vector3(0.0, slp.y, 0.0), _mats["steel_rust"], "SpireBulkheadLamp", Vector3(0.0, PI * 0.5 - sl_ang, 0.0))
+		_add_box_mesh(_world_root, Vector3(0.09, 0.05, 0.03), sl_dir * 0.555 + Vector3(0.0, slp.y, 0.0), _mats["led_amber"] if sl_warm else _mats["led_green"], "SpireBulkheadLens", Vector3(0.0, PI * 0.5 - sl_ang, 0.0))
+		var sll := _add_light(_world_root, slp, sl_col, sl_en, 6.2 if sl_warm else 5.8, "MainframeSpireWash", 1.65)
+		_register_flicker(sll, sl_en, 0.2 if sl_warm else 0.24, int(sl[4]))
+
+
+## Shared ceiling junction for the central mainframe (visual only, no collision): an old steel
+## plenum housing bridging the ~5.0 m model top to the 5.6 m ceiling slab, with lower/upper collar
+## flanges, four diagonal cable-tray arms and four small enamel plaques ("COMMAND MAINFRAME /
+## STAGING CORE") readable from every spawn side.
+func _build_mainframe_ceiling_cap() -> void:
+	var root := Node3D.new()
+	root.name = "MainframeCeilingJunction"
+	_world_root.add_child(root)
+	var top_y: float = HALL_HEIGHT
+	# Sits directly on the ~5.0 m tower top (GLB CeilingJunction flange or fallback spire flange):
+	# 5.0..5.6 m plenum extension reaching the actual 5.6 m hub ceiling slab.
+	var housing_bottom: float = MAINFRAME_MODEL_HEIGHT + 0.03
+	var housing_h: float = maxf(0.4, top_y - housing_bottom - 0.05)
+	var housing_cy: float = housing_bottom + housing_h * 0.5
+	# Square riveted plenum housing (flat cardinal faces carry the plaques).
+	_add_box_mesh(root, Vector3(1.56, housing_h, 1.56), Vector3(0.0, housing_cy, 0.0), _mats["steel_dark"], "CeilingJunctionBox")
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add_box_mesh(root, Vector3(0.12, housing_h + 0.04, 0.12), Vector3(sx * 0.74, housing_cy, sz * 0.74), _mats["steel_rust"], "CeilingJunctionCorner")
+		_add_box_mesh(root, Vector3(1.6, 0.07, 0.05), Vector3(0.0, housing_cy - 0.2, sx * 0.79), _mats["steel_rust"], "CeilingJunctionBand")
+		_add_box_mesh(root, Vector3(0.05, 0.07, 1.6), Vector3(sx * 0.79, housing_cy - 0.2, 0.0), _mats["steel_rust"], "CeilingJunctionBand")
+	# Lower clamping collar sitting on the 5.0 m tower top + upper ceiling plate & ring so the top
+	# meets the ceiling slab cleanly (flange top penetrates the slab slightly, no gap / z-fight).
+	_add_mesh(root, _cyl_mesh(0.98, 0.08, 28), Vector3(0.0, MAINFRAME_MODEL_HEIGHT + 0.04, 0.0), _mats["steel_rust"], "CeilingCollar")
+	_add_mesh(root, _torus_mesh(0.92, 1.06), Vector3(0.0, MAINFRAME_MODEL_HEIGHT + 0.01, 0.0), _mats["steel_dark"], "CeilingCollarRing")
+	_add_mesh(root, _cyl_mesh(1.55, 0.14, 32), Vector3(0.0, top_y - 0.05, 0.0), _mats["steel_rust"], "CeilingFlangePlate")
+	_add_mesh(root, _torus_mesh(1.42, 1.6), Vector3(0.0, top_y - 0.14, 0.0), _mats["steel_dark"], "CeilingFlangeRing")
+	# Four diagonal cable-tray arms from the junction toward the ceiling outside the tower footprint.
+	for di in 4:
+		var da: float = PI * 0.25 + float(di) * PI * 0.5
+		var ddir := Vector3(cos(da), 0.0, sin(da))
+		var dyaw: float = PI * 0.5 - da
+		var dtan := Vector3(-sin(da), 0.0, cos(da))
+		var arm_mid: Vector3 = ddir * 1.78 + Vector3(0.0, top_y - 0.2, 0.0)
+		_add_box_mesh(root, Vector3(0.42, 0.09, 1.75), arm_mid, _mats["steel_dark"], "CableTrayArm", Vector3(0.0, dyaw, 0.0))
+		_add_box_mesh(root, Vector3(0.05, 0.11, 1.75), arm_mid + dtan * 0.2 + Vector3(0.0, 0.06, 0.0), _mats["steel_rust"], "CableTrayRail", Vector3(0.0, dyaw, 0.0))
+		_add_box_mesh(root, Vector3(0.05, 0.11, 1.75), arm_mid - dtan * 0.2 + Vector3(0.0, 0.06, 0.0), _mats["steel_rust"], "CableTrayRail", Vector3(0.0, dyaw, 0.0))
+		for cab in [-0.11, 0.0, 0.12]:
+			_add_box_mesh(root, Vector3(0.06, 0.06, 1.62), arm_mid + dtan * float(cab) + Vector3(0.0, 0.07, 0.0), _mats["rubber"] if cab != 0.0 else _mats["copper"], "CableTrayCable", Vector3(0.0, dyaw, 0.0))
+		_add_box_mesh(root, Vector3(0.08, 0.3, 0.08), ddir * 1.0 + Vector3(0.0, top_y - 0.4, 0.0), _mats["steel_dark"], "CableTrayBracket", Vector3(0.0, dyaw, 0.0))
+	# Four small enamel plaques on the cardinal faces of the housing (old terminal stencil style).
+	var plaque_faces: Array = [
+		[Vector3(0.0, housing_cy, 0.81), 0.0],
+		[Vector3(0.0, housing_cy, -0.81), PI],
+		[Vector3(0.81, housing_cy, 0.0), PI * 0.5],
+		[Vector3(-0.81, housing_cy, 0.0), -PI * 0.5],
+	]
+	for pf_v in plaque_faces:
+		var pf: Array = pf_v
+		var ppos: Vector3 = pf[0]
+		var prot: float = float(pf[1])
+		var pout := Vector3(sin(prot), 0.0, cos(prot))
+		_add_box_mesh(root, Vector3(1.34, 0.42, 0.04), ppos, _mats["steel_rust"], "CeilingJunctionPlaque", Vector3(0.0, prot, 0.0))
+		_add_label(root, "COMMAND MAINFRAME\nSTAGING CORE", ppos + pout * 0.03, prot, 30, 0.0036, Color(0.78, 0.68, 0.46, 0.96), 10, "MainframeLabel")
+
+
+## One heavy cable trunk for the primitive mainframe: from the spire junction down the spire,
+## along the core, across the desk top, down the outer cabinet face and onto the floor trunk.
+func _add_mainframe_cable_run(root: Node3D, ang: float) -> void:
+	var dirv := Vector3(cos(ang), 0.0, sin(ang))
+	var tanv := Vector3(-sin(ang), 0.0, cos(ang))
+	var yaw: float = PI * 0.5 - ang
+	# Spire drop: junction → upper drum (hugs the spire).
+	_add_box_mesh(root, Vector3(0.1, 2.25, 0.08), dirv * 0.56 + Vector3(0.0, 3.575, 0.0), _mats["rubber"], "TowerCable", Vector3(0.0, yaw, 0.0))
+	_add_box_mesh(root, Vector3(0.05, 2.25, 0.05), dirv * 0.63 + tanv * 0.08 + Vector3(0.0, 3.575, 0.0), _mats["copper"], "TowerCable", Vector3(0.0, yaw, 0.0))
+	# Core column drop: upper drum → base drum.
+	_add_box_mesh(root, Vector3(0.11, 1.45, 0.08), dirv * 1.01 + Vector3(0.0, 1.105, 0.0), _mats["rubber"], "TowerCable", Vector3(0.0, yaw, 0.0))
+	_add_box_mesh(root, Vector3(0.05, 1.45, 0.05), dirv * 1.08 + tanv * 0.08 + Vector3(0.0, 1.105, 0.0), _mats["copper"], "TowerCable", Vector3(0.0, yaw, 0.0))
+	# Sloped connector: upper drum side → column bundle top.
+	_add_box_mesh(root, Vector3(0.1, 0.06, 0.5), dirv * 0.82 + Vector3(0.0, 1.84, 0.0), _mats["rubber"], "TowerCableElbow", Vector3(0.55, yaw, 0.0))
+	# Sloped connector: base drum top → desk top cable run.
+	_add_box_mesh(root, Vector3(0.11, 0.07, 1.04), dirv * 1.46 + Vector3(0.0, 0.76, 0.0), _mats["rubber"], "TowerCableSlope", Vector3(-0.87, yaw, 0.0))
+	_add_box_mesh(root, Vector3(0.05, 0.05, 1.04), dirv * 1.46 + tanv * 0.09 + Vector3(0.0, 0.76, 0.0), _mats["copper"], "TowerCableSlope", Vector3(-0.87, yaw, 0.0))
+	# Across the desk top (old rubber cable bed, bolted with two rusted cleats).
+	_add_box_mesh(root, Vector3(0.13, 0.07, 0.76), dirv * 2.06 + Vector3(0.0, 1.16, 0.0), _mats["rubber"], "DeskCableRun", Vector3(0.0, yaw, 0.0))
+	_add_box_mesh(root, Vector3(0.06, 0.09, 0.1), dirv * 1.86 + Vector3(0.0, 1.16, 0.0), _mats["steel_rust"], "DeskCableCleat", Vector3(0.0, yaw, 0.0))
+	_add_box_mesh(root, Vector3(0.06, 0.09, 0.1), dirv * 2.28 + Vector3(0.0, 1.16, 0.0), _mats["steel_rust"], "DeskCableCleat", Vector3(0.0, yaw, 0.0))
+	# Down the outer cabinet face to the floor cable trunk.
+	_add_box_mesh(root, Vector3(0.13, 0.06, 1.16), dirv * 2.64 + Vector3(0.0, 0.6, 0.0), _mats["rubber"], "DeskCableDrop", Vector3(1.17, yaw, 0.0))
+	_add_box_mesh(root, Vector3(0.05, 0.05, 1.16), dirv * 2.64 + tanv * 0.1 + Vector3(0.0, 0.6, 0.0), _mats["copper"], "DeskCableDrop", Vector3(1.17, yaw, 0.0))
+	# Floor entry boot where the drop meets the radial floor trunk cover.
+	_add_box_mesh(root, Vector3(0.34, 0.09, 0.3), dirv * 2.86 + Vector3(0.0, 0.11, 0.0), _mats["steel_rust"], "CableBoot", Vector3(0.0, yaw, 0.0))
+
+
+## Primitive circular old-mainframe tower (fallback when `hub_round_computer.glb` is absent):
+## round riveted desk ring, four amber/teal CRT terminals, stepped core with tape reels, gauges
+## and indicator LEDs, then a tall spire with junction box and heavy cable trunks running down to
+## the floor (~5.0 m model top, meeting the shared ceiling junction at the 5.6 m roof).
+func _build_primitive_mainframe() -> void:
+	var root := Node3D.new()
+	root.name = "MainframeFallback"
+	_world_root.add_child(root)
+	# Round steel plinth + worn concrete pad under the ring.
+	_add_mesh(root, _cyl_mesh(2.72, 0.08, 36), Vector3(0.0, 0.04, 0.0), _mats["steel_dark"], "MainframePlinth")
+	_add_mesh(root, _cyl_mesh(2.52, 0.03, 36), Vector3(0.0, 0.095, 0.0), _mats["concrete"], "MainframePad")
+	# Desk ring: 16 old steel cabinet segments (two lower "open bay" panels expose cabling).
+	var seg_count := 16
+	for i in seg_count:
+		var ang: float = float(i) * TAU / float(seg_count)
+		var dirv := Vector3(cos(ang), 0.0, sin(ang))
+		var yaw: float = PI * 0.5 - ang
+		var open_bay: bool = i == 5 or i == 12
+		var seg_h: float = 0.52 if open_bay else 0.98
+		var seg_mat: Material = _mats["steel_rust"] if i % 3 == 0 else (_mats["steel"] if i % 3 == 1 else _mats["steel_dark"])
+		_add_box_mesh(root, Vector3(0.76, seg_h, 0.62), dirv * 2.04 + Vector3(0.0, 0.08 + seg_h * 0.5, 0.0), seg_mat, "DeskSeg", Vector3(0.0, yaw, 0.0))
+		if open_bay:
+			_add_box_mesh(root, Vector3(0.66, 0.05, 0.5), dirv * 2.02 + Vector3(0.0, 0.66, 0.0), _mats["steel"], "DeskShelf", Vector3(0.0, yaw, 0.0))
+			_add_box_mesh(root, Vector3(0.16, 0.2, 0.34), dirv * 1.98 + Vector3(0.0, 0.42, 0.0), _mats["rubber"], "DeskCableBundle", Vector3(0.0, yaw, 0.0))
+		else:
+			_add_box_mesh(root, Vector3(0.8, 0.06, 0.72), dirv * 2.06 + Vector3(0.0, 1.09, 0.0), _mats["steel"], "DeskTop", Vector3(0.0, yaw, 0.0))
+			_add_box_mesh(root, Vector3(0.56, 0.34, 0.03), dirv * 2.36 + Vector3(0.0, 0.52, 0.0), _mats["steel_dark"], "DeskPanel", Vector3(0.0, yaw, 0.0))
+	_add_mesh(root, _torus_mesh(2.5, 2.58), Vector3(0.0, 0.11, 0.0), _mats["steel_rust"], "DeskKickRail")
+	# Four old CRT terminals on the desk ring (amber / teal phosphor faces, outward-facing).
+	for ti in 4:
+		var ta: float = PI * 0.25 + float(ti) * PI * 0.5
+		var crt_mat: Material = _mats["crt_amber"] if ti % 2 == 0 else _mats["crt_teal"]
+		_add_mainframe_terminal(root, ta, crt_mat)
+	# Central core: stepped drums + vertical ribs + banding.
+	_add_mesh(root, _cyl_mesh(1.15, 0.36, 28), Vector3(0.0, 0.18, 0.0), _mats["steel_dark"], "CoreBaseDrum")
+	_add_mesh(root, _cyl_mesh(0.96, 1.5, 28), Vector3(0.0, 1.08, 0.0), _mats["steel"], "CoreColumn")
+	for bi in 3:
+		_add_mesh(root, _cyl_mesh(1.0, 0.06, 28), Vector3(0.0, 0.62 + float(bi) * 0.5, 0.0), _mats["steel_rust"], "CoreBand")
+	for ri in 8:
+		var bang: float = float(ri) * TAU / 8.0 + 0.2
+		var bdir := Vector3(cos(bang), 0.0, sin(bang))
+		_add_box_mesh(root, Vector3(0.1, 1.44, 0.06), bdir * 0.97 + Vector3(0.0, 1.08, 0.0), _mats["steel_rust"], "CoreRib", Vector3(0.0, PI * 0.5 - bang, 0.0))
+	# Upper recirculation drum → stepped transition collar → tall spire up to the ceiling junction.
+	_add_mesh(root, _cyl_mesh(0.64, 0.55, 24), Vector3(0.0, 2.1, 0.0), _mats["steel_rust"], "CoreUpperDrum")
+	_add_mesh(root, _cyl_mesh(0.72, 0.1, 24), Vector3(0.0, 2.4, 0.0), _mats["steel_rust"], "CoreUpperFlange")
+	_add_mesh(root, _cyl_mesh(0.5, 0.34, 22), Vector3(0.0, 2.62, 0.0), _mats["steel_dark"], "SpireCollar")
+	_add_mesh(root, _torus_mesh(0.46, 0.55), Vector3(0.0, 2.78, 0.0), _mats["steel_rust"], "SpireCollarRing")
+	_add_mesh(root, _cyl_mesh(0.42, MAINFRAME_MODEL_HEIGHT - 2.78 - 0.28, 22), Vector3(0.0, (2.78 + MAINFRAME_MODEL_HEIGHT - 0.28) * 0.5, 0.0), _mats["steel"], "SpireColumn")
+	for sb in 3:
+		_add_mesh(root, _torus_mesh(0.42, 0.5), Vector3(0.0, 3.25 + float(sb) * 0.62, 0.0), _mats["steel_rust"], "SpireBand")
+	for sr in 3:
+		var sra: float = float(sr) * TAU / 3.0 + 0.25
+		var srdir := Vector3(cos(sra), 0.0, sin(sra))
+		_add_box_mesh(root, Vector3(0.07, 2.0, 0.05), srdir * 0.44 + Vector3(0.0, 3.82, 0.0), _mats["steel_rust"], "SpireRib", Vector3(0.0, PI * 0.5 - sra, 0.0))
+	# Top junction box + flange (the shared ceiling junction cap sits above from ~4.94 m).
+	_add_box_mesh(root, Vector3(1.05, 0.32, 1.05), Vector3(0.0, MAINFRAME_MODEL_HEIGHT - 0.18, 0.0), _mats["steel_dark"], "SpireJunctionBox")
+	_add_mesh(root, _cyl_mesh(0.6, 0.1, 22), Vector3(0.0, MAINFRAME_MODEL_HEIGHT - 0.02, 0.0), _mats["steel_rust"], "SpireJunctionFlange")
+	# Spire cable bundles (copper + rubber) running down from the junction toward the upper drum.
+	for sc in 4:
+		var sca: float = 0.55 + float(sc) * PI * 0.5
+		var scdir := Vector3(cos(sca), 0.0, sin(sca))
+		_add_box_mesh(root, Vector3(0.08, 2.2, 0.07), scdir * 0.5 + Vector3(0.0, 3.74, 0.0), _mats["rubber"] if sc % 2 == 0 else _mats["copper"], "SpireCable", Vector3(0.0, PI * 0.5 - sca, 0.0))
+		_add_box_mesh(root, Vector3(0.07, 0.75, 0.06), scdir * 0.74 + Vector3(0.0, 2.28, 0.0), _mats["rubber"], "SpireCableDrop", Vector3(0.0, PI * 0.5 - sca, 0.0))
+	# Heavy cable trunks running down the tower and desk ring onto the floor (aligned with the
+	# radial floor cable trunk covers at the same angles).
+	for ta in [0.3927, 1.9635, 3.5343, 5.1051]:
+		_add_mainframe_cable_run(root, float(ta))
+	# Tape-drive reels: four old open spools on the core drum (axis pointing radially out).
+	for ki in 4:
+		var kang: float = float(ki) * TAU / 4.0 + PI * 0.5
+		var kdir := Vector3(cos(kang), 0.0, sin(kang))
+		var kyaw: float = PI * 0.5 - kang
+		_add_mesh(root, _cyl_mesh(0.23, 0.05, 16), kdir * 1.0 + Vector3(0.0, 1.42, 0.0), _mats["steel"], "TapeReel", Vector3(PI * 0.5, kyaw, 0.0))
+		_add_mesh(root, _cyl_mesh(0.08, 0.07, 12), kdir * 1.03 + Vector3(0.0, 1.42, 0.0), _mats["rubber"], "TapeReelHub", Vector3(PI * 0.5, kyaw, 0.0))
+		_add_box_mesh(root, Vector3(0.5, 0.56, 0.06), kdir * 0.95 + Vector3(0.0, 1.42, 0.0), _mats["steel_dark"], "TapeDriveBacking", Vector3(0.0, kyaw, 0.0))
+	# Analog gauges + tiny indicator LEDs around the upper core band.
+	for gi in 8:
+		var gang: float = float(gi) * TAU / 8.0 + 0.45
+		var gdir := Vector3(cos(gang), 0.0, sin(gang))
+		var gyaw: float = PI * 0.5 - gang
+		_add_mesh(root, _cyl_mesh(0.085, 0.035, 14), gdir * 0.94 + Vector3(0.0, 1.86, 0.0), _mats["steel"], "GaugeBezel", Vector3(PI * 0.5, gyaw, 0.0))
+		_add_mesh(root, _cyl_mesh(0.062, 0.045, 14), gdir * 0.945 + Vector3(0.0, 1.86, 0.0), _mats["gauge_face"], "GaugeFace", Vector3(PI * 0.5, gyaw, 0.0))
+		if gi % 2 == 0:
+			_add_box_mesh(root, Vector3(0.035, 0.05, 0.03), gdir * 0.93 + Vector3(0.0, 1.62, 0.0), _mats["led_amber"] if gi % 4 == 0 else _mats["led_green"], "CoreLed", Vector3(0.0, gyaw, 0.0))
+	# Vertical conduit bundle down the core.
+	for ci in 3:
+		var cang: float = 0.95 + float(ci) * 0.16
+		var cdir := Vector3(cos(cang), 0.0, sin(cang))
+		_add_box_mesh(root, Vector3(0.07, 1.55, 0.07), cdir * 0.99 + Vector3(0.0, 1.05, 0.0), _mats["rubber"] if ci == 1 else _mats["copper"], "CoreCable", Vector3(0.0, PI * 0.5 - cang, 0.0))
+	# Weathered vent covers on the base drum.
+	for wi in 6:
+		var wang: float = float(wi) * TAU / 6.0 + 0.15
+		var wdir := Vector3(cos(wang), 0.0, sin(wang))
+		_add_box_mesh(root, Vector3(0.34, 0.18, 0.05), wdir * 1.12 + Vector3(0.0, 0.24, 0.0), _mats["steel_rust"] if wi % 2 == 0 else _mats["steel"], "BaseVent", Vector3(0.0, PI * 0.5 - wang, 0.0))
+
+
+## Old desk CRT terminal for the primitive mainframe: steel case, recessed phosphor screen on the
+## outward (+Z local) face, hood, chunky key slab, knobs, power LED and a short cable boot.
+func _add_mainframe_terminal(root: Node3D, ang: float, crt_mat: Material) -> void:
+	var node := Node3D.new()
+	node.name = "MainframeTerminal_%03d" % _next_seq()
+	var dirv := Vector3(cos(ang), 0.0, sin(ang))
+	node.position = dirv * 2.02 + Vector3(0.0, 1.12, 0.0)
+	node.rotation.y = PI * 0.5 - ang
+	root.add_child(node)
+	_add_box_mesh(node, Vector3(0.6, 0.06, 0.42), Vector3(0.0, 0.02, 0.16), _mats["steel_dark"], "CrtKeyboard", Vector3(0.16, 0.0, 0.0))
+	_add_box_mesh(node, Vector3(0.46, 0.03, 0.2), Vector3(0.0, 0.06, 0.2), _mats["steel"], "CrtKeys", Vector3(0.16, 0.0, 0.0))
+	var housing := Node3D.new()
+	housing.name = "CrtHousing"
+	housing.position = Vector3(0.0, 0.22, -0.06)
+	housing.rotation.x = 0.14
+	node.add_child(housing)
+	_add_box_mesh(housing, Vector3(0.52, 0.42, 0.4), Vector3(0.0, 0.0, 0.0), _mats["steel_dark"], "CrtCase")
+	_add_box_mesh(housing, Vector3(0.46, 0.36, 0.06), Vector3(0.0, 0.0, 0.2), _mats["steel_rust"], "CrtBezel")
+	_add_box_mesh(housing, Vector3(0.36, 0.26, 0.03), Vector3(0.0, 0.01, 0.235), crt_mat, "CrtScreen")
+	_add_box_mesh(housing, Vector3(0.54, 0.05, 0.46), Vector3(0.0, 0.235, 0.0), _mats["steel"], "CrtHood")
+	_add_box_mesh(housing, Vector3(0.1, 0.04, 0.03), Vector3(-0.16, -0.015, 0.225), _mats["led_green"], "CrtPowerLed")
+	_add_mesh(housing, _cyl_mesh(0.028, 0.04, 10), Vector3(0.17, -0.06, 0.225), _mats["rubber"], "CrtKnob", Vector3(PI * 0.5, 0.0, 0.0))
+	_add_mesh(housing, _cyl_mesh(0.028, 0.04, 10), Vector3(0.25, -0.06, 0.225), _mats["rubber"], "CrtKnob", Vector3(PI * 0.5, 0.0, 0.0))
+	_add_box_mesh(node, Vector3(0.08, 0.3, 0.06), Vector3(-0.12, 0.05, -0.26), _mats["rubber"], "CrtCable", Vector3(0.3, 0.0, 0.0))
 
 
 func _build_floor_markings() -> void:
-	var amber: Material = _mats["glow_amber"]
 	var hazard: Material = _mats["hazard"]
-	# Single dim amber guide strip from the dais toward the descent lift (worn floor marking).
-	_add_box(_world_root, "GuideLift", Vector3(0, 0.014, -7.0), Vector3(0.16, 0.024, 5.4), amber, false)
-	_add_box(_world_root, "GuideLiftTip", Vector3(0, 0.014, -9.85), Vector3(1.6, 0.024, 0.14), amber, false)
+	var paint_amber: Material = _mats["paint_amber"]
+	var paint_teal: Material = _mats["paint_teal"]
+	# Worn painted hazard arcs around the mainframe base (non-emissive faded paint; missing
+	# segments read as scuffs/wear). Replaces the old glowing ring circles.
+	var arc_r := 3.35
+	var arc_segs := 20
+	for i in arc_segs:
+		if i == 3 or i == 4 or i == 11 or i == 17 or i == 18:
+			continue
+		var ang: float = float(i) * TAU / float(arc_segs)
+		var dirv := Vector3(cos(ang), 0.0, sin(ang))
+		var seg_len: float = TAU * arc_r / float(arc_segs) * 0.92
+		_add_box_mesh(_world_root, Vector3(seg_len, 0.008, 0.16), dirv * arc_r + Vector3(0.0, 0.012, 0.0), hazard, "PaintHazardArc", Vector3(0.0, PI * 0.5 - ang, 0.0))
+	# Second, thinner ring of worn teal-grey paint with larger gaps (old floor lane marking).
+	var arc_r2 := 4.55
+	var arc_segs2 := 18
+	for i2 in arc_segs2:
+		if i2 == 2 or i2 == 7 or i2 == 8 or i2 == 13 or i2 == 14:
+			continue
+		var ang2: float = float(i2) * TAU / float(arc_segs2) + 0.08
+		var dirv2 := Vector3(cos(ang2), 0.0, sin(ang2))
+		var seg_len2: float = TAU * arc_r2 / float(arc_segs2) * 0.9
+		_add_box_mesh(_world_root, Vector3(seg_len2, 0.008, 0.1), dirv2 * arc_r2 + Vector3(0.0, 0.011, 0.0), paint_teal, "PaintTealArc", Vector3(0.0, PI * 0.5 - ang2, 0.0))
+	# Faded ochre painted lane from the mainframe ring toward the descent lift (old floor paint).
+	_add_box_mesh(_world_root, Vector3(0.14, 0.01, 3.2), Vector3(0.0, 0.011, -5.95), paint_amber, "PaintLaneLift")
+	for tz in [-4.95, -5.95, -6.95]:
+		_add_box_mesh(_world_root, Vector3(0.55, 0.01, 0.09), Vector3(0.0, 0.011, float(tz)), paint_amber, "PaintLaneTick")
 	# Faded hazard threshold in front of the lift arch.
 	_add_box(_world_root, "LiftHazard", Vector3(0, 0.016, -10.05), Vector3(3.4, 0.026, 0.5), hazard, false)
-	# Very short dim floor markers leading toward the side terminal banks (paint, not neon).
+	# Worn painted bay marks leading to the side terminal banks (paint, no emission).
 	for sx in [-1.0, 1.0]:
-		_add_box(_world_root, "GuideSide", Vector3(sx * 6.3, 0.012, -5.2 if sx > 0.0 else 5.2), Vector3(2.4, 0.02, 0.12), _mats["teal_panel"], false)
-		_add_box(_world_root, "GuideSide2", Vector3(sx * 6.3, 0.012, 5.2 if sx > 0.0 else -5.2), Vector3(2.4, 0.02, 0.12), _mats["teal_panel"], false)
+		_add_box(_world_root, "PaintBayMark", Vector3(sx * 6.3, 0.012, -5.2 if sx > 0.0 else 5.2), Vector3(2.2, 0.012, 0.12), paint_teal, false)
+		_add_box(_world_root, "PaintBayMark2", Vector3(sx * 6.3, 0.012, 5.2 if sx > 0.0 else -5.2), Vector3(2.2, 0.012, 0.12), paint_teal, false)
+	# Cable trunk covers running radially from the mainframe plinth to the walk ring (flat, no
+	# collision): old steel trunking with rusted cleats and a rubber cable bed on top.
+	for ta in [0.3927, 1.9635, 3.5343, 5.1051]:
+		var tang: float = float(ta)
+		var tdir := Vector3(cos(tang), 0.0, sin(tang))
+		var tyaw: float = PI * 0.5 - tang
+		_add_box_mesh(_world_root, Vector3(0.26, 0.055, 1.75), tdir * 3.72 + Vector3(0.0, 0.03, 0.0), _mats["steel_dark"], "CableTrunk", Vector3(0.0, tyaw, 0.0))
+		_add_box_mesh(_world_root, Vector3(0.09, 0.03, 1.68), tdir * 3.72 + Vector3(0.0, 0.07, 0.0), _mats["rubber"], "CableTrunkBed", Vector3(0.0, tyaw, 0.0))
+		for tr in [2.95, 3.72, 4.48]:
+			_add_box_mesh(_world_root, Vector3(0.32, 0.03, 0.07), tdir * float(tr) + Vector3(0.0, 0.077, 0.0), _mats["steel_rust"], "CableTrunkCleat", Vector3(0.0, tyaw, 0.0))
+	# Loose old steel floor plates set around the ring (uneven, scuffed, non-colliding).
+	var plates: Array = [[1.178, 0.2, "steel_rust"], [2.749, -0.15, "steel_dark"], [4.32, 0.28, "steel_rust"], [5.59, -0.22, "steel_dark"]]
+	for pv in plates:
+		var pa: float = float(pv[0])
+		var pdir := Vector3(cos(pa), 0.0, sin(pa))
+		_add_box_mesh(_world_root, Vector3(0.95, 0.02, 0.62), pdir * 4.28 + Vector3(0.0, 0.012, 0.0), _mats[str(pv[2])], "FloorPlate", Vector3(0.0, PI * 0.5 - pa + float(pv[1]), 0.0))
 	# Oil / water puddles on the wet floor.
-	for pv in [Vector3(-6.4, 0.012, 2.2), Vector3(5.8, 0.012, -2.6), Vector3(-2.4, 0.012, 8.6), Vector3(8.2, 0.012, 6.8), Vector3(-9.2, 0.012, -8.2), Vector3(2.8, 0.012, -7.4)]:
-		var pp: Vector3 = pv
+	for puv in [Vector3(-6.4, 0.012, 2.2), Vector3(5.8, 0.012, -2.6), Vector3(-2.4, 0.012, 8.6), Vector3(8.2, 0.012, 6.8), Vector3(-9.2, 0.012, -8.2), Vector3(2.8, 0.012, -7.4), Vector3(3.6, 0.012, -3.0), Vector3(-3.9, 0.012, 3.1)]:
+		var pp: Vector3 = puv
 		var pm := CylinderMesh.new()
 		pm.top_radius = 0.62
 		pm.bottom_radius = 0.62
 		pm.height = 0.012
 		pm.radial_segments = 14
-		_add_mesh(_world_root, pm, pp, _mats["puddle"], "Puddle")
-	# Scattered moss clumps at wall bases / column feet.
+		var pmi := _add_mesh(_world_root, pm, pp, _mats["puddle"], "Puddle")
+		if pp.x > -4.5 and pp.x < 4.5:
+			pmi.scale = Vector3(0.78, 1.0, 0.72)
+	# Scattered moss clumps at wall bases / column feet + around the mainframe plinth.
 	for mv in [Vector3(-14.2, 0.0, -11.2), Vector3(-14.25, 0.0, 11.3), Vector3(14.2, 0.0, 11.2), Vector3(14.25, 0.0, -11.25), Vector3(-14.4, 0.0, 0.9), Vector3(14.4, 0.0, -0.8), Vector3(-1.2, 0.0, -11.5), Vector3(11.6, 0.0, 11.5)]:
 		var mp: Vector3 = mv
 		var sm := SphereMesh.new()
@@ -552,6 +877,15 @@ func _build_floor_markings() -> void:
 		sm.rings = 5
 		var mmi := _add_mesh(_world_root, sm, Vector3(mp.x, 0.09, mp.z), _mats["moss"], "Moss")
 		mmi.scale = Vector3(1.0, 0.45, 1.0)
+	for ma in [0.5, 1.75, 2.9, 4.05, 5.3]:
+		var mdir := Vector3(cos(float(ma)), 0.0, sin(float(ma)))
+		var sm2 := SphereMesh.new()
+		sm2.radius = 0.26
+		sm2.height = 0.24
+		sm2.radial_segments = 10
+		sm2.rings = 5
+		var mmi2 := _add_mesh(_world_root, sm2, mdir * 2.78 + Vector3(0.0, 0.06, 0.0), _mats["moss"], "MossPlinth")
+		mmi2.scale = Vector3(1.0, 0.42, 1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -562,22 +896,23 @@ func _build_lift_lobby() -> void:
 	var z_wall: float = -HALL_HALF_Z
 	var arch := _add_art(_world_root, "elevator_arch", Vector3(0, 0, z_wall + 0.62), PI, 1.06, "LiftArch")
 	if arch != null:
-		# Dim teal ring by default; the terminal in front carries the interaction.
-		_replace_model_mat(arch, "E_Cyan", _make_mat(Color(0.04, 0.15, 0.14), 0.35, 0.0, Color(0.20, 0.62, 0.54), 0.95))
-		_replace_model_mat(arch, "E_Amber", _make_mat(Color(0.18, 0.1, 0.03), 0.35, 0.0, ACCENT_AMBER, 0.8))
-		_replace_model_mat(arch, "E_Red", _make_mat(Color(0.16, 0.03, 0.02), 0.35, 0.0, Color(0.88, 0.14, 0.08), 0.45))
+		# Worn old lift indicator lamps: dim, dirty teal/amber/red (no bright ring); the terminal in
+		# front of the arch carries the interaction.
+		_replace_model_mat(arch, "E_Cyan", _make_mat(Color(0.04, 0.12, 0.11), 0.45, 0.0, Color(0.22, 0.52, 0.46), 0.42))
+		_replace_model_mat(arch, "E_Amber", _make_mat(Color(0.16, 0.09, 0.03), 0.45, 0.0, Color(0.92, 0.56, 0.20), 0.36))
+		_replace_model_mat(arch, "E_Red", _make_mat(Color(0.14, 0.03, 0.02), 0.45, 0.0, Color(0.80, 0.16, 0.10), 0.2))
 		var door := _add_art(_world_root, "blast_door", Vector3(0, 1.42 * 0.8, z_wall + 0.5), PI, 0.8, "LiftDoor")
 		if door != null:
-			_replace_model_mat(door, "E_Red", _make_mat(Color(0.16, 0.03, 0.02), 0.35, 0.0, Color(0.88, 0.14, 0.08), 0.5))
+			_replace_model_mat(door, "E_Red", _make_mat(Color(0.14, 0.03, 0.02), 0.45, 0.0, Color(0.80, 0.16, 0.10), 0.22))
 	else:
-		# Primitive fallback lift frame.
+		# Primitive fallback lift frame (faded painted door cheeks instead of glowing strips).
 		_add_box(_world_root, "LiftFrameL", Vector3(-1.72, 1.7, z_wall + 0.16), Vector3(0.34, 3.4, 0.34), _mats["steel_rust"], false)
 		_add_box(_world_root, "LiftFrameR", Vector3(1.72, 1.7, z_wall + 0.16), Vector3(0.34, 3.4, 0.34), _mats["steel_rust"], false)
 		_add_box(_world_root, "LiftFrameTop", Vector3(0, 3.5, z_wall + 0.16), Vector3(3.8, 0.36, 0.36), _mats["steel_rust"], false)
 		_add_box(_world_root, "LiftSlab", Vector3(0, 1.6, z_wall + 0.08), Vector3(3.0, 3.2, 0.14), _mats["steel_dark"], false)
 		_add_box(_world_root, "LiftSeam", Vector3(0, 1.6, z_wall + 0.16), Vector3(0.06, 3.1, 0.04), _mats["steel"], false)
-		_add_box(_world_root, "LiftGlowL", Vector3(-0.9, 1.55, z_wall + 0.17), Vector3(0.1, 2.7, 0.03), _mats["glow_amber"], false)
-		_add_box(_world_root, "LiftGlowR", Vector3(0.9, 1.55, z_wall + 0.17), Vector3(0.1, 2.7, 0.03), _mats["glow_amber"], false)
+		_add_box(_world_root, "LiftPaintL", Vector3(-0.9, 1.55, z_wall + 0.17), Vector3(0.1, 2.7, 0.03), _mats["paint_amber"], false)
+		_add_box(_world_root, "LiftPaintR", Vector3(0.9, 1.55, z_wall + 0.17), Vector3(0.1, 2.7, 0.03), _mats["paint_amber"], false)
 	_add_label(_world_root, "DESCENT LIFT  ·  FLOOR 1+", Vector3(0, 4.08, z_wall + 0.06), 0.0, 54, 0.0068, Color(0.82, 0.68, 0.42, 1.0), 16, "LiftSign")
 
 
@@ -597,7 +932,7 @@ func _build_set_dressing() -> void:
 		var bank_pos := Vector3(sx * 8.7, 0.0, 10.85)
 		var bank := _add_art(_world_root, "hub_console_bank", bank_pos, 0.0, 0.96, "CommandBank")
 		if bank != null:
-			_replace_model_mat(bank, "Screen", _make_mat(Color(0.03, 0.1, 0.075), 0.3, 0.0, ACCENT_TEAL, 0.85))
+			_replace_model_mat(bank, "Screen", _mats["crt_teal"])
 		else:
 			_add_box(_world_root, "BankFallback", bank_pos + Vector3(0, 0.85, 0), Vector3(2.6, 1.7, 1.1), _mats["steel_dark"], false)
 		_add_blocker(_world_root, "BankBlock", bank_pos + Vector3(0, 0.85, 0), Vector3(2.55, 1.7, 1.1))
@@ -665,7 +1000,8 @@ func _build_set_dressing() -> void:
 	_add_art(_world_root, "wall_pipe_set", Vector3(HALL_HALF_X - 0.03, 4.25, -9.4), PI * 0.5, 1.45, "WallPipes")
 	_add_art(_world_root, "wall_pipe_set", Vector3(HALL_HALF_X - 0.03, 4.25, 9.6), PI * 0.5, 1.45, "WallPipes")
 	var dead_lens: StandardMaterial3D = _make_mat(Color(0.055, 0.06, 0.055), 0.45, 0.1)
-	for fp in [Vector3(-9, 0, -6), Vector3(9, 0, -6), Vector3(-9, 0, 6), Vector3(9, 0, 6), Vector3(0, 0, -2.4), Vector3(0, 0, 3.4)]:
+	# Dead ceiling fixtures only around the hall corners (nothing hangs over the central tower).
+	for fp in [Vector3(-9, 0, -6), Vector3(9, 0, -6), Vector3(-9, 0, 6), Vector3(9, 0, 6)]:
 		var fpos2: Vector3 = fp
 		var fx := _add_art(_world_root, "ceiling_light", Vector3(fpos2.x, HALL_HEIGHT - 0.03, fpos2.z), 0.0, 0.95, "DeadFixture")
 		if fx != null:
@@ -679,11 +1015,11 @@ func _build_set_dressing() -> void:
 func _build_signage() -> void:
 	var panel_z: float = HALL_HALF_Z - 0.08
 	# Compact, split mission banner (reads cleanly from the overview spawn without clipping at the
-	# frame edges, and stays well inside the HUD safe area).
-	# Raised so all three lines sit above the pedestal/mast silhouette when viewed from the hall.
+	# frame edges, and stays well inside the HUD safe area). Thin worn-paint trim bars instead of
+	# the old glowing neon edging.
 	_add_box(_world_root, "SignBacking", Vector3(0, 4.25, panel_z), Vector3(11.4, 2.2, 0.1), _make_mat(Color(0.035, 0.05, 0.06), 0.6, 0.4), false)
-	_add_box(_world_root, "SignEdgeTop", Vector3(0, 5.39, panel_z - 0.07), Vector3(11.6, 0.05, 0.05), _mats["glow_amber"], false)
-	_add_box(_world_root, "SignEdgeBottom", Vector3(0, 3.11, panel_z - 0.07), Vector3(11.6, 0.05, 0.05), _mats["glow_teal"], false)
+	_add_box(_world_root, "SignTrimTop", Vector3(0, 5.39, panel_z - 0.07), Vector3(11.6, 0.05, 0.05), _mats["paint_amber"], false)
+	_add_box(_world_root, "SignTrimBottom", Vector3(0, 3.11, panel_z - 0.07), Vector3(11.6, 0.05, 0.05), _mats["paint_teal"], false)
 	# Recon narrative: the staging hall is a Surface Command uplink where autonomous units are
 	# briefed, serviced and sent down; extraction is explicitly not part of the mission.
 	_add_label(_world_root, "SURFACE COMMAND — RECON UPLINK", Vector3(0, 4.74, panel_z - 0.1), PI, 70, 0.0058, Color(0.82, 0.80, 0.68, 1.0), 20, "SignTitle")
@@ -709,7 +1045,8 @@ func _add_spot_pool(parent: Node3D, pos: Vector3, target: Vector3, color: Color,
 	var dirv: Vector3 = target - pos
 	if dirv.length_squared() < 0.01:
 		dirv = Vector3(0, -1, 0)
-	sp.transform = Transform3D(Basis.looking_at(dirv.normalized(), Vector3.UP), pos)
+	var nd: Vector3 = dirv.normalized()
+	sp.transform = Transform3D(Basis.looking_at(nd, Vector3.UP if absf(nd.y) < 0.95 else Vector3.FORWARD), pos)
 	sp.light_color = color
 	sp.light_energy = energy
 	sp.spot_range = spot_range
@@ -727,14 +1064,13 @@ func _add_pool_fixture(pos: Vector3, pool_col: Color) -> void:
 	_add_box(_world_root, "PoolFixture", Vector3(pos.x, HALL_HEIGHT - 0.1, pos.z), Vector3(0.36, 0.12, 0.36), _mats["steel_dark"], false)
 	_add_box(_world_root, "PoolCageA", Vector3(pos.x, HALL_HEIGHT - 0.19, pos.z), Vector3(0.38, 0.025, 0.04), _mats["steel_rust"], false)
 	_add_box(_world_root, "PoolCageB", Vector3(pos.x, HALL_HEIGHT - 0.19, pos.z), Vector3(0.04, 0.025, 0.38), _mats["steel_rust"], false)
-	_add_box(_world_root, "PoolLens", Vector3(pos.x, HALL_HEIGHT - 0.175, pos.z), Vector3(0.2, 0.03, 0.2), _make_mat(pool_col.darkened(0.72), 0.45, 0.0, pool_col, 0.5), false)
+	_add_box(_world_root, "PoolLens", Vector3(pos.x, HALL_HEIGHT - 0.175, pos.z), Vector3(0.2, 0.03, 0.2), _make_mat(pool_col.darkened(0.72), 0.45, 0.0, pool_col, 0.38), false)
 
 
 func _build_lighting() -> void:
 	# Weak, non-shadowed set-piece practicals (0.34-0.9 energy omnis, 1.35-1.5 spot pools, 4-8.6 m
 	# range): readable silhouettes and pools in deep shadow, never bright overall lighting.
-	# Central dais: weak teal wash on the beacon pedestal and floor rings.
-	_add_light(_world_root, Vector3(0, 2.7, 0), Color(0.52, 0.68, 0.62), 0.62, 8.6, "DaisGlow", 1.75)
+	# (The central round mainframe brings its own small warm/teal practicals — see _build_mainframe.)
 	# Signal dish corner (NW): cool-teal ceiling practical aimed at the dish + soft local bounce.
 	_add_spot_pool(_world_root, Vector3(-10.2, 5.15, -7.4), Vector3(-12.1, 1.0, -9.2), Color(0.52, 0.70, 0.66), 1.45, 8.5, 44.0, "DishPoolSpot")
 	_add_pool_fixture(Vector3(-10.2, HALL_HEIGHT, -7.4), Color(0.52, 0.70, 0.66))
@@ -790,13 +1126,15 @@ func _build_terminals() -> void:
 
 func _build_spawn_points() -> void:
 	spawn_points.clear()
-	var xs: Array[float] = [-4.5, -1.5, 1.5, 4.5]
-	var zs: Array[float] = [5.2, 7.6]
-	for z in zs:
-		for x in xs:
-			var pos := Vector3(x, 0.05, z)
-			var dir := Vector3(-x, 0.0, -z).normalized()
-			spawn_points.append(Transform3D(Basis.looking_at(dir, Vector3.UP), pos))
+	# 8 spawns evenly spaced on a ring around the central mainframe, facing inward (toward the
+	# mainframe / hall centre). SPAWN_RING_RADIUS - MAINFRAME_DESK_RADIUS = 2.7 m clear walk ring;
+	# nothing else (terminals, crates, lockers, generators) sits on the spawn ring.
+	for k in SPAWN_RING_COUNT:
+		var ang: float = TAU * float(k) / float(SPAWN_RING_COUNT)
+		var dirv := Vector3(cos(ang), 0.0, sin(ang))
+		var pos := dirv * SPAWN_RING_RADIUS + Vector3(0.0, 0.05, 0.0)
+		var face := Vector3(-dirv.x, 0.0, -dirv.z)
+		spawn_points.append(Transform3D(Basis.looking_at(face.normalized(), Vector3.UP), pos))
 
 
 func get_spawn_points() -> Array[Transform3D]:

@@ -6,12 +6,12 @@ extends RefCounted
 ##   {id, name, description, color: Color, stackable: bool, max_stack: int,
 ##    usable: bool, auto_bank: bool, use_kind: String, slot_priority: int}
 ##
-## use_kind values consumed by PlayerController:
-##   toggle_flashlight | battery | stun | motion_sensor | none_currency |
-##   none_power_cell | none_keycard | none_walkie
+## use_kind values consumed by PlayerController: battery | stun | motion_sensor |
+## none_currency | none_power_cell | none_keycard | none_walkie
+## (Expansion M1: the handheld Flashlight item was removed - the chest lamp is the sole personal
+## light and is toggled with F; there is no toggle_flashlight item use kind any more.)
 
 const ITEM_ORDER: Array[String] = [
-	"flashlight",
 	"walkie_talkie",
 	"battery_pack",
 	"power_cell",
@@ -28,18 +28,6 @@ const DEFAULT_CURRENCY_AMOUNTS := {
 }
 
 const ITEMS := {
-	"flashlight": {
-		"id": "flashlight",
-		"name": "Flashlight",
-		"description": "Standard-issue hand lamp with a warm halogen beam. Press F or use it from the hotbar to toggle. Burns 0.5% battery per second; recharges with a battery pack.",
-		"color": Color(0.98, 0.9, 0.55, 1.0),
-		"stackable": false,
-		"max_stack": 1,
-		"usable": true,
-		"auto_bank": false,
-		"use_kind": "toggle_flashlight",
-		"slot_priority": 100,
-	},
 	"walkie_talkie": {
 		"id": "walkie_talkie",
 		"name": "Walkie-Talkie",
@@ -55,7 +43,7 @@ const ITEMS := {
 	"battery_pack": {
 		"id": "battery_pack",
 		"name": "Battery Pack",
-		"description": "A sealed cell pack for the suit lamp and radio. Use it to restore 60% of your flashlight's maximum battery and, if you carry a Walkie-Talkie, +25 charge to the handset. Stacks up to 3.",
+		"description": "A sealed cell pack for the suit's chest lamp and radio. Use it to restore 60% of the chest lamp's maximum battery and, if you carry a Walkie-Talkie, +25 charge to the handset. Stacks up to 3.",
 		"color": Color(1.0, 0.72, 0.22, 1.0),
 		"stackable": true,
 		"max_stack": 3,
@@ -91,7 +79,7 @@ const ITEMS := {
 	"stun_baton": {
 		"id": "stun_baton",
 		"name": "Stun Baton",
-		"description": "A security-issue shock rod with a crackling arc. Use it to stun the nearest enemy in a 2.4 m forward cone for 5 seconds. 1 second cooldown between swings.",
+		"description": "A security-issue shock rod with a crackling arc. Use it to stun the nearest enemy in a 2.4 m forward cone for 5 seconds. 1.4 second swing recovery, and the same target can only be stunned once every 8 seconds.",
 		"color": Color(0.85, 0.45, 1.0, 1.0),
 		"stackable": false,
 		"max_stack": 1,

@@ -3,11 +3,16 @@ extends BaseTrap
 ## Echo Descent — Laser Tripwire trap.
 ## A red beam strung across a corridor at chest height. Standing players crossing
 ## the beam take damage and trigger a loud alarm noise that attracts Listeners.
-## Crouching passes safely underneath. Recharges after 6 s (beam visibly dims).
+## Crouching passes safely underneath. Recharges after 7 s (beam visibly dims).
+## Lethality retune: floor-1 damage is 50 (two trips kill a fresh 100 HP player) and +5 per extra
+## floor, capped at 85 (floors 1..8: 50/55/60/65/70/75/80/85, then 85). The recharge is 7 s.
+## Legacy generated plans still carry the old `25 + 3*floor` "damage" value (28 on floor 1); that
+## exact legacy formula is ignored in favour of the tuned value, while any other explicit config is
+## still respected as a ceiling (lower configs kept, higher ones capped).
 ## Contract: ROADMAP.md §5.12.
 
 const TRIGGER_HALF_WIDTH := 0.4
-const COOLDOWN_TIME := 6.0
+const COOLDOWN_TIME := 7.0
 const BEAM_THICKNESS := 0.028
 const BEAM_HEIGHT := 1.0
 const ART_LENS_HEIGHT := 1.02
@@ -16,8 +21,14 @@ const BEAM_ARMED_ALPHA := 0.55
 const BEAM_CHARGING_ALPHA := 0.16
 const CAPSULE_CENTER_HEIGHT := 0.9
 const VERTICAL_TOLERANCE := 1.1
-const BASE_DAMAGE := 25.0
-const DAMAGE_PER_FLOOR := 3.0
+## Tuned floor-1 damage + per-floor scaling + cap: 50 on floor 1, 55 on floor 2 ... cap 85.
+const BASE_DAMAGE := 45.0
+const DAMAGE_PER_FLOOR := 5.0
+const MAX_DAMAGE := 85.0
+const INITIAL_DAMAGE := 50.0
+## Old generator formula (kept only so legacy generated plans cannot drag the trap below tuning).
+const LEGACY_BASE_DAMAGE := 25.0
+const LEGACY_DAMAGE_PER_FLOOR := 3.0
 
 # Config-derived world space
 var _a: Vector3 = Vector3(-2.0, 1.0, 0.0)
@@ -68,22 +79,32 @@ func _apply_config(cfg: Dictionary) -> void:
 		_floor_y = minf(_a.y, _b.y)
 		_beam_a = _a + Vector3(0.0, BEAM_HEIGHT, 0.0)
 		_beam_b = _b + Vector3(0.0, BEAM_HEIGHT, 0.0)
+	# The trap owns its tuned floor-scaled damage (50 at floor 1, +5 per floor, capped at 85).
+	# Legacy generated plans still pass the old `25 + 3*floor` value (28 on floor 1): that exact
+	# formula is recognised and ignored so those plans get the tuned 50. Any other explicit config
+	# is honoured as a ceiling (a lower value is kept, a higher one is capped to the tuned value).
+	var floor_num: int = _current_floor()
+	var tuned: float = _default_damage_for_floor()
 	var dmg_cfg: float = _as_float(cfg.get("damage", 0.0), 0.0)
-	if dmg_cfg > 0.0:
-		_damage = clampf(dmg_cfg, 1.0, 500.0)
+	if dmg_cfg > 0.0 and not is_equal_approx(dmg_cfg, LEGACY_BASE_DAMAGE + LEGACY_DAMAGE_PER_FLOOR * float(floor_num)):
+		_damage = clampf(minf(dmg_cfg, tuned), 1.0, 500.0)
 	else:
-		_damage = _default_damage_for_floor()
+		_damage = tuned
 	trigger_radius = TRIGGER_HALF_WIDTH
 
 
-func _default_damage_for_floor() -> float:
+func _current_floor() -> int:
 	var floor_num: int = 1
 	var gs: Node = _autoload_node("GameSession")
 	if gs != null:
 		var fv: Variant = gs.get("floor_depth")
 		if (fv is int or fv is float) and int(fv) >= 1:
 			floor_num = int(fv)
-	return BASE_DAMAGE + DAMAGE_PER_FLOOR * float(floor_num)
+	return floor_num
+
+
+func _default_damage_for_floor() -> float:
+	return minf(MAX_DAMAGE, BASE_DAMAGE + DAMAGE_PER_FLOOR * float(_current_floor()))
 
 
 # ===========================================================================
@@ -389,13 +410,13 @@ func get_state_info() -> Dictionary:
 static func get_bestiary_entry() -> Dictionary:
 	var tips: Array[String] = [
 		"Crouch (Ctrl or C) to pass cleanly underneath the beam.",
-		"Never sprint through a corridor with a red glint — the alarm pulls Listeners straight to you.",
-		"After it fires, the beam dims and recharges for 6 seconds; cross only while it is dim.",
+		"A trip hits for 50 on the first floor and more deeper down — two trips kill a fresh chassis, so never run through a red glint.",
+		"The alarm it screams pulls Listeners straight to you; after it fires the beam dims and recharges for 7 seconds, cross only while it is dim.",
 		"Look for the paired emitter posts on opposite walls before stepping into a doorway.",
 	]
 	return {
 		"name": "Laser Tripwire",
 		"category": "trap",
-		"lore": "A thin red line strung at chest height between two emitter posts. It looks almost decorative until it lances through your chassis armor and screams an alarm across the whole floor.",
+		"lore": "A thin red line strung at chest height between two emitter posts. It looks almost decorative until it lances through your chassis armor for 50 damage — half a healthy chassis — and screams an alarm across the whole floor. Two trips in a row will kill a fresh unit, and deeper floors hit harder.",
 		"survival_tips": tips,
 	}

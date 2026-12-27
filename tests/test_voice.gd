@@ -262,12 +262,13 @@ class TestPlayer extends Node3D:
 
 func _initialize() -> void:
 	_reset_counts()
-	_suite_expected = 6
+	_suite_expected = 7
 	_test_audio_splicer()
 	await _test_voice_clients_async()
 	_test_director_logic_pure()
 	_test_settings()
 	_test_voice_pool()
+	_test_storage_retention()
 	await _test_director_mock_async()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
@@ -286,12 +287,13 @@ func _initialize() -> void:
 ## mock-HTTP director section run only in the standalone _initialize() pass.
 func run_all() -> bool:
 	_reset_counts()
-	_suite_expected = 5
+	_suite_expected = 6
 	_test_audio_splicer()
 	_test_voice_clients_sync()
 	_test_director_logic_pure()
 	_test_settings()
 	_test_voice_pool()
+	_test_storage_retention()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
 		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, _suite_expected])
@@ -303,7 +305,7 @@ func _reset_counts() -> void:
 	_failed = 0
 	_failures.clear()
 	_suite_markers = 0
-	_suite_expected = 5
+	_suite_expected = 6
 
 
 func get_failures() -> Array[String]:
@@ -348,9 +350,18 @@ func _max_abs(samples: PackedFloat32Array) -> float:
 
 
 func _get_or_make_autoload(node_name: String, script_path: String) -> Node:
-	var existing: Node = root.get_node_or_null(node_name)
+	# Prefer the real autoloads on the main loop's root: in standalone `-s` mode this tree is
+	# the main loop, and when run_all() is driven from an external harness the harness's tree
+	# is the main loop (so VoicePool / AIDirector share one tree, as in production).
+	var main_root: Window = root
+	var loop: MainLoop = Engine.get_main_loop()
+	if loop is SceneTree and (loop as SceneTree).root != null:
+		main_root = (loop as SceneTree).root
+	var existing: Node = main_root.get_node_or_null(node_name)
 	if existing != null:
 		return existing
+	if main_root != root:
+		return null
 	var res: Resource = load(script_path)
 	if res is Script:
 		var inst: Node = (res as Script).new() as Node
@@ -1098,6 +1109,15 @@ func _test_voice_pool() -> void:
 	_check(gen_after_segs.size() == 2 and is_equal_approx(float((gen_after_segs[0] as Dictionary).get("end", 0.0)), 0.3), "explicit transcript segments normalized & stored")
 	_check(bool(vp.call("_apply_transcript_local", "no_such_clip", "x", [], false)) == false, "apply transcript on unknown clip is harmless")
 
+	# Transcripts + generated/spliced clips survive a manifest reload from disk ("restart").
+	vp.call("_load_manifests_from_disk")
+	var cal_reloaded: Dictionary = vp.call("get_clip_meta", cal_id) as Dictionary
+	_check(str(cal_reloaded.get("text", "")) == "Calibration phrase here" and bool(cal_reloaded.get("transcribed", false)) and (cal_reloaded.get("segments", []) as Array).size() == 3, "transcript + segments survive manifest reload from disk")
+	var gen_reloaded: Dictionary = vp.call("get_clip_meta", gen_id) as Dictionary
+	_check(str(gen_reloaded.get("source", "")) == "spliced" and bool(gen_reloaded.get("transcribed", false)) and str(gen_reloaded.get("text", "")) == "hello world", "generated/spliced clip metadata survives manifest reload")
+	_check(FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [test_uuid, gen_id]) and (vp.call("get_clip_samples", gen_id) as PackedFloat32Array).size() == 9600, "generated clip WAV still decodes after reload")
+	_check((vp.call("get_decoded_clips_for_uuid", test_uuid) as Array).size() >= 5, "decoded clips for uuid rebuilt after reload")
+
 	# --- pending harvest ---------------------------------------------------------------
 	var pend1: Dictionary = vp.call("stage_harvest_clip", _make_samples(0.4, 210.0), {"radio": true}) as Dictionary
 	var pend2: Dictionary = vp.call("stage_harvest_clip", _make_samples(0.3, 240.0), {}) as Dictionary
@@ -1344,6 +1364,192 @@ func _delete_dir_abs(abs_path: String) -> void:
 		else:
 			DirAccess.remove_absolute(child_abs)
 	DirAccess.remove_absolute(abs_path)
+
+
+# ===========================================================================
+# VoicePool storage retention / orphan cleanup (M5)
+# ===========================================================================
+
+func _prune_add(vp: Node, seconds: float, meta: Dictionary) -> Dictionary:
+	return vp.call("add_local_clip", _make_samples(seconds, 200.0), meta, "immediate") as Dictionary
+
+
+func _write_test_file(path: String, bytes: PackedByteArray) -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path).get_base_dir())
+	var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(bytes)
+		f.close()
+
+
+func _reset_prune_store(vp: Node, uuids: Array) -> void:
+	(vp.get("_manifests") as Dictionary).clear()
+	(vp.get("_clip_index") as Dictionary).clear()
+	var dc_v: Variant = vp.get("_decoded_cache")
+	if dc_v is Dictionary:
+		(dc_v as Dictionary).clear()
+	for u_v in uuids:
+		_delete_dir_abs(ProjectSettings.globalize_path("user://voice_pool/%s" % str(u_v)))
+
+
+func _test_storage_retention() -> void:
+	_section("VoicePool storage retention — caps, ordering, protections, orphan cleanup")
+	var vp: Node = _get_or_make_autoload("VoicePool", "res://scripts/autoload/voice_pool_manager.gd")
+	var ai: Node = _get_or_make_autoload("AIDirector", "res://scripts/autoload/ai_director.gd")
+	_check(vp != null and ai != null, "VoicePool + AIDirector available for retention tests")
+	if vp == null or ai == null:
+		_suite_markers += 1
+		return
+	var ticks: int = int(Time.get_ticks_usec()) & 0xffffff
+	var u1: String = "tvpprune_%d" % ticks
+	var u2: String = "tvpprune2_%d" % ticks
+	var prev_override_v: Variant = vp.get("_local_uuid_override")
+	var prev_override: String = prev_override_v if prev_override_v is String else ""
+	var prev_live_copy: Dictionary = {}
+	var prev_live_v: Variant = ai.get("_live_pending")
+	if prev_live_v is Dictionary:
+		prev_live_copy = (prev_live_v as Dictionary).duplicate(true)
+	# Isolate in-memory manifests for this test (teardown reloads the real ones from disk).
+	_reset_prune_store(vp, [u1, u2])
+	vp.set("_local_uuid_override", u1)
+	var defaults: Dictionary = vp.call("get_debug_stats") as Dictionary
+	_check(int(defaults.get("max_clips_per_uuid", -1)) == 160 and int(defaults.get("max_total_clip_bytes", -1)) == 64 * 1024 * 1024, "default retention limits: 160 clips per uuid, 64 MB total", "%s / %s" % [str(defaults.get("max_clips_per_uuid", -1)), str(defaults.get("max_total_clip_bytes", -1))])
+	_check(defaults.has("total_clip_bytes") and defaults.has("pruned_clips_total") and defaults.has("pruned_bytes_total") and defaults.has("orphan_files_removed_total"), "get_debug_stats exposes retention counters + limits")
+
+	# ---- 1. Per-uuid clip cap: oldest non-calibration clips pruned first -----------------
+	vp.set("max_clips_per_uuid", 5)
+	vp.set("max_total_clip_bytes", 0)
+	var cal: Dictionary = _prune_add(vp, 0.2, {"purpose": "calibration", "source": "calibration", "created_at": 1})
+	var h1: Dictionary = _prune_add(vp, 0.2, {"purpose": "harvest", "created_at": 100})
+	var l1: Dictionary = _prune_add(vp, 0.2, {"purpose": "live", "created_at": 200})
+	var l1_id: String = str(l1.get("clip_id", ""))
+	(ai.get("_live_pending") as Dictionary)[l1_id] = {"clip": {}, "meta": {}}
+	var g1: Dictionary = _prune_add(vp, 0.2, {"purpose": "generated", "source": "generated", "created_at": 300})
+	var m1: Dictionary = _prune_add(vp, 0.2, {"purpose": "manual", "created_at": 400})
+	var cal_id: String = str(cal.get("clip_id", ""))
+	var h1_id: String = str(h1.get("clip_id", ""))
+	var g1_id: String = str(g1.get("clip_id", ""))
+	var m1_id: String = str(m1.get("clip_id", ""))
+	_check(_vp_clip_count(vp, u1) == 5 and not (vp.call("get_clip_meta", h1_id) as Dictionary).is_empty(), "5 clips at the cap → nothing pruned yet")
+	var pruned0: int = int((vp.call("get_debug_stats") as Dictionary).get("pruned_clips_total", 0))
+	var m2: Dictionary = _prune_add(vp, 0.2, {"purpose": "manual", "created_at": 500})
+	var m2_id: String = str(m2.get("clip_id", ""))
+	_check(_vp_clip_count(vp, u1) == 5 and (vp.call("get_clip_meta", h1_id) as Dictionary).is_empty(), "6th clip prunes the oldest non-calibration clip (harvest @100)")
+	_check(not FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u1, h1_id]), "pruned clip WAV file removed from disk")
+	_check(not (vp.call("get_clip_meta", cal_id) as Dictionary).is_empty() and FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u1, cal_id]), "calibration clip protected even though it is the oldest clip")
+	_check(not (vp.call("get_clip_meta", l1_id) as Dictionary).is_empty() and FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u1, l1_id]), "clip referenced by an active live pending event is protected")
+	_check(not (vp.call("get_clip_meta", g1_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", m1_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", m2_id) as Dictionary).is_empty(), "newer clips + just-saved clip kept")
+	_check(int((vp.call("get_debug_stats") as Dictionary).get("pruned_clips_total", 0)) == pruned0 + 1, "pruned_clips_total incremented")
+	var man1_text: String = FileAccess.get_file_as_string("user://voice_pool/%s/manifest.json" % u1)
+	_check(man1_text.find(h1_id) == -1 and man1_text.find(cal_id) != -1 and man1_text.find(m2_id) != -1, "manifest.json rewritten without the pruned clip")
+	var m3: Dictionary = _prune_add(vp, 0.2, {"purpose": "manual", "created_at": 600})
+	var m3_id: String = str(m3.get("clip_id", ""))
+	_check((vp.call("get_clip_meta", g1_id) as Dictionary).is_empty() and not FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u1, g1_id]) and not (vp.call("get_clip_meta", m3_id) as Dictionary).is_empty(), "next prune removes the next oldest prunable clip (generated @300)")
+	_check(not (vp.call("get_clip_meta", cal_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", l1_id) as Dictionary).is_empty() and _vp_clip_count(vp, u1) == 5, "calibration + protected live clip survive repeated pruning")
+	var m4: Dictionary = _prune_add(vp, 0.2, {"purpose": "manual", "created_at": 700})
+	var m4_id: String = str(m4.get("clip_id", ""))
+	_check((vp.call("get_clip_meta", m1_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", m4_id) as Dictionary).is_empty() and _vp_clip_count(vp, u1) == 5, "subsequent prune walks chronological order (manual @400 removed)")
+	# Same-second tie: the clip being saved is never pruned, the older clip with equal created_at is.
+	var m5: Dictionary = _prune_add(vp, 0.2, {"purpose": "manual", "created_at": 500})
+	var m5_id: String = str(m5.get("clip_id", ""))
+	_check(not (vp.call("get_clip_meta", m5_id) as Dictionary).is_empty() and (vp.call("get_clip_meta", m2_id) as Dictionary).is_empty() and _vp_clip_count(vp, u1) == 5, "just-saved clip protected on created_at tie; older clip with equal timestamp pruned")
+	(ai.get("_live_pending") as Dictionary).clear()
+	var m6: Dictionary = _prune_add(vp, 0.2, {"purpose": "manual", "created_at": 800})
+	var m6_id: String = str(m6.get("clip_id", ""))
+	_check((vp.call("get_clip_meta", l1_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", m6_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", cal_id) as Dictionary).is_empty(), "previously protected clip is pruned once unreferenced; calibration still kept")
+
+	# ---- 2. Total byte cap across uuids + manifest rewrite + missing files ---------------
+	_reset_prune_store(vp, [u1, u2])
+	vp.set("_local_uuid_override", u1)
+	vp.set("max_clips_per_uuid", 0)
+	vp.set("max_total_clip_bytes", 0)
+	var cal2: Dictionary = _prune_add(vp, 0.3, {"purpose": "calibration", "source": "calibration", "created_at": 1})
+	var b1: Dictionary = _prune_add(vp, 0.25, {"purpose": "manual", "created_at": 100})
+	var b2: Dictionary = _prune_add(vp, 0.25, {"purpose": "manual", "created_at": 200})
+	var b3: Dictionary = _prune_add(vp, 0.25, {"purpose": "manual", "created_at": 300})
+	var b4: Dictionary = _prune_add(vp, 0.25, {"purpose": "manual", "created_at": 400})
+	var other: Dictionary = vp.call("host_add_generated_clip", _make_samples(0.25, 200.0), {"uuid": u2, "text": "", "source": "generated", "purpose": "generated", "transcribed": false, "created_at": 50}) as Dictionary
+	var cal2_id: String = str(cal2.get("clip_id", ""))
+	var b1_id: String = str(b1.get("clip_id", ""))
+	var b2_id: String = str(b2.get("clip_id", ""))
+	var b3_id: String = str(b3.get("clip_id", ""))
+	var b4_id: String = str(b4.get("clip_id", ""))
+	var other_id: String = str(other.get("clip_id", ""))
+	_check(int((vp.call("get_debug_stats") as Dictionary).get("total_clip_bytes", -1)) == 9644 + 5 * 8044, "total_clip_bytes estimate matches canonical WAV sizes (9644 + 5 × 8044)", str((vp.call("get_debug_stats") as Dictionary).get("total_clip_bytes", -1)))
+	vp.set("max_total_clip_bytes", 40000)
+	var pruned_before_2: int = int((vp.call("get_debug_stats") as Dictionary).get("pruned_clips_total", 0))
+	var bytes_before_2: int = int((vp.call("get_debug_stats") as Dictionary).get("pruned_bytes_total", 0))
+	var nb: Dictionary = _prune_add(vp, 0.25, {"purpose": "manual", "created_at": 500})
+	var nb_id: String = str(nb.get("clip_id", ""))
+	var stats2: Dictionary = vp.call("get_debug_stats") as Dictionary
+	_check(int(stats2.get("total_clip_bytes", -1)) == 9644 + 3 * 8044 and int(stats2.get("total_clip_bytes", 999999)) <= 40000, "byte-cap pruning stops as soon as the total is within the cap (33776 ≤ 40000)", str(stats2.get("total_clip_bytes", -1)))
+	_check((vp.call("get_clip_meta", other_id) as Dictionary).is_empty() and (vp.call("get_clip_meta", b1_id) as Dictionary).is_empty() and (vp.call("get_clip_meta", b2_id) as Dictionary).is_empty(), "byte cap prunes oldest clips across uuids (other-uuid generated @50, manual @100, manual @200)")
+	_check(not (vp.call("get_clip_meta", cal2_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", b3_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", b4_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", nb_id) as Dictionary).is_empty(), "calibration, newer clips and the just-saved clip survive byte-cap pruning")
+	_check(int(stats2.get("pruned_clips_total", 0)) == pruned_before_2 + 3 and int(stats2.get("pruned_bytes_total", 0)) == bytes_before_2 + 3 * 8044, "pruned clip/byte counters track byte-cap pruning", "%d clips / %d bytes" % [int(stats2.get("pruned_clips_total", 0)) - pruned_before_2, int(stats2.get("pruned_bytes_total", 0)) - bytes_before_2])
+	_check(not FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u2, other_id]) and (vp.call("get_clips_for_uuid", u2) as Array).is_empty(), "pruned cross-uuid clip file removed and its manifest entry cleared")
+	_check(FileAccess.file_exists("user://voice_pool/%s/manifest.json" % u2) and FileAccess.get_file_as_string("user://voice_pool/%s/manifest.json" % u2).find(other_id) == -1, "other uuid manifest.json rewritten without the pruned clip")
+	_check(not FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u1, b1_id]) and FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u1, nb_id]) and FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [u1, cal2_id]), "kept WAVs remain on disk, pruned ones are deleted")
+	# Missing files are tolerated: delete a kept clip's WAV, then prune past it.
+	var cal2_meta: Dictionary = (vp.call("get_clip_meta", cal2_id) as Dictionary).duplicate(true)
+	var nb_meta: Dictionary = (vp.call("get_clip_meta", nb_id) as Dictionary).duplicate(true)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://voice_pool/%s/%s.wav" % [u1, b4_id]))
+	_check((vp.call("get_clip_bytes", b4_id) as PackedByteArray).is_empty() and _vp_samples(vp, b4_id).is_empty(), "missing clip WAV handled gracefully (empty bytes/samples)")
+	_check(int(vp.call("prune_storage")) == 0 and not (vp.call("get_clip_meta", b4_id) as Dictionary).is_empty(), "prune_storage is a no-op while within limits (missing-file entry kept until needed)")
+	vp.set("max_total_clip_bytes", 25000)
+	var pruned_missing: int = int(vp.call("prune_storage"))
+	_check(pruned_missing == 2 and (vp.call("get_clip_meta", b3_id) as Dictionary).is_empty() and (vp.call("get_clip_meta", b4_id) as Dictionary).is_empty(), "prune removes a clip whose WAV is already missing without errors", str(pruned_missing))
+	_check(not (vp.call("get_clip_meta", cal2_id) as Dictionary).is_empty() and not (vp.call("get_clip_meta", nb_id) as Dictionary).is_empty() and _vp_clip_count(vp, u1) == 2, "calibration + newest clip kept after pruning past a missing file")
+	vp.set("max_clips_per_uuid", 0)
+	vp.set("max_total_clip_bytes", 0)
+	var extra_before: int = _vp_clip_count(vp, u1)
+	_prune_add(vp, 0.25, {"purpose": "manual", "created_at": 900})
+	_check(int(vp.call("prune_storage")) == 0 and _vp_clip_count(vp, u1) == extra_before + 1, "limits set to 0 disable pruning")
+
+	# ---- 3. Orphan WAV cleanup (keeps manifests, outbox, calibration.wav, pending/) -------
+	var dir_u1: String = "user://voice_pool/%s" % u1
+	var orphan_path: String = "%s/c_orphan_deadbeef.wav" % dir_u1
+	var outbox_name: String = "c_outboxkeep_01"
+	var outbox_path: String = "%s/%s.wav" % [dir_u1, outbox_name]
+	_write_test_file(orphan_path, _make_wav_bytes(0.1))
+	_write_test_file(outbox_path, _make_wav_bytes(0.1))
+	_write_test_file("%s/calibration.wav" % dir_u1, _make_wav_bytes(0.1))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("%s/pending" % dir_u1))
+	_write_test_file("%s/pending/c_pendingkeep_01.wav" % dir_u1, _make_wav_bytes(0.1))
+	(vp.get("_outbox") as Dictionary)[outbox_name] = {"clip": {}, "expires": float(Time.get_ticks_msec()) / 1000.0 + 60.0}
+	var orphans_before: int = int((vp.call("get_debug_stats") as Dictionary).get("orphan_files_removed_total", 0))
+	var removed_orphans: int = int(vp.call("cleanup_orphan_files", [u1]))
+	_check(removed_orphans == 1 and not FileAccess.file_exists(orphan_path), "orphan cleanup removes an unreferenced WAV only", str(removed_orphans))
+	_check(FileAccess.file_exists(outbox_path) and FileAccess.file_exists("%s/calibration.wav" % dir_u1) and FileAccess.file_exists("%s/pending/c_pendingkeep_01.wav" % dir_u1), "orphan cleanup keeps optimistic outbox clips, legacy calibration.wav and pending/ files")
+	_check(int((vp.call("get_debug_stats") as Dictionary).get("orphan_files_removed_total", 0)) == orphans_before + 1, "orphan_files_removed_total counter incremented")
+	(vp.get("_outbox") as Dictionary).erase(outbox_name)
+	_check(int(vp.call("cleanup_orphan_files", [u1])) == 1 and not FileAccess.file_exists(outbox_path), "orphan cleanup removes the file once its outbox entry is gone")
+	# Client-side manifest snapshot: drops pruned entries and cleans stale cached WAVs.
+	(vp.get("_manifests") as Dictionary).clear()
+	(vp.get("_clip_index") as Dictionary).clear()
+	var stale_path: String = "%s/c_stalecached_01.wav" % dir_u1
+	_write_test_file(stale_path, _make_wav_bytes(0.1))
+	vp.call("_apply_manifest_snapshot", {u1: {"uuid": u1, "clips": [cal2_meta, nb_meta]}}, false)
+	_check(_vp_clip_count(vp, u1) == 2 and not FileAccess.file_exists(stale_path) and not (vp.call("get_clip_meta", nb_id) as Dictionary).is_empty(), "manifest snapshot replaces client cache and removes stale cached WAVs")
+	_check(FileAccess.file_exists("%s/calibration.wav" % dir_u1) and FileAccess.file_exists("%s/pending/c_pendingkeep_01.wav" % dir_u1), "snapshot cleanup still preserves calibration.wav and pending/ files")
+
+	# ---- teardown ------------------------------------------------------------------------
+	_delete_dir_abs(ProjectSettings.globalize_path("user://voice_pool/%s" % u1))
+	_delete_dir_abs(ProjectSettings.globalize_path("user://voice_pool/%s" % u2))
+	vp.set("max_clips_per_uuid", 160)
+	vp.set("max_total_clip_bytes", 64 * 1024 * 1024)
+	vp.set("_local_uuid_override", prev_override)
+	for k in ["_uploads", "_downloads", "_outbox", "_clip_requests"]:
+		var dk: Variant = vp.get(k)
+		if dk is Dictionary:
+			(dk as Dictionary).clear()
+	vp.call("_load_manifests_from_disk")
+	var cache_v: Variant = vp.get("_decoded_cache")
+	if cache_v is Dictionary:
+		(cache_v as Dictionary).clear()
+	vp.set("_pending_uuid", "__retention_reset__")
+	vp.call("_ensure_pending_loaded")
+	ai.set("_live_pending", prev_live_copy)
+	_suite_markers += 1
 
 
 # ===========================================================================
@@ -1907,6 +2113,29 @@ func _test_director_mock_async() -> void:
 		"director_enabled": true, "director_interval_sec": 3.0,
 	}))
 	_check(saved_ok and bool(ai.call("is_whisper_configured")) and bool(ai.call("is_llm_configured")), "mock director settings saved (Whisper + LLM + TTS endpoints on loopback mock)")
+
+	# ======================= U. Unconfigured host degrades gracefully (no HTTP) ==========
+	var closed_cfg: int = _reserve_then_close_port()
+	var req_before_u: int = mock.total_requests
+	var acts_before_u: int = mimic.actions.size()
+	ai.call("save_settings", {"cloudflare_account_id": "", "cloudflare_api_token": "", "llm_endpoint_url": "", "llm_api_key": "", "tts_url": "http://127.0.0.1:%d" % closed_cfg})
+	_check(not bool(ai.call("is_whisper_configured")) and not bool(ai.call("is_llm_configured")), "unconfigured host settings report whisper/llm not configured")
+	var unconf_cal: Dictionary = vp.call("register_calibration_clip", _make_samples(0.3, 170.0)) as Dictionary
+	var unconf_id: String = str(unconf_cal.get("clip_id", ""))
+	var unconf_done_false: bool = await _mock_pump(func() -> bool: return _has_call(tdone_probe, 0, unconf_id), 1.5)
+	var tu0: int = Time.get_ticks_msec()
+	ai.call("request_director_action", "timer", {})
+	var unconf_action: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_before_u + 1 and not bool(ai.get("_director_busy")), 3.0)
+	var dt_unconf: int = Time.get_ticks_msec() - tu0
+	var act_u: Dictionary = (mimic.actions[acts_before_u] as Dictionary).get("action", {}) as Dictionary if unconf_action else {}
+	_check(unconf_done_false and _has_call(tdone_probe, 1, false), "unconfigured host: queued transcription finishes gracefully (done=false) without HTTP")
+	_check(unconf_action and str(act_u.get("clip_id", "")) == "" and str(act_u.get("line", "")) != "" and int(act_u.get("target_peer", 0)) == 5 and str(act_u.get("voice_uuid", "")) == dead_recent, "unconfigured host: heuristic action delivered subtitle-only (isolated target + most recent dead voice)")
+	_check(dt_unconf < 1500, "unconfigured host: refused local TTS fast-fails the action (< 1.5 s)", "%d ms" % dt_unconf)
+	_check(mock.total_requests == req_before_u, "unconfigured host: zero HTTP requests (Whisper/LLM/TTS mock endpoints untouched)", "delta=%d" % (mock.total_requests - req_before_u))
+	ai.call("save_settings", {"cloudflare_account_id": "acc_mock_1", "cloudflare_api_token": "tok_mock_1", "llm_endpoint_url": "http://127.0.0.1:%d/v1" % mock.port, "llm_api_key": "llm_key_mock", "tts_url": "http://127.0.0.1:%d" % mock.port})
+	ai.call("queue_transcription", unconf_id)
+	var unconf_tx: bool = await _mock_pump(func() -> bool: return bool((vp.call("get_clip_meta", unconf_id) as Dictionary).get("transcribed", false)), 3.0)
+	_check(unconf_tx, "clip queued while unconfigured transcribes once Whisper settings are restored")
 
 	# ======================= A. Whisper transcription + queue ============================
 	var cal: Dictionary = vp.call("register_calibration_clip", _make_samples(0.5, 190.0)) as Dictionary

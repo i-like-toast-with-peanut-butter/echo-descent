@@ -55,8 +55,8 @@ const VENDING_OFFERINGS := [
 ]
 
 const DEFAULT_INVENTORY := [
-	{"id": "flashlight", "count": 1},
 	{"id": "walkie_talkie", "count": 1},
+	null,
 	null,
 	null,
 ]

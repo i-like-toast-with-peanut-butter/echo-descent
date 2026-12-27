@@ -101,7 +101,8 @@ func _process(delta: float) -> void:
 		_state_light.light_energy = _state_light_base * (0.84 + 0.22 * blink)
 	var pad_wave: float = 0.5 + 0.5 * sin(_time * 1.3)
 	for m in _pad_ring_mats:
-		m.emission_energy_multiplier = 0.55 + 0.3 * pad_wave
+		# Dim worn marker strips (barely-glowing equipment paint), not neon pod rings.
+		m.emission_energy_multiplier = 0.12 + 0.06 * pad_wave
 	_status_accum += delta
 	if _status_accum >= 0.2:
 		_status_accum = 0.0
@@ -198,7 +199,7 @@ func _build_palette() -> void:
 	_beacon_mat = _make_mat(Color(0.2, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.9)
 	_ring_mat = _make_mat(Color(0.2, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.9)
 	_panel_mat = _make_mat(Color(0.035, 0.05, 0.055), 0.55, 0.35, Color(0.05, 0.14, 0.12), 0.35)
-	_status_glow_mat = _make_mat(Color(0.03, 0.12, 0.11), 0.4, 0.0, Color(0.22, 0.62, 0.54), 0.65)
+	_status_glow_mat = _make_mat(Color(0.03, 0.12, 0.11), 0.4, 0.0, Color(0.22, 0.62, 0.54), 0.42)
 	_tint_amber = _make_mat(Color(0.18, 0.1, 0.03), 0.35, 0.0, COL_OVERRIDE, 0.8)
 	_tint_red_dim = _make_mat(Color(0.15, 0.03, 0.02), 0.35, 0.0, COL_WAITING, 0.42)
 	_dead_lens = _make_mat(Color(0.055, 0.06, 0.055), 0.45, 0.1)
@@ -515,16 +516,16 @@ func _build_floor_markings() -> void:
 	# Hazard threshold in front of the hatch.
 	_add_box(_world_root, "ThresholdHazard", Vector3(0, 0.012, -3.95), Vector3(3.6, 0.024, 0.34), hazard, false)
 	_add_box(_world_root, "ThresholdHazard2", Vector3(0, 0.012, -3.5), Vector3(3.6, 0.024, 0.1), hazard, false)
-	# Hold centre ring (dim teal paint/emissive) + inner ring.
+	# Hold centre ring: worn teal-grey floor paint (non-emissive) instead of a glowing circle.
 	var ring := TorusMesh.new()
 	ring.inner_radius = 1.95
 	ring.outer_radius = 2.06
 	ring.rings = 40
 	ring.ring_segments = 6
-	_add_mesh(_world_root, ring, Vector3(0, 0.018, 0), _make_mat(Color(0.05, 0.12, 0.11), 0.4, 0.0, Color(0.20, 0.56, 0.5), 0.5), "FloorRing")
-	# Guide lanes toward the hatch.
+	_add_mesh(_world_root, ring, Vector3(0, 0.018, 0), _make_mat(Color(0.10, 0.16, 0.14), 0.9, 0.0), "FloorRing")
+	# Faded ochre painted guide lanes toward the hatch.
 	for gx in [-1.6, 1.6]:
-		_add_box(_world_root, "GuideLane", Vector3(gx, 0.01, -1.9), Vector3(0.1, 0.02, 2.9), _make_mat(Color(0.14, 0.1, 0.04), 0.5, 0.0, COL_OVERRIDE, 0.35), false)
+		_add_box(_world_root, "GuideLane", Vector3(gx, 0.01, -1.9), Vector3(0.1, 0.02, 2.9), _make_mat(Color(0.28, 0.21, 0.08), 0.9, 0.0), false)
 	_add_box(_world_root, "GuideLaneCross", Vector3(0, 0.01, -0.4), Vector3(3.3, 0.02, 0.1), _mats["steel_dark"], false)
 	# Puddles + moss in corners.
 	for pv in [Vector3(-3.1, 0.012, -1.6), Vector3(3.4, 0.012, 1.4), Vector3(-1.2, 0.012, 3.9)]:
@@ -561,7 +562,8 @@ func _build_pods() -> void:
 	for rz in zs:
 		for px in xs:
 			_add_mesh(_world_root, pad_mesh, Vector3(px, 0.024, rz), _mats["steel_dark"], "PodPad")
-			var ring_mat := _make_mat(Color(0.03, 0.12, 0.1), 0.35, 0.1, Color(0.24, 0.66, 0.5), 0.7)
+			# Worn painted pad marker with a faint equipment-indicator glow (not a neon ring).
+			var ring_mat := _make_mat(Color(0.11, 0.17, 0.15), 0.82, 0.1, Color(0.22, 0.46, 0.40), 0.14)
 			_pad_ring_mats.append(ring_mat)
 			_add_mesh(_world_root, ring_mesh, Vector3(px, 0.052, rz), ring_mat, "PodRing")
 	# Small caged marker lamps at the back-row pads.

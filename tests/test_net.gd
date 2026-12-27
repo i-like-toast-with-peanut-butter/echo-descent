@@ -679,6 +679,34 @@ static func run_profile_tests() -> Array[String]:
 	var made_invalid: Dictionary = nm.call("_make_roster_entry", 8, "u8", "Eight", Color(0.3, 0.3, 0.3, 1.0), "split", true, "tank")
 	_check(str(made_invalid.get("chassis", "")) == "recon", "roster: _make_roster_entry should sanitize an invalid chassis argument to 'recon'", errors)
 
+	# Roster cap: sanitize never yields more than MAX_PLAYERS (8) entries, and drops
+	# invalid keys/values (non-int keys, peer ids <= 0, non-dictionary entries).
+	var big_roster: Dictionary = {}
+	for pid in range(1, 13):
+		big_roster[pid] = {"peer_id": pid, "uuid": "u%d" % pid, "name": "P%d" % pid, "suit_color": Color(0.3, 0.3, 0.3, 1.0), "visor": "standard", "chassis": "recon", "alive": true}
+	big_roster["strkey"] = {"peer_id": 99, "uuid": "u99", "name": "Bad", "alive": true}
+	big_roster[0] = {"peer_id": 0, "uuid": "u0", "name": "Zero", "alive": true}
+	big_roster[-3] = {"peer_id": -3, "uuid": "uneg", "name": "Neg", "alive": true}
+	big_roster[50] = "not-a-dictionary"
+	var capped_roster: Dictionary = nm.call("_sanitize_roster", big_roster)
+	_check(capped_roster.size() == 8, "roster: _sanitize_roster should cap at 8 entries (got %d)" % capped_roster.size(), errors)
+	_check(not capped_roster.has("strkey") and not capped_roster.has(0) and not capped_roster.has(-3) and not capped_roster.has(50), "roster: _sanitize_roster must drop non-int keys, peer ids <= 0 and non-dict entries", errors)
+	for pid_kept in capped_roster.keys():
+		var kept_entry: Dictionary = capped_roster[pid_kept]
+		_check(int(pid_kept) >= 1 and kept_entry.keys().size() == 7 and kept_entry.has("chassis"), "roster: capped entry %s should be a full 7-key sanitized entry" % str(pid_kept), errors)
+
+	# RPC guard: handlers ignore calls with no remote sender (sender <= 1) / detached host.
+	var guard_roster_events: Array[int] = [0]
+	var on_guard_roster: Callable = func(_r: Dictionary) -> void: guard_roster_events[0] += 1
+	nm.connect("roster_updated", on_guard_roster)
+	nm.call("_register_player", {"name": "Intruder", "uuid": "u-intruder", "suit_color": Color(0.9, 0.1, 0.1, 1.0), "visor": "halo", "chassis": "bulwark", "alive": true})
+	_check((nm.call("get_players") as Dictionary).is_empty() and guard_roster_events[0] == 0, "roster: _register_player without a remote host/sender must be ignored", errors)
+	nm.call("_request_profile_update", {"name": "Hijack", "chassis": "bulwark"})
+	_check(str((nm.get("profile") as Dictionary).get("name", "")) == "Nova" and str((nm.get("profile") as Dictionary).get("chassis", "")) == "searcher", "roster: _request_profile_update without a registered remote sender must be ignored", errors)
+	nm.call("_sync_roster", raw_roster)
+	_check((nm.call("get_players") as Dictionary).is_empty(), "roster: _sync_roster must be ignored outside client mode", errors)
+	nm.disconnect("roster_updated", on_guard_roster)
+
 	# --- Meta upgrade definitions ----------------------------------------------
 	var defs: Array = nm.call("get_meta_upgrade_defs")
 	_check(defs.size() == 3, "meta: expected 3 upgrade defs (got %d)" % defs.size(), errors)
@@ -840,6 +868,73 @@ static func run_profile_tests() -> Array[String]:
 	_remove_file(buy_path)
 	nm_buy.free()
 
+	# --- Every perk: 3 levels, exact costs [40, 80, 140], max-level no-ops ------
+	# Also verifies intro_seen/chassis/visor/name survive add/spend/purchase/save.
+	var expected_costs: Array = [40, 80, 140]
+	for perk_id in ["vitality", "battery", "stamina"]:
+		var perk_path: String = "user://test_net_profile_perk_%s_%s.cfg" % [perk_id, suffix]
+		var nm_perk: Node = nm_script.new()
+		nm_perk.set("profile_path", perk_path)
+		nm_perk.call("_load_or_create_profile")
+		nm_perk.call("update_profile", {"chassis": "bulwark", "visor": "halo", "name": "PerkTester"})
+		nm_perk.call("mark_intro_seen")
+		var perk_events: Array = []
+		var on_perk_profile: Callable = func(p: Dictionary) -> void: perk_events.append(p)
+		nm_perk.connect("profile_updated", on_perk_profile)
+		nm_perk.call("add_core_data", 260)
+		_check(perk_events.size() == 1 and int((perk_events[0] as Dictionary).get("core_data", -1)) == 260, "meta[%s]: add_core_data payload should report core_data=260" % perk_id, errors)
+		var spent_total: int = 0
+		for lvl in 3:
+			var before_ev: int = perk_events.size()
+			var bought: bool = bool(nm_perk.call("purchase_meta_upgrade", perk_id))
+			var cost: int = int(expected_costs[lvl])
+			spent_total += cost
+			_check(bought, "meta[%s]: level %d purchase should succeed" % [perk_id, lvl + 1], errors)
+			_check(int(nm_perk.call("get_core_data")) == 260 - spent_total, "meta[%s]: level %d should cost %d (core %d, expected %d)" % [perk_id, lvl + 1, cost, int(nm_perk.call("get_core_data")), 260 - spent_total], errors)
+			_check(int((nm_perk.call("get_meta_upgrades") as Dictionary).get(perk_id, 0)) == lvl + 1, "meta[%s]: level should be %d after purchase" % [perk_id, lvl + 1], errors)
+			_check(perk_events.size() == before_ev + 1, "meta[%s]: level %d purchase should emit profile_updated once (got %d)" % [perk_id, lvl + 1, perk_events.size() - before_ev], errors)
+			if perk_events.size() == before_ev + 1:
+				var payload: Dictionary = perk_events[perk_events.size() - 1]
+				_check(bool(payload.get("intro_seen", false)) and str(payload.get("chassis", "")) == "bulwark" and str(payload.get("visor", "")) == "halo" and str(payload.get("name", "")) == "PerkTester", "meta[%s]: purchase profile_updated payload should preserve intro_seen/chassis/visor/name" % perk_id, errors)
+			_check(bool(nm_perk.call("has_seen_intro")) and str((nm_perk.get("profile") as Dictionary).get("chassis", "")) == "bulwark", "meta[%s]: purchase must not reset intro_seen/chassis" % perk_id, errors)
+		# Max level: extra purchases are no-ops (no Core Data change, no signal).
+		var before_add: int = perk_events.size()
+		nm_perk.call("add_core_data", 500)
+		_check(perk_events.size() == before_add + 1, "meta[%s]: add_core_data(500) should emit profile_updated once" % perk_id, errors)
+		var max_ev_before: int = perk_events.size()
+		for _extra in 3:
+			_check(not bool(nm_perk.call("purchase_meta_upgrade", perk_id)), "meta[%s]: purchase beyond max level 3 should fail" % perk_id, errors)
+		_check(int(nm_perk.call("get_core_data")) == 500 and int((nm_perk.call("get_meta_upgrades") as Dictionary).get(perk_id, 0)) == 3, "meta[%s]: max-level attempts must not deduct Core Data or raise level" % perk_id, errors)
+		_check(perk_events.size() == max_ev_before, "meta[%s]: failed max-level purchases must not emit profile_updated" % perk_id, errors)
+		# Emitted payloads are deep copies: mutating one must not corrupt the live profile.
+		if perk_events.size() > 0:
+			(perk_events[perk_events.size() - 1] as Dictionary)["chassis"] = "hacked"
+			(perk_events[perk_events.size() - 1] as Dictionary)["intro_seen"] = false
+		_check(str((nm_perk.get("profile") as Dictionary).get("chassis", "")) == "bulwark" and bool(nm_perk.call("has_seen_intro")), "meta[%s]: mutating profile_updated payload must not corrupt the live profile" % perk_id, errors)
+		# spend_core_data + add_core_data keep intro_seen/chassis/name/visor on disk.
+		_check(bool(nm_perk.call("spend_core_data", 100)), "meta[%s]: spend_core_data(100) should succeed" % perk_id, errors)
+		nm_perk.call("add_core_data", 10)
+		var perk_cfg := ConfigFile.new()
+		_check(perk_cfg.load(perk_path) == OK and bool(perk_cfg.get_value("profile", "intro_seen", false)) and str(perk_cfg.get_value("profile", "chassis", "")) == "bulwark" and int(perk_cfg.get_value("profile", "core_data", -1)) == 410 and int(perk_cfg.get_value("profile", "meta_" + perk_id, -1)) == 3, "meta[%s]: cfg should hold intro_seen=true, chassis=bulwark, core=410, level=3" % perk_id, errors)
+		_check(str(perk_cfg.get_value("profile", "name", "")) == "PerkTester" and str(perk_cfg.get_value("profile", "visor", "")) == "halo", "meta[%s]: cfg should keep name/visor after purchases" % perk_id, errors)
+		# Reload in a brand-new instance: everything survives.
+		var nm_perk_reload: Node = nm_script.new()
+		nm_perk_reload.set("profile_path", perk_path)
+		_check(bool(nm_perk_reload.call("has_seen_intro")), "meta[%s]: reloaded instance should keep intro_seen=true" % perk_id, errors)
+		var perk_reloaded: Dictionary = nm_perk_reload.call("get_profile")
+		_check(str(perk_reloaded.get("chassis", "")) == "bulwark" and str(perk_reloaded.get("visor", "")) == "halo" and str(perk_reloaded.get("name", "")) == "PerkTester" and int(perk_reloaded.get("core_data", -1)) == 410 and int((perk_reloaded.get("meta_upgrades", {}) as Dictionary).get(perk_id, 0)) == 3, "meta[%s]: reloaded profile should keep chassis/visor/name/core/meta" % perk_id, errors)
+		var perk_bonus: Dictionary = nm_perk_reload.call("get_meta_bonuses")
+		if perk_id == "vitality":
+			_check(is_equal_approx(float(perk_bonus.get("max_health_add", 0.0)), 30.0), "meta[vitality]: level 3 bonus should be +30 max health", errors)
+		elif perk_id == "battery":
+			_check(is_equal_approx(float(perk_bonus.get("battery_mult", 0.0)), 1.45), "meta[battery]: level 3 bonus should be x1.45 capacity", errors)
+		else:
+			_check(is_equal_approx(float(perk_bonus.get("stamina_add", 0.0)), 30.0), "meta[stamina]: level 3 bonus should be +30 max stamina", errors)
+		nm_perk_reload.free()
+		nm_perk.disconnect("profile_updated", on_perk_profile)
+		nm_perk.free()
+		_remove_file(perk_path)
+
 	# --- Persistence of meta progression ---------------------------------------
 	var core_final: int = int(nm.call("get_core_data"))
 	_check(core_final == 386, "meta: expected 386 Core Data after purchases (got %d)" % core_final, errors)
@@ -854,6 +949,10 @@ static func run_profile_tests() -> Array[String]:
 	_check(is_equal_approx(float(persisted_bonuses.get("max_health_add", 0.0)), 30.0) and is_equal_approx(float(persisted_bonuses.get("battery_mult", 0.0)), 1.45) and is_equal_approx(float(persisted_bonuses.get("stamina_add", 0.0)), 30.0), "meta: persisted bonuses mismatch", errors)
 	_check(cfg.load(temp_path) == OK and int(cfg.get_value("profile", "meta_vitality", -1)) == 3 and int(cfg.get_value("profile", "meta_battery", -1)) == 3 and int(cfg.get_value("profile", "meta_stamina", -1)) == 3, "meta: cfg keys meta_vitality/meta_battery/meta_stamina should hold levels", errors)
 	_check(int(cfg.get_value("profile", "core_data", -1)) == core_final, "meta: cfg core_data should match", errors)
+	_check(bool(nm_check.call("has_seen_intro")), "meta: reloading after purchases/spends should keep intro_seen=true", errors)
+	var check_prof: Dictionary = nm_check.get("profile")
+	_check(str(check_prof.get("chassis", "")) == "searcher" and str(check_prof.get("visor", "")) == "veteran" and str(check_prof.get("name", "")) == "Nova", "meta: reloading after purchases/spends should keep chassis/visor/name (got %s)" % str(check_prof), errors)
+	_check(cfg.load(temp_path) == OK and cfg.get_value("profile", "intro_seen", null) is bool and bool(cfg.get_value("profile", "intro_seen", false)) == true and str(cfg.get_value("profile", "chassis", "")) == "searcher", "meta: cfg intro_seen=true and chassis='searcher' should survive all purchases/saves", errors)
 	nm_check.free()
 
 	# A fresh instance auto-loads the persisted profile lazily on the first API call.
@@ -1271,14 +1370,63 @@ static func run_solo_host_tests(nm: Node) -> Array[String]:
 	# --- Meta API under the solo host: persisted immediately, balance restored ---
 	var core_before: int = int(nm.call("get_core_data"))
 	var cfg_path: String = str(nm.get("profile_path"))
+	var live_meta_events: Array = []
+	var on_live_meta: Callable = func(p: Dictionary) -> void: live_meta_events.append(p.duplicate(true))
+	nm.connect("profile_updated", on_live_meta)
+	var live_roster_ev_before: int = roster_count[0]
+	var live_roster_snapshot: String = str(nm.call("get_players"))
+	var live_me_chassis: String = str((nm.call("get_player", 1) as Dictionary).get("chassis", ""))
+	var live_intro_flag: bool = bool(nm.call("has_seen_intro"))
 	nm.call("add_core_data", 25)
 	_check(int(nm.call("get_core_data")) == core_before + 25, "live: add_core_data should work while solo-hosting", errors)
+	_check(live_meta_events.size() == 1 and int((live_meta_events[0] as Dictionary).get("core_data", -1)) == core_before + 25, "live: add_core_data should emit profile_updated once with the new balance (got %d events)" % live_meta_events.size(), errors)
+	_check(roster_count[0] == live_roster_ev_before, "live: local add_core_data must not emit roster_updated / broadcast the roster (got %d new)" % (roster_count[0] - live_roster_ev_before), errors)
 	var cfg_mid := ConfigFile.new()
 	_check(cfg_mid.load(cfg_path) == OK and int(cfg_mid.get_value("profile", "core_data", -1)) == core_before + 25, "live: add_core_data should persist immediately to profile.cfg", errors)
+	_check(bool(cfg_mid.get_value("profile", "intro_seen", false)) == live_intro_flag and str(cfg_mid.get_value("profile", "chassis", "")) == live_me_chassis, "live: add_core_data save should preserve intro_seen and chassis in cfg", errors)
 	_check(bool(nm.call("spend_core_data", 25)), "live: spend_core_data should work while solo-hosting", errors)
 	_check(int(nm.call("get_core_data")) == core_before, "live: spending the reward should restore the original Core Data balance", errors)
+	_check(live_meta_events.size() == 2 and roster_count[0] == live_roster_ev_before, "live: spend_core_data should emit profile_updated only, no roster_updated (got %d profile events, %d roster events)" % [live_meta_events.size(), roster_count[0] - live_roster_ev_before], errors)
+	_check(str(nm.call("get_players")) == live_roster_snapshot, "live: local core changes must leave the roster content untouched", errors)
 	var cfg_after := ConfigFile.new()
 	_check(cfg_after.load(cfg_path) == OK and int(cfg_after.get_value("profile", "core_data", -1)) == core_before, "live: spend_core_data should persist to profile.cfg", errors)
+	_check(bool(cfg_after.get_value("profile", "intro_seen", false)) == live_intro_flag and str(cfg_after.get_value("profile", "chassis", "")) == live_me_chassis, "live: spend_core_data save should preserve intro_seen and chassis in cfg", errors)
+	# Purchase while hosting: persists + emits profile_updated only (no roster broadcast),
+	# then restore the original profile.cfg bytes so real meta progress is untouched.
+	var purchase_perk: String = ""
+	var original_ups: Dictionary = nm.call("get_meta_upgrades")
+	for perk_candidate in ["vitality", "battery", "stamina"]:
+		if int(original_ups.get(perk_candidate, 0)) < 3:
+			purchase_perk = perk_candidate
+			break
+	if purchase_perk != "":
+		var cfg_backup_text := ""
+		var backup_reader := FileAccess.open(cfg_path, FileAccess.READ)
+		if backup_reader != null:
+			cfg_backup_text = backup_reader.get_as_text()
+			backup_reader.close()
+		var perk_level: int = int(original_ups.get(purchase_perk, 0))
+		var perk_costs: Array = [40, 80, 140]
+		var perk_cost: int = int(perk_costs[perk_level])
+		nm.call("add_core_data", perk_cost)
+		var purchase_ev_before: int = live_meta_events.size()
+		var purchase_roster_before: int = roster_count[0]
+		var purchase_roster_snap: String = str(nm.call("get_players"))
+		_check(bool(nm.call("purchase_meta_upgrade", purchase_perk)), "live: purchase_meta_upgrade(%s) should work while solo-hosting" % purchase_perk, errors)
+		_check(int((nm.call("get_meta_upgrades") as Dictionary).get(purchase_perk, 0)) == perk_level + 1, "live: purchase_meta_upgrade should raise %s to level %d" % [purchase_perk, perk_level + 1], errors)
+		_check(live_meta_events.size() == purchase_ev_before + 1, "live: purchase_meta_upgrade should emit profile_updated once (got %d)" % (live_meta_events.size() - purchase_ev_before), errors)
+		_check(roster_count[0] == purchase_roster_before, "live: local purchase_meta_upgrade must not emit roster_updated / broadcast the roster", errors)
+		_check(str(nm.call("get_players")) == purchase_roster_snap, "live: purchase_meta_upgrade must leave the roster content untouched", errors)
+		if cfg_backup_text != "":
+			var backup_writer := FileAccess.open(cfg_path, FileAccess.WRITE)
+			if backup_writer != null:
+				backup_writer.store_string(cfg_backup_text)
+				backup_writer.close()
+			nm.call("_load_or_create_profile")
+		var ups_restored: Dictionary = nm.call("get_meta_upgrades")
+		_check(int(nm.call("get_core_data")) == core_before and int(ups_restored.get(purchase_perk, 0)) == perk_level, "live: original Core Data / upgrade level should be restored after the live purchase check (core %d vs %d, level %d vs %d)" % [int(nm.call("get_core_data")), core_before, int(ups_restored.get(purchase_perk, 0)), perk_level], errors)
+		_check(bool(nm.call("has_seen_intro")) == live_intro_flag and str((nm.call("get_player", 1) as Dictionary).get("chassis", "")) == live_me_chassis, "live: cfg restore should keep intro_seen/chassis", errors)
+	nm.disconnect("profile_updated", on_live_meta)
 	var live_defs: Array = nm.call("get_meta_upgrade_defs")
 	_check(live_defs.size() == 3, "live: get_meta_upgrade_defs should return 3 defs while hosting", errors)
 	_check((nm.call("get_meta_bonuses") as Dictionary).has("battery_mult"), "live: get_meta_bonuses should be queryable while hosting", errors)

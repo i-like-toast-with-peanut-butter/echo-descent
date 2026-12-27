@@ -147,6 +147,7 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_coop_console()
 	await _test_interact_ray()
 	await _test_world_item()
+	await _test_world_item_ground_rest()
 	await _test_player_controller_local()
 	await _test_player_controller_remote()
 	await _test_viewmodel_slots_and_anims()
@@ -158,6 +159,11 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_chassis_variants()
 	await _test_roster_appearance_sync()
 	await _test_boot_standup()
+	await _test_m5_upgrade_composition()
+	await _test_m5_persistence()
+	await _test_m5_stun_balance()
+	await _test_expansion_m1_chest_lamp()
+	await _test_listener_dismemberment()
 	await _test_network_sync_helpers()
 	# Restore the profile meta upgrades / run upgrades touched for isolation.
 	if nm_node != null and nm_node.get("profile") is Dictionary:
@@ -184,7 +190,6 @@ func run_suite(host: Node = null) -> Dictionary:
 func _test_item_database() -> void:
 	_section("ItemDatabase")
 	var expected := {
-		"flashlight": {"stackable": false, "max_stack": 1, "usable": true, "auto_bank": false, "use_kind": "toggle_flashlight"},
 		"walkie_talkie": {"stackable": false, "max_stack": 1, "usable": false, "auto_bank": false, "use_kind": "none_walkie"},
 		"battery_pack": {"stackable": true, "max_stack": 3, "usable": true, "auto_bank": false, "use_kind": "battery"},
 		"power_cell": {"stackable": true, "max_stack": 2, "usable": false, "auto_bank": false, "use_kind": "none_power_cell"},
@@ -195,27 +200,35 @@ func _test_item_database() -> void:
 		"scrap": {"stackable": true, "max_stack": 99, "usable": false, "auto_bank": true, "use_kind": "none_currency"},
 	}
 	var ids: PackedStringArray = ItemDatabase.item_ids()
-	_check("9 item ids", ids.size() == 9, "got %d" % ids.size())
+	_check("8 item ids (Expansion M1: handheld flashlight removed)", ids.size() == 8 and expected.size() == 8, "got %d" % ids.size())
 	var all: Array[Dictionary] = ItemDatabase.all_items()
-	_check("all_items returns 9 entries", all.size() == 9)
+	_check("all_items returns 8 entries", all.size() == 8)
+	_check("no flashlight item remains: item_ids/all_items/get_item/has_item_id all reject 'flashlight'", not ids.has("flashlight") and ItemDatabase.get_item("flashlight").is_empty() and not ItemDatabase.has_item_id("flashlight") and not ItemDatabase.is_auto_bank("flashlight") and not ItemDatabase.all_items().any(func(e: Dictionary) -> bool: return str(e.get("id", "")) == "flashlight"))
 	var colors := {}
+	var kinds := {}
 	for id in expected.keys():
 		_check("defined: %s" % id, ids.has(id) and not ItemDatabase.get_item(id).is_empty())
 		var meta: Dictionary = ItemDatabase.get_item(id)
 		var exp: Dictionary = expected[id]
+		kinds[str(meta.get("use_kind", ""))] = true
 		_check("%s use_kind == %s" % [id, str(exp["use_kind"])], str(meta.get("use_kind", "")) == str(exp["use_kind"]), "got %s" % str(meta.get("use_kind", "")))
 		_check("%s stack rules" % id, bool(meta.get("stackable", not bool(exp["stackable"]))) == bool(exp["stackable"]) and int(meta.get("max_stack", 0)) == int(exp["max_stack"]))
 		_check("%s usable/auto_bank" % id, bool(meta.get("usable", not bool(exp["usable"]))) == bool(exp["usable"]) and bool(meta.get("auto_bank", not bool(exp["auto_bank"]))) == bool(exp["auto_bank"]))
-		_check("%s name + rich description + color + priority" % id, str(meta.get("name", "")).length() >= 3 and str(meta.get("description", "")).length() >= 40 and typeof(meta.get("color")) == TYPE_COLOR and typeof(meta.get("slot_priority")) == TYPE_INT)
+		_check("%s name + rich description + color + priority" % id, str(meta.get("name", "")).length() >= 3 and str(meta.get("description", "")).length() >= 40 and typeof(meta.get("color")) == TYPE_COLOR and typeof(meta.get("slot_priority")) == TYPE_INT and int(meta.get("slot_priority", -1)) > 0)
+		# No item description may still present a handheld flashlight item as usable from the hotbar.
+		_check("%s description does not advertise a handheld flashlight hotbar toggle" % id, str(meta.get("description", "")).find("Flashlight item") == -1 and str(meta.get("description", "")).find("toggle_flashlight") == -1)
 		var c: Color = meta.get("color", Color.BLACK)
 		colors[c.to_html()] = true
-	_check("all 9 item colors are distinct", colors.size() == 9, "unique=%d" % colors.size())
+	_check("all 8 item colors are distinct", colors.size() == 8, "unique=%d" % colors.size())
+	_check("no item uses the removed 'toggle_flashlight' use kind (F is the sole chest-lamp toggle)", not kinds.has("toggle_flashlight") and kinds.size() == 7)
 	# get_item returns a defensive copy.
-	var fl: Dictionary = ItemDatabase.get_item("flashlight")
+	var fl: Dictionary = ItemDatabase.get_item("walkie_talkie")
 	fl["name"] = "Hacked"
-	_check("get_item returns a copy", str(ItemDatabase.get_item("flashlight").get("name", "")) == "Flashlight")
-	_check("unknown item returns {}", ItemDatabase.get_item("does_not_exist").is_empty())
-	_check("currency kind mapping", ItemDatabase.get_currency_kind("research_data") == "research" and ItemDatabase.get_currency_kind("scrap") == "scrap" and ItemDatabase.get_currency_kind("flashlight") == "")
+	_check("get_item returns a copy", str(ItemDatabase.get_item("walkie_talkie").get("name", "")) == "Walkie-Talkie")
+	_check("unknown item returns {} (incl. removed flashlight)", ItemDatabase.get_item("does_not_exist").is_empty() and ItemDatabase.get_item("flashlight").is_empty())
+	_check("currency kind mapping", ItemDatabase.get_currency_kind("research_data") == "research" and ItemDatabase.get_currency_kind("scrap") == "scrap" and ItemDatabase.get_currency_kind("walkie_talkie") == "" and ItemDatabase.get_currency_kind("flashlight") == "")
+	_check("battery pack description: chest lamp +60% + walkie +25 charge", str(ItemDatabase.get_item("battery_pack").get("description", "")).find("chest lamp") != -1 and str(ItemDatabase.get_item("battery_pack").get("description", "")).find("60%") != -1 and str(ItemDatabase.get_item("battery_pack").get("description", "")).find("+25") != -1)
+	_check("stun baton description matches the M5 balance (2.4 m, 5 s, 1.4 s recovery, 8 s per-target lockout)", str(ItemDatabase.get_item("stun_baton").get("description", "")).find("2.4 m") != -1 and str(ItemDatabase.get_item("stun_baton").get("description", "")).find("1.4 second") != -1 and str(ItemDatabase.get_item("stun_baton").get("description", "")).find("8 seconds") != -1)
 	_check("currency amount uses count when > 0", ItemDatabase.get_currency_amount("research_data", 27) == 27 and ItemDatabase.get_currency_amount("scrap", 9) == 9)
 	_check("currency amount default when count <= 0", ItemDatabase.get_currency_amount("research_data", 0) == 20 and ItemDatabase.get_currency_amount("scrap", -3) == 8)
 
@@ -233,13 +246,15 @@ func _test_inventory() -> void:
 	inv.slot_changed.connect(func(_i: int, _it: Dictionary) -> void: sig[1] += 1)
 
 	_check("starts with 4 null slots", inv.slots.size() == 4 and inv.to_array() == [null, null, null, null])
-	_check("add flashlight -> 0 leftover", inv.add_item("flashlight", 1) == 0)
-	_check("flashlight in slot 0", str(inv.get_slot(0).get("id", "")) == "flashlight" and int(inv.get_slot(0).get("count", 0)) == 1)
-	_check("second unstackable flashlight -> slot 1", inv.add_item("flashlight", 1) == 0 and inv.count_item("flashlight") == 2 and inv.first_slot_of("flashlight") == 0)
+	# Expansion M1: the removed handheld flashlight id is rejected everywhere (legacy saves / grants).
+	_check("deprecated 'flashlight' add is rejected (leftover returned, no ghost slot)", inv.add_item("flashlight", 1) == 1 and not inv.can_add("flashlight", 1) and inv.to_array() == [null, null, null, null], str(inv.to_array()))
+	_check("add walkie_talkie -> 0 leftover", inv.add_item("walkie_talkie", 1) == 0)
+	_check("walkie_talkie in slot 0", str(inv.get_slot(0).get("id", "")) == "walkie_talkie" and int(inv.get_slot(0).get("count", 0)) == 1)
+	_check("second unstackable walkie_talkie -> slot 1", inv.add_item("walkie_talkie", 1) == 0 and inv.count_item("walkie_talkie") == 2 and inv.first_slot_of("walkie_talkie") == 0)
 	_check("battery_pack x2 stacks into slot 2", inv.add_item("battery_pack", 2) == 0 and str(inv.get_slot(2).get("id", "")) == "battery_pack" and int(inv.get_slot(2).get("count", 0)) == 2)
 	_check("battery_pack +2 tops up to 3, overflow 1 into slot 3", inv.add_item("battery_pack", 2) == 0 and int(inv.get_slot(2).get("count", 0)) == 3 and int(inv.get_slot(3).get("count", 0)) == 1)
 	_check("full inventory leaves power_cell x2 as leftover 2", inv.add_item("power_cell", 2) == 2 and not inv.has_item("power_cell"))
-	_check("can_add false when full", not inv.can_add("power_cell", 1) and not inv.can_add("flashlight", 1))
+	_check("can_add false when full", not inv.can_add("power_cell", 1) and not inv.can_add("walkie_talkie", 1))
 	_check("can_add true for topping up a partial battery stack", inv.can_add("battery_pack", 2) and not inv.can_add("battery_pack", 3))
 	# get_slot returns a copy.
 	var copy: Dictionary = inv.get_slot(2)
@@ -247,13 +262,14 @@ func _test_inventory() -> void:
 	_check("get_slot returns a copy", int(inv.get_slot(2).get("count", 0)) == 3)
 	_check("get_slot invalid index -> {}", inv.get_slot(-1).is_empty() and inv.get_slot(7).is_empty())
 	# Auto-bank currency never occupies slots.
-	_check("power_cell not addable to slots", not inv.can_add("power_cell", 1) and inv.add_item("power_cell", 2) == 2)
+	_check("power_cell not addable to a full inventory", not inv.can_add("power_cell", 1) and inv.add_item("power_cell", 2) == 2)
 	_check("scrap not addable to slots", not inv.can_add("scrap", 1) and inv.add_item("scrap", 3) == 3)
 	_check("unknown item returns leftover", inv.add_item("mystery_box", 2) == 2 and not inv.can_add("mystery_box", 1))
 	# remove_item drains stacks in slot order (slot 2 holds 3, slot 3 holds 1).
 	_check("remove battery_pack x2", inv.remove_item("battery_pack", 2) == 2)
 	_check("battery_pack left after remove", inv.count_item("battery_pack") == 2 and int(inv.get_slot(2).get("count", 0)) == 1 and int(inv.get_slot(3).get("count", 0)) == 1)
-	_check("remove more than carried returns carried amount", inv.remove_item("flashlight", 10) == 2 and not inv.has_item("flashlight"))
+	_check("remove more than carried returns carried amount", inv.remove_item("walkie_talkie", 10) == 2 and not inv.has_item("walkie_talkie"))
+	_check("remove_item on the removed flashlight id is a harmless no-op", inv.remove_item("flashlight", 1) == 0)
 	# remove_from_slot whole stack / partial / invalid.
 	var removed_stack: Dictionary = inv.remove_from_slot(2, -1)
 	_check("remove_from_slot(-1) returns whole stack", str(removed_stack.get("id", "")) == "battery_pack" and int(removed_stack.get("count", 1)) == 1 and inv.get_slot(2).is_empty())
@@ -281,8 +297,13 @@ func _test_inventory() -> void:
 	_check("from_array(JSON) restores counts + slot order", inv2.count_item("power_cell") == 3 and inv2.count_item("battery_pack") == 3 and inv2.count_item("keycard") == 1 and int(inv2.get_slot(0).get("count", 0)) == 1 and int(inv2.get_slot(1).get("count", 0)) == 2 and str(inv2.get_slot(2).get("id", "")) == "battery_pack" and str(inv2.get_slot(3).get("id", "")) == "keycard")
 	var sparse := InventoryComponent.new()
 	_host.add_child(sparse)
-	sparse.from_array([null, {"id": "flashlight", "count": 1.0}, null, {"id": "keycard", "count": 1.0}])
-	_check("from_array preserves empty slot positions", sparse.get_slot(0).is_empty() and str(sparse.get_slot(1).get("id", "")) == "flashlight" and sparse.get_slot(2).is_empty() and str(sparse.get_slot(3).get("id", "")) == "keycard")
+	sparse.from_array([null, {"id": "walkie_talkie", "count": 1.0}, null, {"id": "keycard", "count": 1.0}])
+	_check("from_array preserves empty slot positions", sparse.get_slot(0).is_empty() and str(sparse.get_slot(1).get("id", "")) == "walkie_talkie" and sparse.get_slot(2).is_empty() and str(sparse.get_slot(3).get("id", "")) == "keycard")
+	# Legacy save cleanup: old inventories may still contain the removed handheld flashlight.
+	sparse.from_array([{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "flashlight", "count": 1}, {"id": "battery_pack", "count": 2}])
+	_check("legacy save with flashlight entries: flashlight slots drop to empty, valid items keep their slots (no ghost entries)", sparse.get_slot(0).is_empty() and str(sparse.get_slot(1).get("id", "")) == "walkie_talkie" and sparse.get_slot(2).is_empty() and str(sparse.get_slot(3).get("id", "")) == "battery_pack" and int(sparse.get_slot(3).get("count", 0)) == 2 and not sparse.has_item("flashlight") and sparse.count_item("flashlight") == 0 and sparse.to_array().size() == 4, str(sparse.to_array()))
+	sparse.from_array([{"id": "flashlight", "count": 1}, {"id": "flashlight", "count": 1}, {"id": "flashlight", "count": 1}, {"id": "flashlight", "count": 1}])
+	_check("legacy save with only flashlight entries sanitizes to an empty 4-slot inventory", sparse.to_array() == [null, null, null, null], str(sparse.to_array()))
 	sparse.queue_free()
 	# Denormalized / hostile input: oversized stack, auto-bank entry, garbage entries, extra entries.
 	var inv3 := InventoryComponent.new()
@@ -297,7 +318,7 @@ func _test_inventory() -> void:
 	_check("from_array clamps battery_pack 7 -> 3", int(inv3.get_slot(0).get("count", 0)) == 3)
 	_check("from_array skips auto-bank/garbage and clamps non-stackable", inv3.get_slot(1).is_empty() and inv3.get_slot(2).is_empty() and str(inv3.get_slot(3).get("id", "")) == "keycard" and int(inv3.get_slot(3).get("count", 0)) == 1)
 	_check("from_array ignores entries past slot 4", inv3.count_item("stun_baton") == 0 and inv3.count_item("research_data") == 0)
-	var zero_ok: bool = inv3.add_item("flashlight", 0) == 0 and inv3.remove_item("flashlight", 0) == 0 and inv3.remove_from_slot(0, 0).is_empty()
+	var zero_ok: bool = inv3.add_item("keycard", 0) == 0 and inv3.remove_item("keycard", 0) == 0 and inv3.remove_from_slot(0, 0).is_empty() and inv3.add_item("flashlight", 0) == 0
 	_check("zero-count calls are no-ops", zero_ok and inv3.count_item("battery_pack") == 3)
 	inv.queue_free()
 	inv2.queue_free()
@@ -417,7 +438,7 @@ func _check_player_avatar_art(av: PlayerAvatar) -> void:
 	var fl: SpotLight3D = av.get_flashlight_node()
 	var lens_mat: Variant = am.find_material(art_root, "LampLens")
 	var warm_mat: Variant = am.find_material(art_root, "E_Warm")
-	_check("art path: chest-lamp light tuned (energy 2.6-3.4, angle 26-29, range 13, warm)", fl.light_energy >= 2.6 and fl.light_energy <= 3.4 and fl.spot_angle >= 26.0 and fl.spot_angle <= 29.0 and is_equal_approx(fl.spot_range, 13.0) and fl.spot_attenuation >= 0.8 and fl.spot_attenuation <= 1.0 and fl.light_color.r > 0.9 and fl.light_color.b < 0.8)
+	_check("art path: chest-lamp light tuned (focused beam: energy 4.0-4.2, angle 21-23, range 13, warm; spot attenuation 1.0-1.1, angle attenuation 1.1-1.3)", fl.light_energy >= 4.0 and fl.light_energy <= 4.2 and fl.spot_angle >= 21.0 and fl.spot_angle <= 23.0 and is_equal_approx(fl.spot_range, 13.0) and fl.spot_attenuation >= 1.0 and fl.spot_attenuation <= 1.1 and fl.spot_angle_attenuation >= 1.1 and fl.spot_angle_attenuation <= 1.3 and fl.light_color.r > 0.9 and fl.light_color.b < 0.8)
 	_check("art path: LampLens emissive bright when on (1.8)", lens_mat is StandardMaterial3D and absf((lens_mat as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05)
 	_check("art path: chest-lamp E_Warm emitter dot bright when on (1.1)", warm_mat is StandardMaterial3D and absf((warm_mat as StandardMaterial3D).emission_energy_multiplier - 1.1) < 0.06)
 	av.set_flashlight(false)
@@ -854,7 +875,7 @@ func _test_world_item() -> void:
 	var player := _make_local_player(1, Vector3(0.0, 0.0, 0.5))
 	await get_tree().process_frame
 	await get_tree().physics_frame
-	_check("local player ready with default kit", player.inventory != null and player.inventory.has_item("flashlight") and player.inventory.has_item("walkie_talkie"))
+	_check("local player ready with default starter kit (walkie_talkie only, slot 0; no flashlight item)", player.inventory != null and player.inventory.has_item("walkie_talkie") and not player.inventory.has_item("flashlight") and player.inventory.to_array() == [{"id": "walkie_talkie", "count": 1}, null, null, null], str(player.inventory.to_array()))
 	# Research data inside range -> offline host path removes the node.
 	research.interact(player)
 	await get_tree().process_frame
@@ -874,9 +895,10 @@ func _test_world_item() -> void:
 	_check("drop_ name preserved", far_item.name == "drop_far_test")
 
 	# --- Normal item with a full inventory: prompt says Inventory Full, interact refuses ---
-	player.inventory.add_item("flashlight", 1)      # slot 2
-	player.inventory.add_item("stun_baton", 1)      # slot 3 -> full
-	_check("setup: player inventory full", player.inventory.first_slot_of("battery_pack") == -1 and not player.inventory.can_add("battery_pack", 1))
+	player.inventory.add_item("keycard", 1)         # slot 1
+	player.inventory.add_item("stun_baton", 1)      # slot 2
+	player.inventory.add_item("motion_sensor", 1)   # slot 3 -> full (slot 0 walkie_talkie)
+	_check("setup: player inventory full (4 of 4 slots)", player.inventory.first_slot_of("battery_pack") == -1 and not player.inventory.can_add("battery_pack", 1) and not player.inventory.can_add("keycard", 1))
 	var pack := WorldItem.new()
 	pack.setup("battery_pack", 2)
 	pack.position = Vector3(0.0, 0.0, 0.2)
@@ -891,20 +913,24 @@ func _test_world_item() -> void:
 	player.inventory.remove_from_slot(2, -1)
 	var ok_prompt: String = pack.get_interact_prompt(player)
 	_check("normal prompt lists stack count", ok_prompt == "(E) Pick up Battery Pack x2", ok_prompt)
-	# Spawn velocity setter is safe and does not rename.
+	# Spawn velocity setter is safe, does not rename and no longer starts any arc / float.
 	pack.set_spawn_velocity(Vector3(1.0, 2.0, 0.0))
 	await get_tree().physics_frame
-	_check("set_spawn_velocity keeps name and node", is_instance_valid(pack) and pack.get_item_id() == "battery_pack" and pack.get_count() == 2)
-	# Art pack pickup model (item_battery_pack GLB) replaces the primitive icon + halo ring.
+	await get_tree().physics_frame
+	_check("set_spawn_velocity keeps name and node; the item stays put on the ground (no arc / bob)", is_instance_valid(pack) and pack.get_item_id() == "battery_pack" and pack.get_count() == 2 and absf(pack._visual_root.position.length()) < 0.0001)
+	# Art pack pickup model (item_battery_pack GLB) inside the static rest-pose container; the old
+	# floating primitive icon + halo ring are gone, and the label is a near-only nameplate.
 	var pack_art: Node3D = pack.get_art_model()
+	var pose_root: Node = pack.get("_pose_root")
 	if pack.is_using_art_model() and pack_art != null:
-		var spinner_node: Node = pack.get("_spinner")
-		_check("art pickup: battery_pack GLB inside Spinner, primitive icon + halo removed", pack_art.get_parent() == spinner_node and spinner_node.get_node_or_null("GlowRing") == null and spinner_node.get_node_or_null("Cell") == null)
-		_check("art pickup: model scaled up for legibility (>1x) and centred on the spinner axis", pack_art.scale.x > 1.0 and pack_art.scale.x <= 2.2 and pack_art.position.length() > 0.001, "scale=%.2f pos=%s" % [pack_art.scale.x, str(pack_art.position)])
+		_check("art pickup: battery_pack GLB in the static RestPose container (no Spinner, no GlowRing, no primitive Cell)", pack_art.get_parent() == pose_root and pose_root.name == "RestPose" and pack.find_child("GlowRing", true, false) == null and pack.find_child("Spinner", true, false) == null and pose_root.get_node_or_null("Cell") == null)
+		var rest: Dictionary = pack.get_rest_pose()
+		var rest_rot: Vector3 = rest.get("rot", Vector3.ZERO) as Vector3
+		_check("art pickup: rest pose applied (battery pack laid flat: rotated 90 deg about X + yaw, scaled to a <= 0.5 m ground footprint, lowest vertex resting on the node origin plane)", absf(pack_art.rotation.x - deg_to_rad(rest_rot.x)) < 0.001 and absf(pack_art.rotation.y - deg_to_rad(rest_rot.y)) < 0.001 and pack_art.scale.x > 0.9 and pack_art.scale.x <= 2.2 and absf(pack.get_visual_world_aabb().position.y - pack.global_position.y) < 0.01 and pack.get_visual_world_aabb().size.y <= 0.24, "rot=%s scale=%.2f bottom=%.3f node_y=%.3f" % [str(pack_art.rotation), pack_art.scale.x, pack.get_visual_world_aabb().position.y, pack.global_position.y])
 		var pack_label: Label3D = pack.get("_label")
-		_check("art pickup: label + layer-2 collider kept", pack_label != null and pack_label.text.find("Battery Pack") != -1 and pack.collision_layer == 2 and pack.get("_shape") != null and pack.get("_visual_root") != null)
+		_check("art pickup: label kept (near-only visibility consistent with its fade alpha: the test player stands 0.3 m away -> shown) + layer-2 low ground collider", pack_label != null and pack_label.text.find("Battery Pack") != -1 and pack.collision_layer == 2 and pack.get("_shape") != null and pack.get("_visual_root") != null and pack.is_label_visible() and is_equal_approx(pack.get_label_alpha(), 1.0) and (pack.get("_shape") is CollisionShape3D) and ((pack.get("_shape") as CollisionShape3D).shape is CylinderShape3D) and (pack.get("_shape") as CollisionShape3D).position.y < 0.45)
 	else:
-		_check("primitive pickup icon + halo used when art model is unavailable", pack.get_art_model() == null and (pack.get("_spinner") as Node).get_node_or_null("GlowRing") != null)
+		_check("primitive pickup icon used when art model is unavailable (resting on the ground, no halo / light)", pack.get_art_model() == null and pack.find_child("GlowRing", true, false) == null and pack.find_children("*", "Light3D", true, false).is_empty() and (pose_root as Node).get_node_or_null("FallbackCube") == null)
 	# Network helpers: pickup-denied notification + idempotent replicated removal.
 	if has_node("/root/GameSession"):
 		var notes: Array = []
@@ -929,6 +955,411 @@ func _test_world_item() -> void:
 
 
 # ===========================================================================
+# WorldItem ground rest: lies on the floor, no float / glow, near-only label, low pickup hit
+# ===========================================================================
+
+func _test_world_item_ground_rest() -> void:
+	_section("WorldItem ground rest: static on the floor, no glow/light, near-only label, low ground pickup")
+	# --- Constants: ground rest + low ground-level collider ---
+	_check("loot constants: FLOAT_HEIGHT 0 (ground rest, no float), REST_HEIGHT ~0.02, collision cylinder low & ground-level (r 0.42-0.48, h 0.65-0.85, centre 0.32-0.42)", is_equal_approx(WorldItem.FLOAT_HEIGHT, 0.0) and WorldItem.REST_HEIGHT > 0.0 and WorldItem.REST_HEIGHT <= WorldItem.FALLBACK_REST_MAX_Y and WorldItem.FALLBACK_REST_MIN_Y >= 0.03 and WorldItem.FALLBACK_REST_MAX_Y <= 0.06 and WorldItem.COLLISION_RADIUS >= 0.42 and WorldItem.COLLISION_RADIUS <= 0.48 and WorldItem.COLLISION_HEIGHT >= 0.65 and WorldItem.COLLISION_HEIGHT <= 0.85 and WorldItem.COLLISION_HEIGHT * 0.5 >= 0.32 and WorldItem.COLLISION_HEIGHT * 0.5 <= 0.42, "r=%.2f h=%.2f rest=%.2f" % [WorldItem.COLLISION_RADIUS, WorldItem.COLLISION_HEIGHT, WorldItem.REST_HEIGHT])
+	# --- Physics floor (world layer 1, top at y = 0) + a raised ledge (top at y = 1.0) ---
+	var floor_body := StaticBody3D.new()
+	floor_body.name = "GroundRestTestFloor"
+	floor_body.collision_layer = 1
+	floor_body.collision_mask = 0
+	var fcol := CollisionShape3D.new()
+	var fbox := BoxShape3D.new()
+	fbox.size = Vector3(60.0, 0.3, 60.0)
+	fcol.shape = fbox
+	fcol.position = Vector3(0.0, -0.15, 0.0)
+	floor_body.add_child(fcol)
+	host_add(floor_body)
+	var ledge := StaticBody3D.new()
+	ledge.name = "GroundRestTestLedge"
+	ledge.collision_layer = 1
+	ledge.collision_mask = 0
+	var lcol := CollisionShape3D.new()
+	var lbox := BoxShape3D.new()
+	lbox.size = Vector3(4.0, 0.3, 4.0)
+	lcol.shape = lbox
+	ledge.add_child(lcol)
+	ledge.position = Vector3(25.0, 0.85, 0.0)   # top surface at y = 1.0
+	host_add(ledge)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	# --- All 8 items spawned at the old floating/drop height (y = 0.45) settle onto the floor ---
+	var item_ids: Array = ["walkie_talkie", "battery_pack", "power_cell", "keycard", "stun_baton", "motion_sensor", "research_data", "scrap"]
+	var art_heights := {
+		"walkie_talkie": Vector2(0.05, 0.16), "battery_pack": Vector2(0.08, 0.24), "power_cell": Vector2(0.34, 0.46),
+		"keycard": Vector2(0.02, 0.07), "stun_baton": Vector2(0.06, 0.16), "motion_sensor": Vector2(0.06, 0.16),
+		"research_data": Vector2(0.10, 0.24), "scrap": Vector2(0.18, 0.40),
+	}
+	var rests: Array = []
+	var ix := -7.0
+	for id in item_ids:
+		var it := WorldItem.new()
+		it.name = "Rest_%s" % str(id)
+		it.setup(str(id), 1)
+		it.position = Vector3(ix, 0.45, 4.0)
+		host_add(it)
+		rests.append(it)
+		ix += 2.0
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	var rest_ok := true
+	var rest_detail := ""
+	var pose_ok := true
+	var pose_detail := ""
+	var no_glow_ok := true
+	var no_glow_detail := ""
+	var height_bands_ok := true
+	var height_detail := ""
+	var rest_rots: Array = []
+	for it_v in rests:
+		var it: WorldItem = it_v as WorldItem
+		var iy: float = it.global_position.y
+		var ab: AABB = it.get_visual_world_aabb()
+		if not it.has_ground_hit() or absf(iy - (0.0 + WorldItem.REST_HEIGHT)) > 0.006:
+			rest_ok = false
+			rest_detail += "%s y=%.3f hit=%s; " % [it.item_id, iy, str(it.has_ground_hit())]
+		var bottom: float = ab.position.y
+		var foot: float = maxf(ab.size.x, ab.size.z)
+		if ab.size.length_squared() <= 0.0 or bottom < WorldItem.REST_HEIGHT - 0.006 or bottom > WorldItem.REST_HEIGHT + 0.012 or foot < 0.2 or foot > 0.6 or ab.size.y > 0.45:
+			pose_ok = false
+			pose_detail += "%s bottom=%.3f foot=%.2f h=%.2f; " % [it.item_id, bottom, foot, ab.size.y]
+		if it.is_using_art_model():
+			var band: Vector2 = art_heights.get(it.item_id, Vector2(0.0, 0.5)) as Vector2
+			if ab.size.y < band.x - 0.005 or ab.size.y > band.y + 0.005:
+				height_bands_ok = false
+				height_detail += "%s h=%.3f want %.2f..%.2f; " % [it.item_id, ab.size.y, band.x, band.y]
+		var lts: Array = it.find_children("*", "Light3D", true, false)
+		if not lts.is_empty() or it.find_child("GlowRing", true, false) != null or it.find_child("Halo", true, false) != null or it.find_child("Spinner", true, false) != null:
+			no_glow_ok = false
+			no_glow_detail += "%s lights=%d; " % [it.item_id, lts.size()]
+		if it._visual_root.position.length() > 0.0001 or it._visual_root.position.y != 0.0:
+			no_glow_ok = false
+			no_glow_detail += "%s visual_root=%s; " % [it.item_id, str(it._visual_root.position)]
+		var rp: Dictionary = it.get_rest_pose()
+		rest_rots.append("%s" % str(rp["rot"]))
+	_check("ground rest after floor raycast: all 8 items spawned floating at y=0.45 settle onto the floor (y = floor + REST_HEIGHT = 0.02, ground hit)", rest_ok, rest_detail)
+	_check("ground rest pose: every visual sits on the floor (bottom = 0.02, nothing sinks below y=0), footprint 0.20-0.60 m, height <= 0.45 m", pose_ok, pose_detail)
+	_check("per-item rest transforms lie naturally: walkie/battery/motion sensor/research data laid low, keycard flat (<=7 cm), stun baton along the floor (<=16 cm), power cell upright (34-46 cm), scrap pile (18-40 cm)", height_bands_ok, height_detail)
+	var uniq_rots: Dictionary = {}
+	for rs in rest_rots:
+		uniq_rots[rs] = true
+	_check("per-item rest transforms are distinct per item type (8 different rotations)", uniq_rots.size() == 8 and not (WorldItem.REST_POSES as Dictionary).is_empty() and (WorldItem.REST_POSES as Dictionary).size() == 8, str(uniq_rots.keys()))
+	_check("no glow / halo / light: no Light3D nodes, no GlowRing/Halo/Spinner, visual root at the node origin (FLOAT_HEIGHT 0)", no_glow_ok, no_glow_detail)
+	# Raised ledge: a drop spawned above the ledge settles onto the ledge top (not the room floor).
+	var ledge_item := WorldItem.new()
+	ledge_item.setup("keycard", 1)
+	ledge_item.position = Vector3(25.0, 1.45, 0.0)
+	host_add(ledge_item)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("floor raycast follows the surface below: a drop over the 1.0 m ledge rests at ledge top + REST_HEIGHT (1.02), not at y=0", ledge_item.has_ground_hit() and absf(ledge_item.global_position.y - (1.0 + WorldItem.REST_HEIGHT)) < 0.006 and absf(ledge_item.get_visual_world_aabb().position.y - (1.0 + WorldItem.REST_HEIGHT)) < 0.01, "y=%.3f hit=%s" % [ledge_item.global_position.y, str(ledge_item.has_ground_hit())])
+	ledge_item.queue_free()
+	await get_tree().process_frame
+
+	# --- No floor under the spawn: safe fallback low rest height (0.03-0.06), never floating ---
+	var void_item := WorldItem.new()
+	void_item.setup("battery_pack", 1)
+	void_item.position = Vector3(-60.0, 0.5, -60.0)   # outside the test floor (60 x 60 spans -30..30)
+	host_add(void_item)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("no floor below: safe fallback rest height 0.03-0.06 (spawned at 0.5 -> clamped to 0.06, no ground hit, visual bottom = node origin)", not void_item.has_ground_hit() and void_item.global_position.y >= 0.03 and void_item.global_position.y <= 0.06 and absf(void_item.get_visual_world_aabb().position.y - void_item.global_position.y) < 0.002, "y=%.3f" % void_item.global_position.y)
+	void_item.queue_free()
+	await get_tree().process_frame
+
+	# --- Static: after settling, nothing moves for 60 frames (no bob, no spin, no idle rotation) ---
+	var snaps: Array = []
+	for it_v in rests:
+		var it: WorldItem = it_v as WorldItem
+		snaps.append({
+			"item_xf": it.global_transform,
+			"pose_xf": it._pose_root.transform,
+			"model_xf": it._art_model.transform if it._art_model != null else Transform3D.IDENTITY,
+			"label_pos": it._label.position,
+		})
+	var moved := ""
+	for f in 60:
+		await get_tree().process_frame
+		if f % 6 == 0:
+			await get_tree().physics_frame
+	for i in rests.size():
+		var it2: WorldItem = rests[i] as WorldItem
+		var sn: Dictionary = snaps[i]
+		if not it2.global_transform.is_equal_approx(sn["item_xf"] as Transform3D) or not it2._pose_root.transform.is_equal_approx(sn["pose_xf"] as Transform3D) or not it2._label.position.is_equal_approx(sn["label_pos"] as Vector3):
+			moved += "%s node/pose/label moved; " % it2.item_id
+		if it2._art_model != null and not it2._art_model.transform.is_equal_approx(sn["model_xf"] as Transform3D):
+			moved += "%s model animating; " % it2.item_id
+	_check("items stay perfectly still for 60 frames after settling (no bob, no spin, no idle rotation: node, rest pose, model and label transforms unchanged)", moved == "", moved)
+
+	# --- Near-only name label: hidden from across the room, fades in only when close ---
+	var lab_item: WorldItem = rests[1] as WorldItem   # battery_pack
+	var lab: Label3D = lab_item.get("_label") as Label3D
+	var player := _make_local_player(1, Vector3(lab_item.global_position.x + 6.0, 0.0, lab_item.global_position.z + 4.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	for f in 4:
+		await get_tree().process_frame
+	_check("near-only label: hidden at >6 m straight-line from the local player (no always-on room nameplate)", lab != null and not lab.visible and not lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 0.0), "visible=%s alpha=%.2f" % [str(lab.visible if lab != null else true), lab_item.get_label_alpha()])
+	player.global_position = Vector3(lab_item.global_position.x + 2.0, 0.0, lab_item.global_position.z)
+	for f in 4:
+		await get_tree().process_frame
+	_check("near-only label: visible at 2 m (alpha 1.0), small label just above the floor item, text = item name", lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 1.0) and lab.visible and lab.modulate.a > 0.99 and lab.text.find("Battery Pack") != -1 and lab.position.y > 0.1 and lab.position.y <= 0.35 and lab.font_size <= 36, "alpha=%.2f y=%.2f size=%d text='%s'" % [lab_item.get_label_alpha(), lab.position.y, lab.font_size, lab.text])
+	player.global_position = Vector3(lab_item.global_position.x + 2.4, 0.0, lab_item.global_position.z)
+	for f in 4:
+		await get_tree().process_frame
+	var alpha_24: float = lab_item.get_label_alpha()
+	player.global_position = Vector3(lab_item.global_position.x + 2.7, 0.0, lab_item.global_position.z)
+	for f in 4:
+		await get_tree().process_frame
+	var alpha_27: float = lab_item.get_label_alpha()
+	_check("near-only label fades with distance: alpha 1.0 at 2.4 m, partial (~0.55) at 2.7 m, monotonically lower", is_equal_approx(alpha_24, 1.0) and alpha_27 > 0.2 and alpha_27 < 0.85 and lab.modulate.a < 0.9 and lab.visible, "a2.4=%.2f a2.7=%.2f mod=%.2f" % [alpha_24, alpha_27, lab.modulate.a])
+	player.global_position = Vector3(lab_item.global_position.x + 3.2, 0.0, lab_item.global_position.z)
+	for f in 4:
+		await get_tree().process_frame
+	_check("near-only label: hidden again at 3.2 m (beyond the ~3 m hide distance)", not lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 0.0) and not lab.visible, "alpha=%.2f" % lab_item.get_label_alpha())
+	# Far-away items stay unlabelled even while the player is next to a different item.
+	player.global_position = Vector3(lab_item.global_position.x + 2.0, 0.0, lab_item.global_position.z)
+	for f in 4:
+		await get_tree().process_frame
+	var any_far_label := false
+	for it_v in rests:
+		var it: WorldItem = it_v as WorldItem
+		if it == lab_item:
+			continue
+		if it.global_position.distance_to(player.global_position) > 3.2 and it.is_label_visible():
+			any_far_label = true
+	_check("near-only label is per item: standing at one item shows only its own label, far items stay hidden", lab_item.is_label_visible() and not any_far_label)
+	# Dead local player: nobody to read labels -> hidden.
+	player._apply_damage_local(9999.0, "Ground Rest Test")
+	await get_tree().process_frame
+	for f in 3:
+		await get_tree().process_frame
+	_check("near-only label: hidden while the local player is dead", not lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 0.0))
+	player.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	for f in 3:
+		await get_tree().process_frame
+	_check("near-only label: comes back when the player is restored next to the item", lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 1.0))
+
+	# Free the 8 rest items; keep floor/ledge for the pickup checks.
+	for it_v in rests:
+		(it_v as Node).queue_free()
+	await get_tree().process_frame
+
+	# --- Low ground-level pickup collider + interact ray: look DOWN to hit, eye-level misses ---
+	var pk := WorldItem.new()
+	pk.name = "GroundPickupBattery"
+	pk.setup("battery_pack", 2)
+	pk.position = Vector3(0.0, 0.45, -1.35)
+	host_add(pk)
+	player.global_position = Vector3(0.0, 0.0, 0.0)
+	player._yaw = 0.0
+	player.rotation.y = 0.0
+	player._pitch = 0.0
+	player.head.rotation.x = 0.0
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("pickup item settled onto the floor before the ray checks (y = 0.02)", absf(pk.global_position.y - WorldItem.REST_HEIGHT) < 0.006 and pk.has_ground_hit(), "y=%.3f" % pk.global_position.y)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("low ground collider: looking straight ahead at eye level does NOT hit the floor item (no tall pickup column)", player.current_prompt == "", "prompt='%s'" % player.current_prompt)
+	player._pitch = -0.9
+	player.head.rotation.x = -0.9
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("low ground collider: looking down at the floor item hits it -> HUD prompt '(E) Pick up Battery Pack x2'", player.current_prompt == "(E) Pick up Battery Pack x2", "prompt='%s'" % player.current_prompt)
+	_check("the collider is a low ground-level cylinder (radius 0.45, height 0.75, centred at y 0.375)", pk._shape != null and pk._shape.shape is CylinderShape3D and is_equal_approx((pk._shape.shape as CylinderShape3D).radius, WorldItem.COLLISION_RADIUS) and is_equal_approx((pk._shape.shape as CylinderShape3D).height, WorldItem.COLLISION_HEIGHT) and absf(pk._shape.position.y - WorldItem.COLLISION_HEIGHT * 0.5) < 0.001 and pk.collision_layer == 2 and pk.collision_mask == 0 and not pk.monitoring and pk.monitorable and not pk.input_ray_pickable)
+	# Press E -> normal pickup path (real host so the grant reaches the inventory).
+	var nm_node: Node = get_node_or_null("/root/NetworkManager")
+	var gs_node: Node = get_node_or_null("/root/GameSession")
+	var hosted := false
+	if nm_node != null and nm_node.has_method("host_game"):
+		for attempt in 8:
+			var port: int = 36200 + (randi() % 3000)
+			if bool(nm_node.call("host_game", port, 0)):
+				hosted = true
+				break
+			await get_tree().process_frame
+	_check("pickup setup: local host session started (for the GameSession grant path)", hosted)
+	var pn: Dictionary = {}
+	var pn_had := false
+	var pn_saved: Variant = null
+	if hosted and gs_node != null:
+		pn = gs_node.get("player_nodes") as Dictionary
+		pn_had = pn.has(1)
+		pn_saved = pn.get(1, null)
+		pn[1] = player
+	Input.action_press("interact")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("interact")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("E on the floor item picks it up: inventory gains Battery Pack x2, item removed, prompt cleared", player.inventory.count_item("battery_pack") == 2 and ((not is_instance_valid(pk)) or pk.is_picked()) and player.current_prompt == "", "bat=%d prompt='%s'" % [player.inventory.count_item("battery_pack"), player.current_prompt])
+	await get_tree().process_frame
+	_check("picked floor item is freed and leaves the interactables group", not is_instance_valid(pk) or (pk.is_queued_for_deletion() and not pk.is_in_group("interactables")))
+
+	# --- Clustered items: the ray picks the NEAREST one (prompt shows it), then the next ---
+	player.inventory.remove_item("battery_pack", 2)
+	var near_card := WorldItem.new()
+	near_card.name = "ClusterNearKeycard"
+	near_card.setup("keycard", 1)
+	near_card.position = Vector3(0.0, 0.05, -1.1)
+	host_add(near_card)
+	var far_baton := WorldItem.new()
+	far_baton.name = "ClusterFarBaton"
+	far_baton.setup("stun_baton", 1)
+	far_baton.position = Vector3(0.0, 0.05, -1.7)
+	host_add(far_baton)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	player._pitch = -0.75
+	player.head.rotation.x = -0.75
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("clustered ground items: ray picks the nearest one (Keycard at 1.1 m, not the Stun Baton behind it at 1.7 m)", player.current_prompt == "(E) Pick up Keycard", "prompt='%s'" % player.current_prompt)
+	Input.action_press("interact")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("interact")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("picking the nearest cluster item leaves the second one: ray now targets the Stun Baton behind it", player.inventory.has_item("keycard") and is_instance_valid(far_baton) and not far_baton.is_picked() and player.current_prompt == "(E) Pick up Stun Baton", "inv_key=%s prompt='%s'" % [str(player.inventory.has_item("keycard")), player.current_prompt])
+
+	# --- Currency pickups still work exactly as before (research_data + scrap auto-bank) ---
+	var research2 := WorldItem.new()
+	research2.name = "GroundCurrencyResearch"
+	research2.setup("research_data", 13)
+	research2.position = player.global_position + Vector3(0.0, 0.0, -0.6)
+	host_add(research2)
+	var scrap2 := WorldItem.new()
+	scrap2.name = "GroundCurrencyScrap"
+	scrap2.setup("scrap", 5)
+	scrap2.position = player.global_position + Vector3(0.6, 0.0, 0.0)
+	host_add(scrap2)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	var res_before: int = int(GameSession.research_total)
+	var scrap_before: int = int(GameSession.scrap_total)
+	research2.interact(player)
+	scrap2.interact(player)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("currency pickups from the floor still auto-bank: research +13, scrap +5, both nodes removed", int(GameSession.research_total) == res_before + 13 and int(GameSession.scrap_total) == scrap_before + 5 and (not is_instance_valid(research2) or research2.is_picked()) and (not is_instance_valid(scrap2) or scrap2.is_picked()), "res %d->%d scrap %d->%d" % [res_before, int(GameSession.research_total), scrap_before, int(GameSession.scrap_total)])
+	if hosted and gs_node != null:
+		if pn_had:
+			pn[1] = pn_saved
+		else:
+			pn.erase(1)
+		if nm_node != null:
+			nm_node.call("leave_game")
+		await get_tree().process_frame
+		await get_tree().process_frame
+		_check("ground rest pickup teardown: NetworkManager back to offline", nm_node == null or (str(nm_node.call("get_session_mode")) == "offline" and not bool(nm_node.call("is_host"))))
+
+	# --- Primitive fallback (art pack missing): rests on the floor too, no emission / halo / light ---
+	var src_text: String = FileAccess.get_file_as_string("res://scripts/items/world_item.gd")
+	var patched: String = src_text.replace("class_name WorldItem\n", "").replace("const ART_LIBRARY_PATH := \"res://scripts/art/asset_library.gd\"", "const ART_LIBRARY_PATH := \"res://scripts/art/__missing_art_for_ground_test__.gd\"")
+	var tmp_rel: String = "user://ed_world_item_fallback_%d.gd" % OS.get_process_id()
+	var tmp_abs: String = ProjectSettings.globalize_path(tmp_rel)
+	var fb_script: Script = null
+	if patched != src_text and not patched.contains("class_name WorldItem"):
+		var fw := FileAccess.open(tmp_rel, FileAccess.WRITE)
+		if fw != null:
+			fw.store_string(patched)
+			fw.close()
+			fb_script = load(tmp_rel) as Script
+		DirAccess.remove_absolute(tmp_abs)
+	_check("ground rest fallback setup: temp WorldItem copy with a missing art library loads", fb_script != null)
+	if fb_script != null:
+		var fb_items: Array = []
+		var fx := -3.0
+		for id in item_ids:
+			var it: Variant = fb_script.new()
+			it.setup(str(id), 1)
+			it.position = Vector3(fx, 0.45, 10.0)
+			host_add(it)
+			fb_items.append(it)
+			fx += 1.6
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		await get_tree().process_frame
+		var fb_ok := true
+		var fb_detail := ""
+		var fb_emission_ok := true
+		for it_v in fb_items:
+			var it2: Variant = it_v
+			var ab: AABB = it2.call("get_visual_world_aabb")
+			var iy: float = (it2 as Node3D).global_position.y
+			if bool(it2.call("is_using_art_model")) or not bool(it2.call("has_ground_hit")) or absf(iy - WorldItem.REST_HEIGHT) > 0.006:
+				fb_ok = false
+				fb_detail += "%s art/hit/y=%.3f; " % [str(it2.get("item_id")), iy]
+			if ab.size.length_squared() <= 0.0 or ab.position.y < WorldItem.REST_HEIGHT - 0.006 or ab.position.y > WorldItem.REST_HEIGHT + 0.012 or maxf(ab.size.x, ab.size.z) > 0.6 or ab.size.y > 0.45:
+				fb_ok = false
+				fb_detail += "%s bounds bottom=%.3f foot=%.2f h=%.2f; " % [str(it2.get("item_id")), ab.position.y, maxf(ab.size.x, ab.size.z), ab.size.y]
+			if not (it2 as Node).find_children("*", "Light3D", true, false).is_empty() or (it2 as Node).find_child("GlowRing", true, false) != null or (it2 as Node).find_child("Spinner", true, false) != null:
+				fb_ok = false
+				fb_detail += "%s glow/light node; " % str(it2.get("item_id"))
+			for ch in (it2 as Node).find_children("*", "MeshInstance3D", true, false):
+				var mi: MeshInstance3D = ch as MeshInstance3D
+				if mi.material_override is StandardMaterial3D:
+					var sm: StandardMaterial3D = mi.material_override as StandardMaterial3D
+					if sm.emission_enabled and sm.emission_energy_multiplier > 0.0:
+						fb_emission_ok = false
+		_check("primitive fallback icons rest on the floor too: all 8 procedural icons settle at y=0.02, low-profile bounds (height <= 0.45 m), footprint <= 0.6 m, nothing sinks below the floor", fb_ok, fb_detail)
+		_check("primitive fallback icons add no glow: no emissive materials, no GlowRing, no Light3D", fb_emission_ok)
+		var fb_label_ok := true
+		for it_v in fb_items:
+			var l: Label3D = (it_v as Node).get("_label") as Label3D
+			if l == null or l.visible or l.position.y > 0.35:
+				fb_label_ok = false
+		_check("primitive fallback icons also have hidden near-only labels (hidden while no local player is nearby)", fb_label_ok)
+		for it_v in fb_items:
+			(it_v as Node).queue_free()
+		await get_tree().process_frame
+
+	# --- Drop heights: PlayerController drops spawn at ground level (WorldItem then settles on the floor) ---
+	_check("drop position constants are ground-level now (DROP_HEIGHT <= 0.1, DROP_MIN_Y <= 0.1), never chest-high", PlayerController.DROP_HEIGHT > 0.0 and PlayerController.DROP_HEIGHT <= 0.1 and PlayerController.DROP_MIN_Y > 0.0 and PlayerController.DROP_MIN_Y <= 0.1, "h=%.2f min=%.2f" % [PlayerController.DROP_HEIGHT, PlayerController.DROP_MIN_Y])
+	var drop_pos: Vector3 = player._grant_drop_position(0)
+	var dropped := WorldItem.new()
+	dropped.name = "GroundDropCheck"
+	dropped.setup("motion_sensor", 1)
+	dropped.position = drop_pos
+	host_add(dropped)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("a dropped item spawned at the controller's drop position rests on the floor (y=0.02, ground hit) with its visual bottom at floor level", dropped.has_ground_hit() and absf(dropped.global_position.y - WorldItem.REST_HEIGHT) < 0.006 and absf(dropped.get_visual_world_aabb().position.y - WorldItem.REST_HEIGHT) < 0.01 and absf(drop_pos.y - PlayerController.DROP_HEIGHT) < 0.02, "drop_y=%.3f rest_y=%.3f" % [drop_pos.y, dropped.global_position.y])
+	dropped.queue_free()
+
+	player.queue_free()
+	floor_body.queue_free()
+	ledge.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
 # PlayerController — local
 # ===========================================================================
 
@@ -936,10 +1367,11 @@ func _test_player_controller_local() -> void:
 	_section("PlayerController (local)")
 	var p := PlayerController.new()
 	p.setup(1, {"name": "Lead Tester", "uuid": "uuid-lead", "suit_color": Color(0.3, 0.5, 0.75), "visor": "split", "alive": true}, true)
-	# Restore BEFORE add_child must be honoured.
+	# Restore BEFORE add_child must be honoured. (Expansion M1: no handheld flashlight item;
+	# slot 0 holds a keycard, the chest lamp is toggled with F only.)
 	p.apply_restore_state({
 		"inventory": [
-			{"id": "flashlight", "count": 1},
+			{"id": "keycard", "count": 1},
 			{"id": "battery_pack", "count": 2},
 			{"id": "motion_sensor", "count": 1},
 			{"id": "stun_baton", "count": 1},
@@ -957,7 +1389,7 @@ func _test_player_controller_local() -> void:
 	_check("runtime nodes built", p.camera != null and p.audio_listener != null and p.interact_ray != null and p.flashlight != null and p.head != null and p.avatar != null)
 	_check("camera is current", p.camera.current)
 	_check("interact ray 2.8m mask 1|2 with areas", is_equal_approx(absf(p.interact_ray.target_position.z), 2.8) and p.interact_ray.collision_mask == 3 and p.interact_ray.collide_with_areas)
-	_check("inventory restored from state", p.inventory.count_item("battery_pack") == 2 and p.inventory.has_item("motion_sensor") and p.inventory.has_item("stun_baton") and p.inventory.has_item("flashlight"))
+	_check("inventory restored from state (no flashlight item in the kit)", p.inventory.count_item("battery_pack") == 2 and p.inventory.has_item("motion_sensor") and p.inventory.has_item("stun_baton") and p.inventory.has_item("keycard") and not p.inventory.has_item("flashlight"))
 	_check("health clamped to >= 50 on restore", is_equal_approx(p.health, 50.0), "health=%s" % str(p.health))
 	_check("battery restored", is_equal_approx(p.flashlight_battery, 40.0), "battery=%s" % str(p.flashlight_battery))
 	_check("alive after restore", p.alive)
@@ -995,49 +1427,53 @@ func _test_player_controller_local() -> void:
 		_check("viewmodel hand active -> body right arm hidden (fp body)", arm_r_node != null and not arm_r_node.visible)
 	_check("viewmodel built under camera with fill light on layer 2 only, tempered low energy (~0.30)", p.viewmodel_root != null and p.viewmodel_root.get_parent() == p.camera and p.viewmodel_root.name == "ViewmodelRoot" and p._vm_fill_light != null and p._vm_fill_light.get_parent() == p.camera and p._vm_fill_light.light_cull_mask == 2 and not p._vm_fill_light.shadow_enabled and absf(p._vm_fill_light.light_energy - 0.30) < 0.02 and p._vm_fill_light.light_color.r <= 0.86 and p._vm_fill_light.light_color.b >= 0.70, "energy=%.2f color=%s" % [p._vm_fill_light.light_energy if p._vm_fill_light != null else -1.0, str(p._vm_fill_light.light_color if p._vm_fill_light != null else Color.BLACK)])
 	var vm0: Dictionary = p.get_viewmodel_state()
-	_check("viewmodel starts visible with the flashlight in hand (GLB hand + item)", bool(vm0.get("visible", false)) and str(vm0.get("item_id", "")) == "flashlight" and bool(vm0.get("hand_art", false)) and bool(vm0.get("item_art", false)), str(vm0))
+	_check("viewmodel starts visible with the selected slot-0 item (keycard) in hand (GLB hand + item)", bool(vm0.get("visible", false)) and str(vm0.get("item_id", "")) == "keycard" and bool(vm0.get("hand_art", false)) and bool(vm0.get("item_art", false)), str(vm0))
 
 	# Look helpers.
 	var dir0: Vector3 = p.get_look_direction()
 	_check("default look direction is -Z", dir0.distance_to(Vector3(0, 0, -1)) < 0.01, str(dir0))
-	_check("look origin ~ eye height (1.68, above collar)", absf(p.head.position.y - 1.68) < 0.01 and absf(p.get_look_origin().y - 1.68) < 0.06, "head=%.3f origin=%.3f" % [p.head.position.y, p.get_look_origin().y])
+	_check("look origin ~ eye height (1.68 above the player origin; camera sway <= 0.03 tolerated)", absf(p.head.position.y - 1.68) < 0.01 and absf((p.get_look_origin().y - p.global_position.y) - 1.68) < 0.06, "head=%.3f origin_rel=%.3f cam_pos=%s root_y=%.3f halluc=%.2f" % [p.head.position.y, p.get_look_origin().y - p.global_position.y, str(p.camera.position), p.global_position.y, p.hallucination_time])
 	p.apply_look_delta(Vector2(100.0, 0.0))
 	_check("look delta turns yaw", absf(p.rotation.y) > 0.01 and absf(p.get_look_direction().length() - 1.0) < 0.001)
 	p.apply_look_delta(Vector2(-100.0, 0.0))
 	_check("look delta returns to -Z", p.get_look_direction().distance_to(Vector3(0, 0, -1)) < 0.01)
 
-	# Selected item: flashlight toggle (Left Click) — chest beam, chest lens + viewmodel flick.
+	# Chest lamp: F (InputMap `flashlight`) is the SOLE toggle - no handheld flashlight item exists
+	# anymore (Expansion M1), and using other items on the hotbar never toggles the light.
+	_check("no hotbar item toggles the chest lamp (no toggle_flashlight use kind left; slot 0 = keycard)", str(p.inventory.get_slot(0).get("id", "")) == "keycard" and ItemDatabase.get_item("flashlight").is_empty())
 	p.selected_slot = 0
 	await get_tree().process_frame
 	p.use_selected_item()
-	_check("use flashlight toggles light", p.flashlight_on and p.is_flashlight_active() and p.flashlight.visible)
-	_check("flashlight spot range == light range", is_equal_approx(p.flashlight.spot_range, p.get_light_range()))
-	_check("flashlight on: light stays at the chest lens (not camera) and aims along the camera", p.flashlight.get_parent() == p.avatar and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.02 and absf(p.flashlight.rotation.x - p._pitch) < 0.01)
-	_check("flashlight item use triggers wrist-flick (flashlight_click) animation", str(p.get_viewmodel_state().get("anim", "")) == "flashlight_click")
-	# Let the flick animation finish before the F-key checks (F must not replay it for other items).
-	await get_tree().create_timer(0.34).timeout
-	await get_tree().process_frame   # resume at frame start so Input.action_press is seen as just-pressed
-	_check("flashlight_click animation ends after ~0.28s", str(p.get_viewmodel_state().get("anim", "")) == "")
-	if p.avatar.is_using_art_model():
-		var am_l: Script = load("res://scripts/art/material_library.gd")
-		var lens_l: Variant = am_l.find_material(p.avatar.get_art_root(), "LampLens")
-		var vm_lens_l: Variant = am_l.find_material(p.viewmodel_root, "LampLens")
-		_check("flashlight on: avatar chest lens 1.8 + viewmodel flashlight lens lit", lens_l is StandardMaterial3D and absf((lens_l as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05 and vm_lens_l is StandardMaterial3D and (vm_lens_l as StandardMaterial3D).emission_energy_multiplier > 1.0)
-		_check("flashlight on: FP chest lens glow dome lit warm (1.15) so the lamp reads when looking down", p.avatar._fp_lens_glow_mat != null and p.avatar._fp_lens_glow != null and p.avatar._fp_lens_glow.visible and absf(p.avatar._fp_lens_glow_mat.emission_energy_multiplier - 1.15) < 0.01 and p.avatar._fp_lens_glow_mat.emission_energy_multiplier > 0.5)
-	# Battery drain 0.5%/s.
-	var bat_before_drain: float = p.flashlight_battery
-	p._update_flashlight_battery(10.0)
-	_check("battery drains 0.5%/s", absf((bat_before_drain - p.flashlight_battery) - 5.0) < 0.01, "battery=%s" % str(p.flashlight_battery))
-	# F (InputMap action `flashlight`) toggles the chest light regardless of the selected slot.
+	_check("LMB on slot 0 (keycard) does not toggle the chest lamp (only shows the item hint)", not p.flashlight_on and not p.flashlight.visible and str(p.get_viewmodel_state().get("item_id", "")) == "keycard")
+	# Let the keycard 'present' animation finish so the F checks below only see F's own effect.
+	await get_tree().create_timer(0.40).timeout
+	await get_tree().process_frame
 	Input.action_press("flashlight")
 	await get_tree().process_frame
 	await get_tree().process_frame
 	Input.action_release("flashlight")
 	await get_tree().process_frame
-	_check("F toggles chest light OFF (slot 0)", not p.flashlight_on and not p.flashlight.visible and not p.is_flashlight_active())
-	_check("F while the flashlight is the selected item plays its wrist-flick", str(p.get_viewmodel_state().get("anim", "")) == "flashlight_click")
-	await get_tree().create_timer(0.32).timeout
+	_check("F turns the chest lamp ON (slot 0 = keycard selected): active, visible, spot range == light range", p.flashlight_on and p.is_flashlight_active() and p.flashlight.visible and is_equal_approx(p.flashlight.spot_range, p.get_light_range()))
+	_check("F does not play any item-use animation (keycard stays in hand, no anim)", str(p.get_viewmodel_state().get("anim", "")) == "" and str(p.get_viewmodel_state().get("item_id", "")) == "keycard", str(p.get_viewmodel_state()))
+	_check("chest lamp ON: light sits at the chest lens and aims along the camera (snapped smoothed beam)", p.flashlight.get_parent() == p.avatar and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.02 and absf(p.flashlight.rotation.x - p._pitch) < 0.02 and absf(p.flashlight.rotation.y) < 0.03, "rot=%s" % str(p.flashlight.rotation))
+	_check("chest lamp ON: additive beam cone is a child of the local chest light, visible, layer 2, no shadows", p._local_lamp_cone != null and is_instance_valid(p._local_lamp_cone) and p._local_lamp_cone.get_parent() == p.flashlight and p._local_lamp_cone.visible and int((p._local_lamp_cone as GeometryInstance3D).layers) == 2 and (p._local_lamp_cone as GeometryInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "cone=%s" % str(p._local_lamp_cone))
+	if p.avatar.is_using_art_model():
+		var am_l: Script = load("res://scripts/art/material_library.gd")
+		var lens_l: Variant = am_l.find_material(p.avatar.get_art_root(), "LampLens")
+		_check("chest lamp ON: avatar chest lens 1.8, no handheld light lens in the viewmodel", lens_l is StandardMaterial3D and absf((lens_l as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05 and am_l.find_material(p.viewmodel_root, "LampLens") == null)
+		_check("chest lamp ON: FP chest lens glow dome lit warm (1.15) so the lamp reads when looking down", p.avatar._fp_lens_glow_mat != null and p.avatar._fp_lens_glow != null and p.avatar._fp_lens_glow.visible and absf(p.avatar._fp_lens_glow_mat.emission_energy_multiplier - 1.15) < 0.01 and p.avatar._fp_lens_glow_mat.emission_energy_multiplier > 0.5)
+	# Battery drain 0.5%/s.
+	var bat_before_drain: float = p.flashlight_battery
+	p._update_flashlight_battery(10.0)
+	_check("battery drains 0.5%/s", absf((bat_before_drain - p.flashlight_battery) - 5.0) < 0.01, "battery=%s" % str(p.flashlight_battery))
+	# F toggles the chest light regardless of the selected slot; cone follows on/off.
+	Input.action_press("flashlight")
 	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("F toggles chest light OFF (slot 0) and hides the beam cone", not p.flashlight_on and not p.flashlight.visible and not p.is_flashlight_active() and p._local_lamp_cone != null and not p._local_lamp_cone.visible)
+	_check("F plays no viewmodel flick animation", str(p.get_viewmodel_state().get("anim", "")) == "")
 	p.selected_slot = 1
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -1046,14 +1482,14 @@ func _test_player_controller_local() -> void:
 	await get_tree().process_frame
 	Input.action_release("flashlight")
 	await get_tree().process_frame
-	_check("F toggles chest light ON while another slot (battery pack) is selected", p.flashlight_on and p.flashlight.visible and p.is_flashlight_active())
-	_check("F with a non-flashlight item selected does not play the flashlight item flick", str(p.get_viewmodel_state().get("anim", "")) != "flashlight_click")
+	_check("F toggles chest light ON while another slot (battery pack) is selected + beam cone visible", p.flashlight_on and p.flashlight.visible and p.is_flashlight_active() and p._local_lamp_cone != null and p._local_lamp_cone.visible)
+	_check("F plays no viewmodel flick animation with a non-light item selected", str(p.get_viewmodel_state().get("anim", "")) == "")
 	Input.action_press("flashlight")
 	await get_tree().process_frame
 	await get_tree().process_frame
 	Input.action_release("flashlight")
 	await get_tree().process_frame
-	_check("F again turns the chest light OFF (and the chest lens dims)", not p.flashlight_on and not p.flashlight.visible)
+	_check("F again turns the chest light OFF (and the chest lens dims + cone hidden)", not p.flashlight_on and not p.flashlight.visible and p._local_lamp_cone != null and not p._local_lamp_cone.visible)
 	# Battery pack restores 60% and consumes one (raise/twist + consumed-item ghost viewmodel).
 	await get_tree().process_frame
 	var bat_before_use: float = p.flashlight_battery
@@ -1116,7 +1552,7 @@ func _test_player_controller_local() -> void:
 	await get_tree().physics_frame
 	p.selected_slot = 1
 	var drop_pos: Vector3 = p.get_drop_position()
-	_check("drop position 1.2m forward, y = foot+0.5 (>= 0.35)", absf(drop_pos.z + 1.2) < 0.05 and absf(drop_pos.x) < 0.05 and drop_pos.y >= 0.35 and absf(drop_pos.y - (p.global_position.y + 0.5)) < 0.02, str(drop_pos))
+	_check("drop position 1.2m forward at ground level (y = foot + DROP_HEIGHT, >= DROP_MIN_Y; loot rests on the floor)", absf(drop_pos.z + 1.2) < 0.05 and absf(drop_pos.x) < 0.05 and drop_pos.y >= PlayerController.DROP_MIN_Y - 0.001 and absf(drop_pos.y - (p.global_position.y + PlayerController.DROP_HEIGHT)) < 0.02 and drop_pos.y <= 0.1, str(drop_pos))
 	p.request_drop_selected()
 	_check("drop removes selected stack", not p.inventory.has_item("battery_pack") and p.inventory.get_slot(1).is_empty())
 	# Heal caps at max.
@@ -1138,11 +1574,11 @@ func _test_player_controller_local() -> void:
 	_check("death drops entire inventory", p.inventory.to_array() == [null, null, null, null], str(p.inventory.to_array()))
 	p.heal_local(50.0)
 	_check("heal_local does not revive the dead", not p.alive and is_equal_approx(p.health, 0.0))
-	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, {"id": "keycard", "count": 1}], "health": 20.0, "battery": 30.0})
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, {"id": "stun_baton", "count": 1}], "health": 20.0, "battery": 30.0})
 	_check("restore after add revives with health >= 50", p.alive and is_equal_approx(p.health, 50.0) and is_equal_approx(p.flashlight_battery, 30.0))
-	_check("restore after add sets inventory + slot order", str(p.inventory.get_slot(0).get("id", "")) == "flashlight" and str(p.inventory.get_slot(3).get("id", "")) == "keycard" and p.inventory.get_slot(2).is_empty())
-	# Keycard / power cell / walkie use hints must not consume the item.
-	p.selected_slot = 3
+	_check("restore after add sets inventory + slot order", str(p.inventory.get_slot(0).get("id", "")) == "keycard" and str(p.inventory.get_slot(1).get("id", "")) == "walkie_talkie" and str(p.inventory.get_slot(3).get("id", "")) == "stun_baton" and p.inventory.get_slot(2).is_empty())
+	# Keycard use hint must not consume the item.
+	p.selected_slot = 0
 	p.use_selected_item()
 	_check("non-consumable use keeps keycard", p.inventory.has_item("keycard"))
 	# Death signal.
@@ -1183,7 +1619,9 @@ func _test_player_controller_remote() -> void:
 	# Remote / Mimic copies: the chest-mounted light sits at the operator's chest lamp lens.
 	var r_light: SpotLight3D = r.avatar.get_flashlight_node()
 	_check("proxy avatar light is at the chest lamp lens (flush chest lamp on the robot model)", r_light.get_parent() == r.avatar.get_body_node() and r.avatar.get_lamp_source() == "operator_chest_lamp" and r_light.position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01, "%s @ %s" % [r.avatar.get_lamp_source(), str(r_light.position)])
-	_check("proxy avatar chest light points forward (-Z) with tuning intact", r_light.rotation.length() < 0.001 and r_light.light_energy >= 2.6 and r_light.light_energy <= 3.4 and r_light.spot_angle >= 26.0 and r_light.spot_angle <= 29.0 and r_light.spot_attenuation >= 0.8 and r_light.spot_attenuation <= 1.0)
+	# Expansion M1: remote/Mimic avatars aim their own chest light (and its beam cone) from the synced
+	# look pitch, so the light pitches up by 0.15 rad here while keeping the tuning intact.
+	_check("proxy avatar chest light pitches with the synced look pitch (0.15 rad) + focused-beam tuning intact (energy 4.0-4.2, angle 21-23, spot attenuation 1.0-1.1, angle attenuation 1.1-1.3)", absf(r_light.rotation.x - 0.15) < 0.001 and absf(r_light.rotation.y) < 0.001 and absf(r_light.rotation.z) < 0.001 and r_light.light_energy >= 4.0 and r_light.light_energy <= 4.2 and r_light.spot_angle >= 21.0 and r_light.spot_angle <= 23.0 and r_light.spot_attenuation >= 1.0 and r_light.spot_attenuation <= 1.1 and r_light.spot_angle_attenuation >= 1.1 and r_light.spot_angle_attenuation <= 1.3, "rot=%s" % str(r_light.rotation))
 	# Remote proxies / Mimic copies keep the normal full-body look: no FP torso trim, lamp at its
 	# rest position, no FP lens glow dome, and the player's suit colour (not the FP palette).
 	if r.avatar.is_using_art_model():
@@ -1257,8 +1695,9 @@ func _test_viewmodel_slots_and_anims() -> void:
 	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
 	await get_tree().process_frame
 	await get_tree().process_frame
-	p.inventory.add_item("battery_pack", 2)   # slot 2
-	p.inventory.add_item("stun_baton", 1)     # slot 3 (inventory full)
+	p.inventory.add_item("battery_pack", 2)   # slot 1
+	p.inventory.add_item("stun_baton", 1)     # slot 2
+	p.inventory.add_item("keycard", 1)        # slot 3 (inventory full: walkie + 3 items)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	await get_tree().create_timer(0.3).timeout   # let the equip-raise animation settle
@@ -1291,9 +1730,21 @@ func _test_viewmodel_slots_and_anims() -> void:
 	# Rest-pose hand/forearm polish: 25% scale-down so the forearm does not dominate the forward
 	# view (items keep their own scale; layout stays legible).
 	var rest_hand_scale: float = float(vm_rest.get("hand_scale", 1.0))
-	_check("rest-pose hand/forearm scaled down 25% (hand_scale 0.72-0.78; items keep their own pose scale)", rest_hand_scale > 0.72 and rest_hand_scale < 0.78 and is_equal_approx(p._vm_item_holder.scale.x, float((PlayerController.VM_ITEM_POSES["flashlight"] as Dictionary).get("scale", 1.0))), "hand_scale=%.3f" % rest_hand_scale)
-	# Every item is shown in hand in its slot.
-	var want_ids := ["flashlight", "walkie_talkie", "battery_pack", "stun_baton"]
+	_check("rest-pose hand/forearm scaled down 25% (hand_scale 0.72-0.78; items keep their own pose scale)", rest_hand_scale > 0.72 and rest_hand_scale < 0.78 and is_equal_approx(p._vm_item_holder.scale.x, float((PlayerController.VM_ITEM_POSES["walkie_talkie"] as Dictionary).get("scale", 1.0))), "hand_scale=%.3f" % rest_hand_scale)
+	# Every remaining (non-flashlight) item is shown in hand in its slot; no 'flashlight' pose exists.
+	# No handheld flashlight pose / use animation remains in the controller tables.
+	var saved_kind: String = p._vm_anim_kind
+	var saved_dur: float = p._vm_anim_dur
+	var saved_t: float = p._vm_anim_t
+	p._vm_anim_kind = "flashlight_click"
+	p._vm_anim_dur = 0.3
+	p._vm_anim_t = 0.15
+	var fl_off: Dictionary = p._viewmodel_anim_offsets()
+	p._vm_anim_kind = saved_kind
+	p._vm_anim_dur = saved_dur
+	p._vm_anim_t = saved_t
+	_check("no handheld flashlight pose / use animation (flashlight_click) remains in the controller", not PlayerController.VM_ITEM_POSES.has("flashlight") and (fl_off.get("pos", Vector3.ZERO) as Vector3) == Vector3.ZERO and (fl_off.get("rot", Vector3.ZERO) as Vector3) == Vector3.ZERO)
+	var want_ids := ["walkie_talkie", "battery_pack", "stun_baton", "keycard"]
 	for slot in 4:
 		p.selected_slot = slot
 		await get_tree().process_frame
@@ -1314,7 +1765,7 @@ func _test_viewmodel_slots_and_anims() -> void:
 				for c in n.get_children():
 					stack.append(c)
 			_check("viewmodel meshes cast no shadows and render on layer 2 only", vm_meshes_ok)
-	# Empty the selected slot by dropping the stun baton: hand hides, body right arm returns.
+	# Empty the selected slot by dropping the keycard: hand hides, body right arm returns.
 	p.selected_slot = 3
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -1337,7 +1788,7 @@ func _test_viewmodel_slots_and_anims() -> void:
 	_check("keycard use plays present animation, keeps item, no ghost", str(st_present.get("anim", "")) == "present" and p.inventory.has_item("keycard") and not bool(st_present.get("ghost", true)))
 	await get_tree().create_timer(0.45).timeout
 	# Walkie: LMB switches power ON + switch-press flick; PTT raises the walkie toward the face.
-	p.selected_slot = 1
+	p.selected_slot = 0
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var base_pos: Vector3 = p.get_viewmodel_state().get("pos", Vector3.ZERO) as Vector3
@@ -1362,13 +1813,13 @@ func _test_viewmodel_slots_and_anims() -> void:
 	var st_low: Dictionary = p.get_viewmodel_state()
 	_check("releasing PTT stops radio_active and lowers the walkie", not p.radio_active and float(st_low.get("ptt_blend", 1.0)) < 0.1 and absf(float(st_low.get("hand_scale", 0.0)) - rest_hand_scale) < 0.005, "blend=%.2f hand_scale=%.3f" % [float(st_low.get("ptt_blend", 1.0)), float(st_low.get("hand_scale", 0.0))])
 	# Switching away keeps the radio ON but the hand shows the other item and V no longer transmits.
-	p.selected_slot = 0
+	p.selected_slot = 1
 	await get_tree().process_frame
 	await get_tree().process_frame
 	Input.action_press("radio_transmit")
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check("walkie unequipped: viewmodel shows flashlight, radio stays ON but V does not raise/transmit", str(p.get_viewmodel_state().get("item_id", "")) == "flashlight" and p.walkie_on and not p.radio_active and float(p.get_viewmodel_state().get("ptt_blend", 1.0)) < 0.1)
+	_check("walkie unequipped: viewmodel shows battery pack, radio stays ON but V does not raise/transmit", str(p.get_viewmodel_state().get("item_id", "")) == "battery_pack" and p.walkie_on and not p.radio_active and float(p.get_viewmodel_state().get("ptt_blend", 1.0)) < 0.1)
 	Input.action_release("radio_transmit")
 	await get_tree().process_frame
 	# Death hides hand, body and clears any ghost.
@@ -1392,6 +1843,10 @@ func _test_walkie_state() -> void:
 	_section("Walkie-Talkie power, drain, transmit gating & persistence")
 	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
 	await get_tree().process_frame
+	await get_tree().process_frame
+	# Expansion M1: starter kit is walkie-only in slot 0; place the walkie in slot 1 (as before) and a
+	# non-light keycard in slot 0 so the slot-switch checks below stay meaningful.
+	p.inventory.from_array([{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null])
 	await get_tree().process_frame
 	var notes: Array = []
 	var note_cb: Callable = func(t: String) -> void: notes.append(t)
@@ -1431,7 +1886,7 @@ func _test_walkie_state() -> void:
 	p.selected_slot = 0
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check("walkie: switching to flashlight keeps power ON but unequips", p.walkie_on and p.is_walkie_on() and not p.is_walkie_equipped() and not p.walkie_equipped)
+	_check("walkie: switching to another slot keeps power ON but unequips", p.walkie_on and p.is_walkie_on() and not p.is_walkie_equipped() and not p.walkie_equipped)
 	var c0: float = p.walkie_charge
 	p._update_walkie(10.0)
 	_check("walkie: drains 0.3%/s while ON even when unequipped", absf((c0 - p.walkie_charge) - 3.0) < 0.02, "charge=%.3f" % p.walkie_charge)
@@ -1535,11 +1990,11 @@ func _test_walkie_state() -> void:
 	await get_tree().process_frame
 	_check("walkie: re-picked walkie resumes its stored ON state", p.has_walkie() and p.is_walkie_on())
 	# --- restore / persistence ---
-	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 80.0, "battery": 70.0, "walkie_on": true, "walkie_charge": 63.5})
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 80.0, "battery": 70.0, "walkie_on": true, "walkie_charge": 63.5})
 	_check("walkie restore: ON + charge 63.5 from saved state", p.walkie_on and is_equal_approx(p.walkie_charge, 63.5) and p.is_walkie_on() and absf(p.get_walkie_charge_ratio() - 0.635) < 0.001)
 	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}], "health": 80.0, "walkie_on": true, "walkie_charge": 0.0})
 	_check("walkie restore: saved ON with 0 charge clamps OFF", not p.walkie_on and is_equal_approx(p.walkie_charge, 0.0) and not p.is_walkie_on())
-	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}], "health": 80.0})
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}], "health": 80.0})
 	_check("walkie restore: missing fields default to OFF + 100%", not p.walkie_on and is_equal_approx(p.walkie_charge, 100.0))
 	# --- death turns the radio off and reports ---
 	p.set_walkie_power(true)
@@ -1566,10 +2021,10 @@ func _test_walkie_state() -> void:
 func _test_grant_overflow() -> void:
 	_section("M4: no lost grants (overflow dropped at the owner's feet)")
 	var full_inv: Array = [
-		{"id": "flashlight", "count": 1},
+		{"id": "keycard", "count": 1},
 		{"id": "walkie_talkie", "count": 1},
 		{"id": "battery_pack", "count": 3},
-		{"id": "keycard", "count": 1},
+		{"id": "motion_sensor", "count": 1},
 	]
 	var p := PlayerController.new()
 	p.setup(1, {"name": "Grant Tester", "uuid": "uuid-grant", "suit_color": Color(0.3, 0.5, 0.7), "visor": "standard", "alive": true}, true)
@@ -1606,7 +2061,7 @@ func _test_grant_overflow() -> void:
 	p._grant_item_local("research_data", 7)
 	_check("auto-bank currency is banked (routed to GameSession.add_run_currency) even when the inventory is full: no drop, no inventory slot", str(p.last_grant_bank.get("kind", "")) == "research" and int(p.last_grant_bank.get("amount", 0)) == 7 and p.grant_drop_count == drops_before and not p.inventory.has_item("research_data"), str(p.last_grant_bank))
 	# --- Partial fit: only the un-added remainder is dropped (no loss, no duplication) ---
-	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 3}, null], "health": 100.0, "battery": 100.0})
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 3}, null], "health": 100.0, "battery": 100.0})
 	await get_tree().process_frame
 	_check("setup: one free slot, battery stack already maxed at 3", p.inventory.get_slot(3).is_empty() and p.inventory.count_item("battery_pack") == 3 and p.inventory.can_add("battery_pack", 3) and not p.inventory.can_add("battery_pack", 4))
 	var drops_partial: int = p.grant_drop_count
@@ -1718,7 +2173,7 @@ func _test_heal_and_upgrade_stats() -> void:
 		_check("battery ratio vs max battery: full 138/138 -> ratio 1.0", is_equal_approx(p.get_battery_ratio(), 1.0) and is_equal_approx(p.max_battery, 138.0))
 		p.flashlight_battery = 69.0
 		_check("battery ratio vs max battery: 69/138 -> ratio 0.5", is_equal_approx(p.get_battery_ratio(), 0.5))
-		p.inventory.from_array([{"id": "battery_pack", "count": 2}, {"id": "flashlight", "count": 1}, null, null])
+		p.inventory.from_array([{"id": "battery_pack", "count": 2}, {"id": "keycard", "count": 1}, null, null])
 		await get_tree().process_frame
 		p.selected_slot = 0
 		await get_tree().process_frame
@@ -1760,7 +2215,7 @@ func _test_m4_edge_cases() -> void:
 	await get_tree().physics_frame
 	p.flashlight_battery = 40.0   # not full: battery packs are usable
 	p.inventory.from_array([
-		{"id": "flashlight", "count": 1},
+		{"id": "keycard", "count": 1},
 		{"id": "walkie_talkie", "count": 1},
 		{"id": "battery_pack", "count": 2},
 		{"id": "motion_sensor", "count": 1},
@@ -1830,7 +2285,7 @@ func _test_m4_edge_cases() -> void:
 	await get_tree().process_frame
 	_check("death mid-ghost: queued ghost node freed after the frame (no leftover ghost children)", p._vm_ghost_root.get_child_count() == 0 and not bool(p.get_viewmodel_state().get("visible", true)))
 	# Restore for the timer + walkie checks (slot 3 = stun baton).
-	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 3}, {"id": "stun_baton", "count": 1}], "health": 100.0, "battery": 100.0})
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 3}, {"id": "stun_baton", "count": 1}], "health": 100.0, "battery": 100.0})
 	await get_tree().process_frame
 	await get_tree().physics_frame
 	await get_tree().process_frame
@@ -1839,14 +2294,14 @@ func _test_m4_edge_cases() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	p.use_selected_item()
-	_check("stun baton use: swing starts, cooldown = 1.0 s, anim 'stun_swing'", is_equal_approx(p._stun_cooldown, PlayerController.STUN_COOLDOWN) and p._stun_cooldown > 0.9 and str(p.get_viewmodel_state().get("anim", "")) == "stun_swing", "cd=%.3f anim=%s" % [p._stun_cooldown, str(p.get_viewmodel_state().get("anim", ""))])
+	_check("stun baton use: swing starts, cooldown = 1.4 s (M5), anim 'stun_swing'", is_equal_approx(p._stun_cooldown, PlayerController.STUN_COOLDOWN) and is_equal_approx(PlayerController.STUN_COOLDOWN, 1.4) and p._stun_cooldown > 1.3 and str(p.get_viewmodel_state().get("anim", "")) == "stun_swing", "cd=%.3f anim=%s" % [p._stun_cooldown, str(p.get_viewmodel_state().get("anim", ""))])
 	p.use_selected_item()   # blocked by the cooldown: no restart to 1.0
 	await get_tree().physics_frame
 	await get_tree().physics_frame
 	var cd1: float = p._stun_cooldown
 	await get_tree().create_timer(0.25).timeout
 	var cd2: float = p._stun_cooldown
-	_check("stun cooldown is not restarted while cooling down and decays over time", cd1 < 1.0 and cd2 < cd1 and cd2 > 0.0, "cd1=%.3f cd2=%.3f" % [cd1, cd2])
+	_check("stun cooldown is not restarted while cooling down and decays over time", cd1 < PlayerController.STUN_COOLDOWN and cd2 < cd1 and cd2 > 0.0, "cd1=%.3f cd2=%.3f" % [cd1, cd2])
 	# --- Motion sensor timer (25 s, decays in real time, clamps at 0; HUD reads motion_sensor_time) ---
 	p.inventory.remove_from_slot(2, -1)
 	await get_tree().process_frame
@@ -1878,7 +2333,7 @@ func _test_m4_edge_cases() -> void:
 	_check("hallucination expiry: timer 0, camera FX reset (fov / roll / offset restored), overlay flag cleared", is_equal_approx(p.hallucination_time, 0.0) and not p._camera_fx_active and is_equal_approx(p.camera.fov, PlayerController.BASE_FOV) and p.camera.position.length() < 0.0001 and p.camera.rotation.length() < 0.0001)
 	p.hallucination_started.disconnect(h_cb)
 	# --- Walkie carried-change reporting: drop / reacquire reports immediately, then stays quiet ---
-	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 100.0, "battery": 100.0, "walkie_on": true, "walkie_charge": 90.0})
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 100.0, "battery": 100.0, "walkie_on": true, "walkie_charge": 90.0})
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check("walkie setup: carried + ON + 90%", p.has_walkie() and p.is_walkie_on() and absf(p.walkie_charge - 90.0) < 0.1, "charge=%.2f" % p.walkie_charge)
@@ -1929,7 +2384,7 @@ func _test_scene_transition_fp_restore() -> void:
 	var b := PlayerController.new()
 	b.setup(1, {"name": "Lead Tester", "uuid": "uuid-lead", "suit_color": Color(0.3, 0.5, 0.75), "visor": "split", "alive": true}, true)
 	b.apply_restore_state({
-		"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "keycard", "count": 1}],
+		"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "motion_sensor", "count": 1}],
 		"health": 70.0,
 		"battery": 55.0,
 		"walkie_on": true,
@@ -1953,8 +2408,8 @@ func _test_scene_transition_fp_restore() -> void:
 		_check("transition: FP lens glow dome rebuilt on layer 2 without shadows, dark while the light is off", l_glow != null and l_glow.visible and int(l_glow.layers) == 2 and l_glow.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and b.avatar._fp_lens_glow_mat != null and b.avatar._fp_lens_glow_mat.emission_energy_multiplier <= 0.001)
 	_check("transition: chest flashlight re-parented to the new avatar at the FP chest lens (tilted lamp lens: 0, 1.217, -0.473)", b.flashlight.get_parent() == b.avatar and b.flashlight.position.distance_to(b.avatar.get_current_lamp_position()) < 0.01 and b.flashlight.position.distance_to(Vector3(0.0, 1.2168, -0.4725)) < 0.02 and not b.flashlight.visible, "%s vs %s" % [str(b.flashlight.position), str(b.avatar.get_current_lamp_position())])
 	var vmb: Dictionary = b.get_viewmodel_state()
-	_check("transition: viewmodel rebuilt under the new camera, hand art at resting scale 0.75, held item visible (flashlight)", b.viewmodel_root != null and b.viewmodel_root.get_parent() == b.camera and bool(vmb.get("visible", false)) and str(vmb.get("item_id", "")) == "flashlight" and bool(vmb.get("hand_art", false)) and absf(float(vmb.get("hand_scale", 0.0)) - PlayerController.VM_HAND_SCALE) < 0.001 and b._vm_ghost_root.get_child_count() == 0, str(vmb))
-	_check("transition: walkie restored ON at 80% and reported to the host cache; not equipped (flashlight selected), not transmitting", b.walkie_on and absf(b.walkie_charge - 80.0) < 0.3 and b.is_walkie_on() and b.walkie_report_count >= 1 and not b.walkie_equipped and not b.radio_active and not b.is_walkie_equipped(), "charge=%.2f reports=%d" % [b.walkie_charge, b.walkie_report_count])
+	_check("transition: viewmodel rebuilt under the new camera, hand art at resting scale 0.75, held item visible (keycard; no flashlight item)", b.viewmodel_root != null and b.viewmodel_root.get_parent() == b.camera and bool(vmb.get("visible", false)) and str(vmb.get("item_id", "")) == "keycard" and bool(vmb.get("hand_art", false)) and absf(float(vmb.get("hand_scale", 0.0)) - PlayerController.VM_HAND_SCALE) < 0.001 and b._vm_ghost_root.get_child_count() == 0, str(vmb))
+	_check("transition: walkie restored ON at 80% and reported to the host cache; not equipped (keycard selected), not transmitting", b.walkie_on and absf(b.walkie_charge - 80.0) < 0.3 and b.is_walkie_on() and b.walkie_report_count >= 1 and not b.walkie_equipped and not b.radio_active and not b.is_walkie_equipped(), "charge=%.2f reports=%d" % [b.walkie_charge, b.walkie_report_count])
 	_check("transition: timers clean (hallucination 0, motion sensor 0, stun cooldown 0, camera FX off)", is_equal_approx(b.hallucination_time, 0.0) and is_equal_approx(b.motion_sensor_time, 0.0) and is_equal_approx(b._stun_cooldown, 0.0) and not b._camera_fx_active)
 	# F on the new floor: light on from the chest lens, FP glow dome lit.
 	Input.action_press("flashlight")
@@ -1967,12 +2422,12 @@ func _test_scene_transition_fp_restore() -> void:
 	b._apply_damage_local(999.0, "Transition Test")
 	await get_tree().process_frame
 	_check("revive setup: dead player hidden (avatar + viewmodel hidden, walkie off)", not b.alive and not b.avatar.visible and not bool(b.get_viewmodel_state().get("visible", true)) and not b.walkie_on)
-	b.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 1}, null], "health": 60.0, "battery": 80.0, "walkie_on": true, "walkie_charge": 50.0})
+	b.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 1}, null], "health": 60.0, "battery": 80.0, "walkie_on": true, "walkie_charge": 50.0})
 	await get_tree().process_frame
 	await get_tree().physics_frame
 	await get_tree().process_frame
 	_check("revive in place: alive + visible again, FP body + glow dome restored (layer 2 / no shadows), light forced off, walkie ON at 50%", b.alive and b.avatar.visible and b.avatar.get_body_node().visible and b.avatar._fp_lens_glow != null and b.avatar._fp_lens_glow.visible and int(b.avatar._fp_lens_glow.layers) == 2 and b.avatar._fp_lens_glow.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and not b.flashlight_on and not b.flashlight.visible and b.walkie_on and absf(b.walkie_charge - 50.0) < 0.3 and b.is_walkie_on() and is_equal_approx(b.health, 60.0) and not bool(b.get_viewmodel_state().get("ghost", true)) and b._vm_ghost_root.get_child_count() == 0, "charge=%.2f" % b.walkie_charge)
-	_check("revive in place: viewmodel hand returns with the restored selected item, light origin stays at the chest lens", bool(b.get_viewmodel_state().get("visible", false)) and str(b.get_viewmodel_state().get("item_id", "")) == "flashlight" and b.avatar.is_first_person_view() and b.flashlight.position.distance_to(b.avatar.get_current_lamp_position()) < 0.02, str(b.get_viewmodel_state()))
+	_check("revive in place: viewmodel hand returns with the restored selected item (keycard), light origin stays at the chest lens", bool(b.get_viewmodel_state().get("visible", false)) and str(b.get_viewmodel_state().get("item_id", "")) == "keycard" and b.avatar.is_first_person_view() and b.flashlight.position.distance_to(b.avatar.get_current_lamp_position()) < 0.02, str(b.get_viewmodel_state()))
 	b.queue_free()
 	await get_tree().process_frame
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -2173,7 +2628,7 @@ func _test_roster_appearance_sync() -> void:
 	var l_glow: MeshInstance3D = p.avatar._fp_lens_glow
 	_check("local update_roster_info: callsign/chassis/suit/visor applied to the controller + avatar (model %s)" % p.avatar.get_art_model_id(), p.callsign == "Locker Unit Mk2" and p.avatar.callsign == "Locker Unit Mk2" and p.avatar.get_nameplate_node().text == "Locker Unit Mk2" and p.chassis == "bulwark" and p.avatar.get_chassis() == "bulwark" and p.avatar.get_art_model_id() == str(variant_ids["bulwark" if avail_b else "recon"]) and p.avatar.visor_style == "halo" and p.avatar.suit_color.is_equal_approx(suit_new) and p.visor_style == "halo" and p.suit_color.is_equal_approx(suit_new), "chassis=%s/%s callsign=%s" % [p.chassis, p.avatar.get_art_model_id(), p.callsign])
 	_check("local Locker update keeps FP view intact: dark FP palette + trim on the new chassis, layer 2 + no shadows, glow dome visible, helmet + visors hidden in FP view (halo remembered)", l_torso != null and l_torso.scale.distance_to(Vector3(0.92, 1.0, 0.88)) < 0.001 and int((l_torso as MeshInstance3D).layers) == 2 and (l_torso as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and _col_close((am.find_material(l_art, "Suit_Base") as StandardMaterial3D).albedo_color, Color(0.20, 0.22, 0.17, 1.0), 0.02) and not (al.find_part(l_art, "operator_helmet") as Node3D).visible and not (al.find_part(l_art, "operator_visor_halo") as Node3D).visible and not (al.find_part(l_art, "operator_visor_split") as Node3D).visible and l_glow != null and l_glow.visible and int(l_glow.layers) == 2 and p.avatar._fp_lens_glow_mat != null and p.avatar._fp_lens_glow_mat.emission_energy_multiplier <= 0.001, "layers=%d" % (int((l_torso as MeshInstance3D).layers) if l_torso != null else -1))
-	_check("local Locker update keeps gameplay state: chest light parented to the avatar at the FP chest lens, viewmodel hand + flashlight untouched, walkie/stats untouched", p.flashlight.get_parent() == p.avatar and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.01 and p.flashlight.position.distance_to(Vector3(0.0, 1.2168, -0.4725)) < 0.02 and bool(p.get_viewmodel_state().get("visible", false)) and str(p.get_viewmodel_state().get("item_id", "")) == "flashlight" and p.avatar._fp_lens_glow.get_parent() == p.avatar.get_lamp_node() and p.walkie_charge > 0.0, "light=%s" % str(p.flashlight.position))
+	_check("local Locker update keeps gameplay state: chest light parented to the avatar at the FP chest lens, viewmodel hand + held starter item (walkie) untouched, walkie/stats untouched", p.flashlight.get_parent() == p.avatar and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.01 and p.flashlight.position.distance_to(Vector3(0.0, 1.2168, -0.4725)) < 0.02 and bool(p.get_viewmodel_state().get("visible", false)) and str(p.get_viewmodel_state().get("item_id", "")) == "walkie_talkie" and p.avatar._fp_lens_glow.get_parent() == p.avatar.get_lamp_node() and p.walkie_charge > 0.0, "light=%s vm=%s" % [str(p.flashlight.position), str(p.get_viewmodel_state().get("item_id", ""))])
 	# Profile signal (Locker UI path): NetworkManager.profile_updated drives the local player.
 	NetworkManager.profile_updated.emit({"name": "Signal Unit", "suit_color": Color(0.9, 0.25, 0.2, 1.0), "visor": "veteran", "chassis": "searcher"})
 	await get_tree().process_frame
@@ -2256,7 +2711,7 @@ func _test_boot_standup() -> void:
 	p.request_stun_attack()
 	p.request_drop_selected()
 	p.set_walkie_power(false)
-	_check("booting: item use / stun swing / drop / walkie power toggle are ignored (inventory + walkie untouched)", not p.flashlight_on and p.inventory.has_item("flashlight") and str(p.inventory.get_slot(0).get("id", "")) == "flashlight" and p.inventory.has_item("walkie_talkie") and absf(p._stun_cooldown) < 0.0001 and p.walkie_on)
+	_check("booting: item use / stun swing / drop / walkie power toggle are ignored (inventory + walkie untouched; starter kit = walkie only in slot 0, no flashlight item)", not p.flashlight_on and p.inventory.to_array() == [{"id": "walkie_talkie", "count": 1}, null, null, null] and not p.inventory.has_item("flashlight") and absf(p._stun_cooldown) < 0.0001 and p.walkie_on, str(p.inventory.to_array()))
 	Input.action_release("flashlight")
 	Input.action_release("slot_2")
 	Input.action_release("crouch")
@@ -2290,7 +2745,7 @@ func _test_boot_standup() -> void:
 		py = float(v)
 		max_y = maxf(max_y, float(v))
 	_check("boot: completes automatically after the rise + settle; eye reaches exactly standing height (1.68) monotonically", not p.is_boot_sequence_active() and not p.boot_active and guard < 60 and rise_mono and absf(max_y - 1.68) < 0.001 and absf(p.head.position.y - 1.68) < 0.001 and absf(p.head.rotation.x - p._pitch) < 0.001 and absf(p.head.rotation.z) < 0.001 and absf(p.head.position.x) < 0.001, "guard=%d max=%.3f eye=%.3f rot=%s" % [guard, max_y, p.head.position.y, str(p.head.rotation)])
-	_check("boot complete: viewmodel hand + held flashlight restored (viewmodel_active true, ghost empty), robot body still FP", bool(p.get_viewmodel_state().get("visible", false)) and str(p.get_viewmodel_state().get("item_id", "")) == "flashlight" and p.viewmodel_root.visible and p.avatar._viewmodel_active and p.avatar.is_first_person_view() and p._vm_ghost_root.get_child_count() == 0, str(p.get_viewmodel_state()))
+	_check("boot complete: viewmodel hand + held starter item (walkie_talkie) restored (viewmodel_active true, ghost empty), robot body still FP", bool(p.get_viewmodel_state().get("visible", false)) and str(p.get_viewmodel_state().get("item_id", "")) == "walkie_talkie" and p.viewmodel_root.visible and p.avatar._viewmodel_active and p.avatar.is_first_person_view() and p._vm_ghost_root.get_child_count() == 0, str(p.get_viewmodel_state()))
 	_check("boot complete: radio stayed off (V held during boot no longer transmits until re-pressed after release)", not p.radio_active and p.is_walkie_on())
 	Input.action_release("radio_transmit")
 	await get_tree().process_frame
@@ -2337,7 +2792,7 @@ func _test_boot_standup() -> void:
 	# --- Death during boot restores immediately; hand stays hidden because the player is dead ---
 	p._apply_damage_local(999.0, "Boot Test")
 	_check("death during boot: boot ends immediately (flag cleared, eye/pitch restored), hand stays hidden (dead)", not p.is_boot_sequence_active() and not p.boot_active and p.alive == false and absf(p.head.position.y - 1.68) < 0.001 and absf(p.head.rotation.z) < 0.001 and not p.viewmodel_root.visible and not bool(p.get_viewmodel_state().get("visible", true)))
-	p.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 100.0, "battery": 100.0})
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 100.0, "battery": 100.0})
 	await get_tree().process_frame
 	await get_tree().physics_frame
 	await get_tree().process_frame
@@ -2360,6 +2815,1027 @@ func _test_boot_standup() -> void:
 	await get_tree().process_frame
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	await get_tree().process_frame
+
+
+# ===========================================================================
+# M5: meta + run upgrade composition
+# ===========================================================================
+
+func _vending_max(offer_id: String) -> int:
+	for entry in GameSession.VENDING_OFFERINGS:
+		if str((entry as Dictionary).get("id", "")) == offer_id:
+			return int((entry as Dictionary).get("max_level", -1))
+	return -1
+
+
+func _test_m5_upgrade_composition() -> void:
+	_section("M5: meta + run upgrade composition (max levels, restore, death/revive, proxies)")
+	var nm: Node = get_node_or_null("/root/NetworkManager")
+	var had_meta: bool = (nm.profile as Dictionary).has("meta_upgrades")
+	var saved_meta: Variant = (nm.profile as Dictionary).get("meta_upgrades", null)
+	var saved_run: Dictionary = GameSession.run_upgrades.duplicate(true)
+	var saved_research: int = int(GameSession.research_total)
+	var saved_scrap: int = int(GameSession.scrap_total)
+	(nm.profile as Dictionary)["meta_upgrades"] = {}
+	GameSession.run_upgrades = {}
+	GameSession.run_upgrades_changed.emit({})
+	_check("M5 defs: 3 meta perks, max level 3 (vitality / battery / stamina)", nm.META_IDS == ["vitality", "battery", "stamina"] and int(nm.META_MAX_LEVEL) == 3 and is_equal_approx(float((nm.get_meta_bonuses() as Dictionary).get("max_health_add", -1.0)), 0.0))
+	_check("M5 defs: run upgrades max level 2 (flashlight_overcharge, suit_plating, runner_serum)", _vending_max("flashlight_overcharge") == 2 and _vending_max("suit_plating") == 2 and _vending_max("runner_serum") == 2)
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	_check("M5 baseline (no upgrades): HP 100, stamina 100, battery 100, range 14, regen x1.0 in fields + getters + beams", is_equal_approx(p.max_health, 100.0) and is_equal_approx(p.max_stamina, 100.0) and is_equal_approx(p.max_battery, 100.0) and is_equal_approx(p.health, 100.0) and is_equal_approx(p.flashlight_battery, 100.0) and is_equal_approx(p.get_light_range(), 14.0) and is_equal_approx(p._stamina_regen_mult(), 1.0) and is_equal_approx(p.flashlight.spot_range, 14.0) and is_equal_approx(p.avatar.get_flashlight_node().spot_range, 14.0))
+	# --- Meta perks at max level (3/3/3), delivered through profile_updated (what purchase_meta_upgrade emits) ---
+	(nm.profile as Dictionary)["meta_upgrades"] = {"vitality": 3, "battery": 3, "stamina": 3}
+	nm.profile_updated.emit((nm.profile as Dictionary).duplicate(true))
+	_check("M5 meta max (3/3/3): HP 130 (+10/lvl), battery 145 (100 x 1.45), stamina 130 (+10/lvl); fields + getters agree; full HP/charge scale up", is_equal_approx(p.get_max_health(), 130.0) and is_equal_approx(p.get_max_battery(), 145.0) and is_equal_approx(p.get_max_stamina(), 130.0) and is_equal_approx(p.max_health, 130.0) and is_equal_approx(p.max_battery, 145.0) and is_equal_approx(p.max_stamina, 130.0) and is_equal_approx(p.health, 130.0) and is_equal_approx(p.flashlight_battery, 145.0), "hp=%.1f/%.1f bat=%.1f/%.1f st=%.1f/%.1f" % [p.health, p.max_health, p.flashlight_battery, p.max_battery, p.stamina, p.max_stamina])
+	# Ratio preserved when meta perks change: 50% HP / 40% battery / 25% stamina at 3/3/3 -> 1/1/1.
+	p.health = 65.0
+	p.flashlight_battery = 58.0
+	p.stamina = 32.5
+	(nm.profile as Dictionary)["meta_upgrades"] = {"vitality": 1, "battery": 1, "stamina": 1}
+	nm.profile_updated.emit((nm.profile as Dictionary).duplicate(true))
+	_check("M5 meta change preserves ratios (50% HP / 40% battery / 25% stamina -> 55/110, 46/115, 27.5/110)", is_equal_approx(p.max_health, 110.0) and is_equal_approx(p.health, 55.0) and is_equal_approx(p.max_battery, 115.0) and is_equal_approx(p.flashlight_battery, 46.0) and is_equal_approx(p.max_stamina, 110.0) and is_equal_approx(p.stamina, 27.5), "hp=%.2f/%.1f bat=%.2f/%.1f st=%.2f/%.1f" % [p.health, p.max_health, p.flashlight_battery, p.max_battery, p.stamina, p.max_stamina])
+	(nm.profile as Dictionary)["meta_upgrades"] = {"vitality": 3, "battery": 3, "stamina": 3}
+	nm.profile_updated.emit((nm.profile as Dictionary).duplicate(true))
+	# --- Run upgrades at max level (2/2/2), delivered through run_upgrades_changed ---
+	GameSession.run_upgrades = {"flashlight_overcharge": 2, "suit_plating": 2, "runner_serum": 2}
+	GameSession.run_upgrades_changed.emit((GameSession.run_upgrades as Dictionary).duplicate(true))
+	_check("M5 max meta + run: HP 190 (100+30+60), battery 203 (100 x 1.45 x 1.4), stamina 180 (100+30+50), range 18.2 (14 x 1.3), regen x1.4", is_equal_approx(p.get_max_health(), 190.0) and is_equal_approx(p.max_health, 190.0) and is_equal_approx(p.get_max_battery(), 203.0) and is_equal_approx(p.max_battery, 203.0) and is_equal_approx(p.get_max_stamina(), 180.0) and is_equal_approx(p.max_stamina, 180.0) and is_equal_approx(p.get_light_range(), 18.2) and is_equal_approx(p._stamina_regen_mult(), 1.4), "hp=%.2f bat=%.2f st=%.2f range=%.2f regen=%.2f" % [p.max_health, p.max_battery, p.max_stamina, p.get_light_range(), p._stamina_regen_mult()])
+	_check("M5 max: ratios preserved through the run-upgrade refresh (110->190 HP: 55->95, 115->203 battery: 46->81.2, 110->180 stamina: 27.5->45)", is_equal_approx(p.health, 95.0) and is_equal_approx(p.flashlight_battery, 81.2) and is_equal_approx(p.stamina, 45.0), "hp=%.2f bat=%.2f st=%.2f" % [p.health, p.flashlight_battery, p.stamina])
+	_check("M5 max: range 18.2 applied to both beams (controller chest light + avatar own light)", is_equal_approx(p.flashlight.spot_range, 18.2) and is_equal_approx(p.avatar.get_flashlight_node().spot_range, 18.2), "%.2f / %.2f" % [p.flashlight.spot_range, p.avatar.get_flashlight_node().spot_range])
+	# Heals / battery pack / regen at upgraded maxima.
+	p.heal_local(9999.0)
+	_check("M5 max: Med-Gel style full heal fills to 190 (not 100/130)", is_equal_approx(p.health, 190.0))
+	p.inventory.from_array([{"id": "battery_pack", "count": 1}, {"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, null])
+	await get_tree().process_frame
+	p.selected_slot = 0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	p.flashlight_battery = 30.0
+	p.use_selected_item()
+	_check("M5 max: battery pack restores 60% of 203 = 121.8 -> 30 + 121.8 = 151.8 (ratio 0.748)", is_equal_approx(p.flashlight_battery, 30.0 + 203.0 * 0.6) and absf(p.get_battery_ratio() - 151.8 / 203.0) < 0.001, "bat=%.2f ratio=%.3f" % [p.flashlight_battery, p.get_battery_ratio()])
+	p.stamina = 0.0
+	p._stamina_regen_delay = 0.0
+	p.sprinting = false
+	p._update_stamina(1.0)
+	_check("M5 max: stamina regen 12/s x 1.4 = 16.8 in 1 s (capped at 180)", is_equal_approx(p.stamina, 16.8), "st=%.3f" % p.stamina)
+	p.stamina = 175.0
+	p._update_stamina(1.0)
+	_check("M5 max: stamina regen clamps at the upgraded max 180", is_equal_approx(p.stamina, 180.0))
+	# --- Floor transition / restore carries the upgraded maxima ---
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, {"id": "motion_sensor", "count": 1}], "health": 95.0, "battery": 150.0, "walkie_on": true, "walkie_charge": 70.0})
+	_check("M5 restore (next floor): maxima re-derived at 190/203/180, health 95 (ratio 0.5), battery 150 (ratio 0.739), stamina full 180, range 18.2, walkie 70% kept", is_equal_approx(p.max_health, 190.0) and is_equal_approx(p.max_stamina, 180.0) and is_equal_approx(p.max_battery, 203.0) and is_equal_approx(p.health, 95.0) and is_equal_approx(p.flashlight_battery, 150.0) and is_equal_approx(p.stamina, 180.0) and is_equal_approx(p.get_light_range(), 18.2) and is_equal_approx(p.flashlight.spot_range, 18.2) and absf(p.get_battery_ratio() - 150.0 / 203.0) < 0.001 and absf(p.get_health_ratio() - 0.5) < 0.001 and p.walkie_on and absf(p.walkie_charge - 70.0) < 0.01, "hp=%.1f/%.1f bat=%.1f/%.1f" % [p.health, p.max_health, p.flashlight_battery, p.max_battery])
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}], "health": 10.0, "battery": 999.0})
+	_check("M5 restore: health floors at 50 (absolute), battery clamps to 203, 1-slot inventory kept (keycard)", is_equal_approx(p.health, 50.0) and is_equal_approx(p.flashlight_battery, 203.0) and p.inventory.count_item("keycard") == 1 and p.inventory.count_item("battery_pack") == 0)
+	p.heal_local(30.0)
+	_check("M5: suit-plating style +30 heal on a restored player: 50 -> 80 / 190", is_equal_approx(p.health, 80.0))
+	# --- Death / revive keeps the upgraded maxima ---
+	p._apply_damage_local(999.0, "M5 Test")
+	_check("M5 death: dead, health 0", not p.alive and is_equal_approx(p.health, 0.0))
+	p.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "walkie_talkie", "count": 1}], "health": 190.0, "battery": 203.0})
+	_check("M5 revive (airlock restore): HP 190 / battery 203 / stamina 180 / range 18.2 restored, health 190, battery 203", p.alive and is_equal_approx(p.max_health, 190.0) and is_equal_approx(p.health, 190.0) and is_equal_approx(p.max_battery, 203.0) and is_equal_approx(p.flashlight_battery, 203.0) and is_equal_approx(p.max_stamina, 180.0) and is_equal_approx(p.get_light_range(), 18.2))
+	# --- Mid-run meta cannot change through gameplay: ordinary gameplay/state refreshes keep the
+	#     meta-derived maxima constant (meta perks are only purchasable from the hub terminal). ---
+	var before_hp: float = p.get_max_health()
+	p._refresh_max_stats()
+	p._update_stamina(0.5)
+	p._apply_damage_local(20.0, "M5 Test")
+	p.heal_local(10.0)
+	GameSession.run_upgrades_changed.emit((GameSession.run_upgrades as Dictionary).duplicate(true))
+	_check("M5 mid-run: gameplay / state refreshes keep the meta-derived maxima constant (190 HP / 203 battery)", is_equal_approx(p.get_max_health(), before_hp) and is_equal_approx(p.max_health, 190.0) and is_equal_approx(p.max_battery, 203.0) and is_equal_approx(p.max_stamina, 180.0))
+	# --- Remote proxy: state ratios applied against the current upgraded maxima ---
+	var r := _make_remote_proxy(2)
+	host_add(r)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.0, 0.0, PlayerController.FLAG_ALIVE | PlayerController.FLAG_FLASHLIGHT, 0.5, 0.25, 0.0)
+	_check("M5 proxy: state ratios applied to the upgraded maxima (health 95/190, battery 50.75/203, stamina max 180, avatar light range 18.2)", is_equal_approx(r.max_health, 190.0) and is_equal_approx(r.health, 95.0) and is_equal_approx(r.max_battery, 203.0) and is_equal_approx(r.flashlight_battery, 203.0 * 0.25) and is_equal_approx(r.max_stamina, 180.0) and is_equal_approx(r.avatar.get_flashlight_node().spot_range, 18.2), "hp=%.2f/%.1f bat=%.2f/%.1f stmax=%.1f range=%.2f" % [r.health, r.max_health, r.flashlight_battery, r.max_battery, r.max_stamina, r.avatar.get_flashlight_node().spot_range])
+	r.queue_free()
+	p.queue_free()
+	await get_tree().process_frame
+	# Restore the real profile / run state.
+	if had_meta:
+		(nm.profile as Dictionary)["meta_upgrades"] = saved_meta
+	else:
+		(nm.profile as Dictionary).erase("meta_upgrades")
+	GameSession.run_upgrades = saved_run
+	GameSession.run_upgrades_changed.emit(saved_run.duplicate(true))
+	GameSession.research_total = saved_research
+	GameSession.scrap_total = saved_scrap
+
+
+# ===========================================================================
+# M5: inventory / save persistence
+# ===========================================================================
+
+func _test_m5_persistence() -> void:
+	_section("M5: inventory / save persistence (4 slots, stacks, empty kit, walkie, chassis-independent, leftover drops)")
+	var al: Script = load("res://scripts/art/asset_library.gd")
+	var has_bulwark: bool = bool(al.has_model("operator_body_bulwark"))
+	var saved: Dictionary = {
+		"inventory": [
+			{"id": "keycard", "count": 1},
+			{"id": "battery_pack", "count": 3},
+			{"id": "stun_baton", "count": 1},
+			{"id": "walkie_talkie", "count": 1},
+		],
+		"health": 80.0,
+		"battery": 60.0,
+		"walkie_on": true,
+		"walkie_charge": 63.5,
+	}
+	var pa := PlayerController.new()
+	pa.setup(1, {"name": "Persist A", "uuid": "uuid-pa", "suit_color": Color(0.3, 0.5, 0.7), "visor": "standard", "chassis": "recon", "alive": true}, true)
+	pa.apply_restore_state(saved)
+	pa.position = Vector3(2.0, 0.0, 3.0)
+	host_add(pa)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	var slots_a: Array = []
+	for i in 4:
+		var sl: Dictionary = pa.inventory.get_slot(i)
+		slots_a.append("%s:%d" % [str(sl.get("id", "")), int(sl.get("count", 0))])
+	_check("restore all 4 full slots: keycard x1, battery_pack x3, stun_baton x1, walkie_talkie x1 (ids + stack counts)", slots_a == ["keycard:1", "battery_pack:3", "stun_baton:1", "walkie_talkie:1"], str(slots_a))
+	_check("restore carries health 80 / battery 60, walkie ON at ~63.5% (drains live while carried), selected slot 0, FP view + viewmodel keycard intact", is_equal_approx(pa.health, 80.0) and is_equal_approx(pa.flashlight_battery, 60.0) and pa.walkie_on and absf(pa.walkie_charge - 63.5) < 0.2 and pa.selected_slot == 0 and pa.avatar.is_first_person_view() and bool(pa.get_viewmodel_state().get("visible", false)) and str(pa.get_viewmodel_state().get("item_id", "")) == "keycard", "hp=%.1f bat=%.1f wk=%.2f" % [pa.health, pa.flashlight_battery, pa.walkie_charge])
+	# Same saved state on a different chassis -> identical result, model kept.
+	var alt_chassis: String = "bulwark" if has_bulwark else "searcher"
+	var pb := PlayerController.new()
+	pb.setup(1, {"name": "Persist B", "uuid": "uuid-pb", "suit_color": Color(0.5, 0.4, 0.3), "visor": "veteran", "chassis": alt_chassis, "alive": true}, true)
+	pb.apply_restore_state(saved)
+	host_add(pb)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	var slots_b: Array = []
+	for i in 4:
+		var sl2: Dictionary = pb.inventory.get_slot(i)
+		slots_b.append("%s:%d" % [str(sl2.get("id", "")), int(sl2.get("count", 0))])
+	_check("restore is chassis-independent: another chassis restores the identical inventory + walkie state and keeps its model (%s)" % pb.avatar.get_art_model_id(), slots_b == slots_a and is_equal_approx(pb.health, 80.0) and is_equal_approx(pb.flashlight_battery, 60.0) and pb.walkie_on and absf(pb.walkie_charge - 63.5) < 0.2 and pb.avatar.get_chassis() == alt_chassis and pb.avatar.get_art_model_id() == ("operator_body_bulwark" if has_bulwark else "operator_body_searcher"), "%s / %s" % [str(slots_b), pb.avatar.get_art_model_id()])
+	# Inventory report round-trips through JSON (the shape GameSession stores/loads).
+	var reported: Array = pa.inventory.to_array()
+	var parsed: Variant = JSON.parse_string(JSON.stringify(reported))
+	var p_arr: Array = parsed as Array if parsed is Array else []
+	_check("reported inventory survives a JSON round-trip (ids + counts preserved for save/load)", p_arr.size() == 4 and str((p_arr[1] as Dictionary).get("id", "")) == "battery_pack" and int((p_arr[1] as Dictionary).get("count", 0)) == 3 and str((p_arr[3] as Dictionary).get("id", "")) == "walkie_talkie" and p_arr[2] is Dictionary, str(parsed))
+	# Stack clamping in restore.
+	pb.apply_restore_state({"inventory": [{"id": "battery_pack", "count": 9}, {"id": "keycard", "count": 4}, null, null], "health": 90.0})
+	_check("restore clamps stacks to max in place (battery_pack 9 -> 3, non-stackable keycard 4 -> 1, empty slots stay empty)", int(pb.inventory.get_slot(0).get("count", 0)) == 3 and int(pb.inventory.get_slot(1).get("count", 0)) == 1 and pb.inventory.get_slot(2).is_empty() and pb.inventory.get_slot(3).is_empty(), str(pb.inventory.to_array()))
+	# Empty emergency kit restores as genuinely empty (no default kit injected).
+	pb.apply_restore_state({"inventory": [], "health": 100.0, "battery": 100.0})
+	_check("empty emergency kit (inventory: []): all 4 slots empty, no default kit injected", pb.inventory.to_array() == [null, null, null, null] and not pb.inventory.has_item("walkie_talkie") and not pb.inventory.has_item("keycard"))
+	pb.apply_restore_state({"inventory": [null, null, null, null], "health": 100.0})
+	_check("explicit 4 empty slots: stays empty", pb.inventory.to_array() == [null, null, null, null])
+	pb.apply_restore_state({"health": 100.0})
+	_check("restore without an inventory key and no gear: default starter kit (walkie_talkie only, slot 0; no handheld flashlight) supplied", pb.inventory.has_item("walkie_talkie") and pb.inventory.count_item("walkie_talkie") == 1 and not pb.inventory.has_item("flashlight") and pb.inventory.to_array() == [{"id": "walkie_talkie", "count": 1}, null, null, null], str(pb.inventory.to_array()))
+	pb.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, null, null, null], "health": 100.0})
+	_check("restore with a sparse custom kit keeps exactly that kit (keycard only)", pb.inventory.count_item("keycard") == 1 and not pb.inventory.has_item("walkie_talkie") and pb.inventory.count_item("battery_pack") == 0)
+	pb.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}, {"id": "motion_sensor", "count": 1}, null, null], "health": 100.0})
+	pb.apply_restore_state({"health": 100.0})
+	_check("restore without an inventory key but carrying a keycard + motion sensor: existing gear kept unchanged", pb.inventory.has_item("keycard") and pb.inventory.has_item("motion_sensor") and not pb.inventory.has_item("walkie_talkie") and pb.inventory.count_item("keycard") == 1 and pb.inventory.count_item("motion_sensor") == 1)
+	pb.apply_restore_state({"inventory": [{"id": "keycard", "count": 1}], "health": 100.0})
+	pb.apply_restore_state({"health": 100.0})
+	_check("restore without an inventory key but carrying only a keycard: gear kept (no default kit injected over existing items)", pb.inventory.has_item("keycard") and not pb.inventory.has_item("walkie_talkie"))
+	# Legacy save cleanup through restore: deprecated handheld flashlight ids are dropped cleanly.
+	pb.apply_restore_state({"inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "flashlight", "count": 1}, {"id": "keycard", "count": 1}], "health": 100.0})
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("legacy save restore: 'flashlight' entries drop to empty slots, valid items stay, selected slot focuses the first carried item (viewmodel shows the walkie)", pb.inventory.get_slot(0).is_empty() and str(pb.inventory.get_slot(1).get("id", "")) == "walkie_talkie" and pb.inventory.get_slot(2).is_empty() and str(pb.inventory.get_slot(3).get("id", "")) == "keycard" and pb.selected_slot == 1 and not pb.inventory.has_item("flashlight") and str(pb.get_viewmodel_state().get("item_id", "")) == "walkie_talkie", "inv=%s sel=%d vm=%s" % [str(pb.inventory.to_array()), pb.selected_slot, str(pb.get_viewmodel_state().get("item_id", ""))])
+	pb.selected_slot = 3
+	pb.apply_restore_state({"inventory": [{"id": "battery_pack", "count": 2}, null, {"id": "keycard", "count": 1}, null], "health": 100.0})
+	_check("restore re-focuses the first carried slot when the previously selected slot is empty", pb.selected_slot == 0 and pb.inventory.count_item("battery_pack") == 2 and pb.inventory.count_item("keycard") == 1)
+	# --- Leftover grant drops land at the restored player's current feet ---
+	pa.apply_restore_state(saved)
+	pa.global_position = Vector3(8.0, 0.0, -6.0)
+	await get_tree().process_frame
+	pa._grant_item_local("motion_sensor", 1)
+	var rec: Dictionary = pa.last_grant_drop
+	var p0: Vector3 = (rec.get("positions", []) as Array)[0] if not (rec.get("positions", []) as Array).is_empty() else Vector3.ZERO
+	_check("restore + overflow grant: leftover drop position follows the restored player's current feet at ground level (8, y = DROP_MIN_Y, -6); restored stacks/walkie untouched", int(rec.get("dropped", 0)) == 1 and absf(p0.x - 8.0) < 0.01 and absf(p0.z + 6.0) < 0.01 and p0.y >= PlayerController.DROP_MIN_Y - 0.001 and int(pa.inventory.get_slot(1).get("count", 0)) == 3 and int(pa.inventory.get_slot(0).get("count", 0)) == 1 and pa.walkie_on and absf(pa.walkie_charge - 63.5) < 0.2, "%s pos=%s" % [str(rec), str(pa.global_position)])
+	# --- WorldItem keeps id + count (the payload of a drop request) ---
+	var wi := WorldItem.new()
+	wi.setup("battery_pack", 3)
+	_check("WorldItem setup keeps id + stack count (drop payload: battery_pack x3)", str(wi.item_id) == "battery_pack" and wi.get_count() == 3 and wi.get_interact_prompt(null) == "(E) Pick up Battery Pack x3", wi.get_interact_prompt(null))
+	var wi2 := WorldItem.new()
+	wi2.setup("stun_baton", 1)
+	_check("WorldItem setup keeps single-item id + count 1 (no xN suffix)", str(wi2.item_id) == "stun_baton" and wi2.get_count() == 1 and wi2.get_interact_prompt(null) == "(E) Pick up Stun Baton", wi2.get_interact_prompt(null))
+	wi.free()
+	wi2.free()
+	pa.queue_free()
+	pb.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
+# M5: item balance - stun baton cooldown + per-enemy stun resistance
+# ===========================================================================
+
+func _test_m5_stun_balance() -> void:
+	_section("M5: item balance - stun baton cooldown + per-enemy stun resistance")
+	_check("stun tuning: 2.4 m reach, cone dot > 0.25, 1.4 s swing cooldown, 8 s per-enemy lockout (5 s stun + >= 3 s recovery -> no perma-lock)", is_equal_approx(PlayerController.STUN_REACH, 2.4) and is_equal_approx(PlayerController.STUN_CONE_DOT, 0.25) and is_equal_approx(PlayerController.STUN_COOLDOWN, 1.4) and is_equal_approx(PlayerController.STUN_LOCKOUT_TIME, 8.0) and PlayerController.STUN_LOCKOUT_TIME - 5.0 >= 3.0)
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	p.inventory.from_array([{"id": "stun_baton", "count": 1}, {"id": "keycard", "count": 1}, null, null])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	p.selected_slot = 0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var e1 := FakeEnemy.new()
+	e1.position = Vector3(0.0, 0.0, -1.4)
+	host_add(e1)
+	e1.add_to_group("enemies")
+	var e2 := FakeEnemy.new()
+	e2.position = Vector3(0.5, 0.0, -1.6)
+	host_add(e2)
+	e2.add_to_group("enemies")
+	await get_tree().process_frame
+	var notes: Array = []
+	var note_cb: Callable = func(t: String) -> void: notes.append(t)
+	# First swing: nearest enemy (e1) stunned, cooldown + lockout recorded.
+	p.use_selected_item()
+	_check("stun: first swing hits the nearest enemy (e1), 1.4 s cooldown, 8 s lockout recorded", e1.stun_calls.size() == 1 and e2.stun_calls.size() == 0 and is_equal_approx(p._stun_cooldown, 1.4) and p._stun_lockout.has(e1.get_instance_id()) and absf(float(p._stun_lockout[e1.get_instance_id()]) - (p._stun_clock + PlayerController.STUN_LOCKOUT_TIME)) < 0.01, "e1=%d e2=%d cd=%.2f lockout=%s" % [e1.stun_calls.size(), e2.stun_calls.size(), p._stun_cooldown, str(p._stun_lockout)])
+	p.request_stun_attack()
+	_check("stun: immediate second swing blocked by the 1.4 s cooldown (no extra request)", e1.stun_calls.size() == 1 and e2.stun_calls.size() == 0)
+	# Cooldown over, e1 still locked -> skipped; the next eligible enemy in the cone (e2) is hit instead.
+	p._stun_cooldown = 0.0
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p.request_stun_attack()
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("stun resistance: a locked enemy is skipped and the next eligible enemy in the cone (e2) is stunned instead", e1.stun_calls.size() == 1 and e2.stun_calls.size() == 1 and p._stun_lockout.has(e2.get_instance_id()) and notes.has("Stun baton discharged!"), "e1=%d e2=%d notes=%s" % [e1.stun_calls.size(), e2.stun_calls.size(), str(notes)])
+	# Only locked enemies left -> swing is resisted (no request_stun call) with a notice.
+	p._stun_cooldown = 0.0
+	notes.clear()
+	GameSession.notification_posted.connect(note_cb)
+	p.request_stun_attack()
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("stun resistance: with only locked targets in the cone the swing is resisted (no extra stun, no perma-lock) + notice", e1.stun_calls.size() == 1 and e2.stun_calls.size() == 1 and notes.has("Stun resisted — target is still recovering."), "e1=%d e2=%d notes=%s" % [e1.stun_calls.size(), e2.stun_calls.size(), str(notes)])
+	# Lockout expires with the local stun clock (expired entries are pruned each physics frame).
+	p._stun_clock = float(p._stun_lockout[e1.get_instance_id()]) + 0.01
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("stun lockout expires: expired entries are pruned from the table", not p._stun_lockout.has(e1.get_instance_id()), str(p._stun_lockout))
+	p._stun_cooldown = 0.0
+	p.request_stun_attack()
+	_check("stun: once the lockout has expired the enemy can be stunned again (request_stun sent)", e1.stun_calls.size() == 2 and e2.stun_calls.size() == 1, "e1=%d e2=%d" % [e1.stun_calls.size(), e2.stun_calls.size()])
+	# Death / restore clear the lockout + cooldown (fresh life, fresh resistance table).
+	p._apply_damage_local(999.0, "Stun Test")
+	_check("stun: death clears lockout + cooldown", p._stun_lockout.is_empty() and is_equal_approx(p._stun_cooldown, 0.0))
+	p.apply_restore_state({"inventory": [{"id": "stun_baton", "count": 1}, {"id": "keycard", "count": 1}], "health": 100.0})
+	p._stun_cooldown = 1.2
+	p._stun_lockout[e1.get_instance_id()] = 99.0
+	p.apply_restore_state({"inventory": [{"id": "stun_baton", "count": 1}, {"id": "keycard", "count": 1}], "health": 100.0})
+	_check("stun: restore clears lockout + cooldown", p._stun_lockout.is_empty() and is_equal_approx(p._stun_cooldown, 0.0))
+	e1.queue_free()
+	e2.queue_free()
+	p.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
+# Expansion M1: handheld flashlight removed; chest lamp is the sole light with an
+# additive beam cone and a smoothed / swayed aim (local + remote / Mimic avatars)
+# ===========================================================================
+
+## Beam range a cone represents: ArtFx cones carry their light range as metadata, the built-in
+## fallback cone is a unit cone scaled to (radius, radius, length) = (tan(A/2)*R, ..., R).
+func _cone_range_m(cone: Node3D) -> float:
+	if cone == null or not is_instance_valid(cone):
+		return -1.0
+	if cone.has_meta("art_cone_light_range"):
+		return float(cone.get_meta("art_cone_light_range"))
+	return cone.scale.z
+
+
+func _test_expansion_m1_chest_lamp() -> void:
+	_section("Expansion M1: chest lamp sole light, beam cone, smoothed/swayed aim, remote/Mimic sync")
+	# --- Local player: starter kit walkie-only, empty slot shows no hand, F = sole lamp toggle ---
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	_check("M1 starter kit: walkie_talkie x1 in slot 0, slots 1-3 empty (no handheld flashlight)", p.inventory.to_array() == [{"id": "walkie_talkie", "count": 1}, null, null, null] and p.selected_slot == 0, str(p.inventory.to_array()))
+	_check("M1 slot 0 holds the walkie in the hand viewmodel (hand art + item art)", str(p.get_viewmodel_state().get("item_id", "")) == "walkie_talkie" and bool(p.get_viewmodel_state().get("visible", false)) and bool(p.get_viewmodel_state().get("item_art", false)), str(p.get_viewmodel_state()))
+	p.selected_slot = 2
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("M1 empty hotbar slot: no hand is shown", not bool(p.get_viewmodel_state().get("visible", true)) and str(p.get_viewmodel_state().get("item_id", "x")) == "", str(p.get_viewmodel_state()))
+	p.selected_slot = 0
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check("M1 chest lamp starts OFF (no light, no cone yet or hidden)", not p.flashlight_on and not p.flashlight.visible)
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("M1 F toggles the chest lamp ON (chest light visible, spot range == light range)", p.flashlight_on and p.flashlight.visible and p.is_flashlight_active() and is_equal_approx(p.flashlight.spot_range, p.get_light_range()))
+	var cone: Node3D = p._local_lamp_cone
+	_check("M1 local cone is created, visible, parented under the local chest light", cone != null and is_instance_valid(cone) and cone.get_parent() == p.flashlight and cone.visible, "cone=%s" % str(cone))
+	var cone_gi: GeometryInstance3D = cone as GeometryInstance3D
+	var cone_mi: MeshInstance3D = cone as MeshInstance3D
+	var cone_mat: Material = cone_mi.material_override if cone_mi != null else null
+	var fx_script: Script = load("res://scripts/art/fx_library.gd") if ResourceLoader.exists("res://scripts/art/fx_library.gd") else null
+	var using_art: bool = fx_script != null and bool(p.avatar.is_using_art_lamp_cone()) and fx_script.has_method("make_lamp_cone")
+	_check("M1 local cone is an ArtFx cone when the FX library provides make_lamp_cone (built-in fallback otherwise)", using_art == bool(p.avatar.is_using_art_lamp_cone()) and (using_art == (fx_script != null and fx_script.has_method("make_lamp_cone"))), "using_art=%s fx=%s" % [str(using_art), str(fx_script != null)])
+	_check("M1 local cone: layer 2 only (never obscures the FP view / not lit by the fill light), no shadows, mesh present", cone_gi != null and int(cone_gi.layers) == 2 and cone_gi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and cone_mi != null and cone_mi.mesh != null)
+	if using_art:
+		_check("M1 local cone (ArtFx): carries the ArtFx lamp-cone marker + subtle low-alpha setup", bool(cone.get_meta("art_lamp_cone", false)) and cone_mat != null and (cone_mat is ShaderMaterial or (cone_mat is StandardMaterial3D and (cone_mat as StandardMaterial3D).blend_mode == BaseMaterial3D.BLEND_MODE_ADD and (cone_mat as StandardMaterial3D).albedo_color.a <= 0.12)), "mat=%s" % str(cone_mat))
+	else:
+		_check("M1 local cone (fallback): unshaded additive, low alpha, no depth write, cull disabled", cone_mat is StandardMaterial3D and (cone_mat as StandardMaterial3D).shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED and (cone_mat as StandardMaterial3D).blend_mode == BaseMaterial3D.BLEND_MODE_ADD and (cone_mat as StandardMaterial3D).depth_draw_mode == BaseMaterial3D.DEPTH_DRAW_DISABLED and (cone_mat as StandardMaterial3D).cull_mode == BaseMaterial3D.CULL_DISABLED and (cone_mat as StandardMaterial3D).albedo_color.a <= 0.12)
+	_check("M1 local cone faces along the beam (-Z of the chest light), origin at the lens", (-cone.global_transform.basis.z.normalized()).dot((-p.flashlight.global_transform.basis.z.normalized())) > 0.999 and cone.global_position.distance_to(p.flashlight.global_position) < 1e-4)
+	_check("M1 local cone range follows the light range (14 m default)", absf(_cone_range_m(cone) - p.get_light_range()) < 0.01 and absf(p.get_light_range() - 14.0) < 0.001, "cone=%.2f range=%.2f" % [_cone_range_m(cone), p.get_light_range()])
+	# --- Focused corridor beam tuning (dark-corridor lighting pass): tight 22 deg line, hotter core ---
+	_check("M1 focused beam constants: SPOT_ANGLE 22 deg (was 28), energy 4.0-4.2 (was 3.2), spot attenuation 1.0-1.1, angle attenuation 1.1-1.3, base range 14 m, warm colour, drain 0.5%/s", is_equal_approx(PlayerController.SPOT_ANGLE, 22.0) and is_equal_approx(PlayerController.SPOT_ENERGY, 4.1) and PlayerController.SPOT_ATTENUATION >= 1.0 and PlayerController.SPOT_ATTENUATION <= 1.1 and PlayerController.SPOT_ANGLE_ATTENUATION >= 1.1 and PlayerController.SPOT_ANGLE_ATTENUATION <= 1.3 and is_equal_approx(PlayerController.FLASHLIGHT_BASE_RANGE, 14.0) and PlayerController.SPOT_COLOR.r > 0.95 and PlayerController.SPOT_COLOR.g >= 0.8 and PlayerController.SPOT_COLOR.b <= 0.8 and is_equal_approx(PlayerController.BATTERY_DRAIN_PER_SEC, 0.5), "angle=%.1f energy=%.2f att=%.2f angle_att=%.2f" % [PlayerController.SPOT_ANGLE, PlayerController.SPOT_ENERGY, PlayerController.SPOT_ATTENUATION, PlayerController.SPOT_ANGLE_ATTENUATION])
+	_check("M1 local chest light uses the focused tuning (angle 22, energy 4.1, spot attenuation 1.05, angle attenuation 1.2, warm colour, range 14, no shadows)", is_equal_approx(p.flashlight.spot_angle, 22.0) and is_equal_approx(p.flashlight.light_energy, 4.1) and p.flashlight.spot_attenuation >= 1.0 and p.flashlight.spot_attenuation <= 1.1 and p.flashlight.spot_angle_attenuation >= 1.1 and p.flashlight.spot_angle_attenuation <= 1.3 and is_equal_approx(p.flashlight.spot_range, 14.0) and _col_close(p.flashlight.light_color, Color(1.0, 0.88, 0.70, 1.0), 0.01) and not p.flashlight.shadow_enabled, "angle=%.1f energy=%.2f att=%.2f angle_att=%.2f" % [p.flashlight.spot_angle, p.flashlight.light_energy, p.flashlight.spot_attenuation, p.flashlight.spot_angle_attenuation])
+	var av_light: SpotLight3D = p.avatar.get_flashlight_node()
+	_check("M1 remote/Mimic parity: avatar's own chest light matches the focused local tuning (angle 22, energy 4.1, atten 1.05 / 1.2, warm) and LAMP_CONE_ANGLE_DEG == spot angle", is_equal_approx(PlayerAvatar.LIGHT_ANGLE, 22.0) and is_equal_approx(PlayerAvatar.LIGHT_ANGLE, p.flashlight.spot_angle) and is_equal_approx(PlayerAvatar.LIGHT_ENERGY, p.flashlight.light_energy) and is_equal_approx(PlayerAvatar.LIGHT_ATTENUATION, p.flashlight.spot_attenuation) and is_equal_approx(PlayerAvatar.LIGHT_ANGLE_ATTENUATION, p.flashlight.spot_angle_attenuation) and is_equal_approx(PlayerAvatar.LAMP_CONE_ANGLE_DEG, p.flashlight.spot_angle) and is_equal_approx(av_light.spot_angle, 22.0) and is_equal_approx(av_light.light_energy, 4.1) and _col_close(av_light.light_color, Color(1.0, 0.88, 0.70, 1.0), 0.01), "avatar angle=%.1f energy=%.2f cone_angle=%.1f" % [av_light.spot_angle, av_light.light_energy, PlayerAvatar.LAMP_CONE_ANGLE_DEG])
+	# Beam <-> cone alignment: the additive cone follows the same 22 deg beam and stays just inside
+	# the SpotLight3D's edge (ArtFx radius = tan(angle/2) * length * 0.85; fallback = exact 11 deg).
+	if using_art:
+		var art_len: float = float(cone.get_meta("art_cone_length", 0.0))
+		var art_rad: float = float(cone.get_meta("art_cone_radius", 0.0))
+		var cone_half_deg: float = rad_to_deg(atan2(art_rad, maxf(0.001, art_len)))
+		_check("M1 cone alignment (ArtFx): cone built for the 22 deg beam (art_cone_angle_deg 22, length = range*0.65 = 9.1 m), far half-angle inside the 22 deg spot edge (>= 80% of it) and narrower than the old 28 deg cone", is_equal_approx(float(cone.get_meta("art_cone_angle_deg", 0.0)), 22.0) and absf(art_len - clampf(14.0 * 0.65, 0.4, 24.0)) < 0.02 and absf(art_rad - maxf(0.06, tan(deg_to_rad(11.0)) * art_len * 0.85)) < 0.01 and cone_half_deg < 11.0 and cone_half_deg >= 8.8 and cone_half_deg < rad_to_deg(atan(tan(deg_to_rad(14.0)) * 0.85)), "len=%.2f rad=%.3f half=%.2f deg" % [art_len, art_rad, cone_half_deg])
+	else:
+		var fb_len: float = cone.scale.z
+		var fb_half_deg: float = rad_to_deg(atan2(cone.scale.x, maxf(0.001, fb_len)))
+		_check("M1 cone alignment (fallback): cone half-angle equals the 22 deg spot half-angle (11.0 deg), narrow line", absf(fb_half_deg - 11.0) < 0.05 and is_equal_approx(cone.scale.x, cone.scale.y), "half=%.2f deg scale=%s" % [fb_half_deg, str(cone.scale)])
+	# Upgrades retune the beam length: run upgrade -> spot range + cone range updated together.
+	var gs: Node = get_node_or_null("/root/GameSession")
+	var saved_run: Dictionary = {}
+	if gs != null:
+		saved_run = (gs.get("run_upgrades") as Dictionary).duplicate(true)
+		gs.set("run_upgrades", {"flashlight_overcharge": 2})
+		gs.emit_signal("run_upgrades_changed", {"flashlight_overcharge": 2})
+		await get_tree().process_frame
+		_check("M1 upgrade range (Overcharge 2 -> 18.2 m) retunes both the chest light and the additive cone", absf(p.get_light_range() - 18.2) < 0.001 and absf(p.flashlight.spot_range - 18.2) < 0.001 and absf(_cone_range_m(p._local_lamp_cone) - 18.2) < 0.01, "range=%.2f spot=%.2f cone=%.2f" % [p.get_light_range(), p.flashlight.spot_range, _cone_range_m(p._local_lamp_cone)])
+		if using_art:
+			var up_len: float = float(p._local_lamp_cone.get_meta("art_cone_length", 0.0))
+			var up_rad: float = float(p._local_lamp_cone.get_meta("art_cone_radius", 0.0))
+			_check("M1 upgrade retune keeps the focused beam (ArtFx): range 18.2 -> cone length 18.2*0.65 = 11.83 m, cone angle still 22 deg, radius grows proportionally, spot angle 22 / energy 4.1 unchanged", is_equal_approx(float(p._local_lamp_cone.get_meta("art_cone_angle_deg", 0.0)), 22.0) and absf(up_len - clampf(18.2 * 0.65, 0.4, 24.0)) < 0.02 and absf(up_rad - maxf(0.06, tan(deg_to_rad(11.0)) * up_len * 0.85)) < 0.01 and is_equal_approx(p.flashlight.spot_angle, 22.0) and is_equal_approx(p.flashlight.light_energy, 4.1), "len=%.2f rad=%.3f" % [up_len, up_rad])
+		else:
+			var fb_up_len: float = p._local_lamp_cone.scale.z
+			var fb_up_rad: float = p._local_lamp_cone.scale.x
+			_check("M1 upgrade retune keeps the focused beam (fallback): range 18.2 -> cone length 18.2 m, radius 18.2*tan(11 deg), spot angle 22 / energy 4.1 unchanged", absf(fb_up_len - 18.2) < 0.02 and absf(fb_up_rad - 18.2 * tan(deg_to_rad(11.0))) < 0.01 and is_equal_approx(p.flashlight.spot_angle, 22.0) and is_equal_approx(p.flashlight.light_energy, 4.1), "len=%.2f rad=%.3f" % [fb_up_len, fb_up_rad])
+		gs.set("run_upgrades", saved_run)
+		gs.emit_signal("run_upgrades_changed", saved_run.duplicate(true))
+		await get_tree().process_frame
+		_check("M1 upgrade removed: range and cone return to 14 m", absf(p.get_light_range() - 14.0) < 0.001 and absf(_cone_range_m(p._local_lamp_cone) - 14.0) < 0.01, "cone=%.2f" % _cone_range_m(p._local_lamp_cone))
+	# F OFF: light + cone hide together.
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("M1 F OFF hides the chest light and the cone", not p.flashlight_on and not p.flashlight.visible and not p._local_lamp_cone.visible)
+	# F ON again, then battery hits 0 -> lamp switches OFF, cone hides, F refuses to re-light.
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("M1 F ON again shows light + cone", p.flashlight_on and p.flashlight.visible and p._local_lamp_cone.visible)
+	p.flashlight_battery = 0.4
+	p._update_flashlight_battery(2.0)   # drains 1.0% -> clamps at 0, lamp auto-off
+	_check("M1 battery reaching 0 switches the lamp OFF and hides the cone immediately", not p.flashlight_on and is_equal_approx(p.flashlight_battery, 0.0) and not p.flashlight.visible and not p._local_lamp_cone.visible and not p.is_flashlight_active(), "bat=%.2f" % p.flashlight_battery)
+	var dead_notes: Array = []
+	var note_cb: Callable = func(t: String) -> void: dead_notes.append(t)
+	GameSession.notification_posted.connect(note_cb)
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	GameSession.notification_posted.disconnect(note_cb)
+	_check("M1 F with a dead battery refuses (notice, lamp + cone stay off)", not p.flashlight_on and not p.flashlight.visible and not p._local_lamp_cone.visible and dead_notes.has("Flashlight battery is dead. Use a battery pack."), str(dead_notes))
+	p.flashlight_battery = 100.0
+	p._apply_local_light()
+	Input.action_press("flashlight")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("flashlight")
+	await get_tree().process_frame
+	_check("M1 recharged + F: chest lamp + cone back ON", p.flashlight_on and p.flashlight.visible and p._local_lamp_cone.visible)
+
+	# --- Smoothed / swayed chest-beam aim (deterministic direct calls, no awaits in between) ---
+	_check("M1 aim constants: pitch clamp -35..+42 deg (local + avatar constants agree)", is_equal_approx(PlayerController.LIGHT_AIM_PITCH_MIN, deg_to_rad(-35.0)) and is_equal_approx(PlayerController.LIGHT_AIM_PITCH_MAX, deg_to_rad(42.0)) and is_equal_approx(PlayerAvatar.LAMP_AIM_PITCH_MIN, PlayerController.LIGHT_AIM_PITCH_MIN) and is_equal_approx(PlayerAvatar.LAMP_AIM_PITCH_MAX, PlayerController.LIGHT_AIM_PITCH_MAX))
+	p.velocity = Vector3.ZERO
+	p.crouched = false
+	p.sprinting = false
+	# _snap_light_aim: exact camera yaw, pitch clamped.
+	p._yaw = 0.7
+	p._pitch = 1.2
+	p._snap_light_aim()
+	var a_snap: Dictionary = p.get_light_aim()
+	var snap_hi: bool = is_equal_approx(float(a_snap["yaw"]), 0.7) and is_equal_approx(float(a_snap["pitch"]), PlayerController.LIGHT_AIM_PITCH_MAX)
+	p._pitch = -1.0
+	p._snap_light_aim()
+	snap_hi = snap_hi and is_equal_approx(float(p.get_light_aim()["pitch"]), PlayerController.LIGHT_AIM_PITCH_MIN)
+	_check("M1 _snap_light_aim: yaw = camera yaw, pitch clamped to +42 / -35 deg", snap_hi, str(p.get_light_aim()))
+	# Damped follow: one 50 ms step lags behind a 1 rad yaw / 0.5 rad pitch camera move.
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._light_sway_t = 0.0
+	p._light_bob_phase = 0.0
+	p._yaw = 1.0
+	p._pitch = 0.5
+	p._update_light_aim(0.05)
+	var a1: Dictionary = p.get_light_aim()
+	var want_yaw: float = 1.0 - exp(-PlayerController.LIGHT_AIM_YAW_RATE * 0.05)
+	var want_pitch: float = 0.5 * (1.0 - exp(-PlayerController.LIGHT_AIM_PITCH_RATE * 0.05))
+	_check("M1 smoothing: beam lags a sudden camera turn (damped exponential step, deterministic)", absf(float(a1["yaw"]) - want_yaw) < 1e-4 and absf(float(a1["pitch"]) - want_pitch) < 1e-4 and float(a1["yaw"]) < 1.0 and float(a1["pitch"]) < 0.5 and float(a1["yaw"]) > 0.0, "yaw=%.4f want=%.4f pitch=%.4f want=%.4f" % [float(a1["yaw"]), want_yaw, float(a1["pitch"]), want_pitch])
+	# Frame-rate independence: one 0.1 s step == two 0.05 s steps.
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._light_sway_t = 0.0
+	p._light_bob_phase = 0.0
+	p._yaw = 1.0
+	p._pitch = 0.5
+	p._update_light_aim(0.1)
+	var a_one: Dictionary = p.get_light_aim()
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._light_sway_t = 0.0
+	p._light_bob_phase = 0.0
+	p._yaw = 1.0
+	p._pitch = 0.5
+	p._update_light_aim(0.05)
+	p._update_light_aim(0.05)
+	var a_two: Dictionary = p.get_light_aim()
+	_check("M1 smoothing is frame-rate independent (one 0.1 s step == two 0.05 s steps)", absf(float(a_one["yaw"]) - float(a_two["yaw"])) < 1e-4 and absf(float(a_one["pitch"]) - float(a_two["pitch"])) < 1e-4, "one=%s two=%s" % [str(a_one), str(a_two)])
+	# Convergence: large look-up / look-down pitch targets clamp to the beam limits.
+	for i in 40:
+		p._update_light_aim(0.05)
+	var a_settle: Dictionary = p.get_light_aim()
+	_check("M1 smoothing converges on the target (yaw 1.0, pitch 0.5)", absf(float(a_settle["yaw"]) - 1.0) < 0.01 and absf(float(a_settle["pitch"]) - 0.5) < 0.01, str(a_settle))
+	p._pitch = 1.4
+	for i in 60:
+		p._update_light_aim(0.05)
+	var a_up: Dictionary = p.get_light_aim()
+	var up_ok: bool = absf(float(a_up["pitch"]) - PlayerController.LIGHT_AIM_PITCH_MAX) < 0.001 and float(a_up["pitch_applied"]) <= PlayerController.LIGHT_AIM_PITCH_MAX + 0.05 + 1e-4 and float(a_up["pitch_applied"]) >= PlayerController.LIGHT_AIM_PITCH_MAX - 0.05
+	p._pitch = -1.4
+	for i in 60:
+		p._update_light_aim(0.05)
+	var a_dn: Dictionary = p.get_light_aim()
+	var dn_ok: bool = absf(float(a_dn["pitch"]) - PlayerController.LIGHT_AIM_PITCH_MIN) < 0.001 and float(a_dn["pitch_applied"]) <= PlayerController.LIGHT_AIM_PITCH_MIN + 0.05 + 1e-4 and float(a_dn["pitch_applied"]) >= PlayerController.LIGHT_AIM_PITCH_MIN - 0.05 - 1e-4
+	_check("M1 looking far up / down clamps the settled beam pitch to +42 / -35 deg", up_ok and dn_ok, "up=%s dn=%s" % [str(a_up), str(a_dn)])
+	# Idle sway: deterministic, non-zero, bounded.
+	p._yaw = 0.3
+	p._pitch = 0.2
+	p._snap_light_aim()
+	p._light_sway_t = 0.0
+	p._light_bob_phase = 0.0
+	for i in 20:
+		p._update_light_aim(0.05)
+	var idle_a: Array = [p._light_aim_yaw_offset(), p._light_aim_pitch_applied()]
+	p._yaw = 0.3
+	p._pitch = 0.2
+	p._snap_light_aim()
+	p._light_sway_t = 0.0
+	p._light_bob_phase = 0.0
+	for i in 20:
+		p._update_light_aim(0.05)
+	var idle_b: Array = [p._light_aim_yaw_offset(), p._light_aim_pitch_applied()]
+	_check("M1 idle sway: deterministic (same state + deltas -> same offsets), non-zero breathing sway bounded by the idle amplitudes", idle_a == idle_b and absf(float(idle_a[0])) > 0.002 and absf(float(idle_a[0])) <= PlayerController.LIGHT_AIM_IDLE_SWAY_YAW + 1e-4 and absf(float(idle_a[1]) - 0.2) <= PlayerController.LIGHT_AIM_IDLE_SWAY_PITCH + 1e-4, "a=%s b=%s" % [str(idle_a), str(idle_b)])
+	# Walk bob / sprint amplification (phase PI/2 -> sin = 1, sway time 0 -> no idle term, lag 0 after snap).
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._light_sway_t = 0.0
+	p._light_bob_phase = PI * 0.5
+	p.velocity = Vector3(0.0, 0.0, -PlayerController.SPRINT_SPEED)
+	p.crouched = false
+	p.sprinting = false
+	var walk_yaw: float = p._light_aim_yaw_offset()
+	var idle_pitch0: float = sin(0.7) * PlayerController.LIGHT_AIM_IDLE_SWAY_PITCH * 0.4   # idle term at sway_t 0, full-speed move
+	var walk_pitch_dev: float = absf(p._light_aim_pitch_applied())
+	p.sprinting = true
+	var sprint_yaw: float = p._light_aim_yaw_offset()
+	var sprint_pitch_dev: float = absf(p._light_aim_pitch_applied())
+	var walk_pitch_want: float = absf(-PlayerController.LIGHT_AIM_WALK_SWAY_PITCH * 0.5 + idle_pitch0)
+	var sprint_pitch_want: float = absf(-PlayerController.LIGHT_AIM_WALK_SWAY_PITCH * 0.5 * PlayerController.LIGHT_AIM_SPRINT_BOB_MULT + idle_pitch0)
+	_check("M1 walk bob: moving sweeps the beam (yaw 0.045 rad, pitch 0.028/2 rad at full speed) and sprinting amplifies it x1.55", absf(walk_yaw - PlayerController.LIGHT_AIM_WALK_SWAY_YAW) < 1e-4 and absf(walk_pitch_dev - walk_pitch_want) < 1e-4 and absf(sprint_yaw - PlayerController.LIGHT_AIM_WALK_SWAY_YAW * PlayerController.LIGHT_AIM_SPRINT_BOB_MULT) < 1e-4 and absf(sprint_pitch_dev - sprint_pitch_want) < 1e-4, "walk yaw=%.4f pitch=%.4f (want %.4f) | sprint yaw=%.4f pitch=%.4f (want %.4f)" % [walk_yaw, walk_pitch_dev, walk_pitch_want, sprint_yaw, sprint_pitch_dev, sprint_pitch_want])
+	# Sprinting also tracks slightly faster; crouch has a downward pitch bias and a slower follow.
+	p.sprinting = false
+	p.velocity = Vector3.ZERO
+	p.crouched = false
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._light_sway_t = 0.5
+	var pitch_stand: float = p._light_aim_pitch_applied()
+	p.crouched = true
+	var pitch_crouch: float = p._light_aim_pitch_applied()
+	_check("M1 crouch: beam tips downward by the crouch bias (-0.05 rad)", absf((pitch_crouch - pitch_stand) - PlayerController.LIGHT_AIM_CROUCH_PITCH_BIAS) < 1e-4, "stand=%.4f crouch=%.4f" % [pitch_stand, pitch_crouch])
+	p.crouched = false
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._pitch = 0.4
+	p._update_light_aim(0.05)
+	var step_stand: float = float(p.get_light_aim()["pitch"])
+	p.crouched = true
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._pitch = 0.4
+	p._update_light_aim(0.05)
+	var step_crouch: float = float(p.get_light_aim()["pitch"])
+	var exp_stand: float = 0.4 * (1.0 - exp(-PlayerController.LIGHT_AIM_PITCH_RATE * 0.05))
+	var exp_crouch: float = 0.4 * (1.0 - exp(-PlayerController.LIGHT_AIM_PITCH_RATE * PlayerController.LIGHT_AIM_CROUCH_RATE_MULT * 0.05))
+	_check("M1 crouch: slower beam follow (rate x0.85)", absf(step_stand - exp_stand) < 1e-4 and absf(step_crouch - exp_crouch) < 1e-4 and step_crouch < step_stand, "stand=%.4f (want %.4f) crouch=%.4f (want %.4f)" % [step_stand, exp_stand, step_crouch, exp_crouch])
+	p.crouched = false
+	# The chest light (and its child cone) actually use this aim: rotation = applied pitch / yaw offset, origin = chest lens.
+	p._yaw = 0.0
+	p._pitch = 0.0
+	p._snap_light_aim()
+	p._light_sway_t = 0.0
+	p._light_bob_phase = 0.0
+	p._pitch = 0.6
+	p._update_light_aim(10.0)
+	p._sync_local_chest_light(0.0)
+	var aim_now: Dictionary = p.get_light_aim()
+	var cone_live: Node3D = p._local_lamp_cone
+	_check("M1 chest light + cone follow the smoothed aim transform (rotation = applied pitch / yaw offset, origin = chest lens, cone under the light)", absf(p.flashlight.rotation.x - float(aim_now["pitch_applied"])) < 1e-4 and absf(p.flashlight.rotation.y - float(aim_now["yaw_offset"])) < 1e-4 and absf(p.flashlight.rotation.z) < 1e-6 and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 1e-4 and cone_live != null and cone_live.get_parent() == p.flashlight and (-cone_live.global_transform.basis.z.normalized()).dot((-p.flashlight.global_transform.basis.z.normalized())) > 0.999, "rot=%s pos=%s aim=%s" % [str(p.flashlight.rotation), str(p.flashlight.position), str(aim_now)])
+	p.queue_free()
+	await get_tree().process_frame
+
+	# --- Remote proxy: chest lamp + cone synced from flags / battery / look pitch ---
+	var r := _make_remote_proxy(2)
+	host_add(r)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	var r_flags: int = PlayerController.FLAG_ALIVE | PlayerController.FLAG_FLASHLIGHT
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 1.3, r_flags, 1.0, 1.0, 0.0)
+	var r_light: SpotLight3D = r.avatar.get_flashlight_node()
+	var r_cone: Node3D = r.avatar.get_lamp_cone_node()
+	_check("M1 remote proxy: chest lamp ON creates its additive cone under its own chest light (visible, layer 2, no shadows)", r_cone != null and is_instance_valid(r_cone) and r_cone.get_parent() == r_light and r_cone.visible and int((r_cone as GeometryInstance3D).layers) == 2 and (r_cone as GeometryInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "cone=%s" % str(r_cone))
+	if using_art:
+		_check("M1 remote proxy cone: built for the 22 deg focused beam (art_cone_angle_deg 22) with the narrow radius, matching its 22 deg chest light", is_equal_approx(float(r_cone.get_meta("art_cone_angle_deg", 0.0)), 22.0) and absf(float(r_cone.get_meta("art_cone_radius", 0.0)) - maxf(0.06, tan(deg_to_rad(11.0)) * float(r_cone.get_meta("art_cone_length", 1.0)) * 0.85)) < 0.01 and is_equal_approx(r_light.spot_angle, 22.0), "angle_meta=%.1f spot=%.1f" % [float(r_cone.get_meta("art_cone_angle_deg", 0.0)), r_light.spot_angle])
+	else:
+		var r_half_deg: float = rad_to_deg(atan2(r_cone.scale.x, maxf(0.001, r_cone.scale.z)))
+		_check("M1 remote proxy cone (fallback): half-angle 11 deg matching the 22 deg spot", absf(r_half_deg - 11.0) < 0.05 and is_equal_approx(r_light.spot_angle, 22.0))
+	_check("M1 remote proxy: synced look pitch (1.3 rad) is clamped to +42 deg on the chest light + cone", absf(r_light.rotation.x - PlayerAvatar.LAMP_AIM_PITCH_MAX) < 1e-4 and absf(r.avatar.get_light_aim_pitch() - PlayerAvatar.LAMP_AIM_PITCH_MAX) < 1e-5 and (-r_cone.global_transform.basis.z.normalized()).dot((-r_light.global_transform.basis.z.normalized())) > 0.999, "rot.x=%.4f aim=%.4f" % [r_light.rotation.x, r.avatar.get_light_aim_pitch()])
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, r_flags, 1.0, 1.0, 0.0)
+	r._update_remote_proxy(1.0)   # interpolation converges on the new synced pitch
+	_check("M1 remote proxy: new synced look pitch (0.2 rad) drives the chest light + cone after interpolation", absf(r_light.rotation.x - 0.2) < 1e-4 and absf(r.avatar.get_light_aim_pitch() - 0.2) < 1e-4, "rot.x=%.4f" % r_light.rotation.x)
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, -1.2, r_flags, 1.0, 1.0, 0.0)
+	r._update_remote_proxy(1.0)
+	_check("M1 remote proxy: negative look pitch clamped to -35 deg", absf(r_light.rotation.x - PlayerAvatar.LAMP_AIM_PITCH_MIN) < 1e-4, "rot.x=%.4f" % r_light.rotation.x)
+	# Flashlight flag off -> lamp + cone hidden.
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, PlayerController.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	_check("M1 remote proxy: flashlight flag off hides the chest light + cone", r.alive and not r.flashlight_on and not r_light.visible and not r_cone.visible and not r.avatar.is_flashlight_on())
+	# Battery ratio 0 -> lamp + cone hidden instantly even with the flashlight flag set.
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, r_flags, 1.0, 0.0, 0.0)
+	_check("M1 remote proxy: battery ratio 0 hides the chest light + cone instantly (flag ignored)", r.alive and not r.flashlight_on and not r_light.visible and not r_cone.visible and not r.avatar.is_flashlight_on(), str(r.flashlight_on))
+	# Back ON, then the avatar's light range changes (upgrade sync) -> cone retuned.
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, r_flags, 1.0, 1.0, 0.0)
+	var r_on: bool = r_light.visible and r_cone.visible
+	r.avatar.set_flashlight(true, 20.0)
+	_check("M1 remote proxy: lamp + cone come back ON and retune with the avatar's light range (20 m)", r_on and r_light.visible and r_cone.visible and absf(r_light.spot_range - 20.0) < 0.001 and absf(_cone_range_m(r_cone) - 20.0) < 0.01, "range=%.2f cone=%.2f" % [r_light.spot_range, _cone_range_m(r_cone)])
+	# Dead state hides everything.
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, 0, 0.0, 0.0, 0.0)
+	_check("M1 remote proxy: dead hides the chest light + cone", not r.alive and not r_light.visible and not r_cone.visible)
+	r.queue_free()
+	await get_tree().process_frame
+
+	# --- Mimic-style PlayerAvatar copy: same configure/toggle API, own chest cone + clamped set_light_aim ---
+	var m := PlayerAvatar.new()
+	m.configure({"name": "Mimic Copy", "suit_color": Color(0.8, 0.3, 0.15), "visor": "veteran", "alive": true})
+	m.set_first_person(false)
+	m.set_flashlight(true, 14.0)
+	host_add(m)
+	await get_tree().process_frame
+	var m_light: SpotLight3D = m.get_flashlight_node()
+	var m_cone: Node3D = m.get_lamp_cone_node()
+	_check("M1 Mimic-style avatar: builds its chest cone under its own lamp at the chest lens (visible, layer 2, no shadows)", m_cone != null and m_cone.get_parent() == m_light and m_cone.visible and int((m_cone as GeometryInstance3D).layers) == 2 and (m_cone as GeometryInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and m_light.position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01, "cone=%s light=%s" % [str(m_cone), str(m_light.position)])
+	_check("M1 Mimic-style avatar: focused beam tuning + 22 deg cone (energy 4.1, angle 22, spot/angle attenuation 1.05/1.2)", is_equal_approx(m_light.spot_angle, 22.0) and is_equal_approx(m_light.light_energy, 4.1) and m_light.spot_attenuation >= 1.0 and m_light.spot_attenuation <= 1.1 and m_light.spot_angle_attenuation >= 1.1 and m_light.spot_angle_attenuation <= 1.3 and ((m_cone.has_meta("art_cone_angle_deg") and is_equal_approx(float(m_cone.get_meta("art_cone_angle_deg", 0.0)), 22.0)) or (not m_cone.has_meta("art_cone_angle_deg") and absf(rad_to_deg(atan2(m_cone.scale.x, maxf(0.001, m_cone.scale.z))) - 11.0) < 0.05)), "angle=%.1f energy=%.2f" % [m_light.spot_angle, m_light.light_energy])
+	m.set_light_aim(0.35)
+	var m_aim_ok: bool = absf(m_light.rotation.x - 0.35) < 1e-4 and is_equal_approx(m.get_light_aim_pitch(), 0.35)
+	m.set_light_aim(2.0)
+	m_aim_ok = m_aim_ok and absf(m_light.rotation.x - PlayerAvatar.LAMP_AIM_PITCH_MAX) < 1e-4
+	m.set_light_aim(-2.0)
+	m_aim_ok = m_aim_ok and absf(m_light.rotation.x - PlayerAvatar.LAMP_AIM_PITCH_MIN) < 1e-4
+	m.set_light_aim(NAN)
+	m_aim_ok = m_aim_ok and absf(m_light.rotation.x) < 1e-6
+	_check("M1 Mimic-style avatar: set_light_aim pitches the chest light + cone and clamps to -35..+42 deg (NaN -> 0)", m_aim_ok, "rot.x=%.4f" % m_light.rotation.x)
+	_check("M1 Mimic-style avatar: cone follows the clamped aim (beam -Z aligned with the light)", absf(m_light.rotation.x) < 1e-6 and (-m_cone.global_transform.basis.z.normalized()).dot((-m_light.global_transform.basis.z.normalized())) > 0.999)
+	m.set_flashlight(false, 14.0)
+	var m_off_ok: bool = not m_light.visible and not m_cone.visible
+	m.set_flashlight(true, 18.0)
+	_check("M1 Mimic-style avatar: flashlight off hides light + cone; back on retunes the cone to 18 m", m_off_ok and m_light.visible and m_cone.visible and absf(_cone_range_m(m_cone) - 18.0) < 0.01, "cone=%.2f" % _cone_range_m(m_cone))
+	m.set_alive(false)
+	_check("M1 Mimic-style avatar: dead hides light + cone", not m_light.visible and not m_cone.visible)
+	m.queue_free()
+	await get_tree().process_frame
+
+	# --- ArtFx missing: built-in subtle additive fallback cone (temp copy of PlayerAvatar with ART_FX_PATH pointing nowhere) ---
+	var fb_src: String = FileAccess.get_file_as_string("res://scripts/player/player_avatar.gd")
+	var fb_patched: String = fb_src.replace("class_name PlayerAvatar\n", "").replace("const ART_FX_PATH := \"res://scripts/art/fx_library.gd\"", "const ART_FX_PATH := \"res://scripts/art/__missing_fx_library_for_test__.gd\"")
+	var fb_tmp_rel: String = "user://ed_m1_avatar_fallback_%d.gd" % OS.get_process_id()
+	var fb_tmp_abs: String = ProjectSettings.globalize_path(fb_tmp_rel)
+	var fb_script: Script = null
+	if fb_patched != fb_src and not fb_patched.contains("class_name PlayerAvatar"):
+		var fw := FileAccess.open(fb_tmp_rel, FileAccess.WRITE)
+		if fw != null:
+			fw.store_string(fb_patched)
+			fw.close()
+			fb_script = load(fb_tmp_rel) as Script
+		DirAccess.remove_absolute(fb_tmp_abs)
+	_check("M1 fallback setup: temp PlayerAvatar copy with a missing ArtFx path loads", fb_script != null)
+	if fb_script != null:
+		var fb_av: Variant = fb_script.new()
+		fb_av.call("configure", {"name": "Fallback Unit", "alive": true})
+		fb_av.call("set_first_person", false)
+		fb_av.call("set_flashlight", true, 14.0)
+		host_add(fb_av)
+		await get_tree().process_frame
+		var fb_light: SpotLight3D = fb_av.call("get_flashlight_node") as SpotLight3D
+		var fb_cone: Node3D = fb_av.call("get_lamp_cone_node") as Node3D
+		var fb_mi: MeshInstance3D = fb_cone as MeshInstance3D
+		var fb_mat: Material = fb_mi.material_override if fb_mi != null else null
+		var fb_art: bool = bool(fb_av.call("is_using_art_lamp_cone"))
+		_check("M1 ArtFx-missing fallback: avatar builds its built-in additive cone (not ArtFx) under its chest light, visible", fb_cone != null and fb_mi != null and fb_cone.get_parent() == fb_light and fb_cone.visible and bool(fb_cone.get_meta("lamp_cone_fallback", false)) and not fb_art, "cone=%s" % str(fb_cone))
+		var fb_sm: StandardMaterial3D = fb_mat as StandardMaterial3D
+		_check("M1 fallback cone material: unshaded additive, vertex-colour alpha, subtle alpha <= 0.12, no depth write, cull disabled, warm tint", fb_sm != null and fb_sm.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED and fb_sm.blend_mode == BaseMaterial3D.BLEND_MODE_ADD and fb_sm.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA and fb_sm.vertex_color_use_as_albedo and fb_sm.albedo_color.a > 0.02 and fb_sm.albedo_color.a <= 0.12 and fb_sm.depth_draw_mode == BaseMaterial3D.DEPTH_DRAW_DISABLED and fb_sm.cull_mode == BaseMaterial3D.CULL_DISABLED and fb_sm.disable_receive_shadows and fb_sm.albedo_color.r > fb_sm.albedo_color.g and fb_sm.albedo_color.g > fb_sm.albedo_color.b, "mat=%s" % str(fb_mat))
+		var fb_gi: GeometryInstance3D = fb_cone as GeometryInstance3D
+		var fb_verts_ok := false
+		var fb_alpha_ok := false
+		var fb_dbg: String = ""
+		if fb_mi != null and fb_mi.mesh != null and fb_mi.mesh.get_surface_count() > 0:
+			var fb_arr: Array = fb_mi.mesh.surface_get_arrays(0)
+			var fb_verts: PackedVector3Array = fb_arr[Mesh.ARRAY_VERTEX] as PackedVector3Array
+			var fb_cols: PackedColorArray = fb_arr[Mesh.ARRAY_COLOR] as PackedColorArray
+			var zmin: float = 0.0
+			var zmax: float = -1e9
+			for v in fb_verts:
+				zmin = minf(zmin, v.z)
+				zmax = maxf(zmax, v.z)
+			fb_verts_ok = fb_verts.size() >= 60 and zmin <= -0.999 and zmax <= 0.0001
+			fb_alpha_ok = fb_cols.size() == fb_verts.size() and fb_cols[0].a > 0.5 and fb_cols[fb_cols.size() - 1].a <= 0.001
+			fb_dbg = "verts=%d z=[%.3f..%.3f] cols=%d a0=%s alast=%s" % [fb_verts.size(), zmin, zmax, fb_cols.size(), str(fb_cols[0].a if fb_cols.size() > 0 else -1.0), str(fb_cols[fb_cols.size() - 1].a if fb_cols.size() > 0 else -1.0)]
+		_check("M1 fallback cone: unit beam mesh along -Z with a near-to-far vertex alpha gradient, layer 2, no shadows", fb_gi != null and int(fb_gi.layers) == 2 and fb_gi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and fb_verts_ok and fb_alpha_ok, fb_dbg)
+		var fb_half: float = PlayerAvatar.LAMP_CONE_ANGLE_DEG * 0.5
+		var fb_r: float = 14.0 * tan(deg_to_rad(fb_half))
+		_check("M1 fallback cone: scaled to length 14 m with far radius 14*tan(11 deg) (22 deg focused beam)", is_equal_approx(fb_half, 11.0) and fb_cone != null and fb_cone.scale.is_equal_approx(Vector3(fb_r, fb_r, 14.0)), str(fb_cone.scale if fb_cone != null else Vector3.ZERO))
+		fb_av.call("update_lamp_cone_range", 20.0, fb_cone)
+		var fb_r20: float = 20.0 * tan(deg_to_rad(fb_half))
+		_check("M1 fallback cone: range retune rescales the unit cone (20 m length, radius 20*tan(11 deg))", fb_cone != null and fb_cone.scale.is_equal_approx(Vector3(fb_r20, fb_r20, 20.0)), str(fb_cone.scale if fb_cone != null else Vector3.ZERO))
+		fb_av.call("set_lamp_cone_enabled", false, fb_cone)
+		var fb_off: bool = fb_cone != null and not fb_cone.visible
+		fb_av.call("set_lamp_cone_enabled", true, fb_cone)
+		fb_av.call("set_light_aim", 0.25)
+		_check("M1 fallback cone: enable/disable toggles visibility; set_light_aim still pitches the light + cone", fb_off and fb_cone != null and fb_cone.visible and fb_light != null and absf(fb_light.rotation.x - 0.25) < 1e-4, "off=%s rot=%.4f" % [str(fb_off), fb_light.rotation.x if fb_light != null else -9.0])
+		fb_av.queue_free()
+		await get_tree().process_frame
+
+
+# ===========================================================================
+# Listener feeding: victim-side dismemberment (host RPC + local debris display)
+# ===========================================================================
+
+func _test_listener_dismemberment() -> void:
+	_section("Listener feeding: dismemberment RPC + debris display (remote proxy, local victim, host broadcast)")
+	var mat_lib: Script = load("res://scripts/art/material_library.gd")
+	var want_kinds: Array = ["arm_l", "arm_r", "backpack", "helmet", "lamp", "leg_l", "leg_r", "pelvis", "torso"]
+
+	# --- A) Remote proxy: lethal hit (death sync) applied FIRST, then the dismemberment RPC ---
+	var r := _make_remote_proxy(6)
+	host_add(r)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	r.update_roster_info({"suit_color": Color(0.9, 0.2, 0.25), "visor": "standard", "chassis": "recon"})
+	await get_tree().process_frame
+	var pos6 := Vector3(4.0, 0.0, -3.0)
+	r.apply_remote_state(6, pos6, 0.7, 0.1, r.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	_check("dismember setup: proxy alive, full-body avatar visible, not dismembered yet", r.alive and r.avatar.visible and r.avatar.get_body_node().visible and not r.is_dismembered() and r.get_dismember_parts_count() == 0 and r.get_dismember_debris_root() == null)
+	r.apply_remote_state(6, pos6, 0.7, 0.1, 0, 0.0, 0.0, 0.0)
+	await get_tree().process_frame
+	_check("dismember ordering: proxy dead + avatar hidden before the RPC arrives", not r.alive and not r.avatar.visible and not r.avatar.get_body_node().visible)
+	r._rpc_dismembered("Listener", 8.0)   # debug path: direct call on a non-local proxy
+	_check("dismember RPC after death: victim marked, source + FEEDING duration recorded", r.is_dismembered() and r.get_dismember_source() == "Listener" and is_equal_approx(r.get_dismember_feed_duration(), 8.0) and r._dismember_rpc_count == 1)
+	var r_root: Node3D = r.get_dismember_debris_root()
+	_check("dismember debris root created under the victim proxy and active", r_root != null and is_instance_valid(r_root) and r_root.is_inside_tree() and r_root.get_parent() == r and r.is_dismember_debris_active())
+	var pieces: Array = r.get_dismember_piece_nodes()
+	var kinds: Array = []
+	var piece_names: Array = []
+	for pnode in pieces:
+		piece_names.append(str(pnode.name))
+	for ps in r.get_dismember_pieces_state():
+		kinds.append(str(ps["kind"]))
+	kinds.sort()
+	_check("dismember part count = 9 body pieces incl. arms/legs/helmet/backpack/chest lamp/torso/pelvis", r.get_dismember_parts_count() == 9 and pieces.size() == 9 and kinds == want_kinds, "count=%d kinds=%s" % [r.get_dismember_parts_count(), str(kinds)])
+	_check("dismember pieces are named pivots (Helmet/Torso/Pelvis/Backpack/ChestLamp/ArmL/ArmR/LegL/LegR)", piece_names.has("Dismember_Helmet") and piece_names.has("Dismember_Torso") and piece_names.has("Dismember_Pelvis") and piece_names.has("Dismember_Backpack") and piece_names.has("Dismember_ChestLamp") and piece_names.has("Dismember_ArmL") and piece_names.has("Dismember_ArmR") and piece_names.has("Dismember_LegL") and piece_names.has("Dismember_LegR"), str(piece_names))
+	var all_have_mesh := true
+	for pnode in pieces:
+		var found_mesh := false
+		for ch in (pnode as Node).find_children("*", "MeshInstance3D", true, false):
+			var cmi: MeshInstance3D = ch as MeshInstance3D
+			if cmi != null and cmi.mesh != null and cmi.mesh.get_surface_count() > 0:
+				found_mesh = true
+				break
+		if not found_mesh:
+			all_have_mesh = false
+	_check("dismember pieces all carry cloned robot meshes", all_have_mesh)
+	if r.avatar.is_using_art_model():
+		var helm_piece: Node3D = r_root.get_node_or_null("Dismember_Helmet") as Node3D
+		var lamp_piece: Node3D = r_root.get_node_or_null("Dismember_ChestLamp") as Node3D
+		var torso_piece: Node3D = r_root.get_node_or_null("Dismember_Torso") as Node3D
+		_check("art debris: helmet bundles the selected visor only (operator_visor_standard; no split/halo/veteran)", helm_piece != null and helm_piece.find_child("operator_visor_standard", true, false) != null and helm_piece.find_child("operator_visor_halo", true, false) == null and helm_piece.find_child("operator_visor_veteran", true, false) == null and helm_piece.find_child("operator_visor_split", true, false) == null)
+		_check("art debris: chest lamp piece keeps its LampLens material", lamp_piece != null and mat_lib.find_material(lamp_piece, "LampLens") != null)
+		var live_suit: Variant = mat_lib.find_material(r.avatar.get_art_root(), "Suit_Base")
+		var debris_suit: Variant = mat_lib.find_material(torso_piece, "Suit_Base") if torso_piece != null else null
+		_check("art debris materials carry the victim's per-instance tint (Suit_Base 0.9/0.2/0.25) in cloned instances, not the live avatar's resource", live_suit is StandardMaterial3D and debris_suit is StandardMaterial3D and _col_close((debris_suit as StandardMaterial3D).albedo_color, Color(0.9, 0.2, 0.25, 1.0), 0.02) and debris_suit != live_suit, "live=%s debris=%s" % [str((live_suit as StandardMaterial3D).albedo_color if live_suit is StandardMaterial3D else null), str((debris_suit as StandardMaterial3D).albedo_color if debris_suit is StandardMaterial3D else null)])
+	var lights_in_debris: Array = r_root.find_children("*", "Light3D", true, false)
+	_check("dismember debris contains no duplicated lights / lamp cones / viewmodel helpers", lights_in_debris.is_empty() and r_root.find_child("FPLensGlow", true, false) == null)
+	var body_nodes: Array = r_root.find_children("*", "CollisionObject3D", true, false)
+	var groups_ok := r_root.get_groups().is_empty()
+	for pnode in pieces:
+		if not pnode.get_groups().is_empty():
+			groups_ok = false
+	_check("dismember debris has no collision layer / physics body / interaction group (cannot block movement, damage, mouse or pickups)", body_nodes.is_empty() and not (r_root is CollisionObject3D) and groups_ok and r.collision_layer == 0)
+	_check("dismember keeps the normal proxy avatar hidden (no live body next to the debris)", not r.alive and not r.avatar.visible and not r.avatar.get_body_node().visible)
+	# Duplicate calls (while active): ignored, no second debris, no restart.
+	var root_id: int = r_root.get_instance_id()
+	r._rpc_dismembered("Listener", 8.0)
+	r._rpc_dismembered("Someone", 2.0)
+	_check("dismember duplicate calls are ignored (same root, 9 pieces, original source/duration kept, no restart)", r._dismember_rpc_count == 3 and r.get_dismember_debris_root() == r_root and r.get_dismember_debris_root().get_instance_id() == root_id and r_root.get_child_count() == 9 and r.get_dismember_source() == "Listener" and is_equal_approx(r.get_dismember_feed_duration(), 8.0) and r._dismember_elapsed == 0.0 and r.get_dismember_parts_count() == 9)
+	# Sparks: first burst spawns with the first debris tick; they flicker and fade out on their own.
+	r._update_dismember_debris(0.05)
+	_check("dismember sparks: electrical flicker spark nodes spawn with the first debris tick", r.get_dismember_spark_count() == PlayerController.DISMEMBER_SPARK_PER_BURST, "sparks=%d" % r.get_dismember_spark_count())
+	var spark_nodes: Array = []
+	for c in r_root.get_children():
+		if str(c.name).begins_with("Spark_"):
+			spark_nodes.append(c)
+	var spark_on := false
+	var spark_off := false
+	var sim_t: float = 0.05
+	for k in 10:
+		r._update_dismember_debris(0.02)
+		sim_t += 0.02
+		for sn in spark_nodes:
+			if is_instance_valid(sn):
+				if (sn as MeshInstance3D).visible:
+					spark_on = true
+				else:
+					spark_off = true
+	_check("dismember sparks flicker on/off while alive (electrical flicker)", spark_on and spark_off, "on=%s off=%s" % [str(spark_on), str(spark_off)])
+	# --- Deterministic debris simulation (fixed 50 ms steps, no engine ticks in between) ---
+	var start_state: Array = r.get_dismember_pieces_state()
+	var max_pair_start := 0.0
+	for i in start_state.size():
+		for j in range(i + 1, start_state.size()):
+			var a0: Vector3 = start_state[i]["base_pos"]
+			var b0: Vector3 = start_state[j]["base_pos"]
+			max_pair_start = maxf(max_pair_start, Vector2(a0.x - b0.x, a0.z - b0.z).length())
+	var max_y_seen: float = 0.0
+	var max_xz_travel: float = 0.0
+	var ever_rotated := false
+	var torso_node: Node3D = r_root.get_node_or_null("Dismember_Torso") as Node3D
+	var torso_base_scale: Vector3 = torso_node.scale if torso_node != null else Vector3.ONE
+	while sim_t < 1.0:
+		r._update_dismember_debris(0.05)
+		sim_t += 0.05
+		for ps in r.get_dismember_pieces_state():
+			var ppos: Vector3 = ps["pos"]
+			max_y_seen = maxf(max_y_seen, ppos.y)
+			var pb: Vector3 = ps["base_pos"]
+			max_xz_travel = maxf(max_xz_travel, Vector2(ppos.x - pb.x, ppos.z - pb.z).length())
+			if (ps["rot"] as Vector3).length() > 0.2:
+				ever_rotated = true
+	_check("dismember scatter: within 1 s pieces fly outward (horizontal travel > 0.5 m), upward (peak y > 1.9 m) and tumble (rotation changes)", max_xz_travel > 0.5 and max_y_seen > 1.9 and ever_rotated, "travel=%.2f max_y=%.2f rotated=%s" % [max_xz_travel, max_y_seen, str(ever_rotated)])
+	_check("dismember 1 s: display still active, not fading yet, no piece settled away yet", r.is_dismember_debris_active() and r.get_dismember_pieces_state().any(func(ps: Dictionary) -> bool: return not bool(ps["fade_started"])) and r.get_dismember_pieces_state().any(func(ps: Dictionary) -> bool: return not bool(ps["settled"])))
+	while sim_t < 2.25:
+		r._update_dismember_debris(0.05)
+		sim_t += 0.05
+	var st_22: Array = r.get_dismember_pieces_state()
+	var all_settled := true
+	var all_low := true
+	var bounces_min := 99
+	var bounces_max := 0
+	var fade_early := false
+	for ps in st_22:
+		if not bool(ps["settled"]):
+			all_settled = false
+		if float((ps["pos"] as Vector3).y) > 0.75:
+			all_low = false
+		if bool(ps["fade_started"]):
+			fade_early = true
+		bounces_min = mini(bounces_min, int(ps["bounces"]))
+		bounces_max = maxi(bounces_max, int(ps["bounces"]))
+	var max_pair_22 := 0.0
+	for i in st_22.size():
+		for j in range(i + 1, st_22.size()):
+			var a2: Vector3 = st_22[i]["pos"]
+			var b2: Vector3 = st_22[j]["pos"]
+			max_pair_22 = maxf(max_pair_22, Vector2(a2.x - b2.x, a2.z - b2.z).length())
+	_check("dismember settle by ~2.2 s: all 9 pieces at rest on the floor (settled, y <= 0.75, bounced) and scattered apart (pair separation > start + 1.5 m)", all_settled and all_low and bounces_max >= 1 and max_pair_22 > max_pair_start + 1.5, "settled=%s low=%s bounces=%d..%d sep=%.2f start=%.2f" % [str(all_settled), str(all_low), bounces_min, bounces_max, max_pair_22, max_pair_start])
+	_check("dismember 2.25 s: pieces are not fading yet (fade starts ~2.5 s)", not fade_early and r.is_dismember_debris_active())
+	while sim_t < 2.95:
+		r._update_dismember_debris(0.05)
+		sim_t += 0.05
+	var st_29: Array = r.get_dismember_pieces_state()
+	var fading_count := 0
+	for ps in st_29:
+		if bool(ps["fade_started"]):
+			fading_count += 1
+	var torso_mat: Variant = mat_lib.find_material(torso_node, "Suit_Base") if torso_node != null else null
+	var torso_alpha: float = (torso_mat as StandardMaterial3D).albedo_color.a if torso_mat is StandardMaterial3D else -1.0
+	var torso_scale_k: float = torso_node.scale.x / maxf(0.001, torso_base_scale.x) if torso_node != null else -1.0
+	var live_alpha: float = 1.0
+	var live_after: Variant = mat_lib.find_material(r.avatar.get_art_root(), "Suit_Base")
+	if live_after is StandardMaterial3D:
+		live_alpha = (live_after as StandardMaterial3D).albedo_color.a
+	_check("dismember fade ~2.95 s: pieces fade + shrink (materials alpha < 1, scale < 1) while the live avatar's materials stay untouched (alpha 1)", fading_count == 9 and torso_mat is StandardMaterial3D and torso_alpha > 0.05 and torso_alpha < 0.9 and torso_scale_k < 0.95 and torso_scale_k > 0.4 and is_equal_approx(live_alpha, 1.0), "fading=%d alpha=%.2f scale=%.2f live_alpha=%.2f" % [fading_count, torso_alpha, torso_scale_k, live_alpha])
+	while sim_t < 3.6:
+		r._update_dismember_debris(0.05)
+		sim_t += 0.05
+	_check("dismember freed by ~3.6 s: debris root gone, piece list empty, victim stays marked (parts count kept for diagnostics)", not r.is_dismember_debris_active() and r.get_dismember_debris_root() == null and r.get_dismember_piece_nodes().is_empty() and r.is_dismembered() and r.get_dismember_parts_count() == 9, "t=%.2f active=%s" % [sim_t, str(r.is_dismember_debris_active())])
+	r._rpc_dismembered("Listener", 8.0)   # duplicate after cleanup: still ignored, nothing respawns
+	_check("dismember second call after cleanup is still ignored (no new debris spawned)", r.get_dismember_debris_root() == null and r._dismember_rpc_count == 4 and r.is_dismembered())
+	await get_tree().process_frame
+	_check("dismember debris root freed on screen (queued free drained after the frame)", not is_instance_valid(r_root))
+	_check("dismember after cleanup: the dead proxy stays dead + hidden (no live duplicate body)", not r.alive and not r.avatar.visible and not r.avatar.get_body_node().visible)
+	# Alive state after the display ended (revived / reset): normal systems resolve, mark cleared.
+	r.apply_remote_state(6, pos6, 0.7, 0.0, r.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	await get_tree().process_frame
+	_check("dismember reset: an alive state after the display clears the mark and shows the proxy again", r.alive and r.avatar.visible and not r.is_dismembered() and r.get_dismember_parts_count() == 0 and r.get_dismember_debris_root() == null)
+	r.queue_free()
+	await get_tree().process_frame
+
+	# --- B) Ordering: RPC arrives BEFORE the death sync (victim still synced alive / avatar showing) ---
+	var rb := _make_remote_proxy(8)
+	host_add(rb)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	var pos8 := Vector3(-5.0, 0.0, 2.0)
+	rb.apply_remote_state(8, pos8, -0.4, 0.0, rb.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	await get_tree().process_frame
+	_check("dismember ordering setup: proxy B alive + visible, not dismembered", rb.alive and rb.avatar.visible and not rb.is_dismembered())
+	rb._rpc_dismembered("Listener", 8.0)
+	_check("dismember RPC before death: debris plays at the proxy's position, live avatar hidden, RPC itself does not kill the controller", rb.is_dismembered() and rb.get_dismember_parts_count() == 9 and rb.get_dismember_debris_root() != null and not rb.avatar.visible and not rb.avatar.get_body_node().visible and rb.alive, "alive=%s avatar=%s" % [str(rb.alive), str(rb.avatar.visible)])
+	var rb_root: Node3D = rb.get_dismember_debris_root()
+	var rb_origin_ok := true
+	for ps in rb.get_dismember_pieces_state():
+		var bp: Vector3 = ps["base_pos"]
+		if bp.y < 0.3 or bp.y > 2.1 or Vector2(bp.x, bp.z).length() > 1.2:
+			rb_origin_ok = false
+	_check("dismember debris spawns around the victim's own body (pieces between 0.3-2.1 m up, within 1.2 m of the proxy origin)", rb_origin_ok)
+	# A stale alive state packet arrives while the debris display is still running: the dead proxy
+	# must NOT pop back as a live body over its own debris.
+	rb.apply_remote_state(8, pos8, -0.4, 0.0, rb.FLAG_ALIVE, 1.0, 1.0, 0.0)
+	await get_tree().process_frame
+	_check("dismember stale alive state during the display: proxy stays dead/hidden, debris keeps playing (no duplicate live body)", not rb.alive and not rb.avatar.visible and not rb.avatar.get_body_node().visible and rb.is_dismember_debris_active() and rb.get_dismember_debris_root() == rb_root and rb.is_dismembered())
+	rb.apply_remote_state(8, pos8, -0.4, 0.0, 0, 0.0, 0.0, 0.0)
+	await get_tree().process_frame
+	_check("dismember death state after RPC: proxy dead/hidden, debris keeps playing", not rb.alive and not rb.avatar.visible and rb.is_dismember_debris_active() and rb.get_dismember_parts_count() == 9)
+	# Scene change / victim node leaves the tree while the debris is active -> debris cleaned up.
+	rb.queue_free()
+	await get_tree().process_frame
+	_check("dismember cleanup when the victim leaves the tree / scene changes: active debris freed with it", not is_instance_valid(rb_root))
+
+	# --- C) Local victim: marked internally, never spawns third-person debris on its own dead camera ---
+	var lp := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	lp._apply_damage_local(9999.0, "Listener")
+	_check("local dismember setup: death hides FP body + viewmodel as normal", not lp.alive and not lp.viewmodel_root.visible and not lp.avatar.visible and not bool(lp.get_viewmodel_state().get("visible", true)))
+	lp._rpc_dismembered("Listener", 8.0)
+	_check("local victim dismember: marked internally, NO debris spawned in front of the dead camera", lp.is_dismembered() and lp.get_dismember_source() == "Listener" and is_equal_approx(lp.get_dismember_feed_duration(), 8.0) and lp.get_dismember_parts_count() == 0 and lp.get_dismember_debris_root() == null and not lp.is_dismember_debris_active())
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	_check("local victim dismember: FP body/viewmodel stay hidden, no debris ever appears, still marked", not lp.alive and not lp.viewmodel_root.visible and not lp.avatar.visible and lp.get_dismember_debris_root() == null and lp.is_dismembered())
+	lp.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	_check("local victim restore: alive again, dismemberment mark cleared, FP body + viewmodel back", lp.alive and not lp.is_dismembered() and lp.get_dismember_parts_count() == 0 and lp.get_dismember_debris_root() == null and lp.avatar.visible and lp.viewmodel_root.visible)
+	var lp2 := _make_local_player(1, Vector3(1.0, 0.0, 1.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	lp2._rpc_dismembered("Listener", 8.0)
+	_check("local victim RPC before death: marked, still alive until the lethal damage lands, no debris", lp2.is_dismembered() and lp2.alive and lp2.get_dismember_parts_count() == 0 and lp2.get_dismember_debris_root() == null)
+	lp2._apply_damage_local(9999.0, "Listener")
+	await get_tree().process_frame
+	_check("local victim RPC before death: the normal death path hides FP body/viewmodel, still no debris, still marked", not lp2.alive and not lp2.avatar.visible and not lp2.viewmodel_root.visible and lp2.is_dismembered() and lp2.get_dismember_debris_root() == null and lp2.get_dismember_parts_count() == 0)
+	lp2.queue_free()
+	lp.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+	# --- D) Host-only broadcast: client/offline call is a no-op; a real host RPC reaches call_local ---
+	var rc := _make_remote_proxy(9)
+	host_add(rc)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	rc.begin_dismembered_from_host("Listener", 8.0)
+	_check("begin_dismembered_from_host is a no-op when not host (offline / client): RPC not invoked, nothing spawned", rc._dismember_rpc_count == 0 and not rc.is_dismembered() and rc.get_dismember_debris_root() == null and rc.get_dismember_parts_count() == 0)
+	var nm_node: Node = get_node_or_null("/root/NetworkManager")
+	var hosted := false
+	if nm_node != null and nm_node.has_method("host_game"):
+		for attempt in 8:
+			var port: int = 34500 + (randi() % 3000)
+			if bool(nm_node.call("host_game", port, 0)):
+				hosted = true
+				break
+			await get_tree().process_frame
+	_check("host broadcast setup: local host session started (NetworkManager.host_game, 0 clients)", hosted and bool(nm_node.call("is_host")) and bool(nm_node.call("is_online")))
+	if hosted:
+		rc.begin_dismembered_from_host("Listener", 8.0)
+		await get_tree().process_frame
+		await get_tree().physics_frame
+		_check("host begin_dismembered_from_host broadcasts _rpc_dismembered (call_local): host's proxy marked + debris spawned, avatar hidden", rc._dismember_rpc_count == 1 and rc.is_dismembered() and rc.get_dismember_parts_count() == 9 and rc.get_dismember_debris_root() != null and not rc.avatar.visible)
+		var rc_root: Node3D = rc.get_dismember_debris_root()
+		rc.begin_dismembered_from_host("Listener", 8.0)
+		await get_tree().process_frame
+		_check("host second begin_dismembered_from_host: duplicate RPC ignored (same root, 9 pieces)", rc._dismember_rpc_count == 2 and rc.get_dismember_debris_root() == rc_root and rc.get_dismember_parts_count() == 9)
+		# Host's own player as the victim: apply_damage_from_host + begin_dismembered_from_host -> marked only.
+		var host_local := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+		await get_tree().process_frame
+		await get_tree().physics_frame
+		host_local.apply_damage_from_host(9999.0, "Listener")
+		_check("host lethal hit on its own player: apply_damage_from_host kills the local player, FP body/viewmodel hidden", not host_local.alive and not host_local.avatar.visible and not host_local.viewmodel_root.visible)
+		host_local.begin_dismembered_from_host("Listener", 8.0)
+		await get_tree().process_frame
+		await get_tree().physics_frame
+		_check("host's own player victim: broadcast marks it locally but spawns no debris on its dead camera", host_local._dismember_rpc_count == 1 and host_local.is_dismembered() and host_local.get_dismember_parts_count() == 0 and host_local.get_dismember_debris_root() == null and not host_local.avatar.visible and not host_local.viewmodel_root.visible)
+		host_local.queue_free()
+		await get_tree().process_frame
+		nm_node.call("leave_game")
+		await get_tree().process_frame
+		await get_tree().process_frame
+		_check("host broadcast teardown: NetworkManager back to offline (subsequent tests unaffected)", str(nm_node.call("get_session_mode")) == "offline" and not bool(nm_node.call("is_host")))
+	rc.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+	# --- E) Art pack missing: primitive (procedural) robot still yields the full debris set ---
+	var src_text: String = FileAccess.get_file_as_string("res://scripts/player/player_avatar.gd")
+	var patched: String = src_text.replace("class_name PlayerAvatar\n", "").replace("const ART_LIBRARY_PATH := \"res://scripts/art/asset_library.gd\"", "const ART_LIBRARY_PATH := \"res://scripts/art/__missing_art_library_for_test__.gd\"")
+	var tmp_rel: String = "user://ed_listener_dismember_fallback_%d.gd" % OS.get_process_id()
+	var tmp_abs: String = ProjectSettings.globalize_path(tmp_rel)
+	var prim_script: Script = null
+	if patched != src_text and not patched.contains("class_name PlayerAvatar"):
+		var fw := FileAccess.open(tmp_rel, FileAccess.WRITE)
+		if fw != null:
+			fw.store_string(patched)
+			fw.close()
+			prim_script = load(tmp_rel) as Script
+		DirAccess.remove_absolute(tmp_abs)
+	_check("dismember fallback setup: temp PlayerAvatar copy with a missing art library loads", prim_script != null)
+	if prim_script != null:
+		var prim_av: Variant = prim_script.new()
+		prim_av.call("configure", {"name": "Primitive Unit", "suit_color": Color(0.25, 0.6, 0.35, 1.0), "visor": "split", "alive": true})
+		host_add(prim_av)
+		await get_tree().process_frame
+		await get_tree().physics_frame
+		_check("dismember fallback avatar: procedural body active (art model unavailable)", not bool(prim_av.call("is_using_art_model")))
+		var prim_root := Node3D.new()
+		prim_root.name = "PrimitiveDebrisRoot"
+		prim_root.position = Vector3(3.0, 0.0, 3.0)
+		host_add(prim_root)
+		await get_tree().process_frame
+		var prim_parts: Array = prim_av.call("build_dismember_parts", prim_root, prim_root.global_transform)
+		_check("dismember fallback: 9 procedural pieces built from the primitive robot body (no art pack needed)", prim_parts.size() == 9, "parts=%d" % prim_parts.size())
+		var prim_kinds: Array = []
+		var prim_mesh_ok := true
+		var live_suit_mat: Material = prim_av.get("_suit_mat") as Material
+		for pp in prim_parts:
+			var pn: Node3D = pp as Node3D
+			prim_kinds.append(str(pn.get_meta("dismember_kind", "")))
+			var has_mi := false
+			for ch in pn.find_children("*", "MeshInstance3D", true, false):
+				var pmi: MeshInstance3D = ch as MeshInstance3D
+				if pmi != null and pmi.mesh != null and pmi.mesh.get_surface_count() > 0:
+					has_mi = true
+					if pmi.material_override != null and pmi.material_override == live_suit_mat:
+						prim_mesh_ok = false
+					break
+			if not has_mi:
+				prim_mesh_ok = false
+		prim_kinds.sort()
+		_check("dismember fallback: pieces cover helmet/torso/pelvis/backpack/lamp/arms/legs with independent (cloned) materials", prim_kinds == want_kinds and prim_mesh_ok, str(prim_kinds))
+		_check("dismember fallback: source avatar hidden after debris built", not bool(prim_av.call("is_alive")) and not bool(prim_av.get("visible")))
+		prim_av.call("set_alive", true)
+		_check("dismember fallback: the source avatar is not permanently broken (set_alive(true) restores visibility)", bool(prim_av.get("visible")) and bool(prim_av.call("is_alive")))
+		var prim_helm: Node3D = prim_root.get_node_or_null("Dismember_Helmet") as Node3D
+		_check("dismember fallback: helmet piece bundles the procedural split visor (VisorHalfL/VisorHalfR/VisorSeam)", prim_helm != null and prim_helm.find_child("VisorHalfL", true, false) != null and prim_helm.find_child("VisorHalfR", true, false) != null and prim_helm.find_child("VisorSeam", true, false) != null)
+		var prim_lamp: Node3D = prim_root.get_node_or_null("Dismember_ChestLamp") as Node3D
+		_check("dismember fallback: chest lamp piece bundles LampHousing + LampLens (and no duplicated light node)", prim_lamp != null and prim_lamp.find_child("LampHousing", true, false) != null and prim_lamp.find_child("LampLens", true, false) != null and prim_lamp.find_child("Flashlight", true, false) == null)
+		prim_root.queue_free()
+		prim_av.queue_free()
+		await get_tree().process_frame
 
 
 # ===========================================================================

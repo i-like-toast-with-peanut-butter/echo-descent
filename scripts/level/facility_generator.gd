@@ -34,6 +34,29 @@ const CORRIDOR_RIB_MAX := 8
 ## centre; HERO_DETOUR_MAX_HOP (80 deg) caps the arc one tangent-polygon hop may cover.
 const HERO_DETOUR_MARGIN := 0.95
 const HERO_DETOUR_MAX_HOP := 1.3962634
+## Deterministic world items rest on the floor (no floating pickup height); facility._build_items
+## and tests/test_level.gd share this ground-origin y.
+const WORLD_ITEM_GROUND_Y := 0.05
+
+# --- Hub layout (single source shared by hub.gd aliases + tests/test_level.gd) ---------------
+# Central round mainframe: desk-ring + core column collider sizes; 8 spawns on a ring of radius
+# HUB_SPAWN_RING_RADIUS around the centre (HUB_SPAWN_RING_RADIUS - HUB_MAINFRAME_DESK_RADIUS = 2.7 m
+# clear walk ring outside the desk collider).
+const HUB_MAINFRAME_DESK_RADIUS := 2.5
+const HUB_MAINFRAME_DESK_HEIGHT := 1.2
+const HUB_MAINFRAME_CORE_RADIUS := 1.15
+const HUB_MAINFRAME_CORE_HEIGHT := 5.6      # floor-to-ceiling spire collider (hub ceiling 5.6 m)
+const HUB_MAINFRAME_MODEL_HEIGHT := 5.0     # hub_round_computer.glb target top; hub adds the 5.0..5.6 ceiling junction
+const HUB_SPAWN_RING_RADIUS := 5.2
+const HUB_SPAWN_RING_COUNT := 8
+const HUB_TERMINAL_DEFS := [
+	{"type": "mic_calibration", "name": "Mic Calibration", "pos": Vector3(-11.4, 0.0, -5.2), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
+	{"type": "locker", "name": "Chassis & Optic Locker", "pos": Vector3(-11.4, 0.0, 5.2), "accent": Color(0.92, 0.56, 0.20, 1.0), "pool": Color(0.86, 0.80, 0.64)},
+	{"type": "meta_progression", "name": "Meta-Progression", "pos": Vector3(11.4, 0.0, -5.2), "accent": Color(0.92, 0.56, 0.20, 1.0), "pool": Color(0.86, 0.80, 0.64)},
+	{"type": "field_manual", "name": "Field Manual", "pos": Vector3(11.4, 0.0, 5.2), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
+	{"type": "descent_elevator", "name": "Descent Elevator", "pos": Vector3(0.0, 0.0, -10.7), "accent": Color(0.95, 0.58, 0.24, 1.0), "pool": Color(0.86, 0.80, 0.64)},
+	{"type": "host_settings", "name": "Host Console", "pos": Vector3(7.6, 0.0, -10.7), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
+]
 const DIRS := [Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, -1)]
 const SIDES := ["N", "S", "W", "E"]
 const HERO_KINDS: Array[String] = ["reactor_hall", "specimen_chamber", "collapsed_storage", "control_archive", "lift_bay"]
@@ -55,6 +78,15 @@ const L_RED := Color(0.88, 0.14, 0.08)
 const L_BIO := Color(0.32, 0.72, 0.36)
 const L_CRT := Color(0.22, 0.62, 0.44)
 const L_POOL_COLD := Color(0.58, 0.68, 0.64)
+
+# Facility darkness budget (user lighting direction): near-black ambient + dark, thicker fog so
+# corridors read ~1 m with the chest lamp off; rooms stay atmospheric pools. Asserted by tests.
+const FACILITY_AMBIENT_ENERGY := 0.02
+const FACILITY_AMBIENT_COLOR := Color(1.50, 1.65, 1.58)
+const FACILITY_FOG_DENSITY := 0.055
+const FACILITY_FOG_LIGHT_ENERGY := 0.16
+const FACILITY_FOG_COLOR := Color(0.14, 0.17, 0.16)
+const FACILITY_BG_COLOR := Color(0.004, 0.005, 0.005)
 
 var _box_seq: int = 0
 var _mats: Dictionary = {}
@@ -365,24 +397,41 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 			hero_rooms.append(i)
 
 	# -----------------------------------------------------------------------
-	# 6. Enemies (>= 1 of each kind; extras drawn randomly; never in start room).
+	# 6. Enemies: 4 + floor/2 clamped to 4..10 (floor 1 = 4 ... floor 12+ = 10). Guaranteed
+	#    at least one Mimic, Listener, Lurker and Watcher on every floor; the remaining count
+	#    comes from a seeded round-robin rotation (shallow floors rotate all four evenly,
+	#    deeper floors use a six-slot rotation weighted slightly toward Watcher / Listener).
+	#    Rooms are at least two graph steps away from the start bay (M5 spawn distance), never
+	#    blast-door leaf rooms; distance-1 rooms only if no deeper room exists at all.
 	# -----------------------------------------------------------------------
-	var enemy_count: int = clampi(3 + half_floor, 3, 9)
-	var enemy_kinds: Array = ["mimic", "listener", "lurker"]
-	var kind_table: Array = ["mimic", "listener", "lurker"]
-	for _k in range(3, enemy_count):
-		enemy_kinds.append(kind_table[rng.randi_range(0, 2)])
+	var enemy_count: int = clampi(4 + half_floor, 4, 10)
+	var enemy_kinds: Array = ["mimic", "listener", "lurker", "watcher"]
+	var extra_order: Array = ["mimic", "listener", "lurker", "watcher"]
+	if floor_n >= 6:
+		extra_order = ["watcher", "listener", "lurker", "mimic", "watcher", "listener"]
+	var extra_n: int = enemy_count - enemy_kinds.size()
+	if extra_n > 0:
+		var rot_start: int = rng.randi_range(0, extra_order.size() - 1)
+		for _k in extra_n:
+			enemy_kinds.append(str(extra_order[(rot_start + _k) % extra_order.size()]))
 	_shuffle(rng, enemy_kinds)
 	var enemies: Array = []
 	var non_start_pool: Array[int] = _ids_excluding(room_count, [0])
-	# Never spawn a normal enemy inside a blast-door leaf room: a lockdown seals that room
-	# (and a lurker fleeing there would be trapped until the 18 s failsafe). Blast rooms are
-	# already chosen above, so keep enemies in the remaining rooms (hero rooms included).
-	var enemy_pool: Array[int] = []
+	# Preferred pool: non-start rooms with BFS distance >= 2 from the start room that are not
+	# blast-door leaf rooms (a lockdown would seal a lurker inside until the 18 s failsafe).
+	var far_pool: Array[int] = []
+	var near_pool: Array[int] = []
 	for pool_rid_v in non_start_pool:
 		var pool_rid: int = int(pool_rid_v)
-		if not blast_rooms.has(pool_rid):
-			enemy_pool.append(pool_rid)
+		if blast_rooms.has(pool_rid):
+			continue
+		if int(dist[pool_rid]) >= 2:
+			far_pool.append(pool_rid)
+		else:
+			near_pool.append(pool_rid)
+	var enemy_pool: Array[int] = far_pool
+	if enemy_pool.is_empty():
+		enemy_pool = near_pool
 	if enemy_pool.is_empty():
 		enemy_pool = non_start_pool
 	for i in enemy_count:
@@ -1127,6 +1176,10 @@ func _resolve_hide_spots(rooms: Array, props: Array, loot: Array, caches: Array,
 # ---------------------------------------------------------------------------
 
 func _plan_room_lights(rng: RandomNumberGenerator, room: Dictionary, out: Array) -> void:
+	# Dark atmospheric pools (not lit halls): hero rooms keep one landmark shaft (1.1-1.5 energy,
+	# 9-12 m) + 1-2 weak landmark lamps (0.45-0.8, 3.5-5 m); standard rooms are 0-1 weak emergency
+	# lamp (0.30-0.44, 2.8-3.4 m, many fully dark); the start bay keeps one small amber pool.
+	# Corridors have NO live lights at all (dead fixture meshes only, see _build_corridor).
 	var rid: int = int(room["id"])
 	var c: Vector3 = room["center"]
 	var sz: Vector2 = room["size"]
@@ -1137,41 +1190,41 @@ func _plan_room_lights(rng: RandomNumberGenerator, room: Dictionary, out: Array)
 	var arch: String = str(room.get("hero_archetype", ""))
 
 	if rtype == "start":
-		# Dim staging bay: one dying amber caged lamp + one dead fixture (geometry) only.
-		out.append(_light_entry(Vector3(c.x - 2.4, h - 0.5, c.z + 1.7), L_AMBER, 0.62, rid, "lamp", 3.9, false, Vector3.ZERO, 0.0, 0.35, 0.0, 0.0))
+		# Small dim amber pool in the staging bay (one dying caged lamp, 3.2 m).
+		out.append(_light_entry(Vector3(c.x - 2.4, h - 0.5, c.z + 1.7), L_AMBER, 0.44, rid, "lamp", 3.2, false, Vector3.ZERO, 0.0, 0.35, 0.0, 0.0))
 		return
 
 	if bool(room.get("is_hero", false)):
 		match arch:
 			"lift_bay":
-				# One cold shaft pool over the freight lift, a weak amber caged lamp in one corner and
-				# an opposite cold wall lamp so the chamber silhouette / arch sides read in the dark
-				# (hero budget: 1 shaft + 2 practicals).
-				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z), Color(0.55, 0.72, 0.68), 1.72, rid, "pool", 12.0, true, Vector3(c.x, 0.5, c.z), 34.0, 0.0, 0.0, 0.0))
-				out.append(_light_entry(Vector3(c.x - (hx - 2.3), 2.15, c.z + (hz - 2.3)), L_AMBER, 0.6, rid, "lamp", 4.0, false, Vector3.ZERO, 0.0, 0.45, 0.0, 1.3))
-				out.append(_light_entry(Vector3(c.x + (hx - 1.9), 3.1, c.z - (hz - 1.9)), Color(0.60, 0.72, 0.68), 0.72, rid, "lamp", 5.0, false, Vector3.ZERO, 0.0, 0.28, 0.0, 2.4))
+				# Cold shaft pool over the freight lift + weak amber corner lamp + dim cold wall lamp.
+				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z), Color(0.55, 0.72, 0.68), 1.35, rid, "pool", 10.2, true, Vector3(c.x, 0.5, c.z), 34.0, 0.0, 0.0, 0.0))
+				out.append(_light_entry(Vector3(c.x - (hx - 2.3), 2.15, c.z + (hz - 2.3)), L_AMBER, 0.55, rid, "lamp", 3.8, false, Vector3.ZERO, 0.0, 0.45, 0.0, 1.3))
+				out.append(_light_entry(Vector3(c.x + (hx - 1.9), 3.1, c.z - (hz - 1.9)), Color(0.60, 0.72, 0.68), 0.62, rid, "lamp", 4.5, false, Vector3.ZERO, 0.0, 0.28, 0.0, 2.4))
 			"reactor_hall":
-				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z + 0.3), L_POOL_COLD, 1.85, rid, "pool", 12.0, true, Vector3(c.x, 3.2, c.z + 0.3), 30.0, 0.0, 0.0, 0.0))
-				out.append(_light_entry(Vector3(c.x + 1.75, 4.75, c.z - 1.25), L_RED, 0.72, rid, "beacon", 4.6, false, Vector3.ZERO, 0.0, 0.0, 0.5, 0.6))
-				out.append(_light_entry(Vector3(c.x - 3.9, 1.55, c.z - 2.5), L_AMBER, 0.62, rid, "amber", 4.2, false, Vector3.ZERO, 0.0, 0.3, 0.0, 2.1))
+				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z + 0.3), L_POOL_COLD, 1.45, rid, "pool", 11.0, true, Vector3(c.x, 3.2, c.z + 0.3), 30.0, 0.0, 0.0, 0.0))
+				out.append(_light_entry(Vector3(c.x + 1.75, 4.75, c.z - 1.25), L_RED, 0.58, rid, "beacon", 3.9, false, Vector3.ZERO, 0.0, 0.0, 0.5, 0.6))
+				out.append(_light_entry(Vector3(c.x - 3.9, 1.55, c.z - 2.5), L_AMBER, 0.55, rid, "amber", 3.8, false, Vector3.ZERO, 0.0, 0.3, 0.0, 2.1))
 			"specimen_chamber":
-				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z - 0.4), Color(0.56, 0.70, 0.64), 1.65, rid, "pool", 12.0, true, Vector3(c.x, 2.6, c.z - 0.4), 28.0, 0.0, 0.0, 0.0))
-				out.append(_light_entry(Vector3(c.x + 0.3, 1.15, c.z + 1.75), L_BIO, 0.58, rid, "bio", 3.9, false, Vector3.ZERO, 0.0, 0.0, 0.32, 0.4))
+				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z - 0.4), Color(0.56, 0.70, 0.64), 1.35, rid, "pool", 10.5, true, Vector3(c.x, 2.6, c.z - 0.4), 28.0, 0.0, 0.0, 0.0))
+				out.append(_light_entry(Vector3(c.x + 0.3, 1.15, c.z + 1.75), L_BIO, 0.5, rid, "bio", 3.6, false, Vector3.ZERO, 0.0, 0.0, 0.32, 0.4))
 				out.append(_light_entry(Vector3(c.x + hx - 2.4, 2.6, c.z + hz - 2.6), L_TEAL, 0.5, rid, "lamp", 3.6, false, Vector3.ZERO, 0.0, 0.4, 0.0, 2.7))
 			"collapsed_storage":
-				out.append(_light_entry(Vector3(c.x + 1.4, h - 0.35, c.z - 0.8), Color(0.62, 0.68, 0.62), 1.5, rid, "pool", 11.0, true, Vector3(c.x + 0.4, 0.6, c.z - 0.2), 27.0, 0.0, 0.0, 0.0))
-				out.append(_light_entry(Vector3(c.x - 3.3, 2.45, c.z + 2.8), L_AMBER, 0.75, rid, "lamp", 4.0, false, Vector3.ZERO, 0.0, 0.6, 0.0, 0.9))
+				out.append(_light_entry(Vector3(c.x + 1.4, h - 0.35, c.z - 0.8), Color(0.62, 0.68, 0.62), 1.25, rid, "pool", 9.8, true, Vector3(c.x + 0.4, 0.6, c.z - 0.2), 27.0, 0.0, 0.0, 0.0))
+				out.append(_light_entry(Vector3(c.x - 3.3, 2.45, c.z + 2.8), L_AMBER, 0.62, rid, "lamp", 3.9, false, Vector3.ZERO, 0.0, 0.6, 0.0, 0.9))
 			"control_archive":
-				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z), Color(0.95, 0.62, 0.30), 1.15, rid, "pool", 9.5, true, Vector3(c.x, 0.5, c.z), 34.0, 0.0, 0.0, 0.0))
-				out.append(_light_entry(Vector3(c.x, 1.35, c.z), L_CRT, 0.45, rid, "crt", 3.0, false, Vector3.ZERO, 0.0, 0.35, 0.0, 1.9))
+				out.append(_light_entry(Vector3(c.x, h - 0.35, c.z), Color(0.95, 0.62, 0.30), 1.12, rid, "pool", 9.0, true, Vector3(c.x, 0.5, c.z), 34.0, 0.0, 0.0, 0.0))
+				out.append(_light_entry(Vector3(c.x, 1.35, c.z), L_CRT, 0.46, rid, "crt", 3.2, false, Vector3.ZERO, 0.0, 0.35, 0.0, 1.9))
 			_:
 				out.append(_light_entry(Vector3(c.x, h - 0.45, c.z), L_AMBER, 0.6, rid, "lamp", 3.8, false, Vector3.ZERO, 0.0, 0.4, 0.0, 0.0))
 		return
 
-	# Standard rooms: console rooms always get one weak amber lamp; others ~50 %.
+	# Standard rooms: 1 weak emergency lamp at most, many fully dark (~68 % unlit). Console rooms
+	# always get one small amber lamp near the console pad so the co-op console stays findable.
 	var is_console: bool = rtype == "console_a" or rtype == "console_b"
-	if is_console or rng.randf() < 0.5:
-		if rng.randf() < 0.62:
+	if is_console or rng.randf() < 0.32:
+		var m_roll: float = rng.randf()
+		if is_console or m_roll < 0.62:
 			var sx: float = -1.0 if rng.randi_range(0, 1) == 0 else 1.0
 			var szs: float = -1.0 if rng.randi_range(0, 1) == 0 else 1.0
 			var lamp_pos := Vector3(c.x + sx * (hx - 1.35), h - 0.32, c.z + szs * (hz - 1.35))
@@ -1179,10 +1232,13 @@ func _plan_room_lights(rng: RandomNumberGenerator, room: Dictionary, out: Array)
 				# keep the console lamp slightly off-centre, near the console pad
 				lamp_pos = Vector3(c.x + 1.55, h - 0.32, c.z - 1.25)
 			var flick: float = 0.0 if is_console else (0.5 if rng.randf() < 0.55 else 0.0)
-			out.append(_light_entry(lamp_pos, L_AMBER, rng.randf_range(0.48, 0.74), rid, "lamp", rng.randf_range(3.2, 4.2), false, Vector3.ZERO, 0.0, flick, 0.0, rng.randf_range(0.0, 6.0)))
+			var e_roll: float = rng.randf_range(0.30, 0.44)
+			var r_roll: float = rng.randf_range(2.8, 3.4)
+			var ph_roll: float = rng.randf_range(0.0, 6.0)
+			out.append(_light_entry(lamp_pos, L_AMBER, 0.40 if is_console else e_roll, rid, "lamp", 3.1 if is_console else r_roll, false, Vector3.ZERO, 0.0, flick, 0.0, ph_roll))
 		else:
 			var lamp_pos2 := Vector3(c.x - (hx - 1.5), h - 0.34, c.z + (hz - 1.6))
-			out.append(_light_entry(lamp_pos2, L_TEAL, rng.randf_range(0.42, 0.62), rid, "lamp", rng.randf_range(3.0, 3.8), false, Vector3.ZERO, 0.0, 0.45 if rng.randf() < 0.5 else 0.0, 0.0, rng.randf_range(0.0, 6.0)))
+			out.append(_light_entry(lamp_pos2, L_TEAL, rng.randf_range(0.30, 0.40), rid, "lamp", rng.randf_range(2.8, 3.3), false, Vector3.ZERO, 0.0, 0.45 if rng.randf() < 0.5 else 0.0, 0.0, rng.randf_range(0.0, 6.0)))
 
 
 # ===========================================================================
@@ -1598,6 +1654,10 @@ func _build_materials() -> Dictionary:
 	m["steel_light"] = _palette_mat("steel_light", Color(0.3, 0.31, 0.28), 0.44, 0.62)
 	m["rust"] = _palette_mat("rust", Color(0.33, 0.135, 0.058), 0.9, 0.15)
 	m["paint_green"] = _palette_mat("paint_green", Color(0.125, 0.2, 0.175), 0.8, 0.15)
+	# Worn non-emissive floor paint for room staging/console rings (dark lighting pass: floor rings
+	# are aged markings, not glowing neon).
+	m["paint_amber"] = _palette_mat("paint_amber", Color(0.34, 0.25, 0.09), 0.92, 0.02)
+	m["paint_teal"] = _palette_mat("paint_teal", Color(0.13, 0.2, 0.17), 0.92, 0.02)
 	m["copper"] = _palette_mat("copper", Color(0.34, 0.23, 0.13), 0.58, 0.62)
 	m["rubber"] = _palette_mat("rubber", Color(0.038, 0.04, 0.036), 0.94, 0.0)
 	m["puddle"] = _palette_mat("puddle", Color(0.025, 0.035, 0.03, 0.55), 0.05, 0.15)
@@ -1638,29 +1698,27 @@ func _make_environment() -> Environment:
 	var env := Environment.new()
 	if _art_atmo != null:
 		_art_atmo.call("apply_to_environment", env, "facility")
-		env.fog_density = 0.03
-		env.fog_light_energy = 0.34
-		env.ambient_light_energy = 0.052
-		return env
-	# Manual fallback (ART_DIRECTION.md §4.1 baseline).
+	# Darkness override on top of the ArtAtmosphere "facility" preset (same either way): near-black
+	# ambient, dark thick exp fog, filmic exposure ~1.0, muted glow. Corridors become near-black
+	# with the chest lamp off (~1 m readability); rooms/set pieces stay as dim local pools.
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.006, 0.008, 0.008)
+	env.background_color = FACILITY_BG_COLOR
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.42, 0.50, 0.46)
-	env.ambient_light_energy = 0.052
+	env.ambient_light_color = FACILITY_AMBIENT_COLOR
+	env.ambient_light_energy = FACILITY_AMBIENT_ENERGY
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 1.0
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.30, 0.36, 0.33)
-	env.fog_light_energy = 0.34
-	env.fog_density = 0.03
+	env.fog_light_color = FACILITY_FOG_COLOR
+	env.fog_light_energy = FACILITY_FOG_LIGHT_ENERGY
+	env.fog_density = FACILITY_FOG_DENSITY
 	env.fog_sky_affect = 0.0
 	env.fog_aerial_perspective = 0.0
 	env.glow_enabled = true
-	env.glow_intensity = 0.45
-	env.glow_strength = 0.70
-	env.glow_bloom = 0.05
+	env.glow_intensity = 0.35
+	env.glow_strength = 0.62
+	env.glow_bloom = 0.04
 	env.glow_hdr_threshold = 1.0
 	return env
 
@@ -2081,8 +2139,8 @@ func _build_standard_room(decor: Node3D, _hero_root: Node3D, room: Dictionary, d
 	var lrng := _local_rng("std:%d:%d:%d" % [int(_geo_plan.get("seed", 0)), int(_geo_plan.get("floor", 1)), rid])
 	_dress_common(decor, room, doors)
 	if rtype == "start":
-		# Staging bay: dim amber landing ring, floor vents, a locker + crate in a corner.
-		_add_torus(decor, "StagingRing_R%02d" % rid, Vector3(c.x, 0.022, c.z), 2.45, 2.56, _mats["glow_amber"])
+		# Staging bay: worn amber landing ring (painted, non-emissive), floor vents, locker + crate.
+		_add_torus(decor, "StagingRing_R%02d" % rid, Vector3(c.x, 0.022, c.z), 2.45, 2.56, _mats["paint_amber"])
 		_add_art_rot(decor, "vent_grate", Vector3(c.x + 2.2, 0.03, c.z + 2.0), Vector3(-PI * 0.5, 0.0, 0.0), 0.9, "Vent")
 		_add_art_rot(decor, "vent_grate", Vector3(c.x - 2.2, 0.03, c.z - 2.0), Vector3(-PI * 0.5, 0.0, 0.0), 0.9, "Vent")
 		var lk := _add_art(decor, "locker_bank", Vector3(c.x - hx + 0.56, 0.0, c.z + hz - 2.1), -PI * 0.5, 1.0, "Locker")
@@ -2093,8 +2151,8 @@ func _build_standard_room(decor: Node3D, _hero_root: Node3D, room: Dictionary, d
 		_add_blocker(decor, "CrateBlock", Vector3(c.x + hx - 1.15, 0.55, c.z - hz + 1.15), Vector3(1.1, 1.1, 0.9))
 		return
 	if rtype == "console_a" or rtype == "console_b":
-		# Console pad glow + archive desk/rack set dressing on a doorless wall.
-		_add_torus(decor, "ConsoleRing_R%02d" % rid, Vector3(c.x, 0.022, c.z), 1.42, 1.52, _mats["glow_teal"])
+		# Console pad marker (worn painted ring, non-emissive) + archive desk/rack set dressing.
+		_add_torus(decor, "ConsoleRing_R%02d" % rid, Vector3(c.x, 0.022, c.z), 1.42, 1.52, _mats["paint_teal"])
 		var wall: String = _pick_doorless_side(doors, ["E", "W", "N", "S"])
 		if wall != "":
 			var inset := WALL_T * 0.5 + 0.62
@@ -2505,15 +2563,6 @@ func _build_hero_control(decor: Node3D, hero_root: Node3D, room: Dictionary, doo
 # Corridors: narrow, low, ribbed, rusted, almost dark
 # ---------------------------------------------------------------------------
 
-func _corridor_is_live(edge_idx: int, gap: float) -> bool:
-	# Sparse live fixtures: at most ~1 live fixture per 2 corridors (14-30 m apart).
-	if gap >= 8.0:
-		return edge_idx % 2 == 0
-	if gap >= 6.0:
-		return edge_idx % 3 == 0
-	return edge_idx % 4 == 0
-
-
 func _build_corridor(corridors: Node3D, decor: Node3D, lights_root: Node3D, edge: Dictionary, idx: int) -> void:
 	var da: Vector3 = edge["door_a"]
 	var db: Vector3 = edge["door_b"]
@@ -2592,14 +2641,13 @@ func _build_corridor(corridors: Node3D, decor: Node3D, lights_root: Node3D, edge
 	var cpos: Vector3 = mid + latv * (-0.94)
 	_add_box(decor, "%s_Cable" % cname, Vector3(cpos.x, 2.64, cpos.z), csz, _mats["rubber"], false)
 
-	# Ceiling fixtures: mostly dead (dark lenses); at most one weak, possibly failing live fixture.
+		# Ceiling fixtures are ALL dead: dark, unpowered lenses (emissive 0.13-0.18, no Omni/Spot
+	# lights) so corridors have zero live lights. With the chest lamp off a corridor reads only
+	# ~1 m of near-black ambient; the lamp reveals a tight line down the corridor.
 	var fixture_count: int = clampi(int(round(clen / 4.4)), 1, 4)
-	var live: bool = _corridor_is_live(idx, gap)
-	var live_slot: int = -1
-	if live:
-		live_slot = fixture_count / 2
-	var dead_lens: StandardMaterial3D = _emissive_mat(Color(0.62, 0.70, 0.60), 0.16, Color(0.055, 0.06, 0.055))
-	var cold_lens: StandardMaterial3D = _emissive_mat(Color(0.70, 0.78, 0.66), 1.0, Color(0.16, 0.18, 0.15))
+	var dead_lens: StandardMaterial3D = _emissive_mat(Color(0.56, 0.64, 0.56), 0.13, Color(0.05, 0.055, 0.05))
+	var dim_lens: StandardMaterial3D = _emissive_mat(Color(0.60, 0.68, 0.60), 0.18, Color(0.06, 0.065, 0.06))
+	var glimmer_slot: int = fixture_count / 2
 	for fi in fixture_count:
 		var f_along: float = 0.0
 		if fixture_count > 1:
@@ -2608,25 +2656,31 @@ func _build_corridor(corridors: Node3D, decor: Node3D, lights_root: Node3D, edge
 		var fx_rot: float = 0.0 if x_axis else PI * 0.5
 		var fixture := _add_art(decor, "ceiling_light", Vector3(fpos.x, ch - 0.015, fpos.z), fx_rot, 0.86, "CorrFixture")
 		if fixture != null:
-			_replace_model_mat(fixture, "E_White", cold_lens if fi == live_slot else dead_lens)
-		if fi == live_slot:
-			var base_e: float = 0.55 + 0.08 * float((idx * 5 + 3) % 3)
-			var l := OmniLight3D.new()
-			_lights_seq_add()
-			l.name = "CorrLamp_%02d_%05d" % [idx, _box_seq]
-			l.position = Vector3(fpos.x, ch - 0.32, fpos.z)
-			l.light_color = Color(0.68, 0.76, 0.66)
-			l.light_energy = base_e
-			l.omni_range = 4.3
-			l.omni_attenuation = 1.8
-			l.shadow_enabled = false
-			l.set_meta("bunker_base_energy", base_e)
-			l.set_meta("bunker_flicker", 0.55 if (idx % 4 == 1) else 0.0)
-			l.set_meta("bunker_pulse", 0.0)
-			l.set_meta("bunker_seed", int(absi(hash("corr:%d:%d" % [int(_geo_plan.get("seed", 0)), idx])) % 9973))
-			lights_root.add_child(l)
+			_replace_model_mat(fixture, "E_White", dim_lens if fi == glimmer_slot else dead_lens)
+	# At most one tiny dying emergency glimmer on every 3rd corridor (0.07 energy, 1.4 m range): a
+	# ~1 m halo around the dead fixture so the corridor is barely readable with the lamp off. No
+	# real corridor illumination is created anywhere else.
+	if idx % 3 == 0:
+		var g_along: float = 0.0
+		if fixture_count > 1:
+			g_along = lerpf(-clen * 0.5 + 1.4, clen * 0.5 - 1.4, float(glimmer_slot) / float(fixture_count - 1))
+		var gl := OmniLight3D.new()
+		gl.name = "CorrDyingLight_%02d" % idx
+		gl.position = mid + util * g_along + Vector3(0.0, ch - 0.2, 0.0)
+		gl.light_color = Color(0.70, 0.78, 0.66)
+		gl.light_energy = 0.07
+		gl.omni_range = 1.4
+		gl.omni_attenuation = 1.8
+		gl.shadow_enabled = false
+		gl.set_meta("bunker_base_energy", 0.07)
+		gl.set_meta("bunker_flicker", 0.35)
+		gl.set_meta("bunker_pulse", 0.12)
+		gl.set_meta("bunker_pulse_speed", 2.6)
+		gl.set_meta("bunker_phase", 0.7)
+		gl.set_meta("bunker_seed", idx * 31 + 5)
+		lights_root.add_child(gl)
 
-	# Corridor grime: puddles, moss clumps at wall bases, occasional wall vent.
+# Corridor grime: puddles, moss clumps at wall bases, occasional wall vent.
 	var crng := _local_rng("corridor:%d:%d:%d" % [int(_geo_plan.get("seed", 0)), int(_geo_plan.get("floor", 1)), idx])
 	var puddle_n: int = 1 + (1 if clen > 7.0 else 0)
 	for _p in puddle_n:

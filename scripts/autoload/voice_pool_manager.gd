@@ -52,6 +52,20 @@ const MAX_DECODED_CACHE := 64
 const OUTBOX_TTL_SEC := 30.0
 const CLIP_REQUEST_COOLDOWN_SEC := 2.0
 
+## Storage retention (M5): keeps user://voice_pool bounded during endless multi-run play.
+##   CLIP_CAP_PER_UUID  : at most this many clips per voice uuid (default 160).
+##   TOTAL_CLIP_BYTES_CAP: at most this many total canonical WAV bytes across all manifests
+##                         (default 64 MB; estimated as 44 + duration * 16000 * 2 bytes per clip).
+## When either limit is exceeded the OLDEST non-calibration clips are pruned first (by
+## created_at ascending, then clip_id). Never pruned: calibration clips, clips referenced by
+## active director state (live pending events, deferred harvest, transcription queue, last
+## delivered action), and the clip that has just been saved. Pruning removes the WAV file,
+## the manifest entry and rewrites manifest.json; missing files are tolerated. Set the instance
+## limits max_clips_per_uuid / max_total_clip_bytes to 0 to disable that dimension.
+const CLIP_CAP_PER_UUID := 160
+const TOTAL_CLIP_BYTES_CAP := 64 * 1024 * 1024
+const WAV_HEADER_BYTES := 44
+
 const VALID_SOURCES: Array[String] = ["recorded", "calibration", "spliced", "generated"]
 const VALID_PURPOSES: Array[String] = ["calibration", "live", "harvest", "generated", "manual"]
 const TRANSCRIBE_PURPOSES: Array[String] = ["calibration", "harvest", "manual"]
@@ -78,6 +92,10 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _xfer_seq: int = 0
 var _fallback_uuid: String = ""
 var _local_uuid_override: String = ""  # test hook; leave empty in production
+# Retention limits are instance vars (defaults = constants above) so tests can lower them;
+# 0 disables that dimension.
+var max_clips_per_uuid: int = CLIP_CAP_PER_UUID
+var max_total_clip_bytes: int = TOTAL_CLIP_BYTES_CAP
 
 # Lightweight debug counters (read-only snapshot via get_debug_stats()).
 var _stat_manifest_syncs_sent: int = 0
@@ -95,6 +113,9 @@ var _stat_clip_requests_served: int = 0
 var _stat_transcripts_sent: int = 0
 var _stat_transcripts_received: int = 0
 var _stat_max_chunk_bytes: int = 0
+var _stat_pruned_clips: int = 0
+var _stat_pruned_bytes: int = 0
+var _stat_orphan_files_removed: int = 0
 
 
 func _init() -> void:
@@ -105,6 +126,10 @@ func _ready() -> void:
 	_rng.randomize()
 	_ensure_dir(POOL_ROOT)
 	_load_manifests_from_disk()
+	# Retention on startup: trim an oversized store before serving it (no live pending exists
+	# yet during VoicePool's own _ready, so only calibration / explicit protections apply).
+	if _prune_storage([], false) > 0:
+		manifests_updated.emit(get_manifests())
 	_connect_network_signals()
 
 
@@ -281,7 +306,19 @@ func get_debug_stats() -> Dictionary:
 		"pending": _pending.size(),
 		"manifests": _manifests.size(),
 		"clips": _clip_index.size(),
+		"total_clip_bytes": _total_clip_bytes(),
+		"max_clips_per_uuid": max_clips_per_uuid,
+		"max_total_clip_bytes": max_total_clip_bytes,
+		"pruned_clips_total": _stat_pruned_clips,
+		"pruned_bytes_total": _stat_pruned_bytes,
+		"orphan_files_removed_total": _stat_orphan_files_removed,
 	}
+
+
+## Public retention entry point: enforce the storage caps now (see CLIP_CAP_PER_UUID /
+## TOTAL_CLIP_BYTES_CAP). Returns the number of clips pruned. Also safe to call periodically.
+func prune_storage() -> int:
+	return _prune_storage([], true)
 
 
 # ===========================================================================
@@ -1107,6 +1144,9 @@ func _on_player_registered(peer_id: int) -> void:
 	if not _am_online_host():
 		return
 	if peer_id <= 1:
+		# Host lobby just started: sweep orphaned WAVs left by retention pruning or old runs,
+		# restricted to uuids we actually know manifests for (never sweeps unknown dirs).
+		cleanup_orphan_files(_manifests.keys())
 		return
 	_sync_all_to_peer(peer_id)
 
@@ -1183,6 +1223,8 @@ func _apply_manifest_snapshot(snapshot: Dictionary, persist: bool) -> void:
 	for cid_v in _decoded_cache.keys():
 		if not _clip_index.has(str(cid_v)):
 			_decoded_cache.erase(cid_v)
+	# Client cache hygiene: delete cached WAVs for clips the host no longer lists (pruned clips).
+	cleanup_orphan_files(normalized.keys())
 	if persist:
 		for uuid_v in _manifests.keys():
 			_persist_manifest(str(uuid_v))
@@ -1382,8 +1424,225 @@ func _save_clip_record(uuid: String, clip_id: String, meta: Dictionary, wav_byte
 	_persist_manifest(uuid)
 	_rebuild_clip_index()
 	_decoded_cache.erase(clip_id)
+	# Retention (M5): the host (or an offline local-only store) prunes the oldest non-protected
+	# clips once the caps are exceeded, never the clip just saved. Online clients mirror the
+	# host's authoritative manifests and clean orphaned cache files on manifest sync instead.
+	if not _is_online_client():
+		_prune_storage([clip_id], false)
 	manifests_updated.emit(get_manifests())
 	return clip.duplicate(true)
+
+
+# ===========================================================================
+# Storage retention / orphan cleanup (M5)
+# ===========================================================================
+
+## Estimated canonical WAV size of a clip in bytes (16 kHz mono PCM16: 44 + samples * 2).
+func _estimate_clip_bytes(clip: Dictionary) -> int:
+	var duration: float = maxf(0.0, _as_float(clip.get("duration", 0.0), 0.0))
+	return WAV_HEADER_BYTES + int(round(duration * float(SAMPLE_RATE))) * 2
+
+
+func _total_clip_bytes() -> int:
+	var total: int = 0
+	for uuid_v in _manifests.keys():
+		var m_v: Variant = _manifests[uuid_v]
+		if not (m_v is Dictionary):
+			continue
+		var clips_v: Variant = (m_v as Dictionary).get("clips", [])
+		if not (clips_v is Array):
+			continue
+		for clip_v in (clips_v as Array):
+			if clip_v is Dictionary:
+				total += _estimate_clip_bytes(clip_v as Dictionary)
+	return total
+
+
+## Clip ids currently referenced by live AI state: pending live events, deferred harvest clips,
+## in-flight / queued transcriptions and the last delivered director action.
+func _protected_clip_ids() -> Dictionary:
+	var out: Dictionary = {}
+	var d: Node = _director()
+	if d == null:
+		return out
+	for dict_key in ["_live_pending", "_transcribe_enqueued", "_transcribe_inflight"]:
+		var v: Variant = d.get(dict_key)
+		if v is Dictionary:
+			for k_v in (v as Dictionary).keys():
+				out[str(k_v)] = true
+	var def_v: Variant = d.get("_deferred_harvest")
+	if def_v is Array:
+		for k2_v in (def_v as Array):
+			out[str(k2_v)] = true
+	var last_v: Variant = d.get("_last_action")
+	if last_v is Dictionary:
+		var lcid: String = _as_string((last_v as Dictionary).get("clip_id", ""))
+		if not lcid.is_empty():
+			out[lcid] = true
+	return out
+
+
+func _is_prunable_clip(clip: Dictionary, protected: Dictionary) -> bool:
+	if _as_string(clip.get("purpose", "")) == "calibration" or _as_string(clip.get("source", "")) == "calibration":
+		return false
+	var cid: String = _as_string(clip.get("clip_id", ""))
+	return not cid.is_empty() and not protected.has(cid)
+
+
+func _within_storage_limits(counts: Dictionary, total_bytes: int) -> bool:
+	if max_total_clip_bytes > 0 and total_bytes > max_total_clip_bytes:
+		return false
+	if max_clips_per_uuid > 0:
+		for uuid_v in counts.keys():
+			if int(counts[uuid_v]) > max_clips_per_uuid:
+				return false
+	return true
+
+
+func _prune_less(a: Dictionary, b: Dictionary) -> bool:
+	var ca: int = int(a.get("created_at", 0))
+	var cb: int = int(b.get("created_at", 0))
+	if ca != cb:
+		return ca < cb
+	return str(a.get("clip_id", "")) < str(b.get("clip_id", ""))
+
+
+func _remove_clip_from_manifest(uuid: String, clip_id: String) -> bool:
+	var m_v: Variant = _manifests.get(uuid, null)
+	if not (m_v is Dictionary):
+		return false
+	var clips_v: Variant = (m_v as Dictionary).get("clips", null)
+	if not (clips_v is Array):
+		return false
+	var clips: Array = clips_v as Array
+	for i in range(clips.size()):
+		var c_v: Variant = clips[i]
+		if c_v is Dictionary and _as_string((c_v as Dictionary).get("clip_id", "")) == clip_id:
+			clips.remove_at(i)
+			return true
+	return false
+
+
+## Enforce the retention caps (see CLIP_CAP_PER_UUID / TOTAL_CLIP_BYTES_CAP). Removes the oldest
+## prunable clips (created_at ascending, clip_id tie-break) until every uuid is within its clip
+## cap and the estimated total WAV bytes are within the byte cap. Returns the number removed.
+func _prune_storage(protect_ids: Array = [], emit_change: bool = true) -> int:
+	if max_clips_per_uuid <= 0 and max_total_clip_bytes <= 0:
+		return 0
+	var protected: Dictionary = _protected_clip_ids()
+	for id_v in protect_ids:
+		protected[str(id_v)] = true
+	var counts: Dictionary = {}
+	var total_bytes: int = 0
+	var candidates: Array = []
+	for uuid_v in _manifests.keys():
+		var uuid: String = str(uuid_v)
+		var m_v: Variant = _manifests[uuid_v]
+		if not (m_v is Dictionary):
+			continue
+		var clips_v: Variant = (m_v as Dictionary).get("clips", [])
+		if not (clips_v is Array):
+			continue
+		var clips: Array = clips_v as Array
+		counts[uuid] = clips.size()
+		for clip_v in clips:
+			if not (clip_v is Dictionary):
+				continue
+			var clip: Dictionary = clip_v as Dictionary
+			var est: int = _estimate_clip_bytes(clip)
+			total_bytes += est
+			if _is_prunable_clip(clip, protected):
+				candidates.append({
+					"clip_id": _as_string(clip.get("clip_id", "")), "uuid": uuid, "bytes": est,
+					"created_at": int(_as_float(clip.get("created_at", 0.0), 0.0)),
+				})
+	if _within_storage_limits(counts, total_bytes):
+		return 0
+	candidates.sort_custom(_prune_less)
+	var removed: int = 0
+	var removed_bytes: int = 0
+	var touched: Dictionary = {}
+	for cand_v in candidates:
+		if _within_storage_limits(counts, total_bytes):
+			break
+		var cand: Dictionary = cand_v as Dictionary
+		var cid: String = str(cand.get("clip_id", ""))
+		var uuid2: String = str(cand.get("uuid", ""))
+		var est2: int = int(cand.get("bytes", 0))
+		var uuid_over: bool = max_clips_per_uuid > 0 and int(counts.get(uuid2, 0)) > max_clips_per_uuid
+		var bytes_over: bool = max_total_clip_bytes > 0 and total_bytes > max_total_clip_bytes
+		if not uuid_over and not bytes_over:
+			continue
+		if not _remove_clip_from_manifest(uuid2, cid):
+			continue
+		counts[uuid2] = maxi(0, int(counts.get(uuid2, 0)) - 1)
+		total_bytes = maxi(0, total_bytes - est2)
+		# Missing files are fine: the manifest entry is still dropped.
+		_remove_file(_clip_path(uuid2, cid))
+		_decoded_cache.erase(cid)
+		touched[uuid2] = true
+		removed += 1
+		removed_bytes += est2
+	if removed <= 0:
+		return 0
+	for uuid_t in touched.keys():
+		_persist_manifest(str(uuid_t))
+	_rebuild_clip_index()
+	_stat_pruned_clips += removed
+	_stat_pruned_bytes += removed_bytes
+	if emit_change:
+		manifests_updated.emit(get_manifests())
+	return removed
+
+
+## Remove orphaned WAV files (top-level `<clip_id>.wav` under valid uuid dirs) that are no
+## longer referenced by any manifest, optimistic outbox clip, or the legacy calibration.wav.
+## `only_uuids` restricts the sweep to specific uuid directories (used on manifest sync).
+## Pending harvest files under `pending/` and unrelated files are never touched.
+func cleanup_orphan_files(only_uuids: Array = []) -> int:
+	var root_abs: String = ProjectSettings.globalize_path(POOL_ROOT)
+	var dir: DirAccess = DirAccess.open(root_abs)
+	if dir == null:
+		return 0
+	var allowed: Dictionary = {}
+	for u_v in only_uuids:
+		allowed[_sanitize_uuid(str(u_v))] = true
+	var dir_names: Array = []
+	dir.list_dir_begin()
+	var dname: String = dir.get_next()
+	while not dname.is_empty():
+		if dir.current_is_dir() and _is_valid_uuid(dname):
+			if only_uuids.is_empty() or allowed.has(dname):
+				dir_names.append(dname)
+		dname = dir.get_next()
+	dir.list_dir_end()
+	var removed: int = 0
+	for dn_v in dir_names:
+		var dn: String = str(dn_v)
+		var dabs: String = root_abs.path_join(dn)
+		var sub: DirAccess = DirAccess.open(dabs)
+		if sub == null:
+			continue
+		var wavs: Array = []
+		sub.list_dir_begin()
+		var fname: String = sub.get_next()
+		while not fname.is_empty():
+			if not sub.current_is_dir() and fname.ends_with(".wav") and fname != "calibration.wav":
+				wavs.append(fname)
+			fname = sub.get_next()
+		sub.list_dir_end()
+		for wv in wavs:
+			var wname: String = str(wv)
+			var cid: String = wname.substr(0, wname.length() - 4)
+			if not _is_valid_clip_id(cid):
+				continue
+			if _clip_index.has(cid) or _outbox.has(cid):
+				continue
+			if DirAccess.remove_absolute(dabs.path_join(wname)) == OK:
+				removed += 1
+	if removed > 0:
+		_stat_orphan_files_removed += removed
+	return removed
 
 
 # ===========================================================================

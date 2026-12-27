@@ -959,13 +959,49 @@
   "enemy_listener": {
    "id": "enemy_listener",
    "file": "assets/models/enemy_listener.glb",
-   "tris": 17516,
-   "verts": 9178,
+   "tris": 14864,
+   "verts": 8219,
    "objects": [
     {
      "name": "Listener_Body",
-     "tris": 12148,
-     "verts": 6374,
+     "tris": 6302,
+     "verts": 3388,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "Bone",
+      "Chitin_Dark",
+      "Chitin_Pale",
+      "Claw",
+      "Flesh_Pale",
+      "Flesh_Shadow",
+      "Flesh_Sinew",
+      "Hide_Blue",
+      "M_Lichen",
+      "M_Moss_Dark",
+      "M_Rust",
+      "M_Rust_Dark",
+      "Membrane",
+      "Vein_Green"
+     ],
+     "bounds_godot_min": [
+      -0.445,
+      0.007,
+      -0.495
+     ],
+     "bounds_godot_max": [
+      0.445,
+      1.445,
+      1.015
+     ]
+    },
+    {
+     "name": "Listener_Claws",
+     "tris": 2816,
+     "verts": 1548,
      "pivot_godot": [
       0.0,
       0.0,
@@ -975,151 +1011,114 @@
       "Bone",
       "Chitin_Dark",
       "Claw",
-      "E_Bio_Green",
-      "Flesh_Pale",
       "Flesh_Shadow",
-      "Flesh_Sinew",
-      "M_Black",
-      "M_Lichen",
-      "M_Moss",
-      "M_Moss_Dark",
-      "M_Rubber",
-      "M_Rust",
-      "M_Rust_Dark",
-      "M_Steel",
-      "M_Steel_Dark",
-      "M_Steel_Light",
-      "Maw",
-      "Membrane"
+      "Hide_Blue"
      ],
      "bounds_godot_min": [
-      -0.488,
-      0.023,
-      -0.687
+      -0.567,
+      0.583,
+      -0.673
      ],
      "bounds_godot_max": [
-      0.488,
-      1.89,
-      0.137
-     ]
-    },
-    {
-     "name": "Listener_Claws",
-     "tris": 1944,
-     "verts": 992,
-     "pivot_godot": [
-      0.0,
-      0.0,
-      -0.0
-     ],
-     "materials": [
-      "Claw"
-     ],
-     "bounds_godot_min": [
-      -0.428,
-      0.296,
-      -0.756
-     ],
-     "bounds_godot_max": [
-      0.428,
-      0.678,
-      -0.592
+      0.567,
+      1.322,
+      -0.057
      ]
     },
     {
      "name": "Listener_Ears",
-     "tris": 2616,
-     "verts": 1392,
+     "tris": 5188,
+     "verts": 2988,
      "pivot_godot": [
       0.0,
-      1.735,
-      -0.335
+      1.24,
+      -0.44
      ],
      "materials": [
       "Bone",
+      "Chitin_Dark",
       "Flesh_Pale",
-      "M_Moss_Dark",
-      "Membrane"
+      "Flesh_Shadow",
+      "Maw",
+      "Membrane",
+      "Vein_Green"
      ],
      "bounds_godot_min": [
-      -0.526,
-      1.562,
-      -0.375
+      -0.639,
+      0.569,
+      -0.777
      ],
      "bounds_godot_max": [
-      0.526,
-      2.071,
-      -0.143
+      0.64,
+      2.035,
+      0.001
      ]
     },
     {
      "name": "Listener_SonarGlow",
-     "tris": 808,
-     "verts": 420,
+     "tris": 558,
+     "verts": 295,
      "pivot_godot": [
       0.0,
-      1.735,
-      -0.335
+      1.24,
+      -0.44
      ],
      "materials": [
       "E_Bio_Green"
      ],
      "bounds_godot_min": [
-      -0.493,
-      1.21,
-      -0.421
+      -0.126,
+      0.798,
+      -0.438
      ],
      "bounds_godot_max": [
-      0.493,
-      2.03,
-      0.012
+      0.126,
+      1.289,
+      -0.112
      ]
     }
    ],
    "materials": [
     "Bone",
     "Chitin_Dark",
+    "Chitin_Pale",
     "Claw",
-    "E_Bio_Green",
     "Flesh_Pale",
     "Flesh_Shadow",
     "Flesh_Sinew",
-    "M_Black",
+    "Hide_Blue",
     "M_Lichen",
-    "M_Moss",
     "M_Moss_Dark",
-    "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
-    "M_Steel",
-    "M_Steel_Dark",
-    "M_Steel_Light",
+    "Membrane",
+    "Vein_Green",
     "Maw",
-    "Membrane"
+    "E_Bio_Green"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "enemy",
-    "description": "Listener: blind gaunt sonar-humanoid (~2.0 m). Huge ribbed ear-membranes with glowing sonar cores, stitched eyeless face, long clawed arms, exposed ribcage and spine cables.",
-    "height_m": 2.05,
-    "notes": "Nodes: Listener_Body (origin at feet), Listener_Ears + Listener_SonarGlow (pivot between ear hubs, scale-pulse for sonar flare), Listener_Claws."
+    "description": "The Tympanum: blind acoustic predator (~1.88 m at the ear dish, 2.03 m with tuning forks), an original non-humanoid sound-hunter. No eyes/face: a giant blooming tympanic ear-drum dish of 6 overlapping cupped auricle petals (ribbed Membrane with pale cartilage spines + bone ribs) flares around a dark sinkhole aperture with concentric Bone acoustic ridges, plus a pair of asymmetrical tuning-fork antennae/barbels on the crown. Narrow forward-leaning keeled Chitin_Dark carapace with dorsal keel fins over wet pale blue-grey Hide_Blue hide, flexible segmented neck, exposed pulsing throat sonar sac (E_Bio_Green gland bladders + resonant veins), crouched reverse-jointed digitigrade hind legs with sinewy thighs and three-toed talons, whip tail ending in a bony club/rattle with resonant spines, and two pairs of folded mantis/sound-sensing forelimbs (upper larger, lower tucked) with barbed chitin blades and tuning probes. Green-black veins, moss, mud/grime and a rusted hock shackle.",
+    "height_m": 2.03,
+    "notes": "Nodes: Listener_Body (origin feet centre; torso, pelvis, neck, hind legs, tail, carapace, throat sac outer + folds), Listener_Claws (origin; all 4 folded forelimbs, barbs, blade claws, tuning probes), Listener_Ears + Listener_SonarGlow (shared pivot at the dish/neck hub (0, 1.24, -0.44) Godot; Ears = ear-dish petals/ribs/aperture/tuning forks, SonarGlow = E_Bio_Green only throat gland bladders/veins/aperture glow rings). No eyes, sockets, Eye_* or Gaze materials; no humanoid ribcage/arms. Rigid nodes; unfolds claws on attack/feed."
    },
-   "size_bytes": 381008,
+   "size_bytes": 307492,
    "bounds_godot": {
     "min": [
-     -0.526,
-     0.023,
-     -0.756
+     -0.639,
+     0.007,
+     -0.777
     ],
     "max": [
-     0.526,
-     2.071,
-     0.137
+     0.64,
+     2.035,
+     1.015
     ],
     "size": [
-     1.053,
-     2.048,
-     0.893
+     1.28,
+     2.027,
+     1.792
     ]
    }
   },
@@ -1227,6 +1226,151 @@
      1.352,
      1.171,
      1.886
+    ]
+   }
+  },
+  "enemy_watcher": {
+   "id": "enemy_watcher",
+   "file": "assets/models/enemy_watcher.glb",
+   "tris": 18128,
+   "verts": 9496,
+   "objects": [
+    {
+     "name": "Watcher_Body",
+     "tris": 15424,
+     "verts": 8104,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "Bone",
+      "Chitin_Dark",
+      "Claw",
+      "E_Bio_Green",
+      "Flesh_Pale",
+      "Flesh_Shadow",
+      "Flesh_Sinew",
+      "M_Lichen",
+      "M_Moss",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "Maw",
+      "Membrane"
+     ],
+     "bounds_godot_min": [
+      -0.459,
+      0.023,
+      -0.716
+     ],
+     "bounds_godot_max": [
+      0.459,
+      2.025,
+      0.144
+     ]
+    },
+    {
+     "name": "Watcher_Claws",
+     "tris": 1944,
+     "verts": 992,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "Claw"
+     ],
+     "bounds_godot_min": [
+      -0.403,
+      0.296,
+      -0.796
+     ],
+     "bounds_godot_max": [
+      0.403,
+      0.678,
+      -0.617
+     ]
+    },
+    {
+     "name": "Watcher_Eyes",
+     "tris": 760,
+     "verts": 400,
+     "pivot_godot": [
+      0.0,
+      1.757,
+      -0.509
+     ],
+     "materials": [
+      "E_Cyan",
+      "E_Gaze_Amber",
+      "Eye_Dark",
+      "Flesh_Shadow"
+     ],
+     "bounds_godot_min": [
+      -0.102,
+      1.714,
+      -0.547
+     ],
+     "bounds_godot_max": [
+      0.102,
+      1.8,
+      -0.448
+     ]
+    }
+   ],
+   "materials": [
+    "Bone",
+    "Chitin_Dark",
+    "Claw",
+    "E_Bio_Green",
+    "Flesh_Pale",
+    "Flesh_Shadow",
+    "Flesh_Sinew",
+    "M_Lichen",
+    "M_Moss",
+    "M_Moss_Dark",
+    "M_Rubber",
+    "M_Rust",
+    "M_Rust_Dark",
+    "M_Steel",
+    "M_Steel_Dark",
+    "M_Steel_Light",
+    "Maw",
+    "Membrane",
+    "E_Cyan",
+    "E_Gaze_Amber",
+    "Eye_Dark"
+   ],
+   "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
+   "meta": {
+    "category": "enemy",
+    "description": "The Watcher: sighted stalker built from the old eyed/ear-fan Listener asset (~2.0 m): leaner, more upright forward-stalking pose, reduced ribbed sensory crests, prominent amber glowing eyes (E_Gaze_Amber) with dark pupils + teal auxiliary eyes, long hooked claws, pale worn flesh, exposed ribs, grime and moss.",
+    "height_m": 2.05,
+    "notes": "Nodes: Watcher_Body (origin at feet; body + sensory crests + glow bits), Watcher_Claws, Watcher_Eyes (eye/glow cluster pivot at face centre). Primary eye glow material E_Gaze_Amber; teal auxiliary eyes E_Cyan; pupils Eye_Dark. Existing Flesh_Pale/Bone/Membrane/E_Bio_Green materials preserved."
+   },
+   "size_bytes": 392076,
+   "bounds_godot": {
+    "min": [
+     -0.459,
+     0.023,
+     -0.796
+    ],
+    "max": [
+     0.459,
+     2.025,
+     0.144
+    ],
+    "size": [
+     0.918,
+     2.002,
+     0.94
     ]
    }
   },
@@ -1898,6 +2042,446 @@
     ]
    }
   },
+  "hub_round_computer": {
+   "id": "hub_round_computer",
+   "file": "assets/models/hub_round_computer.glb",
+   "tris": 31476,
+   "verts": 18508,
+   "objects": [
+    {
+     "name": "Ring_Desk",
+     "tris": 5344,
+     "verts": 3176,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Concrete_Dark",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Lichen",
+      "M_Moss",
+      "M_Moss_Dark",
+      "M_Olive_Drab",
+      "M_Puddle",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Slime",
+      "M_Steel_Dark",
+      "M_White"
+     ],
+     "bounds_godot_min": [
+      -2.67,
+      0.0,
+      -2.67
+     ],
+     "bounds_godot_max": [
+      2.67,
+      1.125,
+      2.67
+     ]
+    },
+    {
+     "name": "Terminal_A",
+     "tris": 2734,
+     "verts": 1593,
+     "pivot_godot": [
+      1.4284,
+      0.0,
+      -1.4284
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Green",
+      "E_Red",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rubber",
+      "M_Rust",
+      "M_Sheet",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Screen"
+     ],
+     "bounds_godot_min": [
+      0.755,
+      0.506,
+      -2.125
+     ],
+     "bounds_godot_max": [
+      2.164,
+      1.757,
+      -0.755
+     ]
+    },
+    {
+     "name": "Terminal_B",
+     "tris": 2638,
+     "verts": 1537,
+     "pivot_godot": [
+      -1.4284,
+      0.0,
+      -1.4284
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Green",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rubber",
+      "M_Sheet",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Screen"
+     ],
+     "bounds_godot_min": [
+      -2.125,
+      0.66,
+      -2.125
+     ],
+     "bounds_godot_max": [
+      -0.755,
+      1.757,
+      -0.755
+     ]
+    },
+    {
+     "name": "Terminal_C",
+     "tris": 2734,
+     "verts": 1593,
+     "pivot_godot": [
+      -1.4284,
+      0.0,
+      1.4284
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Green",
+      "E_Red",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rubber",
+      "M_Rust_Dark",
+      "M_Sheet",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Screen"
+     ],
+     "bounds_godot_min": [
+      -2.125,
+      0.506,
+      0.755
+     ],
+     "bounds_godot_max": [
+      -0.755,
+      1.757,
+      2.164
+     ]
+    },
+    {
+     "name": "Terminal_D",
+     "tris": 2638,
+     "verts": 1537,
+     "pivot_godot": [
+      1.4284,
+      0.0,
+      1.4284
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Green",
+      "E_Red",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rubber",
+      "M_Sheet",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Screen"
+     ],
+     "bounds_godot_min": [
+      0.755,
+      0.66,
+      0.755
+     ],
+     "bounds_godot_max": [
+      2.125,
+      1.757,
+      2.125
+     ]
+    },
+    {
+     "name": "Core_Column",
+     "tris": 4988,
+     "verts": 2848,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Teal",
+      "E_Warm",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Copper",
+      "M_Glass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Lichen",
+      "M_Moss",
+      "M_Moss_Dark",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Sheet",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White"
+     ],
+     "bounds_godot_min": [
+      -1.24,
+      0.0,
+      -1.24
+     ],
+     "bounds_godot_max": [
+      1.24,
+      2.48,
+      1.24
+     ]
+    },
+    {
+     "name": "Core_TapeBay",
+     "tris": 1864,
+     "verts": 1104,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Green",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Olive_Drab",
+      "M_Rubber",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White"
+     ],
+     "bounds_godot_min": [
+      -0.948,
+      0.91,
+      -0.948
+     ],
+     "bounds_godot_max": [
+      0.948,
+      2.027,
+      0.948
+     ]
+    },
+    {
+     "name": "Core_Spire",
+     "tris": 5216,
+     "verts": 3284,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Green",
+      "E_Red",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rubber",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White"
+     ],
+     "bounds_godot_min": [
+      -1.135,
+      2.44,
+      -1.135
+     ],
+     "bounds_godot_max": [
+      1.135,
+      4.69,
+      1.135
+     ]
+    },
+    {
+     "name": "CeilingJunction",
+     "tris": 368,
+     "verts": 224,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Olive_Drab",
+      "M_Steel_Dark",
+      "M_White"
+     ],
+     "bounds_godot_min": [
+      -0.75,
+      4.47,
+      -0.75
+     ],
+     "bounds_godot_max": [
+      0.75,
+      5.0,
+      0.75
+     ]
+    },
+    {
+     "name": "CableTrunk",
+     "tris": 2952,
+     "verts": 1612,
+     "pivot_godot": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "materials": [
+      "E_Green",
+      "M_Amber",
+      "M_Copper",
+      "M_Olive_Drab",
+      "M_Rubber",
+      "M_Steel_Dark"
+     ],
+     "bounds_godot_min": [
+      -3.045,
+      0.0,
+      -3.045
+     ],
+     "bounds_godot_max": [
+      3.045,
+      4.896,
+      3.045
+     ]
+    }
+   ],
+   "materials": [
+    "M_Amber",
+    "M_Bare",
+    "M_Black",
+    "M_Concrete_Dark",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
+    "M_Khaki",
+    "M_Lichen",
+    "M_Moss",
+    "M_Moss_Dark",
+    "M_Olive_Drab",
+    "M_Puddle",
+    "M_Rust",
+    "M_Rust_Dark",
+    "M_Slime",
+    "M_Steel_Dark",
+    "M_White",
+    "E_Amber",
+    "E_Green",
+    "E_Red",
+    "M_DarkGlass",
+    "M_RedPaint",
+    "M_Rubber",
+    "M_Sheet",
+    "M_Steel",
+    "M_Steel_Light",
+    "Screen",
+    "E_Teal",
+    "E_Warm",
+    "M_Copper",
+    "M_Glass"
+   ],
+   "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
+   "meta": {
+    "category": "hub_hero",
+    "description": "Round old-military mainframe / big old server computer for the hub centre, ceiling high (~5.0 m): circular riveted gunmetal/olive-drab console desk ring (outer r 2.60, inner r 1.25, desk top z 1.08) with four outward-facing operator terminals (recessed CRT 'Screen', chunky keys, toggles, knobs, gauges, dim lamps, card slot, bakelite handset) and bolted fascia bays (louvers, hazard stripes, stencils). The central mainframe rises to the 5.0 m hub ceiling: lower drum with two reel-to-reel tape drive cabinets, two vacuum-tube/relay/breaker racks, conduits and a CMD-07 plate, then a stacked 1970s-80s server spire (3 cabinet tiers x 4 faces: reel-to-reel tape drive stacks with 8 more visible reels on the 45/225 faces; patch-bay jack field with patch cables, vented server door with LED rows, MAINFRAME nameplate, card readers, breakers on the 135/315 faces), corner ladder cable trays, a hazard-banded header platform and a CeilingJunction mounting box/flange whose top flange meets the 5.0 m ceiling. Thick rubber/copper cable bundles drop from the ceiling junction down the trays, drape over the desk ring past the terminals, run down the outer fascia to floor junction boxes and pool into floor loops (r ~3.0 m max). Rust, moss, grime and puddles at the base. No neon rings or bright cyan strips.",
+    "height_m": 5.0,
+    "notes": "Nodes: Ring_Desk, Terminal_A, Terminal_B, Terminal_C, Terminal_D (pivots at each terminal centre, r 2.02), Core_Column, Core_TapeBay, Core_Spire, CeilingJunction (flange top z 5.00), CableTrunk. Emissive materials only: Screen, E_Amber, E_Green, E_Red, E_Teal, E_Warm (dim pack values <= 1.4; restyle per instance via ArtMaterials.restyle). 4-fold radial layout so yaw does not matter; origin exact centre at floor, no collision. Cable floor runs / loops / puddles / moss stay low and non-colliding (max radius ~3.1 m)."
+   },
+   "size_bytes": 1399740,
+   "bounds_godot": {
+    "min": [
+     -3.045,
+     0.0,
+     -3.045
+    ],
+    "max": [
+     3.045,
+     5.0,
+     3.045
+    ],
+    "size": [
+     6.09,
+     5.0,
+     6.09
+    ]
+   }
+  },
   "hub_signal_dish": {
    "id": "hub_signal_dish",
    "file": "assets/models/hub_signal_dish.glb",
@@ -2064,81 +2648,6 @@
      0.182,
      0.234,
      0.106
-    ]
-   }
-  },
-  "item_flashlight": {
-   "id": "item_flashlight",
-   "file": "assets/models/item_flashlight.glb",
-   "tris": 1496,
-   "verts": 792,
-   "objects": [
-    {
-     "name": "Flashlight",
-     "tris": 1496,
-     "verts": 792,
-     "pivot_godot": [
-      0.0,
-      0.0,
-      -0.0
-     ],
-     "materials": [
-      "E_Cyan",
-      "LampLens",
-      "M_Amber",
-      "M_Khaki",
-      "M_Rubber",
-      "M_Rust",
-      "M_Rust_Dark",
-      "M_Steel",
-      "M_Steel_Dark",
-      "M_Steel_Light"
-     ],
-     "bounds_godot_min": [
-      -0.07,
-      -0.07,
-      -0.223
-     ],
-     "bounds_godot_max": [
-      0.07,
-      0.07,
-      0.218
-     ]
-    }
-   ],
-   "materials": [
-    "E_Cyan",
-    "LampLens",
-    "M_Amber",
-    "M_Khaki",
-    "M_Rubber",
-    "M_Rust",
-    "M_Rust_Dark",
-    "M_Steel",
-    "M_Steel_Dark",
-    "M_Steel_Light"
-   ],
-   "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
-   "meta": {
-    "category": "item",
-    "description": "Flashlight, 0.37 m long, beam axis along Godot -Z (forward). Warm emissive lens (LampLens). Origin centre."
-   },
-   "size_bytes": 54948,
-   "bounds_godot": {
-    "min": [
-     -0.07,
-     -0.07,
-     -0.223
-    ],
-    "max": [
-     0.07,
-     0.07,
-     0.218
-    ],
-    "size": [
-     0.14,
-     0.14,
-     0.441
     ]
    }
   },

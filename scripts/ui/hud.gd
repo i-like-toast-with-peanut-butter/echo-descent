@@ -122,6 +122,15 @@ var _team_sig: String = ""
 
 var _airlock_panel: PanelContainer = null
 var _airlock_label: Label = null
+# --- Airlock autosave indicator (reads the slot file written by GameSession's autosave) ---
+var _autosave_label: Label = null
+var _autosave_slot: int = 0
+var _autosave_start_sig: String = ""
+var _autosave_last_sig: String = ""
+var _autosave_archived: bool = false
+var _autosave_state: String = "idle"      # idle | pending | overdue | archived
+var _autosave_time_str: String = ""
+var _autosave_started_msec: int = 0
 
 var _notif_box: VBoxContainer = null
 var _notif_feed: VBoxContainer = null
@@ -516,6 +525,16 @@ func _connect_session_signals() -> void:
 		var cb: Callable = Callable(self, str(pairs[sig_v]))
 		if not GameSession.is_connected(sig_name, cb):
 			GameSession.connect(sig_name, cb)
+	# Core Data awards / meta purchases arrive through NetworkManager.profile_updated:
+	# refresh the resource row immediately instead of waiting for the next poll tick.
+	var nm: Node = get_node_or_null("/root/NetworkManager")
+	if nm != null:
+		_connect_obj_signal(nm, "profile_updated", "_on_profile_updated_hud")
+
+
+func _on_profile_updated_hud(_profile: Dictionary) -> void:
+	_update_resources()
+	_update_unit_osd()
 
 
 func _on_local_player_spawned(player: Node) -> void:
@@ -1447,9 +1466,22 @@ func _build_airlock_banner() -> void:
 	_airlock_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_airlock_panel.add_theme_stylebox_override("panel", _sb(Color(0.055, 0.067, 0.055, 0.92), Color(COL_TEAL.r, COL_TEAL.g, COL_TEAL.b, 0.75), 1, 2, 14, 7, true))
 	holder.add_child(_airlock_panel)
+	var bcol := VBoxContainer.new()
+	bcol.name = "AirlockBannerBox"
+	bcol.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bcol.add_theme_constant_override("separation", 1)
+	_airlock_panel.add_child(bcol)
 	_airlock_label = _label("AIRLOCK", 12, COL_TEAL, false, "mono")
+	_airlock_label.name = "AirlockBannerLabel"
 	_airlock_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_airlock_panel.add_child(_airlock_label)
+	bcol.add_child(_airlock_label)
+	# Subtle borderless green CRT line under the airlock status:
+	# "AUTOSAVE // SLOT N STANDING BY" -> "AUTOSAVE // SLOT N ARCHIVED  ·  HH:MM:SS UTC".
+	_autosave_label = _make_phosphor_label("", 10, UIArt.PHOSPHOR_DIM, false)
+	_autosave_label.name = "AutosaveStatusLabel"
+	_autosave_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_autosave_label.visible = false
+	bcol.add_child(_autosave_label)
 
 
 func _build_crosshair() -> void:
@@ -1536,7 +1568,7 @@ func _build_pause_overlay() -> void:
 		["W A S D", "Move"],
 		["Shift", "Sprint"],
 		["Ctrl / C", "Crouch"],
-		["F", "Flashlight"],
+		["F", "Toggle chest lamp"],
 		["E", "Interact / pick up"],
 		["LMB", "Use hotbar item"],
 		["G", "Drop selected item"],
@@ -1903,6 +1935,7 @@ func _poll_state() -> void:
 			_clear_all_subtitles()
 			_clear_all_notifications()
 		_last_scene_id = scene_id
+		_reset_autosave_tracking()
 	_update_zone(scene_id)
 	_update_objective(scene_id)
 	_update_unit_osd()
@@ -2492,10 +2525,12 @@ func _update_airlock_banner() -> void:
 	var in_airlock: bool = str(GameSession.phase) == "airlock" or str(GameSession.scene_id) == "airlock"
 	if not in_airlock or not GameSession.has_method("get_airlock_status"):
 		_airlock_panel.visible = false
+		_update_autosave_feedback(false)
 		return
 	var st_v: Variant = GameSession.call("get_airlock_status")
 	if typeof(st_v) != TYPE_DICTIONARY:
 		_airlock_panel.visible = false
+		_update_autosave_feedback(false)
 		return
 	var st: Dictionary = st_v as Dictionary
 	var ready_count: int = int(st.get("ready_count", 0))
@@ -2521,6 +2556,101 @@ func _update_airlock_banner() -> void:
 		_airlock_label.text = text
 		_airlock_label.add_theme_color_override("font_color", col)
 	_airlock_panel.visible = true
+	_update_autosave_feedback(true)
+
+
+# ===========================================================================
+# Airlock autosave indicator (pure UI read of the slot file GameSession writes)
+# ===========================================================================
+
+func _reset_autosave_tracking() -> void:
+	_autosave_slot = 0
+	_autosave_start_sig = ""
+	_autosave_last_sig = ""
+	_autosave_archived = false
+	_autosave_state = "idle"
+	_autosave_time_str = ""
+	_autosave_started_msec = 0
+	if _autosave_label != null:
+		_autosave_label.visible = false
+
+
+func _autosave_slot_path(slot: int) -> String:
+	if SaveManager != null and SaveManager.has_method("slot_path"):
+		var pv: Variant = SaveManager.call("slot_path", slot)
+		if typeof(pv) == TYPE_STRING and str(pv) != "":
+			return str(pv)
+	return "user://saves/run_slot_%d.json" % slot
+
+
+## Cheap content signature of a slot file (mtime + length + text hash) or "" when missing.
+func _autosave_signature(slot: int) -> String:
+	var path: String = _autosave_slot_path(slot)
+	if path == "" or not FileAccess.file_exists(path):
+		return ""
+	var mt: int = FileAccess.get_modified_time(path)
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return "m:%d" % mt
+	var txt: String = f.get_as_text()
+	f.close()
+	return "%d:%d:%d" % [mt, txt.length(), txt.hash()]
+
+
+## Shows the Airlock autosave state for GameSession.active_slot without touching save/core:
+##   pending  -> "AUTOSAVE // SLOT N STANDING BY" (dim green, first ~2.5 s)
+##   overdue  -> "AUTOSAVE // SLOT N PENDING — AWAITING SAVE WRITE" (amber, if no write lands)
+##   archived -> "AUTOSAVE // SLOT N ARCHIVED  ·  HH:MM:SS UTC" (green; slot file changed on disk)
+## The archived time refreshes when a later autosave (e.g. after a vending purchase) rewrites it.
+func _update_autosave_feedback(in_airlock: bool) -> void:
+	if _autosave_label == null:
+		return
+	if not in_airlock:
+		_reset_autosave_tracking()
+		return
+	var slot: int = clampi(int(GameSession.active_slot), 1, 3)
+	if _autosave_slot != slot:
+		_autosave_slot = slot
+		_autosave_start_sig = _autosave_signature(slot)
+		_autosave_last_sig = _autosave_start_sig
+		_autosave_archived = false
+		_autosave_time_str = ""
+		_autosave_started_msec = Time.get_ticks_msec()
+	var sig: String = _autosave_signature(slot)
+	if sig != "" and sig != _autosave_start_sig:
+		_autosave_archived = true
+		if sig != _autosave_last_sig:
+			_autosave_last_sig = sig
+			var mt: int = FileAccess.get_modified_time(_autosave_slot_path(slot))
+			_autosave_time_str = (Time.get_time_string_from_unix_time(mt) + " UTC") if mt > 0 else ""
+	var elapsed: float = float(Time.get_ticks_msec() - _autosave_started_msec) / 1000.0
+	if _autosave_archived:
+		_autosave_state = "archived"
+		var suffix: String = ("  ·  " + _autosave_time_str) if _autosave_time_str != "" else ""
+		_autosave_label.text = "AUTOSAVE // SLOT %d ARCHIVED%s" % [slot, suffix]
+		_autosave_label.add_theme_color_override("font_color", UIArt.PHOSPHOR)
+	elif elapsed >= 2.5:
+		_autosave_state = "overdue"
+		_autosave_label.text = "AUTOSAVE // SLOT %d PENDING — AWAITING SAVE WRITE" % slot
+		_autosave_label.add_theme_color_override("font_color", UIArt.PHOSPHOR_AMBER)
+	else:
+		_autosave_state = "pending"
+		_autosave_label.text = "AUTOSAVE // SLOT %d STANDING BY" % slot
+		_autosave_label.add_theme_color_override("font_color", UIArt.PHOSPHOR_DIM)
+	_autosave_label.visible = true
+
+
+## Snapshot for tests / automation:
+## {state, slot, archived, text, saved_at, label_visible}.
+func get_autosave_status() -> Dictionary:
+	return {
+		"state": _autosave_state,
+		"slot": _autosave_slot,
+		"archived": _autosave_archived,
+		"text": _autosave_label.text if _autosave_label != null else "",
+		"saved_at": _autosave_time_str,
+		"label_visible": _autosave_label != null and _autosave_label.visible,
+	}
 
 
 # ===========================================================================

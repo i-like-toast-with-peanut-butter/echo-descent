@@ -129,14 +129,16 @@ func _test_items_and_inventory() -> void:
 		_check("Gameplay item scripts exist", false)
 		return
 	var ids: PackedStringArray = ItemDatabase.item_ids()
-	for id in ["flashlight", "walkie_talkie", "battery_pack", "power_cell", "keycard", "stun_baton", "motion_sensor", "research_data", "scrap"]:
+	_check("Handheld flashlight item removed", not ids.has("flashlight"))
+	for id in ["walkie_talkie", "battery_pack", "power_cell", "keycard", "stun_baton", "motion_sensor", "research_data", "scrap"]:
 		_check("Item defined: %s" % id, ids.has(id))
 		var item: Dictionary = ItemDatabase.get_item(id)
 		_check("Item fields: %s" % id, item.has("name") and item.has("description") and item.has("color") and item.has("usable"))
+	_check("ItemDatabase has 8 active items", ids.size() == 8, "count=%d" % ids.size())
 	var inv: InventoryComponent = InventoryComponent.new()
 	add_child(inv)
-	_check("Empty inventory can add flashlight", inv.add_item("flashlight", 1) == 0)
-	_check("Second unstackable flashlight takes next slot", inv.add_item("flashlight", 1) == 0 and inv.count_item("flashlight") == 2)
+	_check("Empty inventory can add stun baton", inv.add_item("stun_baton", 1) == 0)
+	_check("Second unstackable stun baton takes next slot", inv.add_item("stun_baton", 1) == 0 and inv.count_item("stun_baton") == 2)
 	_check("Battery packs overflow into both free slots", inv.add_item("battery_pack", 5) == 0 and inv.count_item("battery_pack") == 5, "leftover should be 0, count 5")
 	_check("Inventory full rejects power cell", inv.add_item("power_cell", 1) == 1)
 	var snapshot: Array = inv.to_array()
@@ -144,7 +146,7 @@ func _test_items_and_inventory() -> void:
 	var inv2: InventoryComponent = InventoryComponent.new()
 	add_child(inv2)
 	inv2.from_array(snapshot)
-	_check("Inventory restore roundtrip", inv2.count_item("flashlight") == 2 and inv2.count_item("battery_pack") == 5)
+	_check("Inventory restore roundtrip", inv2.count_item("stun_baton") == 2 and inv2.count_item("battery_pack") == 5)
 	_check("Remove stack item", inv2.remove_item("battery_pack", 2) == 2 and inv2.count_item("battery_pack") == 3)
 	inv.queue_free()
 	inv2.queue_free()
@@ -208,8 +210,8 @@ func _test_facility_generator() -> void:
 		for e in enemies:
 			var ed: Dictionary = e
 			kinds[str(ed.get("kind", ""))] = true
-		_check("Floor %d has Mimic/Listener/Lurker" % floor_num, kinds.has("mimic") and kinds.has("listener") and kinds.has("lurker"))
-		var expected_enemies: int = clampi(3 + floor_num / 2, 3, 9)
+		_check("Floor %d has Mimic/Listener/Lurker/Watcher" % floor_num, kinds.has("mimic") and kinds.has("listener") and kinds.has("lurker") and kinds.has("watcher"))
+		var expected_enemies: int = clampi(4 + floor_num / 2, 4, 10)
 		_check("Floor %d enemy count = %d" % [floor_num, expected_enemies], enemies.size() == expected_enemies, "got %d" % enemies.size())
 		var traps: Array = plan.get("traps", [])
 		var trap_kinds := {}
@@ -228,7 +230,7 @@ func _test_bestiary() -> void:
 		_check("Bestiary exists", false)
 		return
 	var entries: Array = Bestiary.scan_entries()
-	_check("Bestiary finds >= 6 entries", entries.size() >= 6, "found %d" % entries.size())
+	_check("Bestiary finds >= 7 entries", entries.size() >= 7, "found %d" % entries.size())
 	var names: Array[String] = []
 	var enemy_count := 0
 	var trap_count := 0
@@ -240,10 +242,10 @@ func _test_bestiary() -> void:
 		elif str(ed.get("category", "")) == "trap":
 			trap_count += 1
 		_check("Entry '%s' has lore + tips" % str(ed.get("name", "?")), str(ed.get("lore", "")).length() > 20 and (ed.get("survival_tips", []) as Array).size() >= 1)
-	_check("Bestiary covers 3 enemies", enemy_count >= 3, "count=%d" % enemy_count)
+	_check("Bestiary covers 4 enemies", enemy_count >= 4, "count=%d" % enemy_count)
 	_check("Bestiary covers 3 traps", trap_count >= 3, "count=%d" % trap_count)
 	var joined := ", ".join(names)
-	_check("Bestiary contains Mimic/Listener/Lurker/Tripwire/Vent/Blast", joined.find("Mimic") != -1 and joined.find("Listener") != -1 and joined.find("Lurker") != -1 and joined.find("Laser") != -1 and joined.find("Gas") != -1 and joined.find("Blast") != -1, joined)
+	_check("Bestiary contains Mimic/Listener/Lurker/Watcher/Tripwire/Vent/Blast", joined.find("Mimic") != -1 and joined.find("Listener") != -1 and joined.find("Lurker") != -1 and joined.find("Watcher") != -1 and joined.find("Laser") != -1 and joined.find("Gas") != -1 and joined.find("Blast") != -1, joined)
 
 
 func _test_art_pack() -> void:
@@ -274,7 +276,7 @@ func _test_save_manager() -> void:
 		"version": 1, "seed": 98765, "floor_depth": 4, "active_slot": 3,
 		"research": 123, "scrap": 17, "upgrades": {"suit_plating": 1},
 		"core_awarded_floor": 4, "saved_at": "2026-01-01T00:00:00",
-		"players": {"uuid-test": {"peer_id": 1, "name": "Tester", "inventory": [{"id": "flashlight", "count": 1}, null, null, null], "health": 75.0, "battery": 40.0}},
+		"players": {"uuid-test": {"peer_id": 1, "name": "Tester", "inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 75.0, "battery": 40.0}},
 	}
 	_check("Save slot 3", SaveManager.save_run(3, state))
 	_check("has_save(3)", SaveManager.has_save(3))
@@ -331,7 +333,7 @@ func _test_autoload_contracts() -> void:
 	for m in ai_methods:
 		_check("AIDirector.%s" % m, AIDirector.has_method(m))
 	var settings: Dictionary = AIDirector.get_settings()
-	_check("AIDirector default tts_url local 8000", str(settings.get("tts_url", "")) == "http://127.0.0.1:8000" or not settings.has("tts_url"))
+	_check("AIDirector default tts_url local 8000", str(AIDirector.DEFAULT_SETTINGS.get("tts_url", "")) == "http://127.0.0.1:8000")
 	_check("AIDirector default llm_model configured", str(settings.get("llm_model", "")) != "")
 	var gs_methods := ["host_fresh_lobby", "host_start_descent", "host_load_saved_run", "host_return_to_menu", "client_return_to_menu", "facility_request_airlock", "host_next_floor", "host_force_descent", "request_ready_toggle", "request_host_override", "get_airlock_status", "is_local_ready", "add_run_currency", "get_vending_offerings", "request_purchase", "get_upgrade_bonuses", "register_scene", "grant_item_to_peer", "report_player_state", "get_cached_state", "notify_all", "net_show_subtitle", "push_ui_block", "pop_ui_block", "is_ui_blocked", "post_notification"]
 	for m in gs_methods:

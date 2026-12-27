@@ -33,9 +33,9 @@ const ART_BEACON_OFFLINE := 0.5     # top beacon (E_White) idle
 const ART_BEACON_ONLINE := 1.25     # top beacon synced
 const ART_SCREEN_PULSE := 0.05      # keeps the pulse inside 0.4-0.6 (offline) / 1.2-1.6 (online)
 # Subtle accent A/B light (same on the art and primitive paths).
-const ACCENT_LIGHT_BASE := 0.5
-const ACCENT_LIGHT_WAVE := 0.15
-const ACCENT_LIGHT_RANGE := 4.5
+const ACCENT_LIGHT_BASE := 0.42
+const ACCENT_LIGHT_WAVE := 0.06
+const ACCENT_LIGHT_RANGE := 3.4
 
 static var _art_lib_checked: bool = false
 static var _art_lib_cache: Script = null

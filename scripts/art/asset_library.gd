@@ -21,22 +21,24 @@ const FONT_DIR := "res://assets/fonts/"
 
 ## Every model shipped with the art pack (id == file stem == res://assets/models/<id>.glb).
 const MODEL_IDS: Array[String] = [
-	# characters / enemies (three old-robot chassis variants of the operator: recon / bulwark / searcher)
-	"operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_lurker", "mimic_tell_eye",
+	# characters / enemies (three old-robot chassis variants of the operator: recon / bulwark / searcher;
+	# blind eyeless Listener + sighted Watcher hunter + Lurker crawler + Mimic tell prop)
+	"operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_watcher",
+	"enemy_lurker", "mimic_tell_eye",
 	# hub / facility kit
 	"terminal_hub", "terminal_vending", "console_coop", "supply_cache", "elevator_arch",
 	"blast_door", "blast_door_frame", "override_panel", "crate_lab_a", "crate_lab_b",
 	"crate_lab_c", "barrel_hazard", "lab_tank", "server_rack", "locker_bank", "bunk_bed",
 	"desk_terminal", "ceiling_light", "wall_pipe_set", "pipe_elbow", "vent_grate",
 	"tripwire_emitter",
-	# hub hero props
-	"hub_signal_dish", "hub_generator", "hub_console_bank",
+	# hub hero props + Expansion M1 hub centrepiece (5.0 m ceiling-high round mainframe / old server)
+	"hub_signal_dish", "hub_generator", "hub_console_bank", "hub_round_computer",
 	# hero-room landmark set pieces (large decorative silhouettes)
 	"hero_reactor_turbine", "hero_culture_tank_broken",
 	# first-person viewmodel hands (origin at palm/grip centre, forearm toward +Z)
 	"fp_hand_r", "fp_hand_l",
 	# item pickups
-	"item_flashlight", "item_walkie_talkie", "item_battery_pack", "item_power_cell",
+	"item_walkie_talkie", "item_battery_pack", "item_power_cell",
 	"item_keycard", "item_stun_baton", "item_motion_sensor", "item_research_data", "item_scrap",
 ]
 
@@ -183,6 +185,9 @@ static func model(id: String) -> Node3D:
 
 
 ## Instantiate the pickup model for an ItemDatabase id ("walkie_talkie" -> "item_walkie_talkie").
+## The 8 active item models are walkie_talkie, battery_pack, power_cell, keycard, stun_baton,
+## motion_sensor, research_data, scrap. (Expansion M1 removed the handheld flashlight pickup art:
+## "flashlight" / "item_flashlight" has no model and returns null; the chest-mounted lamp stays.)
 static func item_model(item_id: String) -> Node3D:
 	var id := item_id
 	if not id.begins_with("item_"):

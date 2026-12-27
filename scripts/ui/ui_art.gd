@@ -38,8 +38,9 @@ const TEAL := Color(0.498, 0.639, 0.572, 1.0)
 const WARNING := Color(0.851, 0.643, 0.255, 1.0)
 
 ## Inventory item id -> icon name (ART_DIRECTION.md §11.4 recommended map).
+## Expansion M1: the handheld flashlight item is gone (the chest-mounted lamp toggled by F is
+## the sole light), so it has no item-icon mapping; the 8 remaining carryable items keep theirs.
 const ITEM_ICONS := {
-	"flashlight": "power",
 	"walkie_talkie": "radio",
 	"battery_pack": "battery",
 	"power_cell": "power",

@@ -165,6 +165,7 @@ var _locker_syncing: bool = false
 
 var _meta_feedback_text: String = ""
 var _meta_feedback_color: Color = COL_MUTED
+var _meta_affordable_prev: Dictionary = {}   # id -> bool from the previous row rebuild
 
 var _slot_infos: Array = []
 var _selected_slot: int = 1
@@ -1465,6 +1466,7 @@ func _on_profile_updated(profile: Dictionary) -> void:
 func _build_meta_progression() -> void:
 	_meta_feedback_text = ""
 	_meta_feedback_color = COL_MUTED
+	_meta_affordable_prev.clear()
 	_content.add_child(_label("Core Data is earned at every Airlock (+20 + 10 × floor). Spend it here on permanent field upgrades for every future recon deployment. Purchases are bound to this unit's local profile.", 13, COL_MUTED, true))
 
 	var bal_panel := _panel(Color(0.055, 0.067, 0.055, 0.94), Color(COL_ACCENT.r, COL_ACCENT.g, COL_ACCENT.b, 0.72), 16, 10)
@@ -1515,11 +1517,27 @@ func _rebuild_meta_rows() -> void:
 	if _meta_balance_label != null:
 		_meta_balance_label.text = str(core)
 		_meta_balance_label.add_theme_color_override("font_color", COL_GOLD if core > 0 else COL_MUTED)
+	# Affordability transitions: a row that flips unaffordable -> affordable since the last
+	# rebuild (profile_updated after an Airlock award, etc.) is highlighted as newly affordable.
+	var aff_now: Dictionary = {}
+	var newly: Dictionary = {}
+	for def in defs:
+		var did: String = str(def.get("id", ""))
+		var dmax: int = maxi(1, int(def.get("max_level", 3)))
+		var dlvl: int = clampi(int(levels.get(did, 0)), 0, dmax)
+		var dcosts: Array = []
+		if typeof(def.get("costs", [])) == TYPE_ARRAY:
+			dcosts = def.get("costs", []) as Array
+		var dcost: int = int(dcosts[dlvl]) if (dlvl < dmax and dlvl < dcosts.size()) else 0
+		var aff: bool = dlvl < dmax and core >= dcost
+		aff_now[did] = aff
+		newly[did] = aff and _meta_affordable_prev.has(did) and not bool(_meta_affordable_prev.get(did, false))
+	_meta_affordable_prev = aff_now
 	if defs.is_empty():
 		_meta_rows_box.add_child(_label("No meta upgrades are available right now.", 13, COL_WARN))
 	else:
 		for def in defs:
-			_meta_rows_box.add_child(_make_meta_row(def, core, levels))
+			_meta_rows_box.add_child(_make_meta_row(def, core, levels, bool(newly.get(str(def.get("id", "")), false))))
 	if _meta_feedback_label != null:
 		if _meta_feedback_text != "":
 			_meta_feedback_label.text = _meta_feedback_text
@@ -1529,7 +1547,7 @@ func _rebuild_meta_rows() -> void:
 			_meta_feedback_label.add_theme_color_override("font_color", COL_MUTED)
 
 
-func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
+func _make_meta_row(def: Dictionary, core: int, levels: Dictionary, newly_affordable: bool = false) -> Control:
 	var id: String = str(def.get("id", ""))
 	var name_s: String = str(def.get("name", id.capitalize()))
 	var desc: String = str(def.get("desc", ""))
@@ -1595,6 +1613,11 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
 	var cost_label := _label("", 12, COL_MUTED, false, "mono")
 	cost_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	right.add_child(cost_label)
+	# Explicit enough / insufficient / newly-affordable state read-out under the cost.
+	var state_label := _label("", 10, COL_MUTED, false, "mono")
+	state_label.name = "MetaState_" + id
+	state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	right.add_child(state_label)
 	var affordable: bool = (not maxed) and core >= cost
 	var btn := _make_button("", "primary" if affordable else "secondary", 13)
 	btn.name = "MetaBuy_" + id
@@ -1603,12 +1626,20 @@ func _make_meta_row(def: Dictionary, core: int, levels: Dictionary) -> Control:
 	if maxed:
 		cost_label.text = "MAXED"
 		cost_label.add_theme_color_override("font_color", COL_GOLD)
+		state_label.text = "MAXED  ·  ALL BONUSES ACTIVE"
+		state_label.add_theme_color_override("font_color", COL_GOLD)
 		btn.text = "MAXED"
 		btn.disabled = true
 		btn.tooltip_text = "%s is already at maximum level." % name_s
 	else:
 		cost_label.text = "%d Core Data" % cost
 		cost_label.add_theme_color_override("font_color", COL_GOLD if affordable else Color(0.86, 0.58, 0.46, 1.0))
+		if affordable:
+			state_label.text = "NEWLY AFFORDABLE  ·  READY TO BUY" if newly_affordable else "ENOUGH CORE DATA  ·  READY TO BUY"
+			state_label.add_theme_color_override("font_color", COL_OK if newly_affordable else COL_GOLD)
+		else:
+			state_label.text = "NEED %d MORE CORE DATA" % maxi(0, cost - core)
+			state_label.add_theme_color_override("font_color", Color(0.86, 0.58, 0.46, 1.0))
 		btn.text = "BUY  ·  %d" % cost
 		UIArt.style_icon_button(btn, "core", btn.text, "primary" if affordable else "default")
 		UIArt.set_button_font_size(btn, 13)
@@ -1623,8 +1654,8 @@ func _meta_effect_text(id: String, per_level: float, cur: int, nxt: int) -> Stri
 	var cur_txt: String = ""
 	var nxt_txt: String = ""
 	if id == "battery":
-		cur_txt = "+%d%% flashlight battery capacity" % int(roundf(per_level * 100.0 * float(cur)))
-		nxt_txt = "+%d%% flashlight battery capacity" % int(roundf(per_level * 100.0 * float(nxt)))
+		cur_txt = "+%d%% lamp battery capacity" % int(roundf(per_level * 100.0 * float(cur)))
+		nxt_txt = "+%d%% lamp battery capacity" % int(roundf(per_level * 100.0 * float(nxt)))
 		if nxt > cur:
 			return "NOW  %s   →   NEXT LEVEL  %s" % [cur_txt, nxt_txt]
 		return "CURRENT  %s" % cur_txt
@@ -1827,7 +1858,7 @@ func _slot_state_text(info: Dictionary) -> String:
 		return "FLOOR %d SAVE" % int(info.get("floor_depth", 1))
 	if info.has("error"):
 		return "DAMAGED FILE"
-	if bool(info.get("exists", false)):
+	if bool(info.get("exists", false)) or bool(info.get("incomplete", false)):
 		return "INCOMPLETE SAVE"
 	return "EMPTY"
 

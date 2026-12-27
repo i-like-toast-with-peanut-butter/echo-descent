@@ -1,4 +1,4 @@
-extends Node
+﻿extends Node
 ## Enemies & Traps domain tests (EnemiesAndTrapsAgent).
 ##
 ## Covers: no-arg constructors + static/instance bestiary compatibility for every enemy/trap
@@ -24,7 +24,7 @@ var _passes: int = 0
 var _failures: Array[String] = []
 
 const EXPECTED_BESTIARY_NAMES: Array[String] = [
-	"Mimic", "Listener", "Lurker", "Lockdown Blast Door", "Laser Tripwire", "Hallucination Gas Vent",
+	"Mimic", "Listener", "Lurker", "The Watcher", "Lockdown Blast Door", "Laser Tripwire", "Hallucination Gas Vent",
 ]
 
 
@@ -50,9 +50,20 @@ class MockPlayer extends Node3D:
 	var damage_taken: float = 0.0
 	var damage_events: Array = []
 	var hallucination_calls: Array = []
+	## Lethality bookkeeping: a single hit >= 9999 is a one-shot kill (mirrors PlayerController
+	## dying); `begin_dismembered_from_host` records Gameplay's chassis-teardown call.
+	var lethal_hits: int = 0
+	var dismember_calls: Array = []
 
 	func _ready() -> void:
 		add_to_group("players")
+
+	func revive() -> void:
+		alive = true
+		lethal_hits = 0
+		dismember_calls.clear()
+		damage_taken = 0.0
+		damage_events.clear()
 
 	func get_look_direction() -> Vector3:
 		if look_dir.length_squared() > 0.000001:
@@ -69,8 +80,16 @@ class MockPlayer extends Node3D:
 		return light_range
 
 	func apply_damage_from_host(amount: float, source_name: String = "Unknown") -> void:
+		if not alive:
+			return
 		damage_taken += amount
 		damage_events.append({"amount": amount, "source": source_name})
+		if amount >= 9999.0:
+			lethal_hits += 1
+			alive = false
+
+	func begin_dismembered_from_host(source_name: String = "Listener", duration: float = 8.0) -> void:
+		dismember_calls.append({"source": source_name, "duration": duration})
 
 	func apply_hallucination_from_host(duration: float) -> void:
 		hallucination_calls.append(duration)
@@ -132,15 +151,20 @@ func run_suite(p_host: Node) -> Dictionary:
 	Engine.time_scale = 3.0
 
 	_test_contracts_and_bestiary()
+	await _test_spawn_grace(p_host)
+	await _test_mimic_lamp(p_host)
 	await _test_mimic(p_host)
 	await _test_listener(p_host)
 	await _test_lurker(p_host)
+	await _test_watcher(p_host)
+	await _test_lethality(p_host)
 	Engine.time_scale = 4.0
 	await _test_blast_door(p_host)
 	Engine.time_scale = 3.0
 	await _test_laser_tripwire(p_host)
 	Engine.time_scale = 4.0
 	await _test_hallucination_vent(p_host)
+	await _test_ttk_targets(p_host)
 
 	Engine.time_scale = prev_time_scale
 	GameSession.phase = gs_phase_before
@@ -255,6 +279,14 @@ func _free_arena(p_host: Node, root: Node) -> void:
 		await p_host.get_tree().process_frame
 
 
+func _no_grace(enemy: Node) -> Node:
+	## Opts an enemy out of the M5 floor-start spawn grace for scripted unit checks (the grace
+	## itself is covered by _test_spawn_grace and the facility suite's floor-start check).
+	enemy.set("spawn_grace_time", 0.0)
+	enemy.set("_spawn_grace_left", 0.0)
+	return enemy
+
+
 # ===========================================================================
 # 1. Contracts, constructors, bestiary
 # ===========================================================================
@@ -266,6 +298,7 @@ func _test_contracts_and_bestiary() -> void:
 		[MimicEnemy, "enemy", "Mimic"],
 		[ListenerEnemy, "enemy", "Listener"],
 		[LurkerEnemy, "enemy", "Lurker"],
+		[WatcherEnemy, "enemy", "The Watcher"],
 		[BaseTrap, "trap", "Unclassified Hazard"],
 		[LockdownBlastDoorTrap, "trap", "Lockdown Blast Door"],
 		[LaserTripwireTrap, "trap", "Laser Tripwire"],
@@ -319,7 +352,7 @@ func _test_contracts_and_bestiary() -> void:
 			static_entries_ok = false
 	_check("Every class declares get_bestiary_entry()", static_entries_ok)
 
-	# Bestiary auto-discovery picks up all six concrete subclasses.
+	# Bestiary auto-discovery picks up all seven concrete subclasses.
 	var scanned: Array = Bestiary.scan_entries()
 	var found_names: Array[String] = []
 	for e in scanned:
@@ -332,56 +365,431 @@ func _test_contracts_and_bestiary() -> void:
 	var m: MimicEnemy = MimicEnemy.new()
 	var l: ListenerEnemy = ListenerEnemy.new()
 	var k: LurkerEnemy = LurkerEnemy.new()
+	var w: WatcherEnemy = WatcherEnemy.new()
 	_check("MimicEnemy extends BaseEnemy / CharacterBody3D", m is BaseEnemy and m is CharacterBody3D)
 	_check("ListenerEnemy extends BaseEnemy", l is BaseEnemy)
 	_check("LurkerEnemy extends BaseEnemy", k is BaseEnemy)
+	_check("WatcherEnemy extends BaseEnemy / CharacterBody3D", w is BaseEnemy and w is CharacterBody3D)
 	var bd: LockdownBlastDoorTrap = LockdownBlastDoorTrap.new()
 	var lt: LaserTripwireTrap = LaserTripwireTrap.new()
 	var hv: HallucinationVentTrap = HallucinationVentTrap.new()
 	_check("Traps extend BaseTrap / Node3D", bd is BaseTrap and lt is BaseTrap and hv is BaseTrap and bd is Node3D)
 
-	# Balance values.
+	# Balance values (M5 perception + Expansion M1 chest lamp/Watcher + lethality retune).
 	_check("Mimic health 120", is_equal_approx(m.max_health, 120.0))
-	_check("Mimic damage 22 / cooldown 1.6", is_equal_approx(m.attack_damage, 22.0) and is_equal_approx(m.attack_cooldown, 1.6))
+	_check("Mimic claw 40 / cooldown 2.1 (3 hits at 100 HP)", is_equal_approx(m.attack_damage, 40.0) and is_equal_approx(m.attack_cooldown, 2.1) and is_equal_approx(MimicEnemy.CLAW_DAMAGE, 40.0))
+	_check("Mimic execution: 9999 lethal on a target isolated inside 9.5 m (was a plain 22/2.4 claw)", is_equal_approx(MimicEnemy.EXECUTION_DAMAGE, 9999.0) and is_equal_approx(MimicEnemy.EXECUTION_ISOLATION_RADIUS, 9.5) and is_equal_approx(MimicEnemy.LAMP_SIGHT_RANGE, 13.0) and MimicEnemy.LAMP_ALERT_BONUS > 0.0)
 	_check("Mimic stun 5 s", is_equal_approx(m.stun_duration, 5.0))
 	_check("Mimic hearing range defaults to GameConfig.MIMIC_HEARING_RANGE", is_equal_approx(m.mimic_hearing_range, GameConfig.MIMIC_HEARING_RANGE))
+	_check("Mimic perception tuning: isolation commit 10 s, shadow max 7.0 m, wind-up 0.55 s", is_equal_approx(MimicEnemy.ISOLATION_COMMIT_TIME, 10.0) and is_equal_approx(MimicEnemy.SHADOW_MAX_DISTANCE, 7.0) and is_equal_approx(MimicEnemy.WINDUP_TIME, 0.55) and MimicEnemy.SHADOW_MIN_DISTANCE < MimicEnemy.SHADOW_MAX_DISTANCE)
 	_check("Listener health 70", is_equal_approx(l.max_health, 70.0))
-	_check("Listener damage 18 / cooldown 1.2", is_equal_approx(l.attack_damage, 18.0) and is_equal_approx(l.attack_cooldown, 1.2))
+	_check("Listener: nominal 40 strike stat, cooldown 1.8, LANDED strike is lethal 9999 (100 HP or 190 HP in one blow)", is_equal_approx(l.attack_damage, 40.0) and is_equal_approx(l.attack_cooldown, 1.8) and is_equal_approx(ListenerEnemy.LETHAL_STRIKE_DAMAGE, 9999.0) and is_equal_approx(ListenerEnemy.STRIKE_DAMAGE, 40.0))
+	_check("Listener feed: FEED_DURATION 8 s, exported per instance, feeds after a kill", is_equal_approx(ListenerEnemy.FEED_DURATION, 8.0) and is_equal_approx(l.feed_duration, 8.0))
 	_check("Listener fast move speed >= 4.5", l.move_speed >= 4.5)
 	_check("Listener stun 5 s", is_equal_approx(l.stun_duration, 5.0))
+	_check("Listener perception tuning: hearing threshold 0.05, lose-target 6 s, first-contact wind-up 0.85 s, follow-up 0.55 s", is_equal_approx(l.hearing_threshold, 0.05) and is_equal_approx(ListenerEnemy.LOSE_TARGET_TIME, 6.0) and is_equal_approx(ListenerEnemy.ENGAGE_WINDUP_TIME, 0.85) and is_equal_approx(ListenerEnemy.WINDUP_TIME, 0.55) and ListenerEnemy.ENGAGE_WINDUP_TIME > ListenerEnemy.WINDUP_TIME)
 	_check("Lurker health 90", is_equal_approx(k.max_health, 90.0))
-	_check("Lurker damage 28 / cooldown 1.8", is_equal_approx(k.attack_damage, 28.0) and is_equal_approx(k.attack_cooldown, 1.8))
+	_check("Lurker revealed claw 35 / cooldown 2.1 (3 hits at 100 HP)", is_equal_approx(k.attack_damage, 35.0) and is_equal_approx(k.attack_cooldown, 2.1) and is_equal_approx(LurkerEnemy.CLAW_DAMAGE, 35.0))
+	_check("Lurker hidden-emerge ambush strike is lethal (9999) after a 0.8 s telegraph", is_equal_approx(LurkerEnemy.LETHAL_DAMAGE, 9999.0) and is_equal_approx(LurkerEnemy.AMBUSH_WINDUP_TIME, 0.8))
 	_check("Lurker stun 5 s", is_equal_approx(k.stun_duration, 5.0))
-	_check("Enemy attacks are not instakill (<= 30)", m.attack_damage <= 30.0 and l.attack_damage <= 30.0 and k.attack_damage <= 30.0)
+	_check("Lurker perception tuning: hidden emerge radius 5.5 m, claw wind-up 0.65 s", is_equal_approx(LurkerEnemy.HIDDEN_EMERGE_RADIUS, 5.5) and is_equal_approx(LurkerEnemy.WINDUP_TIME, 0.65))
+	_check("Watcher stats: health 90, speed 4.0, claw 52 / cooldown 2.2 / range 1.9 / wind-up 0.6 (2 hits at 100 HP)", w.display_name == "The Watcher" and is_equal_approx(w.max_health, 90.0) and is_equal_approx(w.move_speed, 4.0) and is_equal_approx(w.attack_damage, 52.0) and is_equal_approx(w.attack_cooldown, 2.2) and is_equal_approx(w.attack_range, 1.9) and is_equal_approx(WatcherEnemy.WINDUP_TIME, 0.6) and is_equal_approx(w.stun_duration, 5.0))
+	_check("Watcher perception tuning: FOV 37.5 deg half-angle, detect 8.5 m (crouch dark 4.8), lamp bonus 8.5, lamp outside FOV 11.5, proximity 2.4, lose 3.8 s, scan 0.13 s", is_equal_approx(WatcherEnemy.FOV_HALF_ANGLE_DEG, 37.5) and is_equal_approx(WatcherEnemy.DETECT_RANGE, 8.5) and is_equal_approx(WatcherEnemy.DETECT_RANGE_CROUCH_DARK, 4.8) and is_equal_approx(WatcherEnemy.LAMP_BONUS_RANGE, 8.5) and is_equal_approx(WatcherEnemy.LAMP_OUTSIDE_FOV_RANGE, 11.5) and is_equal_approx(WatcherEnemy.PROXIMITY_RANGE, 2.4) and is_equal_approx(WatcherEnemy.LOSE_TARGET_TIME, 3.8) and is_equal_approx(WatcherEnemy.SCAN_INTERVAL, 0.13))
+	_check("Spawn grace: 7 s default, exported per instance", is_equal_approx(BaseEnemy.SPAWN_GRACE_TIME, 7.0) and is_equal_approx(m.spawn_grace_time, 7.0) and is_equal_approx(l.spawn_grace_time, 7.0) and is_equal_approx(k.spawn_grace_time, 7.0) and is_equal_approx(w.spawn_grace_time, 7.0))
+	_check("Laser Tripwire tuning: cooldown 7 s, floor-1 damage 50 (+5/floor, cap 85)", is_equal_approx(LaserTripwireTrap.COOLDOWN_TIME, 7.0) and is_equal_approx(LaserTripwireTrap.BASE_DAMAGE + LaserTripwireTrap.DAMAGE_PER_FLOOR, 50.0) and is_equal_approx(LaserTripwireTrap.DAMAGE_PER_FLOOR, 5.0) and is_equal_approx(LaserTripwireTrap.MAX_DAMAGE, 85.0))
+	_check("Lethality contract: normal claws 40 / 35 / 52 (2-3 hits at 100 HP), Listener + Lurker ambush + Mimic execution are 9999", MimicEnemy.CLAW_DAMAGE == 40.0 and LurkerEnemy.CLAW_DAMAGE == 35.0 and WatcherEnemy.CLAW_DAMAGE == 52.0 and ListenerEnemy.LETHAL_STRIKE_DAMAGE >= 9999.0 and LurkerEnemy.LETHAL_DAMAGE >= 9999.0 and MimicEnemy.EXECUTION_DAMAGE >= 9999.0)
 
 	# Required API surface.
 	for method in ["setup_enemy", "apply_noise", "request_stun", "apply_damage_from_host", "get_state_info", "set_net_visibility", "_ai_tick", "_on_stunned", "_setup_enemy"]:
-		_check("BaseEnemy.%s exists" % method, m.has_method(method) and l.has_method(method) and k.has_method(method))
+		_check("BaseEnemy.%s exists" % method, m.has_method(method) and l.has_method(method) and k.has_method(method) and w.has_method(method))
 	for method in ["receive_director_action", "is_active", "is_radio_hijacking"]:
 		_check("MimicEnemy.%s exists" % method, m.has_method(method))
+	_check("WatcherEnemy.can_see_player / get_detect_range helpers exist", w.has_method("can_see_player") and w.has_method("get_detect_range"))
+	_check("ListenerEnemy.is_feeding exists", l.has_method("is_feeding"))
 	for method in ["configure", "_host_broadcast", "_host_process", "_handle_trap_event"]:
 		_check("BaseTrap.%s exists on traps" % method, bd.has_method(method) and lt.has_method(method) and hv.has_method(method))
 	_check("Trap trigger radii defaults (blast 6.5, tripwire 0.4, vent 2.0)", is_equal_approx(bd.trigger_radius, 6.5) and is_equal_approx(lt.trigger_radius, 0.4) and is_equal_approx(hv.trigger_radius, 2.0))
-	_check("Bestiary categories are enemy/enemy/enemy/trap/trap/trap",
+	_check("Bestiary categories are enemy/enemy/enemy/enemy/trap/trap/trap",
 		str(BaseEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(MimicEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(ListenerEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(LurkerEnemy.get_bestiary_entry().get("category", "")) == "enemy"
+		and str(WatcherEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(BaseTrap.get_bestiary_entry().get("category", "")) == "trap"
 		and str(LockdownBlastDoorTrap.get_bestiary_entry().get("category", "")) == "trap"
 		and str(LaserTripwireTrap.get_bestiary_entry().get("category", "")) == "trap"
 		and str(HallucinationVentTrap.get_bestiary_entry().get("category", "")) == "trap")
 
-	# State IDs / flags per roadmap.
-	_check("State IDs 0..7", BaseEnemy.STATE_IDLE == 0 and BaseEnemy.STATE_PATROL == 1 and BaseEnemy.STATE_INVESTIGATE == 2 and BaseEnemy.STATE_CHASE == 3
-		and BaseEnemy.STATE_ATTACK == 4 and BaseEnemy.STATE_FLEE == 5 and BaseEnemy.STATE_STUNNED == 6 and BaseEnemy.STATE_SPECIAL == 7)
-	_check("Flag bits 1/2/4/8", BaseEnemy.FLAG_VISIBLE == 1 and BaseEnemy.FLAG_RADIO_HIJACK == 2 and BaseEnemy.FLAG_AGGRESSIVE == 4 and BaseEnemy.FLAG_SPEAKING == 8)
+	# State IDs / flags per roadmap (+ Expansion M1 additions: STATE_FEEDING 8, FLAG_LAMP_ON 16).
+	_check("State IDs 0..8 (feeding = 8)", BaseEnemy.STATE_IDLE == 0 and BaseEnemy.STATE_PATROL == 1 and BaseEnemy.STATE_INVESTIGATE == 2 and BaseEnemy.STATE_CHASE == 3
+		and BaseEnemy.STATE_ATTACK == 4 and BaseEnemy.STATE_FLEE == 5 and BaseEnemy.STATE_STUNNED == 6 and BaseEnemy.STATE_SPECIAL == 7 and BaseEnemy.STATE_FEEDING == 8
+		and BaseEnemy.state_name(BaseEnemy.STATE_FEEDING) == "feeding")
+	_check("Flag bits 1/2/4/8 + lamp 16", BaseEnemy.FLAG_VISIBLE == 1 and BaseEnemy.FLAG_RADIO_HIJACK == 2 and BaseEnemy.FLAG_AGGRESSIVE == 4 and BaseEnemy.FLAG_SPEAKING == 8 and BaseEnemy.FLAG_LAMP_ON == 16)
 	m.free()
 	l.free()
 	k.free()
+	w.free()
 	bd.free()
 	lt.free()
 	hv.free()
+
+
+# ===========================================================================
+# 1b. Floor-start spawn grace (M5 fairness)
+# ===========================================================================
+
+func _test_spawn_grace(p_host: Node) -> void:
+	_section("Spawn grace")
+	_reset_time_scale()
+	var arena: Dictionary = _make_arena(p_host, "SpawnGraceArena")
+	var root: Node3D = arena["root"] as Node3D
+	var p1: MockPlayer = _add_player(root, 1, Vector3(0.0, 0.0, 0.0), "Rook", "uuid-rook")
+	p1.look_dir = Vector3(0.0, 0.0, 1.0)
+
+	# Fresh instances (default spawn_grace_time): grace armed at 7 s.
+	var m_g := MimicEnemy.new()
+	m_g.name = "GraceMimic"
+	m_g.position = Vector3(0.0, 0.0, 2.5)      # right next to p1
+	m_g.setup_enemy("GraceMimic", 1)
+	root.add_child(m_g)
+	var l_g := ListenerEnemy.new()
+	l_g.name = "GraceListener"
+	l_g.position = Vector3(0.0, 0.0, -2.5)     # within claw range of p1
+	l_g.setup_enemy("GraceListener", 1)
+	root.add_child(l_g)
+	var k_g := LurkerEnemy.new()
+	k_g.name = "GraceLurker"
+	k_g.position = Vector3(0.0, 0.0, 4.0)      # straight in p1's gaze
+	k_g.setup_enemy("GraceLurker", 1)
+	root.add_child(k_g)
+	# Watcher spawned facing the player (crouched with the chest lamp on would be seen at 4 m).
+	p1.flashlight_on = true
+	p1.flashlight_battery = 100.0
+	p1.crouched = true
+	var w_g := WatcherEnemy.new()
+	w_g.name = "GraceWatcher"
+	w_g.position = Vector3(0.0, 0.0, -4.0)
+	w_g.rotation.y = PI                       # forward (-Z rotated by PI) points at the player
+	w_g.setup_enemy("GraceWatcher", 1)
+	root.add_child(w_g)
+	await _sim_seconds(p_host, 0.2)
+	var gm: Dictionary = m_g.get_state_info()
+	var gl: Dictionary = l_g.get_state_info()
+	var gk: Dictionary = k_g.get_state_info()
+	var gw: Dictionary = w_g.get_state_info()
+	_check("Fresh enemies spawn with the 7 s floor-start grace armed (Mimic/Listener/Lurker/Watcher)", float(gm.get("spawn_grace_left", 0.0)) > 6.7 and float(gl.get("spawn_grace_left", 0.0)) > 6.7 and float(gk.get("spawn_grace_left", 0.0)) > 6.7 and float(gw.get("spawn_grace_left", 0.0)) > 6.7 and is_equal_approx(float(gm.get("spawn_grace_time", 0.0)), 7.0) and is_equal_approx(float(gw.get("spawn_grace_time", 0.0)), 7.0), "mimic=%.2f listener=%.2f lurker=%.2f watcher=%.2f" % [float(gm.get("spawn_grace_left", 0.0)), float(gl.get("spawn_grace_left", 0.0)), float(gk.get("spawn_grace_left", 0.0)), float(gw.get("spawn_grace_left", 0.0))])
+
+	# During grace: no target acquisition, no ambush commit, no attacks, no fleeing — they hold position.
+	m_g.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 20.0})
+	l_g.apply_noise(p1.global_position, 1.0, 1, "voice")
+	w_g.apply_noise(p1.global_position, 1.0, 1, "voice")
+	await _sim_seconds(p_host, 1.2)
+	var gm2: Dictionary = m_g.get_state_info()
+	var gl2: Dictionary = l_g.get_state_info()
+	var gk2: Dictionary = k_g.get_state_info()
+	_check("Grace: Mimic ignores an ambush order (no aggressive flag/commit, no target, no attack, stays put; order stays pending)", not bool(gm2.get("aggressive", true)) and not bool(gm2.get("ambush_committed", true)) and int(gm2.get("target_peer", -1)) == 0 and is_equal_approx(p1.damage_taken, 0.0) and m_g.global_position.distance_to(Vector3(0.0, 0.0, 2.5)) < 0.25 and str(gm2.get("director_type", "")) == "ambush", "aggr=%s commit=%s target=%d dmg=%.1f pos=%s type=%s" % [str(gm2.get("aggressive", true)), str(gm2.get("ambush_committed", true)), int(gm2.get("target_peer", -1)), p1.damage_taken, str(m_g.global_position), str(gm2.get("director_type", ""))])
+	_check("Grace: Listener ignores a loud noise right next to it (no target, no noise events, no attack, stays put)", not bool(gl2.get("has_target", true)) and int(gl2.get("noise_events", -1)) == 0 and is_equal_approx(p1.damage_taken, 0.0) and l_g.global_position.distance_to(Vector3(0.0, 0.0, -2.5)) < 0.25 and int(gl2.get("state_id", -1)) == BaseEnemy.STATE_PATROL, "has_target=%s events=%s state=%d pos=%s" % [str(gl2.get("has_target", true)), str(gl2.get("noise_events", -1)), int(gl2.get("state_id", -1)), str(l_g.global_position)])
+	_check("Grace: Lurker under the player's gaze does not flee/attack and stays put", int(gk2.get("state_id", -1)) != BaseEnemy.STATE_FLEE and int(gk2.get("state_id", -1)) != BaseEnemy.STATE_CHASE and is_equal_approx(p1.damage_taken, 0.0) and k_g.global_position.distance_to(Vector3(0.0, 0.0, 4.0)) < 0.25, "state=%d pos=%s" % [int(gk2.get("state_id", -1)), str(k_g.global_position)])
+	var gw2: Dictionary = w_g.get_state_info()
+	_check("Grace: Watcher ignores a crouched lamp-lit player right in front of it (no sight acquisition, no wind-up, stays put); noise is ignored too", not bool(gw2.get("seen_now", true)) and int(gw2.get("detect_count", -1)) == 0 and int(gw2.get("target_peer", -1)) == 0 and int(gw2.get("state_id", -1)) == BaseEnemy.STATE_PATROL and is_equal_approx(p1.damage_taken, 0.0) and w_g.global_position.distance_to(Vector3(0.0, 0.0, -4.0)) < 0.25, "seen=%s detect=%s target=%d state=%d pos=%s" % [str(gw2.get("seen_now", true)), str(gw2.get("detect_count", -1)), int(gw2.get("target_peer", -1)), int(gw2.get("state_id", -1)), str(w_g.global_position)])
+	_check("Grace counts down on the host (~5.8 s left after ~1.2 s)", absf(float(gm2.get("spawn_grace_left", 0.0)) - (7.0 - 1.2)) < 0.45, "left=%.2f" % float(gm2.get("spawn_grace_left", 0.0)))
+
+	# Client tick never decrements the grace.
+	var gl_before: float = float(l_g.get("_spawn_grace_left"))
+	l_g.call("_client_tick", 0.5)
+	l_g.call("_client_tick", 0.5)
+	_check("Grace does not tick on clients (_client_tick leaves it untouched)", is_equal_approx(float(l_g.get("_spawn_grace_left")), gl_before), "%.2f -> %.2f" % [gl_before, float(l_g.get("_spawn_grace_left"))])
+
+	# Direct damage wakes the Mimic: the pending ambush commits right away.
+	m_g.apply_damage_from_host(1.0, 1)
+	await _sim_seconds(p_host, 0.3)
+	var gm3: Dictionary = m_g.get_state_info()
+	_check("Direct damage wakes the Mimic (grace 0, pending ambush commits, aggressive)", is_equal_approx(float(gm3.get("spawn_grace_left", 1.0)), 0.0) and bool(gm3.get("aggressive", false)) and bool(gm3.get("ambush_committed", false)), "grace=%.2f aggr=%s commit=%s" % [float(gm3.get("spawn_grace_left", 1.0)), str(gm3.get("aggressive", false)), str(gm3.get("ambush_committed", false))])
+	# Park the woken Mimic so its (now armed) execution cannot kill the mock player mid-test.
+	m_g.set_physics_process(false)
+	# The Watcher wakes the same way: one point of damage ends its grace, then it sees the player.
+	w_g.apply_damage_from_host(1.0, 1)
+	await _sim_seconds(p_host, 0.35)
+	var gw3: Dictionary = w_g.get_state_info()
+	_check("Direct damage wakes the Watcher (grace 0) and it acquires the crouched lamp-lit player it was ignoring", is_equal_approx(float(gw3.get("spawn_grace_left", 1.0)), 0.0) and int(gw3.get("detect_count", 0)) >= 1 and int(gw3.get("target_peer", 0)) == 1 and bool(gw3.get("aggressive", false)), "grace=%.2f detect=%d target=%d state=%d" % [float(gw3.get("spawn_grace_left", 1.0)), int(gw3.get("detect_count", 0)), int(gw3.get("target_peer", 0)), int(gw3.get("state_id", -1))])
+	w_g.set_physics_process(false)
+	w_g.set_net_visibility(false)
+	k_g.set_physics_process(false)
+	p1.flashlight_on = false
+	p1.crouched = false
+
+	# A stun wakes the Listener (valid baton hit in range); after it recovers it answers noise again.
+	l_g.stun_duration = 0.6
+	l_g.request_stun(1, l_g.global_position + Vector3(1.0, 0.0, 0.0), Vector3(-1.0, 0.0, 0.0), 2.4)
+	await _sim_seconds(p_host, 0.15)
+	var gl3: Dictionary = l_g.get_state_info()
+	_check("A stun wakes the Listener (grace 0, stunned state)", is_equal_approx(float(gl3.get("spawn_grace_left", 1.0)), 0.0) and int(gl3.get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "grace=%.2f state=%d" % [float(gl3.get("spawn_grace_left", 1.0)), int(gl3.get("state_id", -1))])
+	await _sim_seconds(p_host, 0.7)
+	l_g.apply_noise(p1.global_position, 1.0, 1, "voice")
+	await _sim_seconds(p_host, 0.15)
+	var gl4: Dictionary = l_g.get_state_info()
+	_check("Woken Listener answers noise again (has target, chase)", bool(gl4.get("has_target", false)) and int(gl4.get("state_id", -1)) == BaseEnemy.STATE_CHASE, "state=%d events=%d" % [int(gl4.get("state_id", -1)), int(gl4.get("noise_events", 0))])
+
+	# Grace expiry: a fresh 0.6 s grace runs out on its own, then the Listener answers a noise.
+	var l_g2 := ListenerEnemy.new()
+	l_g2.name = "ShortGraceListener"
+	l_g2.position = Vector3(0.0, 0.0, 20.0)
+	l_g2.spawn_grace_time = 0.6
+	l_g2.setup_enemy("ShortGraceListener", 1)
+	root.add_child(l_g2)
+	await _sim_seconds(p_host, 0.15)
+	var sg0: float = float(l_g2.get_state_info().get("spawn_grace_left", 0.0))
+	l_g2.apply_noise(Vector3(0.0, 0.0, 20.0), 1.0, 0, "alarm")
+	await _sim_seconds(p_host, 0.1)
+	var sg_ignored: bool = not bool(l_g2.get_state_info().get("has_target", true))
+	var sg_ok: bool = await _wait_until(p_host, func() -> bool: return float(l_g2.get_state_info().get("spawn_grace_left", 1.0)) <= 0.0, 1.5)
+	l_g2.apply_noise(Vector3(0.0, 0.0, 20.0), 1.0, 0, "alarm")
+	await _sim_seconds(p_host, 0.15)
+	_check("Grace expires after its timer: noise ignored during the 0.6 s grace, answered right after", sg0 > 0.35 and sg0 <= 0.6 and sg_ignored and sg_ok and bool(l_g2.get_state_info().get("has_target", false)), "start=%.2f ignored=%s expired=%s now=%.2f" % [sg0, str(sg_ignored), str(sg_ok), float(l_g2.get_state_info().get("spawn_grace_left", 1.0))])
+
+	# A fresh instance always re-arms the full grace (new facility floor -> new enemy instances).
+	var m_fresh := MimicEnemy.new()
+	m_fresh.setup_enemy("FreshGraceMimic", 1)
+	_check("A newly spawned enemy re-arms the full grace (resets per floor)", is_equal_approx(float(m_fresh.get_state_info().get("spawn_grace_left", 0.0)), BaseEnemy.SPAWN_GRACE_TIME) and is_equal_approx(float(m_fresh.get_state_info().get("spawn_grace_time", 0.0)), 7.0), "left=%.2f" % float(m_fresh.get_state_info().get("spawn_grace_left", 0.0)))
+	m_fresh.free()
+
+	await _free_arena(p_host, root)
+
+
+# ===========================================================================
+# 1c. Expansion M1: chest-lamp parity (sighted enemies only; Listener stays acoustic)
+# ===========================================================================
+
+func _test_mimic_lamp(p_host: Node) -> void:
+	_section("Chest-lamp parity (M1: Mimic lamp mirror + lamp awareness, Lurker beam, Listener acoustic)")
+	_reset_time_scale()
+
+	# ---- Arena A: the disguised Mimic mirrors the copied player's real chest lamp/cone ----------
+	var arena: Dictionary = _make_arena(p_host, "MimicLampArena")
+	var root: Node3D = arena["root"] as Node3D
+	var p1: MockPlayer = _add_player(root, 1, Vector3(0.0, 0.0, 0.0), "Maya", "uuid-maya")
+	p1.flashlight_on = false
+	p1.flashlight_battery = 100.0
+	p1.light_range = 12.0
+	var mimic := MimicEnemy.new()
+	_no_grace(mimic)
+	mimic.name = "Enemy_Mimic_Lamp"
+	mimic.position = Vector3(0.0, 0.0, 2.5)
+	mimic.setup_enemy("Enemy_Mimic_Lamp", 1)
+	root.add_child(mimic)
+	await _sim_seconds(p_host, 0.35)
+	var a0: Dictionary = mimic.get_state_info()
+	var avatar: Node = mimic.get("_avatar")
+	var lamp_light: SpotLight3D = null
+	if avatar != null and avatar.has_method("get_flashlight_node"):
+		lamp_light = avatar.call("get_flashlight_node") as SpotLight3D
+	_check("M1 lamp parity: target lamp off -> Mimic disguise lamp off (payload + state + flag bit + avatar light/cone off)",
+		avatar != null and not bool((a0.get("disguise", {}) as Dictionary).get("flashlight", true)) and not bool(a0.get("lamp_on", true)) and (int(a0.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) == 0 and not bool(avatar.call("is_flashlight_on")) and lamp_light != null and not lamp_light.visible,
+		"disguise=%s lamp_on=%s flags=%d avatar_on=%s light=%s" % [str((a0.get("disguise", {}) as Dictionary).get("flashlight", "?")), str(a0.get("lamp_on", "?")), int(a0.get("flags", 0)), str(avatar.call("is_flashlight_on")) if avatar != null else "none", str(lamp_light.visible) if lamp_light != null else "none"])
+	# Target toggles the chest lamp on with a longer (upgraded) beam range -> mirrored on the next sync.
+	p1.flashlight_on = true
+	p1.light_range = 16.0
+	await _sim_seconds(p_host, 0.4)
+	var a1: Dictionary = mimic.get_state_info()
+	var cone1: Node3D = null
+	if avatar != null and avatar.has_method("get_lamp_cone_node"):
+		cone1 = avatar.call("get_lamp_cone_node") as Node3D
+	_check("M1 lamp parity: target chest lamp ON (range 16 m) -> Mimic lamp/cone on, range mirrored, FLAG_LAMP_ON set, payload updated",
+		bool(a1.get("lamp_on", false)) and (int(a1.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) != 0 and bool((a1.get("disguise", {}) as Dictionary).get("flashlight", false)) and is_equal_approx(float(a1.get("lamp_range", 0.0)), 16.0) and bool(avatar.call("is_flashlight_on")) and is_equal_approx(float(avatar.get("_flashlight_range")), 16.0) and lamp_light != null and lamp_light.visible and is_equal_approx(lamp_light.spot_range, 16.0) and cone1 != null and cone1.visible and int(a1.get("lamp_syncs", 0)) >= 1,
+		"lamp_on=%s flags=%d range=%.1f avatar_on=%s avatar_range=%.1f light_vis=%s spot=%.1f cone=%s syncs=%d" % [str(a1.get("lamp_on", "?")), int(a1.get("flags", 0)), float(a1.get("lamp_range", 0.0)), str(avatar.call("is_flashlight_on")), float(avatar.get("_flashlight_range")), str(lamp_light.visible) if lamp_light != null else "none", lamp_light.spot_range if lamp_light != null else -1.0, str(cone1.visible) if cone1 != null else "none", int(a1.get("lamp_syncs", 0))])
+	_check("M1 lamp parity: Mimic uses the PlayerAvatar chest lamp (operator chest lamp source, cone from PlayerAvatar), not a Mimic-owned lamp", avatar.has_method("get_lamp_source") and str(avatar.call("get_lamp_source")) != "fallback" and avatar.has_method("is_using_art_lamp_cone"), str(avatar.call("get_lamp_source")) if avatar != null and avatar.has_method("get_lamp_source") else "none")
+	# Range change while lit is mirrored too.
+	p1.light_range = 9.0
+	await _sim_seconds(p_host, 0.35)
+	var a_rng: Dictionary = mimic.get_state_info()
+	_check("M1 lamp parity: lamp range change (16 -> 9 m) mirrors to the Mimic avatar/cone while lit", is_equal_approx(float(a_rng.get("lamp_range", 0.0)), 9.0) and is_equal_approx(float(avatar.get("_flashlight_range")), 9.0) and lamp_light != null and is_equal_approx(lamp_light.spot_range, 9.0) and _is_approx_cone_len(cone1, 9.0), "lamp_range=%.1f avatar=%.1f cone_len=%.2f" % [float(a_rng.get("lamp_range", 0.0)), float(avatar.get("_flashlight_range")), _cone_len(cone1)])
+	# Target's battery dies -> Mimic lamp forced off even though flashlight_on is still true.
+	p1.flashlight_battery = 0.0
+	await _sim_seconds(p_host, 0.35)
+	var a_dead_bat: Dictionary = mimic.get_state_info()
+	_check("M1 lamp parity: target battery 0 -> Mimic lamp/cone forced off (no tell), FLAG_LAMP_ON cleared", not bool(a_dead_bat.get("lamp_on", true)) and (int(a_dead_bat.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) == 0 and not bool(avatar.call("is_flashlight_on")) and lamp_light != null and not lamp_light.visible and cone1 != null and not cone1.visible, "lamp_on=%s battery=%.0f avatar_on=%s" % [str(a_dead_bat.get("lamp_on", "?")), p1.flashlight_battery, str(avatar.call("is_flashlight_on"))])
+	# Battery restored -> lamp comes back on.
+	p1.flashlight_battery = 100.0
+	await _sim_seconds(p_host, 0.35)
+	var a_back: Dictionary = mimic.get_state_info()
+	_check("M1 lamp parity: target lamp active again -> Mimic lamp/cone back on", bool(a_back.get("lamp_on", false)) and bool(avatar.call("is_flashlight_on")) and lamp_light != null and lamp_light.visible, "lamp_on=%s" % str(a_back.get("lamp_on", "?")))
+	# Its own speaking/radio flags stay coherent alongside the lamp flag.
+	mimic.receive_director_action({"type": "speak", "target_peer": 1, "mode": "proximity", "line": "Lamp's on?", "clip_id": "", "display_name": "Maya", "duration": 2.0})
+	await _sim_seconds(p_host, 0.2)
+	var a_flags: Dictionary = mimic.get_state_info()
+	_check("M1 lamp parity: FLAG_LAMP_ON coexists with the speaking flag (lamp stays on, radio/aggressive unaffected)", (int(a_flags.get("flags", 0)) & (BaseEnemy.FLAG_LAMP_ON | BaseEnemy.FLAG_SPEAKING)) == (BaseEnemy.FLAG_LAMP_ON | BaseEnemy.FLAG_SPEAKING) and (int(a_flags.get("flags", 0)) & (BaseEnemy.FLAG_RADIO_HIJACK | BaseEnemy.FLAG_AGGRESSIVE)) == 0 and bool(a_flags.get("lamp_on", false)), "flags=%d" % int(a_flags.get("flags", 0)))
+	mimic.receive_director_action({"type": "silent"})
+	# Client/RPC apply path: `_apply_disguise` with flashlight/light_range drives the avatar lamp + cone.
+	# (Pause the host AI tick so its lamp-mirror sync does not immediately override this synthetic payload.)
+	mimic.set_physics_process(false)
+	mimic.call("_apply_disguise", {"name": "ClientLamp", "callsign": "ClientLamp", "suit_color": Color(0.3, 0.4, 0.5), "visor": "standard", "chassis": "recon", "peer_id": 5, "flashlight": true, "light_range": 14.0, "voice_uuid": "uuid-x"})
+	await _sim_seconds(p_host, 0.1)
+	var client_on: bool = bool(avatar.call("is_flashlight_on")) and is_equal_approx(float(avatar.get("_flashlight_range")), 14.0) and bool((mimic.get_state_info().get("disguise", {}) as Dictionary).get("flashlight", false)) and lamp_light != null and lamp_light.visible
+	mimic.call("_apply_disguise", {"name": "ClientLamp", "callsign": "ClientLamp", "suit_color": Color(0.3, 0.4, 0.5), "visor": "standard", "chassis": "recon", "peer_id": 5, "flashlight": false, "light_range": 14.0, "voice_uuid": "uuid-x"})
+	await _sim_seconds(p_host, 0.1)
+	var client_off: bool = not bool(avatar.call("is_flashlight_on")) and not bool((mimic.get_state_info().get("disguise", {}) as Dictionary).get("flashlight", true)) and lamp_light != null and not lamp_light.visible and cone1 != null and not cone1.visible
+	_check("M1 lamp parity: client/RPC disguise apply turns the avatar lamp + cone on (range 14) and back off", client_on and client_off, "on=%s off=%s" % [str(client_on), str(client_off)])
+	_check("M1 lamp parity: disguise payload carries flashlight + light_range keys", (mimic.get("disguise_info") as Dictionary).has("flashlight") and (mimic.get("disguise_info") as Dictionary).has("light_range"))
+	# A screen flag update (state snapshot path) toggles the client-side lamp through FLAG_LAMP_ON.
+	mimic.call("_apply_net_flags", BaseEnemy.FLAG_VISIBLE | BaseEnemy.FLAG_LAMP_ON)
+	var flag_on: bool = bool(avatar.call("is_flashlight_on"))
+	mimic.call("_apply_net_flags", BaseEnemy.FLAG_VISIBLE)
+	var flag_off: bool = not bool(avatar.call("is_flashlight_on"))
+	_check("M1 lamp parity: replicated FLAG_LAMP_ON bit alone toggles the Mimic's chest lamp/cone", flag_on and flag_off, "on=%s off=%s" % [str(flag_on), str(flag_off)])
+	# Re-disguise as Maya (lamp on, range 9) and resume the host sync: the lamp is lit again from the mirror.
+	p1.flashlight_on = true
+	p1.flashlight_battery = 100.0
+	p1.light_range = 9.0
+	var back_dlg: Dictionary = mimic.call("_host_make_disguise", 1, {}, p1) as Dictionary
+	mimic.call("_host_set_disguise", back_dlg, false)
+	mimic.set_physics_process(true)
+	await _sim_seconds(p_host, 0.35)
+	var relit: bool = bool(avatar.call("is_flashlight_on"))
+	# Dead Mimic forces the lamp off even with its target's lamp blazing.
+	mimic.apply_damage_from_host(500.0, 1)
+	await _sim_seconds(p_host, 0.15)
+	var d_info: Dictionary = mimic.get_state_info()
+	_check("M1 lamp parity: dead Mimic forces its chest lamp/cone off (flag cleared, avatar lamp off)", relit and not bool(d_info.get("alive", true)) and not bool(d_info.get("lamp_on", true)) and (int(d_info.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) == 0 and not bool(avatar.call("is_flashlight_on")) and lamp_light != null and not lamp_light.visible, "relit=%s alive=%s lamp_on=%s" % [str(relit), str(d_info.get("alive", "?")), str(d_info.get("lamp_on", "?"))])
+	await _free_arena(p_host, root)
+
+	# ---- Arena B: lamp-lit players are conspicuous to the Mimic (prey selection + helper) ------
+	_reset_time_scale()
+	var arena_b: Dictionary = _make_arena(p_host, "MimicLampAwareArena")
+	var root_b: Node3D = arena_b["root"] as Node3D
+	var pa: MockPlayer = _add_player(root_b, 1, Vector3(0.0, 0.0, 13.0), "Lamp", "uuid-lamp")
+	pa.look_dir = Vector3(1.0, 0.0, 0.0)
+	pa.flashlight_on = true
+	pa.flashlight_battery = 100.0
+	var pb: MockPlayer = _add_player(root_b, 2, Vector3(0.0, 0.0, 9.0), "Dark", "uuid-dark")
+	pb.look_dir = Vector3(1.0, 0.0, 0.0)
+	pb.flashlight_on = false
+	pb.flashlight_battery = 100.0
+	var m2 := MimicEnemy.new()
+	_no_grace(m2)
+	m2.name = "Enemy_Mimic_Aware"
+	m2.position = Vector3(0.0, 0.0, 0.0)
+	m2.setup_enemy("Enemy_Mimic_Aware", 1)
+	root_b.add_child(m2)
+	await _sim_seconds(p_host, 0.05)
+	var pick_lit: Node = m2.call("_host_select_prey") as Node
+	var lit_visible: bool = bool(m2.call("_is_lamp_lit_visible", pa))
+	var dark_visible: bool = bool(m2.call("_is_lamp_lit_visible", pb))
+	_check("M1 lamp awareness: a lamp-on player in LOS at 13 m is conspicuous and wins prey selection over a closer lamp-off player at 9 m", pick_lit == pa and lit_visible and not dark_visible, "picked=%s lit=%s dark=%s" % [str(pick_lit.name) if pick_lit != null else "none", str(lit_visible), str(dark_visible)])
+	await _sim_seconds(p_host, 1.15)
+	var m2_info: Dictionary = m2.get_state_info()
+	_check("M1 lamp awareness: integrated - the live Mimic targets the lamp-lit player (prey_peer 1) while both are visible", int(m2_info.get("prey_peer", 0)) == 1 and int(m2_info.get("target_peer", 0)) == 1, "prey=%d target=%d" % [int(m2_info.get("prey_peer", 0)), int(m2_info.get("target_peer", 0))])
+	# Reset the Mimic to the origin (the AI walked toward its prey during the check above): the
+	# following probes call _host_select_prey() directly at fixed distances.
+	m2.global_position = Vector3(0.0, 0.0, 0.0)
+	# Lamp off: the nearer player is chosen (unchanged M5 behaviour).
+	pa.flashlight_on = false
+	var pick_off: Node = m2.call("_host_select_prey") as Node
+	_check("M1 lamp awareness: lamp off -> no lamp bonus, the nearer target (9 m) is chosen (TTK/cadence unchanged)", pick_off == pb and not bool(m2.call("_is_lamp_lit_visible", pa)), "picked=%s" % (str(pick_off.name) if pick_off != null else "none"))
+	# Battery dead counts as lamp off.
+	pa.flashlight_on = true
+	pa.flashlight_battery = 0.0
+	var pick_dead_bat: Node = m2.call("_host_select_prey") as Node
+	_check("M1 lamp awareness: lamp on but battery 0 is not lit -> nearer target chosen", pick_dead_bat == pb and not bool(m2.call("_is_lamp_lit_visible", pa)))
+	# Beyond the 13 m sight range the lamp no longer matters.
+	pa.flashlight_battery = 100.0
+	pa.global_position = Vector3(0.0, 0.0, 14.0)
+	var pick_far: Node = m2.call("_host_select_prey") as Node
+	_check("M1 lamp awareness: lamp-lit target beyond LAMP_SIGHT_RANGE (14 m > 13 m) gets no bonus", pick_far == pb and not bool(m2.call("_is_lamp_lit_visible", pa)), "picked=%s" % (str(pick_far.name) if pick_far != null else "none"))
+	m2.set_physics_process(false)
+	await _free_arena(p_host, root_b)
+
+	# ---- Arena C: clear LOS required for the lamp bonus ------------------------------------------
+	_reset_time_scale()
+	var arena_c: Dictionary = _make_arena(p_host, "MimicLampLosArena")
+	var root_c: Node3D = arena_c["root"] as Node3D
+	var pc_a: MockPlayer = _add_player(root_c, 1, Vector3(0.0, 0.0, 10.0), "Lamp", "uuid-lamp")
+	pc_a.flashlight_on = true
+	pc_a.flashlight_battery = 100.0
+	pc_a.look_dir = Vector3(1.0, 0.0, 0.0)
+	var pc_b: MockPlayer = _add_player(root_c, 2, Vector3(5.0, 0.0, 4.0), "Dark", "uuid-dark")
+	pc_b.flashlight_on = false
+	pc_b.look_dir = Vector3(1.0, 0.0, 0.0)
+	var wall_c: StaticBody3D = _add_wall_box(root_c, Vector3(4.0, 3.2, 0.3), Vector3(0.0, 1.6, 6.0))
+	var m3 := MimicEnemy.new()
+	_no_grace(m3)
+	m3.name = "Enemy_Mimic_Los"
+	m3.position = Vector3(0.0, 0.0, 0.0)
+	m3.setup_enemy("Enemy_Mimic_Los", 1)
+	root_c.add_child(m3)
+	await _sim_seconds(p_host, 0.1)
+	var pick_blocked: Node = m3.call("_host_select_prey") as Node
+	wall_c.queue_free()
+	await p_host.get_tree().process_frame
+	await p_host.get_tree().process_frame
+	var pick_clear: Node = m3.call("_host_select_prey") as Node
+	_check("M1 lamp awareness: a wall blocks the line of sight -> no lamp bonus (nearer target); clear LOS restores it", pick_blocked == pc_b and pick_clear == pc_a and bool(m3.call("_is_lamp_lit_visible", pc_a)), "blocked=%s clear=%s" % [str(pick_blocked.name) if pick_blocked != null else "none", str(pick_clear.name) if pick_clear != null else "none"])
+	await _free_arena(p_host, root_c)
+
+	# ---- Arena D: Lurker chest-lamp beam detection with the new chest-lamp fields/cone ----------
+	_reset_time_scale()
+	var arena_d: Dictionary = _make_arena(p_host, "LurkerLampFieldsArena")
+	var root_d: Node3D = arena_d["root"] as Node3D
+	var pl: MockPlayer = _add_player(root_d, 1, Vector3(0.0, 0.0, 0.0), "Beam", "uuid-beam")
+	pl.look_dir = Vector3(0.0, 0.0, 1.0)           # looking straight at the Lurker 18 m away
+	pl.flashlight_on = true
+	pl.flashlight_battery = 100.0
+	pl.light_range = 20.0                          # upgraded chest-lamp range (beyond the 16 m gaze)
+	var lurker := LurkerEnemy.new()
+	_no_grace(lurker)
+	lurker.name = "Enemy_Lurker_Beam"
+	lurker.position = Vector3(0.0, 0.0, 18.0)
+	lurker.setup_enemy("Enemy_Lurker_Beam", 1)
+	root_d.add_child(lurker)
+	await _sim_seconds(p_host, 0.05)
+	var l_eye: Vector3 = lurker.global_position + Vector3(0.0, 0.65, 0.0)
+	var seen_by_beam: bool = bool(lurker.call("_player_observes", pl, l_eye))
+	pl.flashlight_battery = 0.0
+	var seen_dead_bat: bool = bool(lurker.call("_player_observes", pl, l_eye))
+	pl.flashlight_battery = 100.0
+	pl.light_range = 12.0
+	var seen_short: bool = bool(lurker.call("_player_observes", pl, l_eye))
+	pl.light_range = 20.0
+	pl.flashlight_on = false
+	var seen_dark: bool = bool(lurker.call("_player_observes", pl, l_eye))
+	_check("M1 Lurker: chest-lamp beam detection still works through the PlayerController chest-lamp fields (is_flashlight_active + get_light_range): 18 m lit with 20 m beam seen; battery 0 / 12 m beam / lamp off not seen", seen_by_beam and not seen_dead_bat and not seen_short and not seen_dark, "beam=%s dead_bat=%s short=%s dark=%s" % [str(seen_by_beam), str(seen_dead_bat), str(seen_short), str(seen_dark)])
+	await _free_arena(p_host, root_d)
+
+	# ---- Arena E: Listener is 100% acoustic (a lamp-lit player standing right in front is ignored) ----
+	_reset_time_scale()
+	var arena_e: Dictionary = _make_arena(p_host, "ListenerAcousticOnlyArena")
+	var root_e: Node3D = arena_e["root"] as Node3D
+	var pe: MockPlayer = _add_player(root_e, 1, Vector3(0.0, 0.0, 0.0), "Quiet", "uuid-quiet")
+	pe.look_dir = Vector3(0.0, 0.0, 1.0)
+	pe.flashlight_on = true
+	pe.flashlight_battery = 100.0
+	pe.light_range = 30.0
+	var l_quiet := ListenerEnemy.new()
+	_no_grace(l_quiet)
+	l_quiet.name = "Enemy_Listener_Quiet"
+	l_quiet.position = Vector3(0.0, 0.0, 4.0)
+	l_quiet.setup_enemy("Enemy_Listener_Quiet", 1)
+	root_e.add_child(l_quiet)
+	await _sim_seconds(p_host, 0.9)
+	var lq: Dictionary = l_quiet.get_state_info()
+	_check("M1 Listener stays acoustic-only: a lamp-lit player 4 m ahead making no noise is completely ignored (no sight/lamp detection, no attack)", int(lq.get("state_id", -1)) == BaseEnemy.STATE_PATROL and not bool(lq.get("has_target", true)) and int(lq.get("noise_events", -1)) == 0 and is_equal_approx(pe.damage_taken, 0.0), "state=%d target=%s events=%d dmg=%.1f" % [int(lq.get("state_id", -1)), str(lq.get("has_target", true)), int(lq.get("noise_events", -1)), pe.damage_taken])
+	await _free_arena(p_host, root_e)
+
+
+func _cone_len(cone: Node3D) -> float:
+	## The lamp range the additive chest-lamp cone was built/updated for (ArtFx meta) or, for the
+	## built-in fallback box cone, its length along Z.
+	if cone == null or not is_instance_valid(cone):
+		return -1.0
+	if cone.has_meta("art_cone_light_range"):
+		return float(cone.get_meta("art_cone_light_range"))
+	if cone is MeshInstance3D and (cone as MeshInstance3D).mesh is BoxMesh:
+		return ((cone as MeshInstance3D).mesh as BoxMesh).size.z
+	return -1.0
+
+
+func _is_approx_cone_len(cone: Node3D, want: float) -> bool:
+	var got: float = _cone_len(cone)
+	return got > 0.0 and absf(got - want) <= maxf(0.6, want * 0.1)
 
 
 # ===========================================================================
@@ -407,6 +815,7 @@ func _test_mimic(p_host: Node) -> void:
 		GameSession.subtitle_shown.connect(subtitle_cb)
 
 	var mimic := MimicEnemy.new()
+	_no_grace(mimic)
 	mimic.name = "Enemy_Mimic_0"
 	mimic.position = Vector3(0.0, 0.0, 6.5)
 	mimic.setup_enemy("Enemy_Mimic_0", 1)
@@ -422,7 +831,7 @@ func _test_mimic(p_host: Node) -> void:
 	_check("Disguise copies voice uuid from target player", str(disguise.get("voice_uuid", "")) == "uuid-maya", str(disguise.get("voice_uuid", "")))
 	_check("Disguise copies suit color", disguise.get("suit_color", null) is Color and (disguise.get("suit_color") as Color).is_equal_approx(Color(0.85, 0.22, 0.2)))
 	_check("Disguise copies visor style", str(disguise.get("visor", "")) == "halo", str(disguise.get("visor", "")))
-	_check("Disguise flashlight on", bool(disguise.get("flashlight", false)))
+	_check("Disguise chest lamp mirrors the target's real lamp (off while Maya's chest lamp is off; no tell)", not bool(disguise.get("flashlight", true)) and not bool(info.get("lamp_on", true)) and (int(info.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) == 0, "flashlight=%s lamp_on=%s" % [str(disguise.get("flashlight", "?")), str(info.get("lamp_on", "?"))])
 	_check("Mimic builds a full PlayerAvatar", bool(info.get("has_avatar", false)))
 	_check("Mimic is_active() true in facility phase", mimic.is_active())
 	_check("Mimic is_radio_hijacking() false at rest", not mimic.is_radio_hijacking())
@@ -432,8 +841,9 @@ func _test_mimic(p_host: Node) -> void:
 	var m_lore: String = str(m_best.get("lore", ""))
 	var m_tips: String = " ".join(PackedStringArray(m_best.get("survival_tips", []) as Array)).to_lower()
 	_check("Mimic bestiary: chassis/armor, optic visor, chest lamp, player_uuid voice pool (destroyed units preferred), proximity + radio hijack; no 'suit' wording", m_lore.findn("chassis") != -1 and m_lore.findn("armor") != -1 and m_lore.findn("visor") != -1 and m_lore.findn("chest-mounted lamp") != -1 and m_lore.find("player_uuid") != -1 and m_lore.findn("voice pool") != -1 and m_lore.findn("destroyed") != -1 and m_lore.findn("proximity") != -1 and m_lore.findn("walkie-talkie") != -1 and m_lore.findn("radio") != -1 and m_lore.findn("suit") == -1 and m_tips.find("radio") != -1 and m_tips.find("chassis") != -1 and m_tips.find("chest lamp") != -1 and m_tips.find("destroyed") != -1, "lore=%s" % m_lore)
+	_check("Mimic bestiary lethality wording: claw 40 / three hits, isolated-target execution, stay grouped / ten metres", m_lore.findn("40") != -1 and m_lore.findn("execut") != -1 and m_lore.findn("ten metres") != -1 and m_lore.findn("grouped") != -1 and m_tips.find("40") != -1 and m_tips.findn("execut") != -1 and m_tips.findn("grouped") != -1 and m_tips.findn("ten metres") != -1, "tips=%s" % m_tips)
 	var tw_lore: String = str(LaserTripwireTrap.get_bestiary_entry().get("lore", ""))
-	_check("Laser Tripwire bestiary lore uses chassis-armor framing (no 'suit' wording)", tw_lore.findn("suit") == -1 and tw_lore.findn("chassis armor") != -1, tw_lore)
+	_check("Laser Tripwire bestiary lore uses chassis-armor framing + lethality wording (no 'suit' wording, 50 damage, two trips kill)", tw_lore.findn("suit") == -1 and tw_lore.findn("chassis armor") != -1 and tw_lore.find("50") != -1 and tw_lore.findn("two trips") != -1 and tw_lore.findn("kill") != -1, tw_lore)
 	_check("Mimic health 120 / state info idle|patrol while shadowing", is_equal_approx(float(info.get("health", 0.0)), 120.0) and int(info.get("state_id", -1)) != BaseEnemy.STATE_STUNNED)
 
 	# Hearing range follows VoiceService tuning changes.
@@ -445,10 +855,10 @@ func _test_mimic(p_host: Node) -> void:
 	await _sim_seconds(p_host, 0.05)
 	_check("mimic_hearing_range returns to tuning value", is_equal_approx(mimic.mimic_hearing_range, old_voip))
 
-	# Shadow band: stays 5.5-8.5 m from prey while unobserved/unthreatened.
+	# Shadow band: stays 5.5-7.0 m from prey while unobserved/unthreatened (M5: max was 8.5 m).
 	await _sim_seconds(p_host, 0.7)
 	var d_shadow: float = mimic.global_position.distance_to(player.global_position)
-	_check("Mimic shadows prey at ~6-9 m (state patrol)", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL and d_shadow >= 4.5 and d_shadow <= 9.5, "dist=%.2f state=%d" % [d_shadow, int(mimic.get_state_info().get("state_id", -1))])
+	_check("Mimic shadows prey at ~5.5-7 m (state patrol)", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL and d_shadow >= 4.5 and d_shadow <= 8.0, "dist=%.2f state=%d" % [d_shadow, int(mimic.get_state_info().get("state_id", -1))])
 	_check("Mimic not aggressive while shadowing", not mimic.get_state_info().get("aggressive", true))
 
 	# Path helper is used when prey is far; empty get_floor_path() falls back to direct steering.
@@ -460,11 +870,12 @@ func _test_mimic(p_host: Node) -> void:
 	_check("Mimic requests facility.get_floor_path() for far prey", facility.path_calls > path_calls_before, "calls=%d" % (facility.path_calls - path_calls_before))
 	_check("Mimic closes distance when prey moves away (empty path fallback)", gap_after < gap_before - 1.5, "%.2f -> %.2f" % [gap_before, gap_after])
 
-	# Ambush directive: closes in, winds up, claws for 22 (not instakill), respects 1.6 s cooldown.
+	# Ambush directive with a teammate standing beside the target (grouped): closes in, winds up
+	# (0.55 s), claws for 40 (normal hit — NOT an execution), respects the 2.1 s cooldown.
 	player.global_position = Vector3(0.0, 0.0, 9.0)
+	var buddy: MockPlayer = _add_player(root, 7, Vector3(1.2, 0.0, 9.0), "Buddy", "uuid-buddy")
 	mimic.global_position = Vector3(0.0, 0.0, 14.0)
-	player.damage_events.clear()
-	player.damage_taken = 0.0
+	player.revive()
 	mimic.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 3.0})
 	await _sim_seconds(p_host, 0.15)
 	_check("Ambush directive sets aggressive flag + chase state", bool(mimic.get_state_info().get("aggressive", false)) and int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_CHASE, "state=%d" % int(mimic.get_state_info().get("state_id", -1)))
@@ -475,11 +886,15 @@ func _test_mimic(p_host: Node) -> void:
 	var events1: Array = player.damage_events.duplicate(true)
 	if not events1.is_empty():
 		var ev: Dictionary = events1[0] as Dictionary
-		_check("Mimic hit deals 22 damage", is_equal_approx(float(ev.get("amount", 0.0)), 22.0), "amount=%.1f" % float(ev.get("amount", 0.0)))
+		_check("Mimic claw deals 40 damage", is_equal_approx(float(ev.get("amount", 0.0)), 40.0), "amount=%.1f" % float(ev.get("amount", 0.0)))
 		_check("Mimic hit source name is 'Mimic'", str(ev.get("source", "")) == "Mimic", str(ev.get("source", "")))
-	_check("Mimic hit is not an instakill", player.damage_taken <= 22.01, "total=%.1f" % player.damage_taken)
-	var second_hit: bool = await _wait_until(p_host, func() -> bool: return player.damage_taken >= 43.9, 3.0)
-	_check("Mimic attacks again after cooldown (2nd hit 22)", second_hit and is_equal_approx(player.damage_taken, 44.0), "total=%.1f" % player.damage_taken)
+	_check("Grouped target (teammate within 9.5 m): the ambush hit is a normal 40 claw, not an execution (player alive)", player.damage_taken <= 40.01 and player.alive and player.lethal_hits == 0, "total=%.1f alive=%s" % [player.damage_taken, str(player.alive)])
+	var second_hit: bool = await _wait_until(p_host, func() -> bool: return player.damage_taken >= 79.9, 2.8)
+	_check("Mimic attacks again after the 2.1 s cooldown (2nd hit 40 -> 80 total)", second_hit and is_equal_approx(player.damage_taken, 80.0) and player.damage_events.size() == 2, "total=%.1f events=%d" % [player.damage_taken, player.damage_events.size()])
+	# Remove the teammate again: the Mimic's remaining checks below are solo/isolation scenarios.
+	root.remove_child(buddy)
+	buddy.queue_free()
+	await _sim_seconds(p_host, 0.05)
 
 	# Radio hijack directive: flags, hold, subtitle, 5 s window (duration 3 + 2).
 	subtitles.clear()
@@ -552,8 +967,8 @@ func _test_mimic(p_host: Node) -> void:
 	player.global_position = Vector3(0.0, 0.0, 0.0)
 	mimic.global_position = Vector3(0.0, 0.0, 7.0)
 	player.damage_taken = 0.0
-	var isolation_committed: bool = await _wait_until(p_host, func() -> bool: return bool(mimic.get_state_info().get("aggressive", false)), 9.5)
-	_check("Isolated prey triggers a self-directed ambush after ~7 s", isolation_committed and bool(mimic.get_state_info().get("ambush_committed", false)), "aggressive=%s isolated=%.2f" % [str(mimic.get_state_info().get("aggressive", false)), float(mimic.get_state_info().get("isolated_time", 0.0))])
+	var isolation_committed: bool = await _wait_until(p_host, func() -> bool: return bool(mimic.get_state_info().get("aggressive", false)), 12.5)
+	_check("Isolated prey triggers a self-directed ambush after ~10 s (was ~7 s)", isolation_committed and bool(mimic.get_state_info().get("ambush_committed", false)), "aggressive=%s isolated=%.2f" % [str(mimic.get_state_info().get("aggressive", false)), float(mimic.get_state_info().get("isolated_time", 0.0))])
 	player.global_position = Vector3(0.0, 0.0, 45.0)
 	mimic.global_position = Vector3(0.0, 0.0, 10.0)
 	await _sim_seconds(p_host, 0.1)
@@ -701,9 +1116,11 @@ func _test_listener(p_host: Node) -> void:
 	_reset_time_scale()
 	var arena: Dictionary = _make_arena(p_host, "ListenerArena")
 	var root: Node3D = arena["root"] as Node3D
+	var facility: MockFacility = arena["facility"] as MockFacility
 	var player: MockPlayer = _add_player(root, 1, Vector3(0.0, 0.0, 0.0), "Rook", "uuid-rook")
 
 	var listener := ListenerEnemy.new()
+	_no_grace(listener)
 	listener.name = "Enemy_Listener_0"
 	listener.position = Vector3(0.0, 0.0, 10.0)
 	listener.setup_enemy("Enemy_Listener_0", 1)
@@ -721,7 +1138,22 @@ func _test_listener(p_host: Node) -> void:
 	var l_glow: StandardMaterial3D = listener.get("_art_glow_mat")
 	var l_ears: Node3D = listener.get("_art_ears")
 	_check("Listener uses the art-pack model (Listener_Body, Listener_Claws, Listener_Ears, Listener_SonarGlow)", l_parts_ok and listener.get("_art_root") != null)
-	_check("Listener sonar glow is an instance-local E_Bio_Green copy on the ear-hub pivot", l_glow != null and l_ears != null and ArtMaterials.base_material_name(l_glow) == "E_Bio_Green" and l_ears.position.distance_to(Vector3(0.0, 1.735, -0.335)) < 0.02, str(l_ears.position) if l_ears != null else "no ears")
+	_check("Listener sonar glow is an instance-local E_Bio_Green copy on the ear-hub pivot (eyeless asset: 0.01, 1.7, -0.42)", l_glow != null and l_ears != null and ArtMaterials.base_material_name(l_glow) == "E_Bio_Green" and l_ears.position.distance_to(Vector3(0.01, 1.7, -0.42)) < 0.02, str(l_ears.position) if l_ears != null else "no ears")
+	# Blind redesign: the eyeless asset carries no Eye_* material and no eye nodes.
+	var l_eye_mats: Array = []
+	var l_eye_nodes: Array = []
+	var l_art_eyeless: Node3D = listener.get("_art_root") as Node3D
+	for lmi in ArtMaterials.mesh_instances(l_art_eyeless):
+		if lmi == null:
+			continue
+		if str(lmi.name).to_lower().find("eye") != -1:
+			l_eye_nodes.append(str(lmi.name))
+		if lmi.mesh != null:
+			for lsi in lmi.mesh.get_surface_count():
+				var lmn: String = ArtMaterials.base_material_name(lmi.get_active_material(lsi))
+				if lmn.to_lower().begins_with("eye"):
+					l_eye_mats.append(lmn)
+	_check("Listener uses the blind eyeless redesign: zero eye nodes and zero Eye_* materials (no vision/lamp detection)", l_art_eyeless != null and l_eye_nodes.is_empty() and l_eye_mats.is_empty(), "eye_nodes=%s eye_mats=%s" % [str(l_eye_nodes), str(l_eye_mats)])
 
 	# Review follow-up: nameplate sits above the head (not on the chest), and the pale organics are
 	# restyled per instance so the torch beam does not wash the Listener out.
@@ -764,27 +1196,93 @@ func _test_listener(p_host: Node) -> void:
 	listener2.queue_free()
 	await _sim_seconds(p_host, 0.02)
 
-	# Faint noise far away does not qualify (score 0.25 / 10 = 0.025 < 0.035).
+	# Faint noise far away does not qualify (score 0.25 / 10 = 0.025 < 0.05).
 	listener.apply_noise(Vector3(0.0, 0.0, 0.0), 0.25, 1, "footstep")
 	await _sim_seconds(p_host, 0.1)
-	_check("Faint noise below score threshold ignored", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL and not bool(listener.get_state_info().get("has_target", true)), "state=%d" % int(listener.get_state_info().get("state_id", -1)))
+	_check("Faint noise below score threshold (0.05) ignored", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL and not bool(listener.get_state_info().get("has_target", true)), "state=%d" % int(listener.get_state_info().get("state_id", -1)))
 
-	# Sprint-loud noise from the player: score 0.6 / 10 = 0.06 qualifies -> chase.
-	listener.apply_noise(Vector3(0.0, 0.0, 0.0), 0.6, 1, "footstep")
+	# Sprint-loud noise from the player: score 0.7 / 10 = 0.07 >= 1.25 * 0.05 qualifies -> chase.
+	listener.apply_noise(Vector3(0.0, 0.0, 0.0), 0.7, 1, "footstep")
 	await _sim_seconds(p_host, 0.1)
 	var linfo: Dictionary = listener.get_state_info()
 	_check("Qualifying player noise triggers CHASE", int(linfo.get("state_id", -1)) == BaseEnemy.STATE_CHASE and int(linfo.get("target_peer", 0)) == 1, "state=%d" % int(linfo.get("state_id", -1)))
 	_check("Listener records noise position as last known target", (linfo.get("target_pos", Vector3.ONE) as Vector3).distance_to(Vector3(0.0, 0.0, 0.0)) < 0.05)
 	_check("Listener art: sonar ears swell + E_Bio_Green glow flares while chasing (> 1.2)", l_glow.emission_energy_multiplier > 1.2 and l_ears.scale.x > 0.86 and l_ears.scale.x < 1.1, "energy=%.2f scale=%.3f" % [l_glow.emission_energy_multiplier, l_ears.scale.x])
 
-	var listener_hit: bool = await _wait_until(p_host, func() -> bool: return player.damage_taken > 0.0, 4.0)
-	_check("Listener reaches noise origin and claws the player", listener_hit, "dmg=%.1f pos=%.1f" % [player.damage_taken, listener.global_position.z])
+	# First-contact engage pause + lethal strike: the claw wind-up only starts once the Listener is
+	# inside claw range, and the first swing takes ~0.85 s (ENGAGE_WINDUP_TIME) before it lands.
+	# A landed strike is LETHAL (9999): 100 HP or 190 HP in one blow (no multi-hit soak).
+	var t_in_range: float = -1.0
+	var t_hit: float = -1.0
+	var t_elapsed: float = 0.0
+	var saw_windup: bool = false
+	var li_scale: float = maxf(Engine.time_scale, 0.001)
+	for _i in 900:
+		if t_in_range < 0.0 and listener.global_position.distance_to(player.global_position) <= float(listener.attack_range) + 0.05:
+			t_in_range = t_elapsed
+		if not saw_windup and int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(listener.get_state_info().get("windup_remaining", -1.0)) > 0.0:
+			saw_windup = true
+		if player.damage_taken > 0.0:
+			t_hit = t_elapsed
+			break
+		await p_host.get_tree().physics_frame
+		t_elapsed += li_scale / float(Engine.physics_ticks_per_second)
+	var listener_hit: bool = t_hit > 0.0
+	_check("Listener reaches noise origin and lands its claw on the player", listener_hit, "dmg=%.1f pos=%.1f t_hit=%.2f" % [player.damage_taken, listener.global_position.z, t_hit])
+	_check("Listener first-contact wind-up: attacks from the telegraphed ATTACK state and the first hit lands ~0.85 s after entering claw range", saw_windup and t_in_range >= 0.0 and (t_hit - t_in_range) >= 0.75 and (t_hit - t_in_range) <= 1.12, "windup_seen=%s in_range=%.2f hit=%.2f gap=%.2f" % [str(saw_windup), t_in_range, t_hit, t_hit - t_in_range])
 	var levents: Array = player.damage_events.duplicate(true)
 	if not levents.is_empty():
 		var lev: Dictionary = levents[0] as Dictionary
-		_check("Listener hit deals 18 damage", is_equal_approx(float(lev.get("amount", 0.0)), 18.0), "amount=%.1f" % float(lev.get("amount", 0.0)))
+		_check("Listener landed strike deals 9999 lethal damage (one blow kills a fresh 100 HP or upgraded 190 HP player)", is_equal_approx(float(lev.get("amount", 0.0)), 9999.0) and player.damage_taken >= 190.0, "amount=%.1f" % float(lev.get("amount", 0.0)))
 		_check("Listener hit source name is 'Listener'", str(lev.get("source", "")) == "Listener", str(lev.get("source", "")))
-	_check("Listener hit is not an instakill", player.damage_taken < 60.0, "total=%.1f" % player.damage_taken)
+	_check("Listener lethal one-shot: the victim is dead after ONE landed hit (1 damage event, no multi-hit soak)", listener_hit and not player.alive and player.lethal_hits == 1 and player.damage_events.size() == 1, "alive=%s lethal=%d events=%d" % [str(player.alive), player.lethal_hits, player.damage_events.size()])
+	_check("Listener calls begin_dismembered_from_host('Listener', FEED_DURATION) on the lethal hit (Gameplay chassis teardown)", player.dismember_calls.size() == 1 and str((player.dismember_calls[0] as Dictionary).get("source", "")) == "Listener" and is_equal_approx(float((player.dismember_calls[0] as Dictionary).get("duration", 0.0)), ListenerEnemy.FEED_DURATION), str(player.dismember_calls))
+
+	# ---- Feeding (state 8): ~8 s tearing the chassis apart, ignores noise and other players ------
+	await _sim_seconds(p_host, 0.12)
+	var f0: Dictionary = listener.get_state_info()
+	var feed_pos: Vector3 = listener.global_position
+	_check("Listener enters STATE_FEEDING (state 8, 'feeding') after the kill with feed_remaining ~8 s and one feed event", int(f0.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and str(f0.get("state_name", "")) == "feeding" and bool(f0.get("feeding", false)) and listener.is_feeding() and float(f0.get("feed_remaining", 0.0)) > 7.3 and float(f0.get("feed_remaining", 0.0)) <= 8.0 and int(f0.get("feed_events", 0)) == 1 and int(f0.get("feed_events_recv", 0)) == 1 and is_equal_approx(float(f0.get("feed_duration", 0.0)), 8.0), "state=%d feeding=%s left=%.2f events=%d recv=%d" % [int(f0.get("state_id", -1)), str(f0.get("feeding", false)), float(f0.get("feed_remaining", 0.0)), int(f0.get("feed_events", 0)), int(f0.get("feed_events_recv", 0))])
+	# Tearing animation: offsets change over time and are clearly hunched/ripping (not the rest pose).
+	var vis_root: Node3D = listener.get("_visual_root") as Node3D
+	var art_claws: Node3D = listener.get("_art_claws") as Node3D
+	var claws_rest: Vector3 = listener.get("_claws_rest_pos") as Vector3
+	var f_anim1: Dictionary = listener.get_state_info()
+	var rot1: float = vis_root.rotation.x
+	var claws1: Vector3 = art_claws.position
+	var glow1: float = l_glow.emission_energy_multiplier
+	await _sim_seconds(p_host, 0.27)
+	var f_anim2: Dictionary = listener.get_state_info()
+	var rot2: float = vis_root.rotation.x
+	var claws2: Vector3 = art_claws.position
+	var glow2: float = l_glow.emission_energy_multiplier
+	_check("Listener tearing animation: hunched-forward lunge pose + moving claws/ears/glow while feeding (offsets change over time)", bool(f_anim1.get("feed_pose_active", false)) and rot1 > 0.2 and rot2 > 0.2 and absf(rot1 - rot2) > 0.01 and claws1.distance_to(claws2) > 0.01 and claws1.distance_to(claws_rest) > 0.05 and absf(glow1 - glow2) > 0.02 and float(f_anim2.get("feed_anim_time", 0.0)) > float(f_anim1.get("feed_anim_time", 0.0)) and l_ears.scale.x > 0.85 and l_ears.scale.x < 1.25, "rot %.2f->%.2f claws_rest_dist=%.3f claws_move=%.3f glow %.2f->%.2f ears=%.2f" % [rot1, rot2, claws2.distance_to(claws_rest), claws1.distance_to(claws2), glow1, glow2, l_ears.scale.x])
+	# An extra noise right next to it is ignored, and a second living player standing in reach is safe.
+	var f_ev_before: int = int(listener.get_state_info().get("noise_events", 0))
+	var bystander: MockPlayer = _add_player(root, 2, listener.global_position + Vector3(1.1, 0.0, 0.0), "Bystander", "uuid-bystander")
+	listener.apply_noise(bystander.global_position, 1.0, 2, "alarm")
+	await _sim_seconds(p_host, 0.55)
+	var f1: Dictionary = listener.get_state_info()
+	_check("While feeding the Listener ignores noise and targets (no target, no noise events, still state 8)", int(f1.get("noise_events", -1)) == f_ev_before and not bool(f1.get("has_target", true)) and int(f1.get("target_peer", -1)) == 0 and int(f1.get("state_id", -1)) == BaseEnemy.STATE_FEEDING, "events=%d target=%s peer=%d state=%d" % [int(f1.get("noise_events", -1)), str(f1.get("has_target", true)), int(f1.get("target_peer", -1)), int(f1.get("state_id", -1))])
+	_check("While feeding the Listener stays anchored at the victim (does not move) and does not attack a second player in reach (only one victim)", listener.global_position.distance_to(feed_pos) < 0.08 and is_equal_approx(bystander.damage_taken, 0.0) and bystander.alive and float(f1.get("windup_remaining", 0.0)) < 0.0, "moved=%.3f bystander_dmg=%.1f windup=%.2f" % [listener.global_position.distance_to(feed_pos), bystander.damage_taken, float(f1.get("windup_remaining", 0.0))])
+	root.remove_child(bystander)
+	bystander.queue_free()
+	# Still feeding mid-way (~4 s), then it ends after ~8 s and returns to patrol with the pose reset.
+	await _sim_seconds(p_host, 3.0)
+	var f_mid: Dictionary = listener.get_state_info()
+	_check("Listener holds the feed mid-way (~4 s: state 8, remaining counting down, still anchored)", int(f_mid.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and float(f_mid.get("feed_remaining", 0.0)) > 3.0 and float(f_mid.get("feed_remaining", 0.0)) < 4.8 and listener.global_position.distance_to(feed_pos) < 0.08 and int(f_mid.get("feed_events", 0)) == 1, "state=%d left=%.2f moved=%.3f" % [int(f_mid.get("state_id", -1)), float(f_mid.get("feed_remaining", 0.0)), listener.global_position.distance_to(feed_pos)])
+	var feed_done: bool = await _wait_until(p_host, func() -> bool: return not bool(listener.get_state_info().get("feeding", true)), 5.0)
+	await _sim_seconds(p_host, 0.1)
+	var f_end: Dictionary = listener.get_state_info()
+	_check("Feed ends after ~8 s: feeding cleared, back to patrol (state 1), pose/offsets reset to neutral", feed_done and not bool(f_end.get("feeding", true)) and int(f_end.get("state_id", -1)) == BaseEnemy.STATE_PATROL and float(f_end.get("feed_remaining", 1.0)) <= 0.0 and int(f_end.get("feed_events", 0)) == 1 and not bool(f_end.get("feed_pose_active", true)) and vis_root.position.length() < 0.001 and absf(vis_root.rotation.x) < 0.05 and art_claws.position.distance_to(claws_rest) < 0.001, "feeding=%s state=%d left=%.2f pose=%s root_pos=%.3f rot=%.3f claws=%.3f" % [str(f_end.get("feeding", true)), int(f_end.get("state_id", -1)), float(f_end.get("feed_remaining", 1.0)), str(f_end.get("feed_pose_active", true)), vis_root.position.length(), vis_root.rotation.x, art_claws.position.distance_to(claws_rest)])
+	# After the feed, a fresh noise from a living player is answered normally again.
+	var p_after: MockPlayer = _add_player(root, 3, listener.global_position + Vector3(3.2, 0.0, 0.0), "After", "uuid-after")
+	listener.apply_noise(p_after.global_position, 0.9, 3, "voice")
+	await _sim_seconds(p_host, 0.12)
+	var f_re: Dictionary = listener.get_state_info()
+	_check("After the feed ends the Listener hears and hunts again (CHASE/ATTACK on a fresh living noise, target peer 3)", (int(f_re.get("state_id", -1)) == BaseEnemy.STATE_CHASE or int(f_re.get("state_id", -1)) == BaseEnemy.STATE_ATTACK) and int(f_re.get("target_peer", 0)) == 3 and bool(f_re.get("has_target", false)), "state=%d peer=%d" % [int(f_re.get("state_id", -1)), int(f_re.get("target_peer", 0))])
+	root.remove_child(p_after)
+	p_after.queue_free()
 
 	# Sourceless noise (alarm) draws it to the noise position, then it searches and returns to patrol.
 	player.global_position = Vector3(0.0, 0.0, 40.0)   # get the player well out of range
@@ -795,15 +1293,19 @@ func _test_listener(p_host: Node) -> void:
 	_check("Sourceless alarm noise triggers INVESTIGATE (no player target)", int(ainfo.get("state_id", -1)) == BaseEnemy.STATE_INVESTIGATE and int(ainfo.get("target_peer", -1)) == 0, "state=%d" % int(ainfo.get("state_id", -1)))
 	_check("Alarm noise sets target position", (ainfo.get("target_pos", Vector3.ZERO) as Vector3).distance_to(alarm_pos) < 0.05)
 
-	# After 4 s without noise it searches for ~4 s, then returns to patrol.
-	var went_searching: bool = await _wait_until(p_host, func() -> bool: return bool(listener.get_state_info().get("searching", false)), 8.0)
-	_check("Listener starts searching after losing the trail (~4 s)", went_searching, "noise_timer=%.2f" % float(listener.get_state_info().get("noise_timer", -1.0)))
+	# After 6 s without noise it searches for ~4 s (following floor paths), then returns to patrol.
+	var went_searching: bool = await _wait_until(p_host, func() -> bool: return bool(listener.get_state_info().get("searching", false)), 9.0)
+	_check("Listener starts searching after losing the trail (~6 s, was 4 s)", went_searching, "noise_timer=%.2f" % float(listener.get_state_info().get("noise_timer", -1.0)))
+	var search_paths_before: int = facility.path_calls
+	await _sim_seconds(p_host, 0.9)
+	_check("Listener search follows floor paths (get_floor_path during search, not direct steering)", facility.path_calls > search_paths_before, "calls %d -> %d" % [search_paths_before, facility.path_calls])
 	var back_to_patrol: bool = await _wait_until(p_host, func() -> bool: return int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL and not bool(listener.get_state_info().get("searching", true)), 6.0)
 	_check("Listener returns to patrol after searching (~4 s)", back_to_patrol, "state=%d" % int(listener.get_state_info().get("state_id", -1)))
 	_check("Listener moved to investigate the alarm location", listener.global_position.distance_to(alarm_pos) < 6.0, "dist=%.2f" % listener.global_position.distance_to(alarm_pos))
 
 	# Stronger/closer noise wins: loud voice near it re-aggros even while patrolling.
 	player.global_position = listener.global_position + Vector3(2.5, 0.0, 0.0)
+	player.revive()
 	var before_events: int = int(listener.get_state_info().get("noise_events", 0))
 	listener.apply_noise(player.global_position, 0.9, 1, "voice")
 	await _sim_seconds(p_host, 0.05)
@@ -833,6 +1335,55 @@ func _test_listener(p_host: Node) -> void:
 
 	await _free_arena(p_host, root)
 
+	# ---- Lethality follow-up: wind-up interrupt by stun, follow-up swing ~0.55 s, feed stun interrupt ----
+	_reset_time_scale()
+	var arena_l: Dictionary = _make_arena(p_host, "ListenerLethalArena")
+	var root_l: Node3D = arena_l["root"] as Node3D
+	var pl1: MockPlayer = _add_player(root_l, 1, Vector3(0.0, 0.0, 0.0), "Rook", "uuid-rook")
+	var le := ListenerEnemy.new()
+	_no_grace(le)
+	le.name = "Enemy_Listener_Lethal"
+	le.position = Vector3(0.0, 0.0, 3.0)
+	le.stun_duration = 1.0
+	le.setup_enemy("Enemy_Listener_Lethal", 1)
+	root_l.add_child(le)
+	await _sim_seconds(p_host, 0.2)
+	var le_vis: Node3D = le.get("_visual_root") as Node3D
+	var le_claws: Node3D = le.get("_art_claws") as Node3D
+	var le_claws_rest: Vector3 = le.get("_claws_rest_pos") as Vector3
+	# Stun DURING the first-contact wind-up: the lethal strike is interrupted (no damage, no kill).
+	le.apply_noise(pl1.global_position, 0.9, 1, "voice")
+	var le_windup: bool = await _wait_until(p_host, func() -> bool: return int(le.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(le.get_state_info().get("windup_remaining", -1.0)) > 0.3, 3.0)
+	le.request_stun(1, le.global_position + Vector3(1.0, 0.0, 0.0), Vector3(-1.0, 0.0, 0.0), 2.4)
+	await _sim_seconds(p_host, 0.2)
+	var le_st: Dictionary = le.get_state_info()
+	_check("Stun during the Listener's wind-up interrupts the lethal strike (STUNNED, no wind-up, victim untouched)", le_windup and int(le_st.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and float(le_st.get("windup_remaining", 0.0)) < 0.0 and is_equal_approx(pl1.damage_taken, 0.0) and pl1.alive, "windup=%s state=%d w=%.2f dmg=%.1f" % [str(le_windup), int(le_st.get("state_id", -1)), float(le_st.get("windup_remaining", 0.0)), pl1.damage_taken])
+	# After the 1 s stun it recovers, resumes the hunt and lands the FOLLOW-UP swing (~0.55 s wind-up).
+	var le_recovered: bool = await _wait_until(p_host, func() -> bool: return int(le.get_state_info().get("state_id", -1)) != BaseEnemy.STATE_STUNNED, 1.6)
+	var le_follow_start: float = await _run_frames_till(p_host, func() -> bool: return int(le.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(le.get_state_info().get("windup_remaining", -1.0)) > 0.0, 3.0)
+	var le_follow_hit: float = await _run_frames_till(p_host, func() -> bool: return pl1.damage_taken > 0.0, 2.0)
+	_check("Stun ends -> Listener resumes the hunt and its follow-up swing (~0.55 s wind-up) lands lethal (9999, victim dead)", le_recovered and le_follow_hit >= 0.45 and le_follow_hit <= 0.8 and is_equal_approx(pl1.damage_taken, 9999.0) and not pl1.alive and pl1.dismember_calls.size() == 1 and int(le.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_FEEDING, "recovered=%s windup=%.2f hit=%.2f dmg=%.0f state=%d" % [str(le_recovered), le_follow_start, le_follow_hit, pl1.damage_taken, int(le.get_state_info().get("state_id", -1))])
+	# 0.5 s into the second feed: stun it -> the feed is cancelled immediately (survivor rescue window).
+	await _sim_seconds(p_host, 0.45)
+	var le_feed_a: Dictionary = le.get_state_info()
+	var le_mid_pose: bool = le_vis.position.length() > 0.05 and le_claws.position.distance_to(le_claws_rest) > 0.03
+	le.request_stun(1, le.global_position + Vector3(1.0, 0.0, 0.0), Vector3(-1.0, 0.0, 0.0), 2.4)
+	await _sim_seconds(p_host, 0.2)
+	var le_cancel: Dictionary = le.get_state_info()
+	_check("Stun during feeding cancels it immediately: STUNNED, feeding cleared, pose/offsets reset, one feed event per feed (sent + received once)", int(le_feed_a.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and bool(le_feed_a.get("feeding", false)) and le_mid_pose and int(le_cancel.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and not bool(le_cancel.get("feeding", true)) and float(le_cancel.get("feed_remaining", 1.0)) <= 0.0 and not bool(le_cancel.get("feed_pose_active", true)) and le_vis.position.length() < 0.001 and absf(le_vis.rotation.x) < 0.05 and le_claws.position.distance_to(le_claws_rest) < 0.001 and int(le_cancel.get("feed_events", 0)) == 1 and int(le_cancel.get("feed_events_recv", 0)) == 1, "feed_state=%d pose_mid=%s cancel_state=%d feeding=%s left=%.2f pose=%s root=%.3f rot=%.3f claws=%.3f events=%d recv=%d" % [int(le_feed_a.get("state_id", -1)), str(le_mid_pose), int(le_cancel.get("state_id", -1)), str(le_cancel.get("feeding", true)), float(le_cancel.get("feed_remaining", 1.0)), str(le_cancel.get("feed_pose_active", true)), le_vis.position.length(), le_vis.rotation.x, le_claws.position.distance_to(le_claws_rest), int(le_cancel.get("feed_events", 0)), int(le_cancel.get("feed_events_recv", 0))])
+	# When the stun ends it goes back to patrol (never resumes the interrupted feed)...
+	var le_after_stun: bool = await _wait_until(p_host, func() -> bool: return int(le.get_state_info().get("state_id", -1)) != BaseEnemy.STATE_STUNNED, 1.8)
+	await _sim_seconds(p_host, 0.8)
+	var le_post: Dictionary = le.get_state_info()
+	_check("After the stun ends the Listener patrols (state 1) and never resumes feeding", le_after_stun and int(le_post.get("state_id", -1)) == BaseEnemy.STATE_PATROL and not bool(le_post.get("feeding", true)) and float(le_post.get("feed_remaining", 1.0)) <= 0.0, "state=%d feeding=%s" % [int(le_post.get("state_id", -1)), str(le_post.get("feeding", true))])
+	# ...and it answers a fresh noise from a living player again.
+	var pl2: MockPlayer = _add_player(root_l, 2, le.global_position + Vector3(3.2, 0.0, 0.0), "Second", "uuid-second")
+	le.apply_noise(pl2.global_position, 0.9, 2, "voice")
+	await _sim_seconds(p_host, 0.15)
+	var le_new: Dictionary = le.get_state_info()
+	_check("After the feed-stun the Listener hears and hunts a new noise normally (CHASE/ATTACK, target peer 2)", (int(le_new.get("state_id", -1)) == BaseEnemy.STATE_CHASE or int(le_new.get("state_id", -1)) == BaseEnemy.STATE_ATTACK) and int(le_new.get("target_peer", 0)) == 2, "state=%d peer=%d" % [int(le_new.get("state_id", -1)), int(le_new.get("target_peer", 0))])
+	await _free_arena(p_host, root_l)
+
 	# Corner un-wedging: an enemy chasing through a doorway via path waypoints must slide
 	# around the jamb instead of staying wedged against the corner (real-facility regression).
 	_reset_time_scale()
@@ -845,6 +1396,7 @@ func _test_listener(p_host: Node) -> void:
 	_add_wall_box(root2, Vector3(6.0, 3.2, 0.3), Vector3(4.5, 1.6, 0.0))
 	_add_wall_box(root2, Vector3(6.0, 3.2, 0.3), Vector3(-4.5, 1.6, 0.0))
 	var wedged := ListenerEnemy.new()
+	_no_grace(wedged)
 	wedged.name = "Enemy_Listener_Door"
 	wedged.position = Vector3(1.62, 0.0, 0.42)   # line to the doorway waypoint clips the right jamb
 	wedged.setup_enemy("Enemy_Listener_Door", 1)
@@ -874,6 +1426,7 @@ func _test_listener(p_host: Node) -> void:
 	_add_wall_box(root3, Vector3(7.0, 3.2, 0.3), Vector3(4.5, 1.6, 6.0))
 	var p_plan: MockPlayer = _add_player(root3, 4, Vector3(4.5, 0.0, 0.0), "Plan", "uuid-plan")
 	var off_axis := ListenerEnemy.new()
+	_no_grace(off_axis)
 	off_axis.name = "Enemy_Listener_Plan"
 	off_axis.position = Vector3(-3.2, 0.0, 3.0)   # the direct line to the corridor waypoint (0, 12) clips the wall west of the door
 	off_axis.setup_enemy("Enemy_Listener_Plan", 1)
@@ -897,6 +1450,28 @@ func _test_listener(p_host: Node) -> void:
 # 4. LurkerEnemy
 # ===========================================================================
 
+func _setup_hidden_lurker(p_host: Node, arena_name: String, hide_spot: Vector3) -> Dictionary:
+	## Test helper: fresh arena where the Lurker flees the player's gaze and hides at `hide_spot`
+	## (the only hiding spot). The player stays alive at the origin looking +Z.
+	_reset_time_scale()
+	var arena: Dictionary = _make_arena(p_host, arena_name)
+	var root: Node3D = arena["root"] as Node3D
+	var facility: MockFacility = arena["facility"] as MockFacility
+	facility.hiding_spots = [hide_spot]
+	var pl: MockPlayer = _add_player(root, 1, Vector3(0.0, 0.0, 0.0), "Iris", "uuid-iris")
+	pl.look_dir = Vector3(0.0, 0.0, 1.0)
+	pl.flashlight_on = false
+	pl.flashlight_battery = 100.0
+	var lk := LurkerEnemy.new()
+	_no_grace(lk)
+	lk.name = "Enemy_Lurker_" + arena_name
+	lk.position = Vector3(0.0, 0.0, 6.0)
+	lk.setup_enemy(lk.name, 1)
+	root.add_child(lk)
+	var hid: bool = await _wait_until(p_host, func() -> bool: return lk.is_hidden(), 10.0)
+	return {"root": root, "player": pl, "lurker": lk, "hid": hid, "hide_pos": hide_spot}
+
+
 func _test_lurker(p_host: Node) -> void:
 	_section("LurkerEnemy")
 	_reset_time_scale()
@@ -911,6 +1486,7 @@ func _test_lurker(p_host: Node) -> void:
 	player.flashlight_battery = 100.0
 
 	var lurker := LurkerEnemy.new()
+	_no_grace(lurker)
 	lurker.name = "Enemy_Lurker_0"
 	lurker.position = Vector3(0.0, 0.0, 6.0)
 	lurker.setup_enemy("Enemy_Lurker_0", 1)
@@ -953,16 +1529,24 @@ func _test_lurker(p_host: Node) -> void:
 	var einfo: Dictionary = lurker.get_state_info()
 	_check("Lurker emerges in ambush when a nearby player looks away", emerged and not bool(einfo.get("hidden", true)) and int(einfo.get("state_id", -1)) == BaseEnemy.STATE_CHASE, "emerge=%d state=%d hidden=%s hide_count=%d hide_pos=%s lurker=%s player=%s" % [int(einfo.get("emerge_count", 0)), int(einfo.get("state_id", -1)), str(einfo.get("hidden", false)), int(einfo.get("hide_count", 0)), str(hide_pos), str(lurker.global_position), str(player.global_position)])
 	_check("Emerging Lurker restores visible flag + collision layer 8", (int(einfo.get("flags", 0)) & BaseEnemy.FLAG_VISIBLE) != 0 and lurker.collision_layer == GameConfig.COLLISION_ENEMY)
-
-	var clawed: bool = await _wait_until(p_host, func() -> bool: return player.damage_taken > 0.0, 2.5)
-	_check("Ambushing Lurker attacks the player", clawed, "dmg=%.1f dist=%.2f" % [player.damage_taken, lurker.global_position.distance_to(player.global_position)])
-	var k_events: Array = player.damage_events.duplicate(true)
-	if not k_events.is_empty():
-		var kev: Dictionary = k_events[0] as Dictionary
-		_check("Lurker hit deals 28 damage", is_equal_approx(float(kev.get("amount", 0.0)), 28.0), "amount=%.1f" % float(kev.get("amount", 0.0)))
-		_check("Lurker hit source name is 'Lurker'", str(kev.get("source", "")) == "Lurker", str(kev.get("source", "")))
-	_check("Lurker hit is not an instakill", player.damage_taken < 80.0, "total=%.1f" % player.damage_taken)
 	_check("Lurker art: ambushing/chasing swells the eye cluster (>= 1.0) and pulses Eye_Violet (> 1.25)", k_eye_node.scale.x >= 0.999 and k_eye_mat.emission_energy_multiplier > 1.25, "scale=%.3f energy=%.2f" % [k_eye_node.scale.x, k_eye_mat.emission_energy_multiplier])
+	_check("Ambush strike armed from HIDDEN: ambush_strike_ready true, target unobserved", bool(einfo.get("ambush_strike_ready", false)) and not bool(einfo.get("observed", true)), "ready=%s observed=%s" % [str(einfo.get("ambush_strike_ready", false)), str(einfo.get("observed", true))])
+
+	# Hidden-emerge ambush strike: lethal one-shot (9999) after a clear ~0.8 s wind-up telegraph.
+	var k_gap: float = 0.0
+	var k_scale: float = maxf(Engine.time_scale, 0.001)
+	var k_saw_lethal_windup: bool = false
+	for _i in 500:
+		await p_host.get_tree().physics_frame
+		k_gap += k_scale / float(Engine.physics_ticks_per_second)
+		var ksi: Dictionary = lurker.get_state_info()
+		if bool(ksi.get("windup_lethal", false)):
+			k_saw_lethal_windup = true
+		if player.damage_taken > 0.0:
+			break
+	var k_events: Array = player.damage_events.duplicate(true)
+	_check("Lurker ambush strike: telegraphs a lethal 0.8 s wind-up (windup_lethal) then lands a ONE-SHOT lethal 9999 hit (fresh 100 HP player dies)", k_saw_lethal_windup and is_equal_approx(player.damage_taken, 9999.0) and not player.alive and player.lethal_hits == 1 and k_events.size() == 1 and is_equal_approx(float((k_events[0] as Dictionary).get("amount", 0.0)), 9999.0) and k_gap >= 0.72 and k_gap <= 1.15, "saw_lethal=%s gap=%.2f dmg=%.0f alive=%s events=%d" % [str(k_saw_lethal_windup), k_gap, player.damage_taken, str(player.alive), k_events.size()])
+	_check("Lurker hit source name is 'Lurker'", not k_events.is_empty() and str((k_events[0] as Dictionary).get("source", "")) == "Lurker", str(k_events))
 
 	# Hidden Lurker rejects stun requests (not targetable while hidden).
 	await _free_arena(p_host, root)
@@ -978,6 +1562,7 @@ func _test_lurker(p_host: Node) -> void:
 	player2.flashlight_on = true
 	player2.flashlight_battery = 100.0
 	var lurker2 := LurkerEnemy.new()
+	_no_grace(lurker2)
 	lurker2.name = "Enemy_Lurker_1"
 	lurker2.position = Vector3(0.0, 0.0, 6.0)
 	lurker2.setup_enemy("Enemy_Lurker_1", 1)
@@ -986,6 +1571,16 @@ func _test_lurker(p_host: Node) -> void:
 	_check("Flashlight beam also forces the Lurker to flee", fled2, "state=%d" % int(lurker2.get_state_info().get("state_id", -1)))
 	var hid2: bool = await _wait_until(p_host, func() -> bool: return lurker2.is_hidden(), 9.0)
 	_check("Second Lurker hides at the only hiding spot", hid2 and lurker2.global_position.distance_to(Vector3(8.0, 0.0, 0.0)) < 1.2, "hidden=%s pos=%s" % [str(hid2), str(lurker2.global_position)])
+
+	# Tuned emerge radius (5.5 m, was 7 m): a player 6.3 m away looking away with a healthy battery
+	# is outside the ambush ring and the Lurker stays hidden.
+	player2.global_position = Vector3(1.7, 0.0, 0.0)   # 6.3 m from the hide spot at (8, 0, 0)
+	player2.look_dir = Vector3(-1.0, 0.0, 0.0)          # looking away from the hiding spot
+	player2.flashlight_on = false
+	player2.flashlight_battery = 100.0
+	await _sim_seconds(p_host, 0.7)
+	var far_ok: bool = lurker2.is_hidden() and int(lurker2.get_state_info().get("emerge_count", 0)) == 0
+	_check("Tuned emerge radius: a player 6.3 m away (> 5.5 m) does not trigger the hidden Lurker", far_ok, "hidden=%s emerge=%d dist=%.2f" % [str(lurker2.is_hidden()), int(lurker2.get_state_info().get("emerge_count", 0)), lurker2.global_position.distance_to(player2.global_position)])
 
 	# Stand nearby, look straight at the hidden spot with full gaze, but battery is 15%.
 	player2.global_position = Vector3(5.2, 0.0, 0.0)    # 2.8 m from hide spot, looking +X toward it
@@ -1008,6 +1603,7 @@ func _test_lurker(p_host: Node) -> void:
 	var p3b: MockPlayer = _add_player(root3, 5, Vector3(1.2, 0.0, 0.0), "Bea", "uuid-bea")
 	p3b.look_dir = Vector3(0.0, 0.0, 1.0)
 	var lurker3 := LurkerEnemy.new()
+	_no_grace(lurker3)
 	lurker3.name = "Enemy_Lurker_2"
 	lurker3.position = Vector3(0.0, 0.0, 6.0)
 	lurker3.setup_enemy("Enemy_Lurker_2", 1)
@@ -1033,6 +1629,511 @@ func _test_lurker(p_host: Node) -> void:
 	var rinfo4: Dictionary = lurker3.get_state_info()
 	_check("Lurker re-hides at the other spot away from the observers", rehid and (rinfo4.get("hide_target", Vector3.ZERO) as Vector3).distance_to(other_hide) < 0.1 and lurker3.global_position.distance_to(other_hide) < 1.3, "hidden=%s pos=%s hide=%s want=%s" % [str(rehid), str(lurker3.global_position), str(rinfo4.get("hide_target", Vector3.ZERO)), str(other_hide)])
 	await _free_arena(p_host, root3)
+
+	# ---- Lethality counterplay: gaze abort, chest-lamp/low-battery abort, out-of-reach abort, revealed claw 35 ----
+	# Scenario A: looking at the Lurker (gaze) during its lethal wind-up aborts the ambush -> FLEE, no hit.
+	var sa: Dictionary = await _setup_hidden_lurker(p_host, "LurkerAbortGaze", Vector3(8.0, 0.0, 0.0))
+	var sa_root: Node3D = sa["root"] as Node3D
+	var sa_pl: MockPlayer = sa["player"] as MockPlayer
+	var sa_lk: LurkerEnemy = sa["lurker"] as LurkerEnemy
+	var sa_hide: Vector3 = sa["hide_pos"] as Vector3
+	sa_pl.global_position = sa_hide + Vector3(1.8, 0.0, 0.0)
+	sa_pl.look_dir = Vector3(1.0, 0.0, 0.0)          # looking away from the hiding spot
+	sa_pl.flashlight_on = false
+	sa_pl.flashlight_battery = 100.0
+	var sa_em: bool = await _wait_until(p_host, func() -> bool: return int(sa_lk.get_state_info().get("emerge_count", 0)) >= 1, 2.0)
+	var sa_lethal: bool = await _wait_until(p_host, func() -> bool: return bool(sa_lk.get_state_info().get("windup_lethal", false)), 1.5)
+	sa_pl.look_dir = Vector3(-1.0, 0.0, 0.0)         # snap around to face it mid-lunge
+	await _sim_seconds(p_host, 1.0)
+	var sa_info: Dictionary = sa_lk.get_state_info()
+	_check("Lurker counterplay (gaze): turning to look at the Lurker during its lethal wind-up aborts the ambush (FLEE, no damage, no hit)", bool(sa["hid"]) and sa_em and sa_lethal and int(sa_info.get("abort_count", 0)) == 1 and is_equal_approx(sa_pl.damage_taken, 0.0) and sa_pl.alive and sa_pl.damage_events.is_empty() and int(sa_info.get("state_id", -1)) == BaseEnemy.STATE_FLEE and not bool(sa_info.get("ambush_strike_ready", true)) and not bool(sa_info.get("windup_lethal", true)), "hid=%s emerge=%s lethal=%s aborts=%d dmg=%.1f state=%d ready=%s" % [str(sa["hid"]), str(sa_em), str(sa_lethal), int(sa_info.get("abort_count", 0)), sa_pl.damage_taken, int(sa_info.get("state_id", -1)), str(sa_info.get("ambush_strike_ready", true))])
+	await _free_arena(p_host, sa_root)
+
+	# Scenario B: low-battery player facing the hidden spot with the chest lamp on -> it emerges, but a
+	# charged chest-lamp beam + gaze on it aborts the ambush immediately (no lethal hit, FLEE).
+	var sb: Dictionary = await _setup_hidden_lurker(p_host, "LurkerAbortLamp", Vector3(8.0, 0.0, 0.0))
+	var sb_root: Node3D = sb["root"] as Node3D
+	var sb_pl: MockPlayer = sb["player"] as MockPlayer
+	var sb_lk: LurkerEnemy = sb["lurker"] as LurkerEnemy
+	var sb_hide: Vector3 = sb["hide_pos"] as Vector3
+	sb_pl.global_position = sb_hide + Vector3(2.6, 0.0, 0.0)
+	sb_pl.look_dir = Vector3(-1.0, 0.0, 0.0)         # pointing the chest lamp beam at the hiding spot
+	sb_pl.flashlight_on = true
+	sb_pl.flashlight_battery = 15.0                  # below 20% -> low battery provokes the emerge
+	var sb_em: bool = await _wait_until(p_host, func() -> bool: return int(sb_lk.get_state_info().get("emerge_count", 0)) >= 1, 2.0)
+	await _sim_seconds(p_host, 1.0)
+	var sb_info: Dictionary = sb_lk.get_state_info()
+	_check("Lurker counterplay (chest-lamp beam + gaze): a lit-lamp observer facing the ambush aborts the lethal strike even after a low-battery emerge (no damage)", bool(sb["hid"]) and sb_em and int(sb_info.get("abort_count", 0)) == 1 and is_equal_approx(sb_pl.damage_taken, 0.0) and sb_pl.alive and int(sb_info.get("state_id", -1)) == BaseEnemy.STATE_FLEE and not bool(sb_info.get("windup_lethal", true)), "hid=%s emerge=%s aborts=%d dmg=%.1f state=%d" % [str(sb["hid"]), str(sb_em), int(sb_info.get("abort_count", 0)), sb_pl.damage_taken, int(sb_info.get("state_id", -1))])
+	await _free_arena(p_host, sb_root)
+
+	# Scenario C: the target steps out of leap range during the wind-up -> abort (FLEE/hide, no hit).
+	var sc: Dictionary = await _setup_hidden_lurker(p_host, "LurkerAbortOutOfReach", Vector3(8.0, 0.0, 0.0))
+	var sc_root: Node3D = sc["root"] as Node3D
+	var sc_pl: MockPlayer = sc["player"] as MockPlayer
+	var sc_lk: LurkerEnemy = sc["lurker"] as LurkerEnemy
+	var sc_hide: Vector3 = sc["hide_pos"] as Vector3
+	sc_pl.global_position = sc_hide + Vector3(1.5, 0.0, 0.0)
+	sc_pl.look_dir = Vector3(1.0, 0.0, 0.0)          # still looking away
+	sc_pl.flashlight_on = false
+	sc_pl.flashlight_battery = 100.0
+	var sc_em: bool = await _wait_until(p_host, func() -> bool: return int(sc_lk.get_state_info().get("emerge_count", 0)) >= 1, 2.0)
+	var sc_lethal: bool = await _wait_until(p_host, func() -> bool: return bool(sc_lk.get_state_info().get("windup_lethal", false)), 1.5)
+	sc_pl.global_position = sc_hide + Vector3(3.4, 0.0, 0.0)   # 3.4 m > leap reach (1.9 + 0.6)
+	await _sim_seconds(p_host, 1.0)
+	var sc_info: Dictionary = sc_lk.get_state_info()
+	_check("Lurker counterplay (movement): stepping out of leap range during the lethal wind-up aborts the ambush (FLEE, no damage)", bool(sc["hid"]) and sc_em and sc_lethal and int(sc_info.get("abort_count", 0)) == 1 and is_equal_approx(sc_pl.damage_taken, 0.0) and sc_pl.alive and int(sc_info.get("state_id", -1)) == BaseEnemy.STATE_FLEE and not bool(sc_info.get("ambush_strike_ready", true)), "hid=%s emerge=%s lethal=%s aborts=%d dmg=%.1f state=%d" % [str(sc["hid"]), str(sc_em), str(sc_lethal), int(sc_info.get("abort_count", 0)), sc_pl.damage_taken, int(sc_info.get("state_id", -1))])
+	await _free_arena(p_host, sc_root)
+
+	# Scenario D: revealing the Lurker mid-ambush (direct damage) cancels the lethal wind-up and spends
+	# the ambush strike — it then claws for 35 every 2.1 s (three hits kill a fresh 100 HP player).
+	var sd: Dictionary = await _setup_hidden_lurker(p_host, "LurkerRevealedClaw", Vector3(8.0, 0.0, 0.0))
+	var sd_root: Node3D = sd["root"] as Node3D
+	var sd_pl: MockPlayer = sd["player"] as MockPlayer
+	var sd_lk: LurkerEnemy = sd["lurker"] as LurkerEnemy
+	var sd_hide: Vector3 = sd["hide_pos"] as Vector3
+	sd_pl.global_position = sd_hide + Vector3(1.5, 0.0, 0.0)
+	sd_pl.look_dir = Vector3(1.0, 0.0, 0.0)
+	sd_pl.flashlight_on = false
+	sd_pl.flashlight_battery = 100.0
+	var sd_em: bool = await _wait_until(p_host, func() -> bool: return int(sd_lk.get_state_info().get("emerge_count", 0)) >= 1, 2.0)
+	var sd_lethal: bool = await _wait_until(p_host, func() -> bool: return bool(sd_lk.get_state_info().get("windup_lethal", false)), 1.5)
+	sd_lk.apply_damage_from_host(1.0, 1)             # revealed mid-lunge (e.g. shot)
+	await _sim_seconds(p_host, 0.08)
+	var sd_rev: Dictionary = sd_lk.get_state_info()
+	var sd_hit_times: Array = []
+	var sd_scale: float = maxf(Engine.time_scale, 0.001)
+	var sd_elapsed: float = 0.0
+	var sd_ev_seen: int = 0
+	var sd_events: Array = []
+	for _i in 1400:
+		await p_host.get_tree().physics_frame
+		sd_elapsed += sd_scale / float(Engine.physics_ticks_per_second)
+		if sd_pl.damage_events.size() > sd_ev_seen:
+			while sd_ev_seen < sd_pl.damage_events.size():
+				sd_events.append((sd_pl.damage_events[sd_ev_seen] as Dictionary).duplicate())
+				sd_ev_seen += 1
+			sd_hit_times.append(sd_elapsed)
+		if sd_pl.damage_taken >= 104.9 or sd_elapsed > 12.0:
+			break
+	var sd_gap1: float = (float(sd_hit_times[1]) - float(sd_hit_times[0])) if sd_hit_times.size() >= 2 else -1.0
+	var sd_gap2: float = (float(sd_hit_times[2]) - float(sd_hit_times[1])) if sd_hit_times.size() >= 3 else -1.0
+	var sd_all_35: bool = sd_events.size() == 3
+	for sd_ev_v in sd_events:
+		if not is_equal_approx(float((sd_ev_v as Dictionary).get("amount", 0.0)), 35.0):
+			sd_all_35 = false
+	_check("Lurker revealed mid-ambush: damage cancels the lethal wind-up (ambush_strike_ready spent, no 9999, victim alive)", bool(sd["hid"]) and sd_em and sd_lethal and not bool(sd_rev.get("windup_lethal", true)) and not bool(sd_rev.get("ambush_strike_ready", true)) and bool(sd_rev.get("alive", false)) and int(sd_rev.get("abort_count", 0)) == 0, "ready=%s lethal=%s abort=%d" % [str(sd_rev.get("ambush_strike_ready", true)), str(sd_rev.get("windup_lethal", true)), int(sd_rev.get("abort_count", 0))])
+	_check("Lurker revealed claw: 35 damage per hit, 3 hits (105 >= 100 HP), ~2.1 s cooldown between hits (no 9999 event)", sd_all_35 and is_equal_approx(sd_pl.damage_taken, 105.0) and sd_pl.lethal_hits == 0 and sd_pl.alive and sd_gap1 >= 1.95 and sd_gap1 <= 2.3 and sd_gap2 >= 1.95 and sd_gap2 <= 2.3, "events=%d total=%.0f gaps=%.2f/%.2f lethal=%d" % [sd_events.size(), sd_pl.damage_taken, sd_gap1, sd_gap2, sd_pl.lethal_hits])
+	await _free_arena(p_host, sd_root)
+
+
+# ===========================================================================
+# 4b. WatcherEnemy (Expansion M1: sighted chest-lamp hunter, reused eyed asset)
+# ===========================================================================
+
+func _test_watcher(p_host: Node) -> void:
+	_section("WatcherEnemy (sighted chest-lamp hunter)")
+	_reset_time_scale()
+
+	# ---- Arena A: art / materials / nameplate / bestiary + deterministic sight-helper probes ----
+	var arena: Dictionary = _make_arena(p_host, "WatcherSightArena")
+	var root: Node3D = arena["root"] as Node3D
+	var pl: MockPlayer = _add_player(root, 1, Vector3(0.0, 0.0, -14.0), "Scout", "uuid-scout")
+	pl.look_dir = Vector3(0.0, 0.0, 1.0)
+	pl.flashlight_on = false
+	pl.flashlight_battery = 100.0
+	pl.light_range = 12.0
+	pl.crouched = false
+	var w := WatcherEnemy.new()
+	_no_grace(w)
+	w.name = "Enemy_Watcher_0"
+	w.position = Vector3(0.0, 0.0, 0.0)
+	w.setup_enemy("Enemy_Watcher_0", 1)
+	root.add_child(w)
+	await _sim_seconds(p_host, 0.12)
+	w.set_physics_process(false)   # freeze the AI: probe the sight helper deterministically first
+
+	_check("Watcher joins 'enemies', collision layer 8 / mask 1, starts in patrol", w.is_in_group("enemies") and w.collision_layer == GameConfig.COLLISION_ENEMY and w.collision_mask == GameConfig.LAYER_MASK_WORLD and int(w.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL)
+	# Art pack: enemy_watcher GLB (reused eyed asset) + per-instance E_Gaze_Amber copy.
+	var w_parts_ok: bool = true
+	for w_part in ["Watcher_Body", "Watcher_Claws", "Watcher_Eyes"]:
+		if w.find_child(w_part, true, false) == null:
+			w_parts_ok = false
+	var w_art: Node3D = w.get("_art_root") as Node3D
+	var w_eyes: Node3D = w.get("_art_eyes") as Node3D
+	var w_glow: StandardMaterial3D = w.get("_art_glow_mat") as StandardMaterial3D
+	_check("Watcher uses the enemy_watcher art model (Watcher_Body, Watcher_Claws, Watcher_Eyes)", w_parts_ok and w_art != null and w_eyes != null)
+	_check("Watcher eyes carry an instance-local E_Gaze_Amber copy glowing amber (~2.6 idle)", w_glow != null and ArtMaterials.base_material_name(w_glow) == "E_Gaze_Amber" and w_glow.emission_enabled and _col_near(w_glow.emission, WatcherEnemy.ART_GAZE_COLOR, 0.03) and w_glow.emission_energy_multiplier > 1.5 and w_glow.emission_energy_multiplier < 3.2, "mat=%s emis=%s energy=%.2f" % [ArtMaterials.base_material_name(w_glow) if w_glow != null else "none", w_glow.emission.to_html(false) if w_glow != null else "-", w_glow.emission_energy_multiplier if w_glow != null else -1.0])
+	var w_flesh: StandardMaterial3D = ArtMaterials.find_material(w_art, "Flesh_Pale") as StandardMaterial3D
+	var w_bone: StandardMaterial3D = ArtMaterials.find_material(w_art, "Bone") as StandardMaterial3D
+	var w_membrane: StandardMaterial3D = ArtMaterials.find_material(w_art, "Membrane") as StandardMaterial3D
+	_check("Watcher organics restyled per instance (Flesh_Pale / Bone / Membrane tints; membrane glow dimmed), shared GLB untouched", w_flesh != null and w_bone != null and w_membrane != null and _col_near(w_flesh.albedo_color, WatcherEnemy.ART_SKIN_TINT) and _col_near(w_bone.albedo_color, WatcherEnemy.ART_BONE_TINT) and _col_near(w_membrane.albedo_color, WatcherEnemy.ART_MEMBRANE_TINT, 0.01) and is_equal_approx(w_membrane.emission_energy_multiplier, WatcherEnemy.ART_MEMBRANE_GLOW), "flesh=%s bone=%s membrane=%s glow=%.2f" % [w_flesh.albedo_color.to_html(false) if w_flesh != null else "-", w_bone.albedo_color.to_html(false) if w_bone != null else "-", w_membrane.albedo_color.to_html(false) if w_membrane != null else "-", w_membrane.emission_energy_multiplier if w_membrane != null else -1.0])
+	var w_fresh: Node3D = ArtLibrary.model("enemy_watcher")
+	var w_fresh_flesh: StandardMaterial3D = ArtMaterials.find_material(w_fresh, "Flesh_Pale") as StandardMaterial3D
+	var w_fresh_glow: StandardMaterial3D = ArtMaterials.find_material(w_fresh, "E_Gaze_Amber") as StandardMaterial3D
+	_check("Watcher restyle(shared=false) + localized glow leave the shared GLB materials untouched (fresh instance keeps original colours + material)", w_fresh_flesh != null and w_fresh_glow != null and w_fresh_flesh.get_instance_id() != w_flesh.get_instance_id() and w_fresh_glow.get_instance_id() != w_glow.get_instance_id() and _col_near(w_fresh_flesh.albedo_color, Color(0.643, 0.651, 0.62), 0.02), "fresh_id_diff=%s glow_id_diff=%s" % [str(w_fresh_flesh.get_instance_id() != w_flesh.get_instance_id() if w_fresh_flesh != null and w_flesh != null else "?"), str(w_fresh_glow.get_instance_id() != w_glow.get_instance_id() if w_fresh_glow != null and w_glow != null else "?")])
+	if w_fresh != null and w_fresh.get_parent() == null:
+		w_fresh.free()
+	# Second Watcher: its own glow copy (per-instance restyle, not shared) + pulses independently.
+	var w2 := WatcherEnemy.new()
+	_no_grace(w2)
+	w2.name = "Enemy_Watcher_1"
+	w2.position = Vector3(20.0, 0.0, 20.0)
+	w2.setup_enemy("Enemy_Watcher_1", 1)
+	root.add_child(w2)
+	await _sim_seconds(p_host, 0.1)
+	var w2_glow: StandardMaterial3D = w2.get("_art_glow_mat") as StandardMaterial3D
+	if w2_glow != null:
+		w2_glow.emission_energy_multiplier = 9.0
+	_check("Watcher glow material is per-instance (a second Watcher has its own E_Gaze_Amber copy; first is unaffected)", w2_glow != null and w2_glow.get_instance_id() != w_glow.get_instance_id() and w_glow.emission_energy_multiplier < 3.2, "w1=%.2f w2=%.2f" % [w_glow.emission_energy_multiplier, w2_glow.emission_energy_multiplier if w2_glow != null else -1.0])
+	root.remove_child(w2)
+	w2.queue_free()
+	# Nameplate: billboarded "The Watcher" Label3D above the head.
+	var w_label: Label3D = w.get_node_or_null("Visuals/NameLabel") as Label3D
+	var w_top_y: float = 0.0
+	for w_part_name in ["Watcher_Body", "Watcher_Claws", "Watcher_Eyes"]:
+		var w_part: MeshInstance3D = ArtLibrary.find_part(w_art, w_part_name) as MeshInstance3D
+		if w_part != null:
+			w_top_y = maxf(w_top_y, w_art.to_local(w_part.global_transform * w_part.get_aabb().end).y)
+	_check("Watcher nameplate: billboarded 'The Watcher' Label3D raised above the head (y 2.25-2.5, clear of the ~2.0 m model top)", w_label != null and w_label.text == "The Watcher" and w_label.billboard == BaseMaterial3D.BILLBOARD_ENABLED and is_zero_approx(w_label.position.x) and is_zero_approx(w_label.position.z) and w_label.position.y >= 2.25 and w_label.position.y <= 2.5 and w_label.position.y - 0.12 >= w_top_y and not w_label.shaded and w_label.visible and w_label.outline_size > 0, "label_y=%.2f top=%.2f text=%s" % [w_label.position.y if w_label != null else -1.0, w_top_y, w_label.text if w_label != null else "none"])
+	# Bestiary.
+	var w_best: Dictionary = WatcherEnemy.get_bestiary_entry()
+	var w_lore: String = str(w_best.get("lore", ""))
+	var w_tips: String = " ".join(PackedStringArray(w_best.get("survival_tips", []) as Array)).to_lower()
+	_check("Watcher bestiary: 'The Watcher' / enemy; lore + tips cover sight, chest lamp, turn the lamp off (F), crouch, line of sight, 52 / two hits", str(w_best.get("name", "")) == "The Watcher" and str(w_best.get("category", "")) == "enemy" and w_lore.findn("sight") != -1 and w_lore.findn("chest lamp") != -1 and w_lore.findn("crouch") != -1 and w_lore.findn("line of sight") != -1 and w_lore.find("52") != -1 and w_tips.find("chest lamp") != -1 and w_tips.find("(f)") != -1 and w_tips.findn("turn your chest lamp off") != -1 and w_tips.findn("crouch") != -1 and w_tips.findn("line of sight") != -1 and w_tips.find("17") != -1 and w_tips.find("11.5") != -1 and w_tips.find("52") != -1 and w_tips.findn("two hits") != -1, "lore=%s tips=%s" % [w_lore, w_tips])
+
+	# ---- Sight helper probes (Watcher at origin facing -Z; forward = -Z) ----
+	var p_lamp14: bool = _watcher_probe(w, pl, Vector3(0.0, 0.0, -14.0), false, true, "lamp on at 14 m in front -> seen")
+	pl.flashlight_on = false
+	var p_dark14: bool = not bool(w.can_see_player(pl))
+	pl.global_position = Vector3(0.0, 0.0, -8.0)
+	var p_dark8: bool = bool(w.can_see_player(pl))
+	pl.global_position = Vector3(0.0, 0.0, -9.0)
+	var p_dark9: bool = not bool(w.can_see_player(pl))
+	_check("Watcher sight: chest lamp ON at 14 m in the frontal cone with clear LOS is seen (range 17 m), while lamp OFF at 14 m / 9 m is not; lamp off at 8 m is seen", p_lamp14 and p_dark14 and p_dark8 and p_dark9 and is_equal_approx(w.get_detect_range(pl), 8.5), "lamp14=%s dark14=%s dark8=%s dark9=%s range=%.1f" % [str(p_lamp14), str(p_dark14), str(p_dark8), str(p_dark9), float(w.get_detect_range(pl))])
+	# Crouched + lamp off: reduced range (4.8 m).
+	pl.crouched = true
+	pl.global_position = Vector3(0.0, 0.0, -6.0)
+	var p_crouch6: bool = not bool(w.can_see_player(pl))
+	pl.global_position = Vector3(0.0, 0.0, -4.2)
+	var p_crouch42: bool = bool(w.can_see_player(pl))
+	var cr_range: float = w.get_detect_range(pl)
+	pl.flashlight_on = true
+	pl.global_position = Vector3(0.0, 0.0, -14.0)
+	var p_crouch_lamp14: bool = bool(w.can_see_player(pl))
+	_check("Watcher sight: crouched + lamp off is only spotted inside ~4.8 m in the cone (not at 6 m, yes at 4.2 m); crouched + lamp ON is still seen at 14 m", p_crouch6 and p_crouch42 and is_equal_approx(cr_range, 4.8) and p_crouch_lamp14, "crouch6=%s crouch4.2=%s range=%.1f crouch_lamp14=%s" % [str(p_crouch6), str(p_crouch42), cr_range, str(p_crouch_lamp14)])
+	pl.crouched = false
+	# Chest lamp outside the FOV cone: still draws the Watcher from behind up to 11.5 m, not beyond.
+	pl.flashlight_on = false
+	pl.global_position = Vector3(0.0, 0.0, 6.0)
+	var p_behind_dark6: bool = not bool(w.can_see_player(pl))
+	pl.flashlight_on = true
+	var p_behind_lamp6: bool = bool(w.can_see_player(pl))
+	pl.global_position = Vector3(0.0, 0.0, 12.0)
+	var p_behind_lamp12: bool = not bool(w.can_see_player(pl))
+	pl.flashlight_on = false
+	pl.global_position = Vector3(0.0, 0.0, 2.0)
+	var p_prox2: bool = bool(w.can_see_player(pl))
+	pl.global_position = Vector3(0.0, 0.0, 3.0)
+	var p_prox3: bool = not bool(w.can_see_player(pl))
+	_check("Watcher sight: behind it (outside the 75 deg cone) lamp-off at 6 m is unseen; a lit chest lamp draws it from behind at 6 m (<= 11.5 m) but not at 12 m; proximity sense catches a dark player within 2.4 m", p_behind_dark6 and p_behind_lamp6 and p_behind_lamp12 and p_prox2 and p_prox3, "behind_dark=%s behind_lamp6=%s behind_lamp12=%s prox2=%s prox3=%s" % [str(p_behind_dark6), str(p_behind_lamp6), str(p_behind_lamp12), str(p_prox2), str(p_prox3)])
+	# FOV edges: 30 deg off front is inside the 37.5 deg half-angle, 50 deg is outside.
+	pl.global_position = Vector3(4.0, 0.0, -6.93)
+	var p_fov30: bool = bool(w.can_see_player(pl))
+	pl.global_position = Vector3(6.13, 0.0, -5.14)
+	var p_fov50: bool = not bool(w.can_see_player(pl))
+	pl.flashlight_on = true
+	pl.global_position = Vector3(0.0, 0.0, -18.0)
+	var p_lamp18: bool = not bool(w.can_see_player(pl))
+	_check("Watcher sight: ~75 deg frontal FOV (30 deg off-axis at 8 m seen, 50 deg off-axis not seen); lamp-lit target beyond 17 m (18 m) not seen", p_fov30 and p_fov50 and p_lamp18, "fov30=%s fov50=%s lamp18=%s" % [str(p_fov30), str(p_fov50), str(p_lamp18)])
+	# LOS: a wall blocks a lit chest lamp; removing it restores sight.
+	pl.global_position = Vector3(0.0, 0.0, -7.0)
+	var w_wall: StaticBody3D = _add_wall_box(root, Vector3(6.0, 3.2, 0.3), Vector3(0.0, 1.6, -4.0))
+	var p_wall_blocked: bool = not bool(w.can_see_player(pl))
+	w_wall.queue_free()
+	await p_host.get_tree().process_frame
+	await p_host.get_tree().process_frame
+	var p_wall_clear: bool = bool(w.can_see_player(pl))
+	_check("Watcher sight: world-LOS ray blocks detection (lamp-lit player 7 m behind a wall unseen); clear LOS restores sight", p_wall_blocked and p_wall_clear, "blocked=%s clear=%s" % [str(p_wall_blocked), str(p_wall_clear)])
+	await _free_arena(p_host, root)
+
+	# ---- Arena B: AI detect -> last-seen chase -> lose after ~3.8 s -> search -> patrol; noise ignored; attack ----
+	_reset_time_scale()
+	var arena_b: Dictionary = _make_arena(p_host, "WatcherArena")
+	var root_b: Node3D = arena_b["root"] as Node3D
+	var pb: MockPlayer = _add_player(root_b, 1, Vector3(0.0, 0.0, -14.0), "Scout", "uuid-scout")
+	pb.look_dir = Vector3(0.0, 0.0, 1.0)
+	pb.flashlight_on = true
+	pb.flashlight_battery = 100.0
+	pb.light_range = 16.0
+	var wb := WatcherEnemy.new()
+	_no_grace(wb)
+	wb.name = "Enemy_Watcher_AI"
+	wb.position = Vector3(0.0, 0.0, 0.0)
+	wb.setup_enemy("Enemy_Watcher_AI", 1)
+	root_b.add_child(wb)
+	var w_detected: bool = await _wait_until(p_host, func() -> bool: return int(wb.get_state_info().get("detect_count", 0)) >= 1 and int(wb.get_state_info().get("target_peer", 0)) == 1, 1.5)
+	await _sim_seconds(p_host, 0.15)
+	var wb_info: Dictionary = wb.get_state_info()
+	var wb_glow: StandardMaterial3D = wb.get("_art_glow_mat") as StandardMaterial3D
+	_check("Watcher AI: spots the lamp-lit player 14 m away, acquires target 1 and gives chase (aggressive, state chase, glow flares)", w_detected and bool(wb_info.get("seen_now", false)) and int(wb_info.get("state_id", -1)) == BaseEnemy.STATE_CHASE and bool(wb_info.get("aggressive", false)) and wb_glow != null and wb_glow.emission_energy_multiplier > 2.9, "detect=%d state=%d glow=%.2f" % [int(wb_info.get("detect_count", 0)), int(wb_info.get("state_id", -1)), wb_glow.emission_energy_multiplier if wb_glow != null else -1.0])
+	# Break contact: teleport the player far away and dark. The Watcher chases the last-seen position...
+	var last_seen: Vector3 = wb_info.get("last_seen_pos", Vector3.ZERO) as Vector3
+	pb.global_position = Vector3(0.0, 0.0, 80.0)
+	pb.flashlight_on = false
+	var gap_t0: float = wb.global_position.distance_to(last_seen)
+	await _sim_seconds(p_host, 0.7)
+	var wb_lost1: Dictionary = wb.get_state_info()
+	var gap_t1: float = wb.global_position.distance_to(last_seen)
+	_check("Watcher AI: with LOS broken it keeps chasing the LAST-SEEN position (has_last_seen, unseen timer running, moving toward it)", bool(wb_lost1.get("has_last_seen", false)) and float(wb_lost1.get("unseen_timer", 0.0)) > 0.3 and gap_t1 < gap_t0 - 0.8 and int(wb_lost1.get("target_peer", 0)) == 1, "has_last_seen=%s unseen=%.2f gap %.2f -> %.2f target=%d" % [str(wb_lost1.get("has_last_seen", false)), float(wb_lost1.get("unseen_timer", 0.0)), gap_t0, gap_t1, int(wb_lost1.get("target_peer", 0))])
+	var w_search_elapsed: float = await _run_frames_till(p_host, func() -> bool: return bool(wb.get_state_info().get("searching", false)), 6.0)
+	await _sim_seconds(p_host, 0.1)
+	var wb_lost2: Dictionary = wb.get_state_info()
+	_check("Watcher AI: loses the target after ~3.8 s unseen (Unseen total ~4.8 s above) and starts searching (target cleared, not aggressive, state investigate)", bool(wb_lost2.get("searching", false)) and int(wb_lost2.get("target_peer", -1)) == 0 and not bool(wb_lost2.get("aggressive", true)) and int(wb_lost2.get("state_id", -1)) == BaseEnemy.STATE_INVESTIGATE and (0.7 + w_search_elapsed) >= 3.5 and (0.7 + w_search_elapsed) <= 4.6, "searching=%s target=%d aggressive=%s state=%d lost_after=%.2f" % [str(wb_lost2.get("searching", false)), int(wb_lost2.get("target_peer", -1)), str(wb_lost2.get("aggressive", true)), int(wb_lost2.get("state_id", -1)), 0.7 + w_search_elapsed])
+	# Noise is ignored (not acoustic): a loud alarm at its feet changes nothing.
+	var w_det_before: int = int(wb_lost2.get("detect_count", 0))
+	var w_search_before: bool = bool(wb_lost2.get("searching", false))
+	wb.apply_noise(wb.global_position + Vector3(1.0, 0.0, 0.0), 1.0, 0, "alarm")
+	await _sim_seconds(p_host, 0.25)
+	var wb_noise: Dictionary = wb.get_state_info()
+	_check("Watcher ignores noise completely (apply_noise is a no-op: no target, no state change, detect count unchanged)", int(wb_noise.get("target_peer", -1)) == 0 and int(wb_noise.get("detect_count", 0)) == w_det_before and bool(wb_noise.get("searching", false)) == w_search_before, "target=%d detect=%d searching=%s" % [int(wb_noise.get("target_peer", -1)), int(wb_noise.get("detect_count", 0)), str(wb_noise.get("searching", false))])
+	var w_back_patrol: bool = await _wait_until(p_host, func() -> bool: return int(wb.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL and not bool(wb.get_state_info().get("searching", true)), 5.0)
+	_check("Watcher returns to patrol after searching (~4 s)", w_back_patrol, "state=%d" % int(wb.get_state_info().get("state_id", -1)))
+	wb.apply_noise(wb.global_position + Vector3(0.5, 0.0, 0.0), 1.0, 1, "voice")
+	await _sim_seconds(p_host, 0.3)
+	var wb_patrol_noise: Dictionary = wb.get_state_info()
+	_check("Watcher on patrol ignores a loud voice at its feet too (stays patrol, no target, no wind-up)", int(wb_patrol_noise.get("state_id", -1)) == BaseEnemy.STATE_PATROL and int(wb_patrol_noise.get("target_peer", -1)) == 0 and float(wb_patrol_noise.get("windup_remaining", 0.0)) < 0.0, "state=%d target=%d" % [int(wb_patrol_noise.get("state_id", -1)), int(wb_patrol_noise.get("target_peer", -1))])
+
+	# ---- Attack: 0.6 s wind-up, 52 damage, 2.2 s cooldown -> 2 hits kill a fresh 100 HP player ----
+	wb.set("_yaw_target", 0.0)
+	wb.rotation.y = 0.0
+	wb.global_position = Vector3(0.0, 0.0, 0.0)
+	wb.set("velocity", Vector3.ZERO)
+	pb.global_position = Vector3(0.0, 0.0, -2.4)
+	pb.flashlight_on = true
+	pb.look_dir = Vector3(0.0, 0.0, 1.0)
+	pb.crouched = false
+	var w_saw_windup: bool = false
+	var w_first_hit: float = -1.0
+	var w_second_hit: float = -1.0
+	var w_elapsed: float = 0.0
+	var w_scale: float = maxf(Engine.time_scale, 0.001)
+	for _i in 900:
+		await p_host.get_tree().physics_frame
+		w_elapsed += w_scale / float(Engine.physics_ticks_per_second)
+		var wi: Dictionary = wb.get_state_info()
+		if int(wi.get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(wi.get("windup_remaining", -1.0)) > 0.2:
+			w_saw_windup = true
+		if w_first_hit < 0.0 and pb.damage_taken > 0.0:
+			w_first_hit = w_elapsed
+		if w_first_hit >= 0.0 and pb.damage_events.size() >= 2:
+			w_second_hit = w_elapsed
+			break
+	var w_events: Array = pb.damage_events.duplicate(true)
+	var w_gap: float = w_second_hit - w_first_hit
+	_check("Watcher attack: telegraphed 0.6 s wind-up (ATTACK state) then 52 damage per claw", w_saw_windup and w_first_hit >= 0.55 and w_first_hit <= 1.1 and w_events.size() == 2 and is_equal_approx(float((w_events[0] as Dictionary).get("amount", 0.0)), 52.0) and str((w_events[0] as Dictionary).get("source", "")) == "The Watcher", "windup=%s first=%.2f events=%s" % [str(w_saw_windup), w_first_hit, str(w_events)])
+	_check("Watcher lethality cadence: 2 hits of 52 kill a fresh 100 HP player (104), second claw ~2.2 s after the first (not a one-shot)", is_equal_approx(pb.damage_taken, 104.0) and pb.lethal_hits == 0 and w_gap >= 2.02 and w_gap <= 2.4, "total=%.0f gap=%.2f" % [pb.damage_taken, w_gap])
+	# Stun during the next wind-up cancels the blow and freezes the Watcher.
+	wb.stun_duration = 0.8
+	var w_next_windup: bool = await _wait_until(p_host, func() -> bool: return int(wb.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(wb.get_state_info().get("windup_remaining", -1.0)) > 0.25, 4.0)
+	var w_dmg_before_stun: float = pb.damage_taken
+	wb.request_stun(1, wb.global_position + Vector3(1.0, 0.0, 0.0), Vector3(-1.0, 0.0, 0.0), 2.4)
+	await _sim_seconds(p_host, 0.1)
+	var wb_stun: Dictionary = wb.get_state_info()
+	var w_pos_stun: Vector3 = wb.global_position
+	await _sim_seconds(p_host, 0.9)
+	var wb_stun2: Dictionary = wb.get_state_info()
+	_check("Watcher stun: stun during its wind-up cancels the strike (state 6, no damage after 0.9 s, stays put, glow dimmed)", w_next_windup and int(wb_stun.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and bool(wb_stun.get("stunned", false)) and is_equal_approx(pb.damage_taken, w_dmg_before_stun) and wb.global_position.distance_to(w_pos_stun) < 0.08, "windup=%s state=%d dmg %.0f -> %.0f moved=%.3f" % [str(w_next_windup), int(wb_stun2.get("state_id", -1)), w_dmg_before_stun, pb.damage_taken, wb.global_position.distance_to(w_pos_stun)])
+	var w_recovered: bool = await _wait_until(p_host, func() -> bool: return int(wb.get_state_info().get("state_id", -1)) != BaseEnemy.STATE_STUNNED, 1.2)
+	_check("Watcher recovers from the stun (stun via base 5 s default path / 0.8 s in this check)", w_recovered, "state=%d" % int(wb.get_state_info().get("state_id", -1)))
+	await _free_arena(p_host, root_b)
+
+	# ---- Arena C: door-aware pathing smoke (room plan + doorway + off-axis corridor waypoint) ----
+	_reset_time_scale()
+	var arena_c: Dictionary = _make_arena(p_host, "WatcherDoorArena")
+	var root_c: Node3D = arena_c["root"] as Node3D
+	var facility_c: MockFacility = arena_c["facility"] as MockFacility
+	facility_c.path_points = PackedVector3Array([Vector3(4.5, 0.0, 12.0)])   # corridor midpoint off to the side
+	facility_c.plan = {
+		"rooms": [
+			{"id": 0, "center": Vector3(0.0, 0.0, 0.0), "size": Vector2(12.0, 12.0), "edges": [{"to": 1, "door_self": Vector3(0.0, 0.0, 6.0), "door_other": Vector3(0.0, 0.0, 18.0)}]},
+			{"id": 1, "center": Vector3(0.0, 0.0, 24.0), "size": Vector2(12.0, 12.0), "edges": [{"to": 0, "door_self": Vector3(0.0, 0.0, 18.0), "door_other": Vector3(0.0, 0.0, 6.0)}]},
+		],
+	}
+	# Wall across X at z = 6 with a 1.6 m doorway at x in [-0.8, 0.8].
+	_add_wall_box(root_c, Vector3(7.2, 3.2, 0.3), Vector3(-4.4, 1.6, 6.0))
+	_add_wall_box(root_c, Vector3(7.2, 3.2, 0.3), Vector3(4.4, 1.6, 6.0))
+	var pc: MockPlayer = _add_player(root_c, 4, Vector3(0.0, 0.0, 12.0), "Beacon", "uuid-beacon")
+	pc.flashlight_on = true
+	pc.flashlight_battery = 100.0
+	pc.look_dir = Vector3(0.0, 0.0, -1.0)
+	var wc := WatcherEnemy.new()
+	_no_grace(wc)
+	wc.name = "Enemy_Watcher_Door"
+	wc.position = Vector3(-0.6, 0.0, 3.5)
+	wc.rotation.y = PI   # facing +Z: the lit player is seen through the doorway at ~8.5 m
+	wc.setup_enemy("Enemy_Watcher_Door", 1)
+	root_c.add_child(wc)
+	var wc_through: float = wc.global_position.z
+	for _i in 24:
+		await _sim_seconds(p_host, 0.2)
+		wc_through = maxf(wc_through, wc.global_position.z)
+		if wc_through > 7.0:
+			break
+	_check("Watcher door-aware pathing: sees the lamp-lit player through the doorway, requests floor paths and steers through the opening (z > 7)", wc_through > 7.0 and facility_c.path_calls > 0 and int(wc.get_state_info().get("detect_count", 0)) >= 1, "max_z=%.2f path_calls=%d pos=%s detect=%d" % [wc_through, facility_c.path_calls, str(wc.global_position), int(wc.get_state_info().get("detect_count", 0))])
+	await _free_arena(p_host, root_c)
+
+
+func _watcher_probe(w: WatcherEnemy, p: MockPlayer, pos: Vector3, crouched: bool, lamp_on: bool, _label: String) -> bool:
+	p.global_position = pos
+	p.crouched = crouched
+	p.flashlight_on = lamp_on
+	return bool(w.can_see_player(p))
+
+
+# ===========================================================================
+# 4c. Lethality: Mimic execution vs grouped claw, interrupts during wind-up
+# ===========================================================================
+
+func _test_lethality(p_host: Node) -> void:
+	_section("Lethality (Mimic execution / grouped claw / wind-up interrupts)")
+	_reset_time_scale()
+
+	# ---- Arena 1: lone target -> lethal execution (9999) at strike resolution ---------------------
+	var arena1: Dictionary = _make_arena(p_host, "MimicExecuteArena")
+	var root1: Node3D = arena1["root"] as Node3D
+	var p1: MockPlayer = _add_player(root1, 1, Vector3(0.0, 0.0, 0.0), "Lone", "uuid-lone")
+	p1.look_dir = Vector3(0.0, 0.0, 1.0)
+	var m1 := MimicEnemy.new()
+	_no_grace(m1)
+	m1.name = "Enemy_Mimic_Exec"
+	m1.position = Vector3(0.0, 0.0, 2.6)
+	m1.setup_enemy("Enemy_Mimic_Exec", 1)
+	root1.add_child(m1)
+	await _sim_seconds(p_host, 0.1)
+	m1.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 4.0})
+	var e_saw: bool = await _wait_until(p_host, func() -> bool: return bool(m1.get_state_info().get("windup_lethal", false)), 3.0)
+	var e_lone_info: Dictionary = m1.get_state_info()
+	var e_hit: bool = await _wait_until(p_host, func() -> bool: return p1.damage_taken > 0.0, 2.0)
+	var e_events: Array = p1.damage_events.duplicate(true)
+	_check("Mimic execution: a lone player (no living teammate within 9.5 m) under an ambush order is EXECUTED by the first strike (windup_lethal -> 9999, dead, 1 event)", e_saw and e_hit and is_equal_approx(p1.damage_taken, 9999.0) and not p1.alive and p1.lethal_hits == 1 and e_events.size() == 1 and is_equal_approx(float((e_events[0] as Dictionary).get("amount", 0.0)), 9999.0) and is_equal_approx(float(e_lone_info.get("execution_isolation_radius", 0.0)), 9.5), "saw=%s dmg=%.0f alive=%s events=%d" % [str(e_saw), p1.damage_taken, str(p1.alive), e_events.size()])
+	await _free_arena(p_host, root1)
+
+	# ---- Arena 2: two players standing together -> normal 40 hits, no execution -------------------
+	var arena2: Dictionary = _make_arena(p_host, "MimicGroupedArena")
+	var root2: Node3D = arena2["root"] as Node3D
+	var p2a: MockPlayer = _add_player(root2, 1, Vector3(0.0, 0.0, 0.0), "Alpha", "uuid-alpha")
+	p2a.look_dir = Vector3(0.0, 0.0, 1.0)
+	var p2b: MockPlayer = _add_player(root2, 2, Vector3(0.8, 0.0, 0.3), "Bravo", "uuid-bravo")
+	p2b.look_dir = Vector3(0.0, 0.0, 1.0)
+	var m2 := MimicEnemy.new()
+	_no_grace(m2)
+	m2.name = "Enemy_Mimic_Group"
+	m2.position = Vector3(0.0, 0.0, 2.6)
+	m2.setup_enemy("Enemy_Mimic_Group", 1)
+	root2.add_child(m2)
+	await _sim_seconds(p_host, 0.1)
+	m2.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 4.0})
+	await _sim_seconds(p_host, 0.18)
+	var g_saw_windup: bool = await _wait_until(p_host, func() -> bool: return int(m2.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK or p2a.damage_taken > 0.0, 3.0)
+	var g_ever_lethal: bool = false
+	for _i in 60:
+		if bool(m2.get_state_info().get("windup_lethal", false)):
+			g_ever_lethal = true
+		if p2a.damage_taken > 0.0:
+			break
+		await p_host.get_tree().physics_frame
+	await _sim_seconds(p_host, 0.05)
+	_check("Mimic grouped: two players standing together are NOT executed — the strike is a normal 40 claw (windup_lethal never set, both alive)", g_saw_windup and not g_ever_lethal and is_equal_approx(p2a.damage_taken, 40.0) and p2a.alive and p2a.lethal_hits == 0 and is_equal_approx(p2b.damage_taken, 0.0) and p2b.alive, "saw=%s lethal=%s dmg=%.0f alive=%s" % [str(g_saw_windup), str(g_ever_lethal), p2a.damage_taken, str(p2a.alive)])
+	await _free_arena(p_host, root2)
+
+	# ---- Arena 3: teammate arrives during the execution wind-up -> resolves as normal 40 ---------
+	var arena3: Dictionary = _make_arena(p_host, "MimicTeammateArrivesArena")
+	var root3: Node3D = arena3["root"] as Node3D
+	var p3a: MockPlayer = _add_player(root3, 1, Vector3(0.0, 0.0, 0.0), "Alpha", "uuid-alpha")
+	p3a.look_dir = Vector3(0.0, 0.0, 1.0)
+	var p3b: MockPlayer = _add_player(root3, 2, Vector3(0.0, 0.0, 12.0), "Bravo", "uuid-bravo")   # outside the 9.5 m ring at wind-up start
+	p3b.look_dir = Vector3(0.0, 0.0, 1.0)
+	var m3 := MimicEnemy.new()
+	_no_grace(m3)
+	m3.name = "Enemy_Mimic_Arrive"
+	m3.position = Vector3(0.0, 0.0, 2.6)
+	m3.setup_enemy("Enemy_Mimic_Arrive", 1)
+	root3.add_child(m3)
+	await _sim_seconds(p_host, 0.1)
+	m3.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 4.0})
+	var a_saw: bool = await _wait_until(p_host, func() -> bool: return bool(m3.get_state_info().get("windup_lethal", false)), 3.0)
+	# Teammate runs in beside the victim before the wind-up resolves.
+	p3b.global_position = Vector3(0.7, 0.0, 0.2)
+	var a_hit: bool = await _wait_until(p_host, func() -> bool: return p3a.damage_taken > 0.0, 2.0)
+	var a_events: Array = p3a.damage_events.duplicate(true)
+	_check("Mimic execution cancelled at strike resolution: a living teammate arriving inside 9.5 m during the wind-up downgrades the blow to a normal 40 hit (victim survives)", a_saw and a_hit and is_equal_approx(p3a.damage_taken, 40.0) and p3a.alive and p3a.lethal_hits == 0 and a_events.size() == 1 and is_equal_approx(float((a_events[0] as Dictionary).get("amount", 0.0)), 40.0), "saw=%s dmg=%.0f alive=%s events=%s" % [str(a_saw), p3a.damage_taken, str(p3a.alive), str(a_events)])
+	await _free_arena(p_host, root3)
+
+	# ---- Arena 4: damage during the execution wind-up interrupts it -> no hit, then normal 40 -----
+	var arena4: Dictionary = _make_arena(p_host, "MimicInterruptArena")
+	var root4: Node3D = arena4["root"] as Node3D
+	var p4: MockPlayer = _add_player(root4, 1, Vector3(0.0, 0.0, 0.0), "Lone", "uuid-lone")
+	p4.look_dir = Vector3(0.0, 0.0, 1.0)
+	var m4 := MimicEnemy.new()
+	_no_grace(m4)
+	m4.name = "Enemy_Mimic_Interrupt"
+	m4.position = Vector3(0.0, 0.0, 2.6)
+	m4.setup_enemy("Enemy_Mimic_Interrupt", 1)
+	root4.add_child(m4)
+	await _sim_seconds(p_host, 0.1)
+	m4.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 6.0})
+	var i_saw: bool = await _wait_until(p_host, func() -> bool: return bool(m4.get_state_info().get("windup_lethal", false)), 3.0)
+	m4.apply_damage_from_host(1.0, 1)   # shot mid wind-up
+	await _sim_seconds(p_host, 0.15)
+	var i_mid: Dictionary = m4.get_state_info()
+	var i_interrupted: bool = not bool(i_mid.get("windup_lethal", true)) and float(i_mid.get("windup_remaining", -1.0)) < 0.0 and is_equal_approx(p4.damage_taken, 0.0)
+	# The wind-up was cancelled; the next wind-up is a normal 40 claw (the execution is disarmed).
+	var i_after_lethal: bool = false
+	var i_hit: bool = false
+	for _i in 400:
+		var ii: Dictionary = m4.get_state_info()
+		if bool(ii.get("windup_lethal", false)):
+			i_after_lethal = true
+		if p4.damage_taken > 0.0:
+			i_hit = true
+			break
+		await p_host.get_tree().physics_frame
+	_check("Mimic interrupt: direct damage during the execution wind-up cancels the strike (no hit lands) and disarms the execution — the follow-up wind-up is a normal 40 claw (victim survives)", i_saw and i_interrupted and i_hit and not i_after_lethal and is_equal_approx(p4.damage_taken, 40.0) and p4.alive and p4.lethal_hits == 0, "saw=%s interrupted=%s hit=%s after_lethal=%s dmg=%.0f alive=%s" % [str(i_saw), str(i_interrupted), str(i_hit), str(i_after_lethal), p4.damage_taken, str(p4.alive)])
+	await _free_arena(p_host, root4)
+
+	# ---- Arena 5: stun during the execution wind-up interrupts it -> normal 40 afterwards ---------
+	var arena5: Dictionary = _make_arena(p_host, "MimicStunInterruptArena")
+	var root5: Node3D = arena5["root"] as Node3D
+	var p5: MockPlayer = _add_player(root5, 1, Vector3(0.0, 0.0, 0.0), "Lone", "uuid-lone")
+	p5.look_dir = Vector3(0.0, 0.0, 1.0)
+	var m5 := MimicEnemy.new()
+	_no_grace(m5)
+	m5.name = "Enemy_Mimic_StunInterrupt"
+	m5.position = Vector3(0.0, 0.0, 2.6)
+	m5.stun_duration = 0.7
+	m5.setup_enemy("Enemy_Mimic_StunInterrupt", 1)
+	root5.add_child(m5)
+	await _sim_seconds(p_host, 0.1)
+	m5.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 8.0})
+	var s5_saw: bool = await _wait_until(p_host, func() -> bool: return bool(m5.get_state_info().get("windup_lethal", false)), 3.0)
+	m5.request_stun(1, m5.global_position + Vector3(0.0, 0.0, 1.2), Vector3(0.0, 0.0, -1.0), 2.4)
+	await _sim_seconds(p_host, 0.1)
+	var s5_st: Dictionary = m5.get_state_info()
+	await _sim_seconds(p_host, 0.75)
+	var s5_after_stun: Dictionary = m5.get_state_info()
+	var s5_clean: bool = int(s5_st.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and int(s5_after_stun.get("state_id", -1)) != BaseEnemy.STATE_STUNNED and is_equal_approx(p5.damage_taken, 0.0) and p5.alive
+	var s5_lethal: bool = false
+	var s5_hit: bool = false
+	for _i in 500:
+		var si5: Dictionary = m5.get_state_info()
+		if bool(si5.get("windup_lethal", false)):
+			s5_lethal = true
+		if p5.damage_taken > 0.0:
+			s5_hit = true
+			break
+		await p_host.get_tree().physics_frame
+	_check("Mimic stun interrupt: a stun during the execution wind-up cancels it (no hit while stunned) and the next wind-up is a normal 40 claw", s5_saw and s5_clean and s5_hit and not s5_lethal and is_equal_approx(p5.damage_taken, 40.0) and p5.alive and p5.lethal_hits == 0, "saw=%s clean=%s hit=%s lethal_seen=%s dmg=%.0f alive=%s" % [str(s5_saw), str(s5_clean), str(s5_hit), str(s5_lethal), p5.damage_taken, str(p5.alive)])
+	await _free_arena(p_host, root5)
 
 
 # ===========================================================================
@@ -1208,10 +2309,11 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	var p1: MockPlayer = _add_player(root, 1, Vector3(0.0, 0.0, 0.0), "Vex", "uuid-vex")
 	var p2: MockPlayer = _add_player(root, 2, Vector3(10.0, 0.0, 10.0), "Juno", "uuid-juno")
 
-	# Listener parked far away to observe the alarm noise reach it (dist ~ 18.4 m -> score > threshold).
+	# Listener parked to observe the alarm noise reach it (15 m: 1.0 / 15 = 0.067 > 0.05 threshold).
 	var listener := ListenerEnemy.new()
+	_no_grace(listener)
 	listener.name = "Enemy_Listener_Alarm"
-	listener.position = Vector3(12.0, 0.0, 16.0)
+	listener.position = Vector3(9.0, 0.0, 12.0)
 	listener.setup_enemy("Enemy_Listener_Alarm", 1)
 	root.add_child(listener)
 	await _sim_seconds(p_host, 0.2)
@@ -1219,7 +2321,9 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	var trap := LaserTripwireTrap.new()
 	trap.name = "Tripwire_00"
 	trap.position = Vector3(0.0, 0.0, 0.0)
-	trap.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0), "damage": 28.0})
+	var old_floor: int = int(GameSession.floor_depth)
+	GameSession.floor_depth = 1
+	trap.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0)})
 	root.add_child(trap)
 	await _sim_seconds(p_host, 0.2)
 
@@ -1230,20 +2334,64 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	_check("Tripwire builds emitter posts + beam", bool(trap.get_state_info().get("has_beam", false)))
 	_check("Tripwire uses art emitters at both endpoints + keeps the LaserBeam mesh", int(t_ainfo.get("art_emitters", 0)) == 2 and trap.get_node_or_null("EmitterArt0/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("EmitterArt1/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("BeamRig/LaserBeam") != null, "emitters=%d" % int(t_ainfo.get("art_emitters", 0)))
 	_check("Tripwire beam is a thin semi-transparent red line (armed alpha ~0.55) with localized art LaserLens", t_beam_mat != null and t_beam_mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA and t_beam_mat.cull_mode == BaseMaterial3D.CULL_DISABLED and t_beam_mat.albedo_color.a >= 0.45 and t_beam_mat.albedo_color.a <= 0.56 and t_beam_mat.emission.r > 0.5 and t_lens_mat != null and ArtMaterials.base_material_name(t_lens_mat) == "LaserLens", "alpha=%.2f beam_e=%.2f lens_e=%.2f" % [t_beam_mat.albedo_color.a if t_beam_mat != null else -1.0, t_beam_mat.emission_energy_multiplier if t_beam_mat != null else -1.0, t_lens_mat.emission_energy_multiplier if t_lens_mat != null else -1.0])
-	_check("Standing player on the beam takes 28 damage", is_equal_approx(p1.damage_taken, 28.0), "dmg=%.1f" % p1.damage_taken)
+	_check("Standing player on the beam takes 50 damage (floor-1 lethality retune, was 20)", is_equal_approx(p1.damage_taken, 50.0), "dmg=%.1f" % p1.damage_taken)
 	var events: Array = p1.damage_events.duplicate(true)
 	if not events.is_empty():
 		var ev: Dictionary = events[0] as Dictionary
 		_check("Tripwire damage source name is 'Laser Tripwire'", str(ev.get("source", "")) == "Laser Tripwire", str(ev.get("source", "")))
 	var info: Dictionary = trap.get_state_info()
-	_check("Tripwire enters 6 s cooldown after firing", float(info.get("cooldown", 0.0)) > 5.0 and not bool(info.get("armed", true)) and float(info.get("visual_cooldown", 0.0)) > 5.0, "cooldown=%.2f" % float(info.get("cooldown", 0.0)))
+	_check("Tripwire enters 7 s cooldown after firing", float(info.get("cooldown", 0.0)) > 6.5 and float(info.get("cooldown", 0.0)) <= 7.0 and not bool(info.get("armed", true)) and float(info.get("visual_cooldown", 0.0)) > 6.5, "cooldown=%.2f" % float(info.get("cooldown", 0.0)))
 	_check("Beam dims while recharging", bool(info.get("has_beam", false)) and float(info.get("visual_cooldown", 0.0)) > 0.0)
 	_check("Alarm noise is dispatched and attracts the Listener", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_CHASE or int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_INVESTIGATE, "listener state=%d" % int(listener.get_state_info().get("state_id", -1)))
 	_check("Listener was alerted by the alarm (has_target)", bool(listener.get_state_info().get("has_target", false)))
 	# After the short trigger flicker the beam dims almost off and the LaserLens dims for the recharge.
 	await _sim_seconds(p_host, 0.45)
 	_check("Tripwire art: flicker settles into near-off beam + dim LaserLens during cooldown", t_lens_mat.emission_energy_multiplier < 0.35 and t_beam_mat.emission_energy_multiplier < 0.25 and t_beam_mat.albedo_color.a < 0.2, "lens=%.2f beam=%.2f alpha=%.2f" % [t_lens_mat.emission_energy_multiplier, t_beam_mat.emission_energy_multiplier, t_beam_mat.albedo_color.a])
-	_check("Tripwire does not double-fire while the player stays in the beam during cooldown (28 total, 1 event, trigger_count 1)", is_equal_approx(p1.damage_taken, 28.0) and p1.damage_events.size() == 1 and int(trap.get_state_info().get("trigger_count", 0)) == 1, "dmg=%.1f events=%d trig=%d" % [p1.damage_taken, p1.damage_events.size(), int(trap.get_state_info().get("trigger_count", 0))])
+	_check("Tripwire does not double-fire while the player stays in the beam during cooldown (50 total, 1 event, trigger_count 1)", is_equal_approx(p1.damage_taken, 50.0) and p1.damage_events.size() == 1 and int(trap.get_state_info().get("trigger_count", 0)) == 1, "dmg=%.1f events=%d trig=%d" % [p1.damage_taken, p1.damage_events.size(), int(trap.get_state_info().get("trigger_count", 0))])
+
+	# Floor scaling + plan-config rules: floor-1 = 50, +5 per floor (50 / 55 / 60 ...), cap 85. The legacy
+	# generator formula (old 25 + 3*floor = 28 on floor 1) is recognised and ignored (tuned value used);
+	# any other explicit config is a ceiling (lower kept, higher capped); missing config = floor default.
+	GameSession.floor_depth = 1
+	var tw_cap := LaserTripwireTrap.new()
+	tw_cap.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0), "damage": 28.0})
+	var legacy_f1: float = float(tw_cap.get_state_info().get("damage", 0.0))
+	var tw_low := LaserTripwireTrap.new()
+	tw_low.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0), "damage": 15.0})
+	var low_f1: float = float(tw_low.get_state_info().get("damage", 0.0))
+	var tw_high := LaserTripwireTrap.new()
+	tw_high.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0), "damage": 70.0})
+	var high_f1: float = float(tw_high.get_state_info().get("damage", 0.0))
+	GameSession.floor_depth = 2
+	var tw_f2 := LaserTripwireTrap.new()
+	tw_f2.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0)})
+	var def_f2: float = float(tw_f2.get_state_info().get("damage", 0.0))
+	GameSession.floor_depth = 3
+	var tw_f3 := LaserTripwireTrap.new()
+	tw_f3.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0)})
+	var def_f3: float = float(tw_f3.get_state_info().get("damage", 0.0))
+	var tw_f3_low := LaserTripwireTrap.new()
+	tw_f3_low.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0), "damage": 40.0})
+	var low_f3: float = float(tw_f3_low.get_state_info().get("damage", 0.0))
+	GameSession.floor_depth = 8
+	var tw_f8 := LaserTripwireTrap.new()
+	tw_f8.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0)})
+	var def_f8: float = float(tw_f8.get_state_info().get("damage", 0.0))
+	GameSession.floor_depth = 11
+	var tw_f11 := LaserTripwireTrap.new()
+	tw_f11.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0)})
+	var def_f11: float = float(tw_f11.get_state_info().get("damage", 0.0))
+	GameSession.floor_depth = 1
+	_check("Tripwire damage scales by floor: 50 / 55 / 60 on floors 1 / 2 / 3 (+5 per floor)", is_equal_approx(legacy_f1, 50.0) and is_equal_approx(def_f2, 55.0) and is_equal_approx(def_f3, 60.0), "f1=%.1f f2=%.1f f3=%.1f" % [legacy_f1, def_f2, def_f3])
+	_check("Tripwire config rules: legacy plan damage 28 is ignored (tuned 50), lower config kept (15, 40), higher config capped (70 -> 50), cap 85 from floor 8 (f8 85, f11 85)", is_equal_approx(low_f1, 15.0) and is_equal_approx(high_f1, 50.0) and is_equal_approx(low_f3, 40.0) and is_equal_approx(def_f8, 85.0) and is_equal_approx(def_f11, 85.0), "low_f1=%.1f high_f1=%.1f low_f3=%.1f f8=%.1f f11=%.1f" % [low_f1, high_f1, low_f3, def_f8, def_f11])
+	tw_cap.free()
+	tw_low.free()
+	tw_high.free()
+	tw_f2.free()
+	tw_f3.free()
+	tw_f3_low.free()
+	tw_f8.free()
+	tw_f11.free()
 
 	# Free the listener so it cannot interfere with the cooldown/crouch checks.
 	listener.queue_free()
@@ -1253,15 +2401,22 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	p1.global_position = Vector3(8.0, 0.0, 8.0)
 	p2.crouched = true
 	p2.global_position = Vector3(1.0, 0.0, 0.0)
-	var rearmed: bool = await _wait_until(p_host, func() -> bool: return bool(trap.get_state_info().get("armed", false)), 7.0)
-	_check("Tripwire re-arms after ~6 s cooldown", rearmed and float(trap.get_state_info().get("cooldown", 1.0)) <= 0.0)
+	var rearmed: bool = await _wait_until(p_host, func() -> bool: return bool(trap.get_state_info().get("armed", false)), 8.0)
+	_check("Tripwire re-arms after ~7 s cooldown", rearmed and float(trap.get_state_info().get("cooldown", 1.0)) <= 0.0)
 	_check("Tripwire art: re-arm restores the armed beam (alpha 0.55, emission 1.6) + LaserLens (2.15)", absf(t_lens_mat.emission_energy_multiplier - 2.15) < 0.02 and absf(t_beam_mat.emission_energy_multiplier - 1.6) < 0.01 and absf(t_beam_mat.albedo_color.a - 0.55) < 0.01, "lens=%.2f beam=%.2f" % [t_lens_mat.emission_energy_multiplier, t_beam_mat.emission_energy_multiplier])
 	await _sim_seconds(p_host, 0.3)
 	_check("Crouched player passes under the beam unharmed", is_equal_approx(p2.damage_taken, 0.0), "dmg=%.1f" % p2.damage_taken)
 	# Standing up in the beam triggers it again.
 	p2.crouched = false
 	await _sim_seconds(p_host, 0.25)
-	_check("Un-crouching in the beam re-triggers the tripwire", is_equal_approx(p2.damage_taken, 28.0) and int(trap.get_state_info().get("trigger_count", 0)) == 2, "dmg=%.1f triggers=%d" % [p2.damage_taken, int(trap.get_state_info().get("trigger_count", 0))])
+	_check("Un-crouching in the beam re-triggers the tripwire (50 dmg)", is_equal_approx(p2.damage_taken, 50.0) and int(trap.get_state_info().get("trigger_count", 0)) == 2, "dmg=%.1f triggers=%d" % [p2.damage_taken, int(trap.get_state_info().get("trigger_count", 0))])
+	# Two trips kill a fresh 100 HP player: once re-armed, a second 50 on the first player (already at 50) = 100.
+	p2.global_position = Vector3(8.0, 0.0, 8.0)
+	var rearmed2: bool = await _wait_until(p_host, func() -> bool: return bool(trap.get_state_info().get("armed", false)), 8.0)
+	p1.global_position = Vector3(0.5, 0.0, 0.0)
+	await _sim_seconds(p_host, 0.3)
+	_check("Two trips kill a fresh 100 HP player (50 + 50 = 100 total, 2 events, 3rd trigger)", rearmed2 and is_equal_approx(p1.damage_taken, 100.0) and p1.damage_events.size() == 2 and int(trap.get_state_info().get("trigger_count", 0)) == 3, "total=%.1f events=%d triggers=%d" % [p1.damage_taken, p1.damage_events.size(), int(trap.get_state_info().get("trigger_count", 0))])
+	GameSession.floor_depth = old_floor
 
 	await _free_arena(p_host, root)
 
@@ -1314,17 +2469,185 @@ func _test_hallucination_vent(p_host: Node) -> void:
 
 
 # ===========================================================================
+# 7b. TTK targets (M5 fairness): fresh idle 100 HP player, grace excluded
+# ===========================================================================
+
+func _run_frames_till(p_host: Node, cond: Callable, max_game_seconds: float) -> float:
+	## Returns game seconds elapsed until `cond` is true (or max_game_seconds on timeout).
+	var tree: SceneTree = p_host.get_tree()
+	var scale_f: float = maxf(Engine.time_scale, 0.001)
+	var max_frames: int = int(ceil(max_game_seconds * float(Engine.physics_ticks_per_second) / scale_f))
+	for i in maxi(max_frames, 1):
+		if bool(cond.call()):
+			return float(i) * scale_f / float(Engine.physics_ticks_per_second)
+		await tree.physics_frame
+	return max_game_seconds
+
+
+func _test_ttk_targets(p_host: Node) -> void:
+	_section("TTK targets (fresh idle 100 HP player, grace excluded)")
+	Engine.time_scale = 4.0
+
+	# ---- Mimic grouped (normal 40 claw, no execution): two players standing together; the Mimic
+	# never self-commits on a grouped target, so a director ambush order starts the assault: approach
+	# + 0.55 s wind-up + 40 dmg every 2.1 s -> 3 hits (120) kill a fresh 100 HP player on the 3rd hit.
+	var arena_m: Dictionary = _make_arena(p_host, "TTKMimicArena")
+	var root_m: Node3D = arena_m["root"] as Node3D
+	var mp: MockPlayer = _add_player(root_m, 1, Vector3(0.0, 0.0, 0.0), "Solo", "uuid-solo")
+	mp.look_dir = Vector3(0.0, 0.0, 1.0)
+	mp.flashlight_on = false
+	var mbud: MockPlayer = _add_player(root_m, 2, Vector3(1.0, 0.0, 0.0), "Buddy", "uuid-buddy")   # grouped: no execution
+	mbud.look_dir = Vector3(0.0, 0.0, 1.0)
+	var mimic := MimicEnemy.new()
+	_no_grace(mimic)
+	mimic.name = "TTKMimic"
+	mimic.position = Vector3(0.0, 0.0, 6.0)
+	mimic.setup_enemy("TTKMimic", 1)
+	root_m.add_child(mimic)
+	await _sim_seconds(p_host, 0.1)
+	# Without an order a grouped pair is only stalked (the Mimic never self-commits on a grouped target).
+	await _sim_seconds(p_host, 1.3)
+	var m_stalk_only: bool = not bool(mimic.get_state_info().get("aggressive", true)) and int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL
+	mimic.receive_director_action({"type": "ambush", "target_peer": 1, "mode": "proximity", "line": "", "clip_id": "", "duration": 10.0})
+	var m_commit: float = await _run_frames_till(p_host, func() -> bool: return bool(mimic.get_state_info().get("aggressive", false)), 2.0)
+	var m_hit_delay: float = await _run_frames_till(p_host, func() -> bool: return mp.damage_events.size() >= 1, 8.0)
+	var m_second: float = await _run_frames_till(p_host, func() -> bool: return mp.damage_events.size() >= 2, 4.0)
+	var m_third: float = await _run_frames_till(p_host, func() -> bool: return mp.damage_events.size() >= 3, 4.0)
+	var m_first_hit: float = m_commit + m_hit_delay
+	var m_from_first: float = m_second + m_third
+	var m_dead: float = m_first_hit + m_from_first
+	_check("TTK Mimic grouped (normal claw 40): grouped pair is only stalked without an order (%s); under an ambush order it reaches and hits at %.1f s, 3 hits = 120 dmg -> dead at %.1f s (%.1f s after the first hit = 2 x 2.1 s cooldown)" % [str(m_stalk_only), m_first_hit, m_dead, m_from_first], m_stalk_only and m_first_hit >= 0.55 and m_first_hit <= 2.3 and m_from_first >= 3.95 and m_from_first <= 4.5 and mp.damage_events.size() == 3 and is_equal_approx(mp.damage_taken, 120.0) and mp.alive and mp.lethal_hits == 0, "stalk_only=%s commit=%.2f first_hit=%.2f dead=%.2f from_first=%.2f dmg=%.0f hits=%d" % [str(m_stalk_only), m_commit, m_first_hit, m_dead, m_from_first, mp.damage_taken, mp.damage_events.size()])
+	await _free_arena(p_host, root_m)
+
+	# ---- Mimic lone target (no teammate within 9.5 m): self-directed commit -> the first strike is a
+	# lethal EXECUTION (9999). One hit kills.
+	Engine.time_scale = 4.0
+	var arena_me: Dictionary = _make_arena(p_host, "TTKMimicExecArena")
+	var root_me: Node3D = arena_me["root"] as Node3D
+	var mpe: MockPlayer = _add_player(root_me, 1, Vector3(0.0, 0.0, 0.0), "Lone", "uuid-lone")
+	mpe.look_dir = Vector3(0.0, 0.0, 1.0)
+	mpe.flashlight_on = false
+	var mimic_e := MimicEnemy.new()
+	_no_grace(mimic_e)
+	mimic_e.name = "TTKMimicExec"
+	mimic_e.position = Vector3(0.0, 0.0, 6.0)
+	mimic_e.setup_enemy("TTKMimicExec", 1)
+	root_me.add_child(mimic_e)
+	var me_commit: float = await _run_frames_till(p_host, func() -> bool: return bool(mimic_e.get_state_info().get("aggressive", false)), 16.0)
+	var me_kill: float = await _run_frames_till(p_host, func() -> bool: return mpe.damage_taken > 0.0, 8.0)
+	_check("TTK Mimic lone target: commits after ~10 s isolation, the first strike EXECUTES the isolated player (9999, dead at %.1f s, 1 event)" % [me_commit + me_kill], me_commit >= 9.5 and me_commit <= 11.5 and me_kill <= 4.0 and is_equal_approx(mpe.damage_taken, 9999.0) and not mpe.alive and mpe.damage_events.size() == 1 and mpe.lethal_hits == 1, "commit=%.2f kill=%.2f total=%.2f dmg=%.0f events=%d" % [me_commit, me_kill, me_commit + me_kill, mpe.damage_taken, mpe.damage_events.size()])
+	await _free_arena(p_host, root_me)
+
+	# ---- Listener: one loud voice noise at the player's position 4 m away, refreshed every 2 s
+	# (a player who keeps calling out / moving): close in, 0.85 s first-contact wind-up, then the
+	# FIRST LANDED STRIKE IS LETHAL (9999). No multi-hit soak: dead on the first hit.
+	Engine.time_scale = 4.0
+	var arena_l: Dictionary = _make_arena(p_host, "TTKListenerArena")
+	var root_l: Node3D = arena_l["root"] as Node3D
+	var lp: MockPlayer = _add_player(root_l, 1, Vector3(0.0, 0.0, 0.0), "Solo", "uuid-solo")
+	var listener := ListenerEnemy.new()
+	_no_grace(listener)
+	listener.name = "TTKListener"
+	listener.position = Vector3(4.0, 0.0, 0.0)
+	listener.setup_enemy("TTKListener", 1)
+	root_l.add_child(listener)
+	await _sim_seconds(p_host, 0.15)
+	listener.apply_noise(Vector3(0.0, 0.0, 0.0), 0.9, 1, "voice")
+	var lt_hit1: float = -1.0
+	var lt_elapsed: float = 0.0
+	var lt_next_noise: float = 2.0
+	var lt_scale: float = maxf(Engine.time_scale, 0.001)
+	for _i in 2000:
+		if lp.damage_taken > 0.0:
+			lt_hit1 = lt_elapsed
+			break
+		if lt_elapsed >= lt_next_noise:
+			lt_next_noise += 2.0
+			listener.apply_noise(Vector3(0.0, 0.0, 0.0), 0.9, 1, "voice")
+		await p_host.get_tree().physics_frame
+		lt_elapsed += lt_scale / float(Engine.physics_ticks_per_second)
+	await _sim_seconds(p_host, 0.15)
+	var lt_feed_info: Dictionary = listener.get_state_info()
+	_check("TTK Listener (idle player, continuous loud noise at 4 m): first landed strike at %.2f s (includes the 0.85 s engage wind-up) is LETHAL 9999 — dead on the first hit (1 event, no multi-hit soak), then feeds (state 8)" % lt_hit1, lt_hit1 >= 1.05 and lt_hit1 <= 2.4 and is_equal_approx(lp.damage_taken, 9999.0) and not lp.alive and lp.damage_events.size() == 1 and lp.lethal_hits == 1 and int(lt_feed_info.get("state_id", -1)) == BaseEnemy.STATE_FEEDING, "first_hit=%.2f dmg=%.0f events=%d alive=%s state=%d" % [lt_hit1, lp.damage_taken, lp.damage_events.size(), str(lp.alive), int(lt_feed_info.get("state_id", -1))])
+	Engine.time_scale = 4.0
+	await _free_arena(p_host, root_l)
+
+	# ---- Lurker (A): hidden Lurker emerges at 1.5 m while the idle player looks away (torch off):
+	# 0.8 s lethal wind-up -> ONE-SHOT 9999 kill. Death at the first landed strike.
+	var ka: Dictionary = await _setup_hidden_lurker(p_host, "TTKLurkerArena", Vector3(-7.0, 0.0, 0.0))
+	var root_k: Node3D = ka["root"] as Node3D
+	var kp: MockPlayer = ka["player"] as MockPlayer
+	var lurker: LurkerEnemy = ka["lurker"] as LurkerEnemy
+	var hide_pos: Vector3 = ka["hide_pos"] as Vector3
+	kp.global_position = hide_pos + Vector3(1.5, 0.0, 0.0)
+	kp.look_dir = Vector3(1.0, 0.0, 0.0)   # looking away from the hiding spot
+	await _sim_seconds(p_host, 0.05)
+	var k_emerge: float = await _run_frames_till(p_host, func() -> bool: return int(lurker.get_state_info().get("emerge_count", 0)) >= 1, 2.0)
+	var k_kill: float = await _run_frames_till(p_host, func() -> bool: return kp.damage_taken > 0.0, 4.0)
+	_check("TTK Lurker ambush (hidden, emerges at 1.5 m while the idle player looks away): lethal strike lands %.2f s after emerge — one-shot 9999, dead on the first hit (1 event)" % (k_emerge + k_kill), bool(ka["hid"]) and k_emerge <= 1.0 and k_kill >= 0.72 and k_kill <= 1.15 and is_equal_approx(kp.damage_taken, 9999.0) and not kp.alive and kp.damage_events.size() == 1 and kp.lethal_hits == 1, "hid=%s emerge=%.2f kill_after_emerge=%.2f dmg=%.0f events=%d" % [str(ka["hid"]), k_emerge, k_kill, kp.damage_taken, kp.damage_events.size()])
+	await _free_arena(p_host, root_k)
+
+	# ---- Lurker (B): revealed claw TTK — the ambush is interrupted (damage mid-lunge), then the normal
+	# 35 claw lands every 2.1 s: 3 hits = 105 dmg -> dead ~4.2 s after the first claw (4-5 s post-engage).
+	var kb: Dictionary = await _setup_hidden_lurker(p_host, "TTKLurkerClawArena", Vector3(-7.0, 0.0, 0.0))
+	var root_kb: Node3D = kb["root"] as Node3D
+	var kpb: MockPlayer = kb["player"] as MockPlayer
+	var lurker_b: LurkerEnemy = kb["lurker"] as LurkerEnemy
+	var hide_pos_b: Vector3 = kb["hide_pos"] as Vector3
+	kpb.global_position = hide_pos_b + Vector3(1.5, 0.0, 0.0)
+	kpb.look_dir = Vector3(1.0, 0.0, 0.0)
+	await _sim_seconds(p_host, 0.05)
+	var kb_emerge: float = await _run_frames_till(p_host, func() -> bool: return int(lurker_b.get_state_info().get("emerge_count", 0)) >= 1, 2.0)
+	var kb_lethal: float = await _run_frames_till(p_host, func() -> bool: return bool(lurker_b.get_state_info().get("windup_lethal", false)), 1.5)
+	lurker_b.apply_damage_from_host(1.0, 1)   # revealed: ambush cancelled, normal claws from here
+	var kb_first: float = await _run_frames_till(p_host, func() -> bool: return kpb.damage_events.size() >= 1, 6.0)
+	var kb_second: float = await _run_frames_till(p_host, func() -> bool: return kpb.damage_events.size() >= 2, 4.0)
+	var kb_third: float = await _run_frames_till(p_host, func() -> bool: return kpb.damage_events.size() >= 3, 4.0)
+	var kb_engage: float = kb_emerge + kb_lethal + kb_first
+	var kb_from_first: float = kb_second + kb_third
+	_check("TTK Lurker revealed claw (normal 35): engage %.2f s (emerge -> lethal wind-up -> interrupted -> first claw), 3 hits = 105 dmg -> dead %.2f s after the first claw (2 x 2.1 s cooldown)" % [kb_engage, kb_from_first], bool(kb["hid"]) and kb_engage >= 1.0 and kb_engage <= 2.6 and kb_from_first >= 3.95 and kb_from_first <= 4.5 and kpb.damage_events.size() == 3 and is_equal_approx(kpb.damage_taken, 105.0) and kpb.lethal_hits == 0, "hid=%s engage=%.2f from_first=%.2f dmg=%.0f events=%d" % [str(kb["hid"]), kb_engage, kb_from_first, kpb.damage_taken, kpb.damage_events.size()])
+	await _free_arena(p_host, root_kb)
+
+	# ---- Watcher: idle dark player 3 m in its frontal cone -> 0.6 s wind-up + 52 claw every 2.2 s:
+	# 2 hits = 104 dmg -> dead ~2.2 s after the first hit.
+	Engine.time_scale = 4.0
+	var arena_w: Dictionary = _make_arena(p_host, "TTKWatcherArena")
+	var root_w: Node3D = arena_w["root"] as Node3D
+	var wp: MockPlayer = _add_player(root_w, 1, Vector3(0.0, 0.0, -3.0), "Solo", "uuid-solo")
+	wp.flashlight_on = false
+	wp.flashlight_battery = 100.0
+	wp.crouched = false
+	var watcher := WatcherEnemy.new()
+	_no_grace(watcher)
+	watcher.name = "TTKWatcher"
+	watcher.position = Vector3(0.0, 0.0, 0.0)   # facing -Z: the player stands in its frontal cone
+	watcher.setup_enemy("TTKWatcher", 1)
+	root_w.add_child(watcher)
+	var w_first: float = await _run_frames_till(p_host, func() -> bool: return wp.damage_events.size() >= 1, 4.0)
+	var w_second: float = await _run_frames_till(p_host, func() -> bool: return wp.damage_events.size() >= 2, 4.0)
+	_check("TTK Watcher (idle dark player 3 m in its cone): first claw %.2f s (detect scan + 0.6 s wind-up), second %.2f s later -> 2 hits of 52 = 104 dmg, dead (2 hits at 130+ HP would be 3)" % [w_first, w_second], w_first >= 0.65 and w_first <= 1.3 and w_second >= 2.02 and w_second <= 2.4 and wp.damage_events.size() == 2 and is_equal_approx(wp.damage_taken, 104.0) and wp.lethal_hits == 0, "first=%.2f gap=%.2f dmg=%.0f events=%d" % [w_first, w_second, wp.damage_taken, wp.damage_events.size()])
+	await _free_arena(p_host, root_w)
+	_reset_time_scale()
+
+
+# ===========================================================================
 # 8. REAL facility solo-host integration (GameSession host lobby -> descent)
 # ===========================================================================
 ## Drives the committed GameSession/AIDirector/VoiceService/PlayerController stack with a real
-## Facility (seed 424242, floor 1) and verifies the M2 solo loop from the enemy/trap side:
+## Facility (seed 424242, floor 1) and verifies the M2 solo loop from the enemy/trap side (Expansion
+## M1 + lethality retune):
+##   - real facility spawns the Level roster (Mimic, Listener, Lurker, Watcher) + traps, all with 7 s grace
 ##   - autonomous AIDirector timer action -> Mimic voice line + GameSession subtitle + flags
-##   - Mimic ambush directive claws the real local player for 22
-##   - Lurker flees from the real player's camera gaze, hides in a facility spot, ambushes
+##   - Mimic ambush directive claws the real local player for 40 (grouped with a teammate MockPlayer;
+##     a lone host would be executed for 9999)
+##   - Lurker flees from the real player's camera gaze, hides in a facility spot, emerges; the gaze
+##     aborts its lethal ambush (no damage), a revealed Lurker claws the real player for 35
 ##   - Lockdown Blast Door traps the player, rejects an inside override, outside hack opens,
 ##     and the solo 18 s failsafe auto-releases a trapped player
-##   - VoiceService.report_noise("alarm") sends the real Listener to claw the player for 18
-##   - Laser Tripwire damages the standing player, re-arms, crouch passes under
+##   - VoiceService.report_noise("alarm") sends the real Listener to a decoy: lethal 9999 strike +
+##     begin_dismembered_from_host, FEEDING state 8 (~8 s) ignoring the real player next to it, and a
+##     stun interrupts the feed
+##   - Laser Tripwire hits the real player for 50 (floor 1), re-arms after 7 s, crouch passes under
 ##   - Hallucination Vent applies the 8 s hallucination to the real player
 ## Usage (destructive: hosts a lobby and returns to the main menu):
 ##   var helper = load("res://tests/test_enemies.gd").new()
@@ -1433,14 +2756,22 @@ func _fac_stun_enemy(enemy: Node, duration: float) -> bool:
 
 
 func _fac_mimic_keeper(state: Dictionary) -> void:
-	## Background coroutine: keeps the facility Mimic parked via repeated 10 s stuns
+	## Background coroutine: keeps the facility Mimic + Watcher parked via repeated 10 s stuns
 	## (host stun duration is clamped to 10 s) while the other solo checks run.
 	var p_host: Node = state.get("p_host") as Node
-	var mimic_node: Node = state.get("mimic") as Node
-	while bool(state.get("active", false)) and p_host != null and is_instance_valid(p_host) and mimic_node != null and is_instance_valid(mimic_node):
-		var si: Dictionary = mimic_node.call("get_state_info") as Dictionary
-		if bool(si.get("alive", false)) and int(si.get("state_id", -1)) != BaseEnemy.STATE_STUNNED:
-			_fac_stun_enemy(mimic_node, 10.0)
+	var targets: Array = []
+	for key in ["mimic", "watcher"]:
+		var tn: Node = state.get(key) as Node
+		if tn != null:
+			targets.append(tn)
+	while bool(state.get("active", false)) and p_host != null and is_instance_valid(p_host):
+		for tn_v in targets:
+			var target: Node = tn_v as Node
+			if target == null or not is_instance_valid(target):
+				continue
+			var si: Dictionary = target.call("get_state_info") as Dictionary
+			if bool(si.get("alive", false)) and int(si.get("state_id", -1)) != BaseEnemy.STATE_STUNNED:
+				_fac_stun_enemy(target, 10.0)
 		await _sim_seconds(p_host, 0.35)
 
 
@@ -1556,11 +2887,14 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 	var mimic: MimicEnemy = null
 	var listener: ListenerEnemy = null
 	var lurker: LurkerEnemy = null
+	var watcher: WatcherEnemy = null
 	for e in tree.get_nodes_in_group("enemies"):
 		if e is MimicEnemy:
 			mimic = e as MimicEnemy
 		elif e is ListenerEnemy:
 			listener = e as ListenerEnemy
+		elif e is WatcherEnemy:
+			watcher = e as WatcherEnemy
 		elif e is LurkerEnemy:
 			lurker = e as LurkerEnemy
 	var blast: LockdownBlastDoorTrap = null
@@ -1573,18 +2907,33 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 			trip = t as LaserTripwireTrap
 		elif t is HallucinationVentTrap:
 			vent = t as HallucinationVentTrap
-	var spawned_ok: bool = mimic != null and listener != null and lurker != null and blast != null and trip != null and vent != null
-	_check("Real facility spawned Mimic, Listener, Lurker + 3 traps", spawned_ok, "enemies=%d traps=%d" % [tree.get_nodes_in_group("enemies").size(), tree.get_nodes_in_group("traps").size()])
+	var spawned_ok: bool = mimic != null and listener != null and lurker != null and watcher != null and blast != null and trip != null and vent != null
+	_check("Real facility spawned Mimic, Listener, Lurker, Watcher (Level roster: >= 1 of each kind) + 3 traps", spawned_ok, "enemies=%d traps=%d mimic=%s listener=%s lurker=%s watcher=%s" % [tree.get_nodes_in_group("enemies").size(), tree.get_nodes_in_group("traps").size(), str(mimic != null), str(listener != null), str(lurker != null), str(watcher != null)])
 	# Level's spawn rule: no enemy starts inside the blast-door room (the lockdown would seal its hide/chase routes).
 	var fac_plan: Dictionary = facility.call("get_plan") as Dictionary
 	var blast_room_idx: int = FacilityGenerator.find_room_index_for_position(fac_plan, blast.get_state_info().get("room_center", Vector3.ZERO) as Vector3)
-	var spawn_rooms_ok: bool = blast_room_idx >= 0 and mimic != null and listener != null and lurker != null
+	var spawn_rooms_ok: bool = blast_room_idx >= 0 and mimic != null and listener != null and lurker != null and watcher != null
 	if spawn_rooms_ok:
-		for e_sp in [mimic, listener, lurker]:
+		for e_sp in [mimic, listener, lurker, watcher]:
 			if FacilityGenerator.find_room_index_for_position(fac_plan, (e_sp as Node3D).global_position) == blast_room_idx:
 				spawn_rooms_ok = false
-	_check("No enemy spawns inside the blast-door room (Level's new spawn rule)", spawn_rooms_ok, "blast_room=%d mimic=%s listener=%s lurker=%s" % [blast_room_idx, str(mimic.global_position if mimic != null else "none"), str(listener.global_position if listener != null else "none"), str(lurker.global_position if lurker != null else "none")])
-	var keeper: Dictionary = {"active": false, "p_host": p_host, "mimic": mimic}
+	_check("No enemy spawns inside the blast-door room (Level's new spawn rule)", spawn_rooms_ok, "blast_room=%d mimic=%s listener=%s lurker=%s watcher=%s" % [blast_room_idx, str(mimic.global_position if mimic != null else "none"), str(listener.global_position if listener != null else "none"), str(lurker.global_position if lurker != null else "none"), str(watcher.global_position if watcher != null else "none")])
+	# M5 floor-start spawn grace: the real facility spawns every enemy with the 7 s grace armed.
+	var grace_ok: bool = spawned_ok
+	if spawned_ok:
+		for e_g in [mimic, listener, lurker, watcher]:
+			var egi: Dictionary = e_g.get_state_info()
+			if float(egi.get("spawn_grace_left", 0.0)) <= 5.5 or not is_equal_approx(float(egi.get("spawn_grace_time", 0.0)), BaseEnemy.SPAWN_GRACE_TIME):
+				grace_ok = false
+	_check("Real facility enemies spawn with the 7 s floor-start grace armed (Mimic/Listener/Lurker/Watcher)", grace_ok, "mimic=%.2f listener=%.2f lurker=%.2f watcher=%.2f" % [float(mimic.get_state_info().get("spawn_grace_left", 0.0)) if mimic != null else -1.0, float(listener.get_state_info().get("spawn_grace_left", 0.0)) if listener != null else -1.0, float(lurker.get_state_info().get("spawn_grace_left", 0.0)) if lurker != null else -1.0, float(watcher.get_state_info().get("spawn_grace_left", 0.0)) if watcher != null else -1.0])
+	# The scripted integration steps below exercise AI behaviour immediately, so they opt out of the
+	# remaining grace on the already-spawned facility enemies (the grace itself is asserted above and
+	# covered in depth by the unit suite's Spawn grace section).
+	for e_z in [mimic, listener, lurker, watcher]:
+		if e_z != null:
+			e_z.set("spawn_grace_time", 0.0)
+			e_z.set("_spawn_grace_left", 0.0)
+	var keeper: Dictionary = {"active": false, "p_host": p_host, "mimic": mimic, "watcher": watcher}
 	var result: Dictionary = {}
 	if spawned_ok:
 		var local_info: Dictionary = nm.call("get_local_info") as Dictionary
@@ -1594,17 +2943,19 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		_check("Facility Mimic joined 'mimics' with a PlayerAvatar", mimic.is_in_group("mimics") and bool(mimic.get_state_info().get("has_avatar", false)))
 		var m_dis: Dictionary = mimic.get_state_info().get("disguise", {}) as Dictionary
 		_check("Facility Mimic copies the living host's roster identity (name + voice uuid)", str(m_dis.get("callsign", "")) == local_name and str(m_dis.get("voice_uuid", "")) == local_uuid, "disguise=%s local=%s/%s" % [str(m_dis.get("callsign", "")), local_name, local_uuid])
-		_check("Enemies run host AI (host_mode=true)", bool(mimic.get_state_info().get("host_mode", false)) and bool(lurker.get_state_info().get("host_mode", false)) and bool(listener.get_state_info().get("host_mode", false)))
+		_check("Enemies run host AI (host_mode=true)", bool(mimic.get_state_info().get("host_mode", false)) and bool(lurker.get_state_info().get("host_mode", false)) and bool(listener.get_state_info().get("host_mode", false)) and bool(watcher.get_state_info().get("host_mode", false)))
+		_check("Facility Watcher uses the enemy_watcher model + nameplate (sighted chest-lamp hunter)", watcher.get("_art_root") != null and watcher.get_node_or_null("Visuals/NameLabel") != null and (watcher.get_node_or_null("Visuals/NameLabel") as Label3D).text == "The Watcher" and watcher.get("_art_glow_mat") != null)
 
-		# Park the facility Mimic through the real baton-stun path so the idle probe player
-		# survives; a keeper coroutine re-applies the stun because host stun time is clamped
-		# to 10 s. It does not send director orders, so the organic action below still lands.
+		# Park the facility Mimic + Watcher through the real baton-stun path so the idle probe player
+		# survives; a keeper coroutine re-applies the stun because host stun time is clamped to 10 s.
+		# It does not send director orders, so the organic action below still lands.
 		mimic.receive_director_action({"type": "silent"})
 		_fac_stun_enemy(mimic, 10.0)
+		_fac_stun_enemy(watcher, 10.0)
 		keeper["active"] = true
 		_fac_mimic_keeper(keeper)
 		await _sim_seconds(p_host, 0.15)
-		_check("Facility Mimic parked in STUNNED while the solo checks run", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "state=%d" % int(mimic.get_state_info().get("state_id", -1)))
+		_check("Facility Mimic + Watcher parked in STUNNED while the solo checks run", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED and int(watcher.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "mimic=%d watcher=%d" % [int(mimic.get_state_info().get("state_id", -1)), int(watcher.get_state_info().get("state_id", -1))])
 
 		# ===================================================================
 		# STEP 1: Autonomous AIDirector timer action -> Mimic voice line + subtitle
@@ -1653,6 +3004,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 			to_center = Vector3(1.0, 0.0, 0.0)
 		to_center = to_center.normalized()
 		var probe_mimic := MimicEnemy.new()
+		_no_grace(probe_mimic)
 		probe_mimic.name = "ProbeMimic"
 		probe_mimic.position = home_pos + to_center * 4.2
 		probe_mimic.setup_enemy("ProbeMimic", 1)
@@ -1667,13 +3019,20 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		var amb_info: Dictionary = probe_mimic.get_state_info()
 		_check("Ambush directive sets director_type + aggressive + speaking flags", str(amb_info.get("director_type", "")) == "ambush" and (int(amb_info.get("flags", 0)) & (BaseEnemy.FLAG_AGGRESSIVE | BaseEnemy.FLAG_SPEAKING)) == (BaseEnemy.FLAG_AGGRESSIVE | BaseEnemy.FLAG_SPEAKING), "type=%s flags=%d" % [str(amb_info.get("director_type", "")), int(amb_info.get("flags", 0))])
 		_check("Ambush line shown as a >= 2.5 s subtitle with the copied name", subtitles.size() > subs_before and _fac_has_subtitle(subtitles, local_name, ambush_line), str(subtitles))
+		# A living teammate MockPlayer stands right beside the host: the Mimic's ambush is then a
+		# normal 40-damage claw (an isolated solo host would be executed for 9999 — unit-tested).
+		var teammate: MockPlayer = _add_player(facility, 61, home_pos + Vector3(1.0, 0.0, 0.4), "Teammate", "uuid-teammate")
+		teammate.look_dir = Vector3(0.0, 0.0, 1.0)
+		await _sim_seconds(p_host, 0.05)
 		var hp_before_m: float = float(player.get("health"))
 		await _sim_seconds(p_host, 0.1)
 		var mim_hit: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_before_m - 0.01, 6.0)
 		var hp_after_m: float = float(player.get("health"))
-		_check("Mimic ambush reaches and claws the real local player for 22", mim_hit and is_equal_approx(hp_before_m - hp_after_m, 22.0), "%.1f -> %.1f" % [hp_before_m, hp_after_m])
+		_check("Mimic ambush reaches and claws the real local player for 40 (grouped: a living teammate within 9.5 m -> normal claw, not the 9999 execution)", mim_hit and is_equal_approx(hp_before_m - hp_after_m, 40.0) and bool(player.get("alive")), "%.1f -> %.1f alive=%s" % [hp_before_m, hp_after_m, str(player.get("alive"))])
 		probe_mimic.receive_director_action({"type": "silent"})
 		_fac_stun_enemy(probe_mimic, 90.0)
+		facility.remove_child(teammate)
+		teammate.queue_free()
 		_fac_heal_full(player)
 		_fac_teleport(player, home_pos)
 		probe_mimic.queue_free()
@@ -1725,10 +3084,35 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		var hp_before_l: float = float(player.get("health"))
 		await _sim_seconds(p_host, 0.1)
 		var l_emerged: bool = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("emerge_count", 0)) >= 1, 2.2)
-		var l_hit: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_before_l - 0.01, 2.8)
-		var hp_after_l: float = float(player.get("health"))
 		_check("Hidden Lurker emerges in ambush when the real player looks away", l_emerged and not lurker.is_hidden() and (int(lurker.get_state_info().get("flags", 0)) & BaseEnemy.FLAG_VISIBLE) != 0, "emerge=%d hidden=%s state=%d" % [int(lurker.get_state_info().get("emerge_count", 0)), str(lurker.is_hidden()), int(lurker.get_state_info().get("state_id", -1))])
-		_check("Lurker ambush claw damages the real local player by 28 (host-routed)", l_hit and is_equal_approx(hp_before_l - hp_after_l, 28.0), "%.1f -> %.1f" % [hp_before_l, hp_after_l])
+		# Counterplay (gaze): the Lurker telegraphs a lethal 0.8 s wind-up; turning the camera onto it
+		# aborts the ambush (flees, no damage) instead of one-shotting the real player.
+		var l_lethal: bool = await _wait_until(p_host, func() -> bool: return bool(lurker.get_state_info().get("windup_lethal", false)), 1.4)
+		_fac_look_at(player, lurker.global_position + Vector3(0.0, 0.6, 0.0))
+		await _sim_seconds(p_host, 0.5)
+		var l_abort_info: Dictionary = lurker.get_state_info()
+		_check("Lurker counterplay: turning the gaze onto the lunging Lurker aborts its lethal ambush (no damage, FLEE, host-routed)", l_lethal and is_equal_approx(float(player.get("health")), hp_before_l) and bool(player.get("alive")) and int(l_abort_info.get("abort_count", 0)) >= 1 and int(l_abort_info.get("state_id", -1)) == BaseEnemy.STATE_FLEE and not bool(l_abort_info.get("windup_lethal", true)), "lethal=%s hp=%.1f->%.1f aborts=%d state=%d" % [str(l_lethal), hp_before_l, float(player.get("health")), int(l_abort_info.get("abort_count", 0)), int(l_abort_info.get("state_id", -1))])
+		# It flees back into hiding; approach again looking away, then reveal it mid-lunge (direct
+		# damage = e.g. a gunshot) so the lethal wind-up is cancelled and it falls back to its 35 claw.
+		var l_hid_again: bool = await _wait_until(p_host, func() -> bool: return lurker.is_hidden(), 14.0)
+		var lpos2: Vector3 = lurker.global_position
+		var hide_center2: Vector3 = _fac_room_center(facility, lpos2)
+		var look_away2: Vector3 = hide_center2 - lpos2
+		look_away2.y = 0.0
+		if look_away2.length() < 0.5:
+			look_away2 = Vector3(1.0, 0.0, 0.0)
+		look_away2 = look_away2.normalized()
+		_fac_heal_full(player)
+		_fac_teleport(player, lpos2 + look_away2 * 1.7)
+		_fac_look_at(player, lpos2 + look_away2 * 12.0)
+		player.set("flashlight_on", false)
+		var hp_before_l2: float = float(player.get("health"))
+		var l_em2: bool = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("emerge_count", 0)) >= 2, 2.5)
+		var l_lethal2: bool = await _wait_until(p_host, func() -> bool: return bool(lurker.get_state_info().get("windup_lethal", false)), 1.4)
+		lurker.apply_damage_from_host(1.0, 1)   # revealed mid-lunge: ambush strike spent
+		var l_claw: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_before_l2 - 0.01, 3.5)
+		var hp_after_l2: float = float(player.get("health"))
+		_check("Lurker revealed claw damages the real local player by 35 (host-routed; ambush interrupted by damage, no 9999)", l_hid_again and l_em2 and l_lethal2 and l_claw and is_equal_approx(hp_before_l2 - hp_after_l2, 35.0) and bool(player.get("alive")), "hid=%s emerge2=%s lethal=%s %.1f -> %.1f alive=%s" % [str(l_hid_again), str(l_em2), str(l_lethal2), hp_before_l2, hp_after_l2, str(player.get("alive"))])
 		_fac_teleport(player, home_pos)
 		_fac_heal_full(player)
 		_fac_stun_enemy(lurker, 120.0)
@@ -1799,8 +3183,11 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		await _sim_seconds(p_host, 0.2)
 
 		# ===================================================================
-		# STEP 5: Listener via VoiceService.report_noise("alarm") -> chase -> claw (18)
+		# STEP 5: Listener via VoiceService.report_noise("alarm") -> lethal one-shot + FEEDING (state 8)
 		# ===================================================================
+		# A MockPlayer decoy stands at the alarm spot so the Listener's LETHAL strike lands on it
+		# (the real host stays alive): landed strike = 9999 + begin_dismembered_from_host, then the
+		# Listener feeds for ~8 s ignoring everything; a stun interrupts the feed.
 		_fac_heal_full(player)
 		var listener_pos: Vector3 = listener.global_position
 		var li_center: Vector3 = _fac_room_center(facility, listener_pos)
@@ -1812,20 +3199,40 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		# The Listener's room is a hero room (centre landmark): stand in the open near it rather
 		# than inside the keep-out ring, so the alarm noise origin is reachable on foot.
 		var li_spot: Vector3 = _fac_clear_spot_near(facility, Vector3(listener_pos.x, 0.0, listener_pos.z), li_dir, 4.0)
-		_fac_teleport(player, li_spot)
-		await _sim_seconds(p_host, 0.2)
-		var hp_before_s: float = float(player.get("health"))
-		var noise_pos: Vector3 = Vector3(player.global_position.x, 0.0, player.global_position.z)
+		var decoy: MockPlayer = _add_player(facility, 77, li_spot, "Decoy", "uuid-decoy")
+		decoy.look_dir = Vector3(0.0, 0.0, 1.0)
+		await _sim_seconds(p_host, 0.1)
+		_fac_teleport(player, home_pos)
+		var noise_pos: Vector3 = Vector3(decoy.global_position.x, 0.0, decoy.global_position.z)
 		vs.call("report_noise", 0.9, noise_pos, "alarm")
 		await _sim_seconds(p_host, 0.1)
 		var li_state: int = int(listener.get_state_info().get("state_id", -1))
-		_check("VoiceService.report_noise('alarm') alerts the real facility Listener", li_state == BaseEnemy.STATE_CHASE or li_state == BaseEnemy.STATE_ATTACK, "state=%d dist=%.2f" % [li_state, listener_pos.distance_to(noise_pos)])
-		var li_hit: bool = await _wait_until(p_host, func() -> bool: return float(player.get("health")) < hp_before_s - 0.01, 4.0)
-		var hp_after_s: float = float(player.get("health"))
-		_check("Listener hunts the noise, reaches the real player and claws for 18", li_hit and is_equal_approx(hp_before_s - hp_after_s, 18.0), "%.1f -> %.1f state=%d" % [hp_before_s, hp_after_s, int(listener.get_state_info().get("state_id", -1))])
+		_check("VoiceService.report_noise('alarm') alerts the real facility Listener", li_state == BaseEnemy.STATE_CHASE or li_state == BaseEnemy.STATE_INVESTIGATE, "state=%d dist=%.2f" % [li_state, listener_pos.distance_to(noise_pos)])
+		var li_hit: bool = await _wait_until(p_host, func() -> bool: return decoy.damage_taken > 0.0, 5.0)
+		await _sim_seconds(p_host, 0.1)
+		var li_feed: Dictionary = listener.get_state_info()
+		_check("Listener hunts the alarm and its landed strike is a lethal one-shot: decoy killed by 9999 in one blow, begin_dismembered_from_host('Listener', 8 s) called", li_hit and is_equal_approx(decoy.damage_taken, 9999.0) and not decoy.alive and decoy.damage_events.size() == 1 and decoy.dismember_calls.size() == 1 and str((decoy.dismember_calls[0] as Dictionary).get("source", "")) == "Listener" and is_equal_approx(float((decoy.dismember_calls[0] as Dictionary).get("duration", 0.0)), ListenerEnemy.FEED_DURATION), "dmg=%.0f alive=%s events=%d dismember=%s" % [decoy.damage_taken, str(decoy.alive), decoy.damage_events.size(), str(decoy.dismember_calls)])
+		_check("Real facility Listener enters FEEDING (state 8) after the kill for ~8 s", int(li_feed.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and bool(li_feed.get("feeding", false)) and float(li_feed.get("feed_remaining", 0.0)) > 7.0 and int(li_feed.get("feed_events", 0)) == 1, "state=%d feeding=%s left=%.2f events=%d" % [int(li_feed.get("state_id", -1)), str(li_feed.get("feeding", false)), float(li_feed.get("feed_remaining", 0.0)), int(li_feed.get("feed_events", 0))])
+		# The real player walks right up to the feeding Listener: ignored (no attack) while it tears the chassis.
+		var li_feed_pos: Vector3 = listener.global_position
+		var hp_feed: float = float(player.get("health"))
+		_fac_teleport(player, Vector3(li_feed_pos.x + 1.0, 0.0, li_feed_pos.z + 0.5))
+		await _sim_seconds(p_host, 0.8)
+		var li_feed2: Dictionary = listener.get_state_info()
+		_check("Feeding Listener ignores the real player standing next to it (no damage, stays anchored in state 8)", is_equal_approx(float(player.get("health")), hp_feed) and bool(player.get("alive")) and int(li_feed2.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and listener.global_position.distance_to(li_feed_pos) < 0.15 and float(li_feed2.get("feed_remaining", 0.0)) > 5.8, "hp=%.1f->%.1f state=%d left=%.2f moved=%.2f" % [hp_feed, float(player.get("health")), int(li_feed2.get("state_id", -1)), float(li_feed2.get("feed_remaining", 0.0)), listener.global_position.distance_to(li_feed_pos)])
 		_fac_teleport(player, home_pos)
+		# Stun rescue: a stun interrupts the feed immediately; after the stun it patrols/hunts, never resumes feeding.
+		_fac_stun_enemy(listener, 1.0)
+		await _sim_seconds(p_host, 0.15)
+		var li_stun: Dictionary = listener.get_state_info()
+		_check("Stun during the facility feed cancels it immediately (STUNNED, feeding cleared, 0 s remaining)", int(li_stun.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and not bool(li_stun.get("feeding", true)) and float(li_stun.get("feed_remaining", 1.0)) <= 0.0, "state=%d feeding=%s left=%.2f" % [int(li_stun.get("state_id", -1)), str(li_stun.get("feeding", true)), float(li_stun.get("feed_remaining", 1.0))])
+		await _sim_seconds(p_host, 1.2)
+		var li_resume: Dictionary = listener.get_state_info()
+		_check("After the 1 s stun ends the Listener is back to patrol/search (state 1/2), not feeding (no resume of the interrupted feed)", int(li_resume.get("state_id", -1)) != BaseEnemy.STATE_STUNNED and int(li_resume.get("state_id", -1)) != BaseEnemy.STATE_FEEDING and not bool(li_resume.get("feeding", true)), "state=%d feeding=%s" % [int(li_resume.get("state_id", -1)), str(li_resume.get("feeding", true))])
+		facility.remove_child(decoy)
+		decoy.queue_free()
 		_fac_heal_full(player)
-		await _sim_seconds(p_host, 0.2)
+		await _sim_seconds(p_host, 0.1)
 
 		# ===================================================================
 		# STEP 6: Laser Tripwire damages the standing real player + alarm noise
@@ -1835,14 +3242,14 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		var beam_a: Vector3 = tinfo.get("beam_a", Vector3.ZERO) as Vector3
 		var beam_b: Vector3 = tinfo.get("beam_b", Vector3.ZERO) as Vector3
 		var beam_mid: Vector3 = (beam_a + beam_b) * 0.5
-		var trip_dmg: float = float(tinfo.get("damage", 28.0))
+		var trip_dmg: float = float(tinfo.get("damage", 50.0))
 		var hp_before_t: float = float(player.get("health"))
 		_fac_teleport(player, Vector3(beam_mid.x, 0.0, beam_mid.z))
 		await _sim_seconds(p_host, 0.45)
 		var t_after: Dictionary = trip.get_state_info()
 		var hp_after_t: float = float(player.get("health"))
-		_check("Standing on the real Laser Tripwire damages the local player (config damage)", is_equal_approx(hp_before_t - hp_after_t, trip_dmg) and trip_dmg >= 28.0, "%.1f -> %.1f (dmg=%.1f)" % [hp_before_t, hp_after_t, trip_dmg])
-		_check("Tripwire enters its 6 s cooldown + dimmed beam state after hitting", int(t_after.get("trigger_count", 0)) == 1 and float(t_after.get("cooldown", 0.0)) > 5.0 and float(t_after.get("visual_cooldown", 0.0)) > 4.0, "triggers=%d cd=%.2f" % [int(t_after.get("trigger_count", 0)), float(t_after.get("cooldown", 0.0))])
+		_check("Standing on the real Laser Tripwire damages the local player by the tuned floor-1 value 50 (legacy plan value 28 ignored; 2 trips kill a fresh 100 HP player)", is_equal_approx(hp_before_t - hp_after_t, trip_dmg) and is_equal_approx(trip_dmg, 50.0) and bool(player.get("alive")) and trip_dmg * 2.0 >= 100.0, "%.1f -> %.1f (dmg=%.1f)" % [hp_before_t, hp_after_t, trip_dmg])
+		_check("Tripwire enters its 7 s cooldown + dimmed beam state after hitting", int(t_after.get("trigger_count", 0)) == 1 and float(t_after.get("cooldown", 0.0)) > 6.5 and float(t_after.get("visual_cooldown", 0.0)) > 6.0, "triggers=%d cd=%.2f" % [int(t_after.get("trigger_count", 0)), float(t_after.get("cooldown", 0.0))])
 		_fac_teleport(player, home_pos)
 		_fac_heal_full(player)
 		await _sim_seconds(p_host, 0.15)
@@ -1875,8 +3282,8 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		# STEP 8: Tripwire cooldown re-arm + crouch bypass with the real player
 		# ===================================================================
 		_fac_heal_full(player)
-		var rearmed: bool = await _wait_until(p_host, func() -> bool: return bool(trip.get_state_info().get("armed", false)), 7.0)
-		_check("Tripwire re-arms after its 6 s cooldown", rearmed, "cooldown=%.2f" % float(trip.get_state_info().get("cooldown", 1.0)))
+		var rearmed: bool = await _wait_until(p_host, func() -> bool: return bool(trip.get_state_info().get("armed", false)), 8.5)
+		_check("Tripwire re-arms after its 7 s cooldown", rearmed, "cooldown=%.2f" % float(trip.get_state_info().get("cooldown", 1.0)))
 		var trig_before: int = int(trip.get_state_info().get("trigger_count", 0))
 		Input.action_press("crouch")
 		var crouched_ok: bool = await _wait_until(p_host, func() -> bool: return bool(player.get("crouched")), 0.8)

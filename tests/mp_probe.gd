@@ -220,7 +220,7 @@ class MPWorker extends Node:
 		_check("host spawned proxy for client", GameSession.player_nodes.has(client_peer), "nodes=%s" % str(GameSession.player_nodes.keys()))
 		_check("client sees 2 player nodes", int(ack_hub.get("nodes", 0)) == 2, "got %s" % str(ack_hub.get("nodes", 0)))
 		var hub_inv: Variant = ack_hub.get("inv", [])
-		_check("client starting kit synced", _inv_has(hub_inv, "flashlight") and _inv_has(hub_inv, "walkie_talkie"))
+		_check("client starting kit synced (walkie only, no handheld flashlight)", _inv_has(hub_inv, "walkie_talkie") and not _inv_has(hub_inv, "flashlight"))
 
 		var peer_view: Dictionary = await _await_cmd(client_peer, "verify_peers", {}, 5.0)
 		_check("client sees host proxy + local player", bool(peer_view.get("ok", false)) and bool(peer_view.get("has_host", false)), str(peer_view))
@@ -353,7 +353,7 @@ class MPWorker extends Node:
 		_check("host received +30 Core Data", NetworkManager.get_core_data() - host_core0 == 30, "delta=%d" % (NetworkManager.get_core_data() - host_core0))
 		_check("client received +30 Core Data", int(ack_a1.get("core", 0)) - int(ack_hub.get("core", 0)) == 30, "client core %s -> %s" % [str(ack_hub.get("core", "?")), str(ack_a1.get("core", "?"))])
 		_check("client revived alive at Airlock", bool(ack_a1.get("alive", false)))
-		_check("client inventory persisted to Airlock", _inv_has(ack_a1.get("inv", []), "flashlight") and _inv_has(ack_a1.get("inv", []), "walkie_talkie"))
+		_check("client inventory persisted to Airlock", _inv_has(ack_a1.get("inv", []), "walkie_talkie") and not _inv_has(ack_a1.get("inv", []), "flashlight"))
 
 		# Autosave includes both peers.
 		await get_tree().create_timer(1.35).timeout
@@ -399,7 +399,7 @@ class MPWorker extends Node:
 		_check("client reached Facility floor 2", int(ack_f2.get("floor", -1)) == 2 and int(ack_f2.get("seed", 0)) == host_seed_f2 and host_seed_f2 != SEED_VALUE, "floor=%s seed=%s host_seed=%d" % [str(ack_f2.get("floor", "?")), str(ack_f2.get("seed", "?")), host_seed_f2])
 		_check("client kept upgrades/economy on floor 2", int(ack_f2.get("upgrades", {}).get("suit_plating", 0)) == 1 and int(ack_f2.get("research", -1)) == base_research_air + 50 and int(ack_f2.get("nodes", 0)) == 2, "ack=%s expected research=%d" % [str(ack_f2), base_research_air + 50])
 		_check("client max health persists on floor 2", is_equal_approx(float(ack_f2.get("max_hp", 0.0)), c_new_hp), "hp=%s expected=%.1f" % [str(ack_f2.get("max_hp", "?")), c_new_hp])
-		_check("client inventory persists to floor 2", _inv_has(ack_f2.get("inv", []), "flashlight") and _inv_has(ack_f2.get("inv", []), "walkie_talkie"))
+		_check("client inventory persists to floor 2", _inv_has(ack_f2.get("inv", []), "walkie_talkie") and not _inv_has(ack_f2.get("inv", []), "flashlight"))
 		_freeze_enemies()
 		var fac2: Node = GameSession.current_scene_root
 
@@ -680,7 +680,7 @@ class MPWorker extends Node:
 		inv.remove_from_slot(2)
 		inv.remove_from_slot(3)
 		await get_tree().create_timer(0.35).timeout
-		return {"ok": inv.has_item("flashlight") and inv.has_item("walkie_talkie"), "inv": inv.to_array()}
+		return {"ok": inv.has_item("walkie_talkie") and not inv.has_item("flashlight"), "inv": inv.to_array()}
 
 	func _client_arm_console_b() -> Dictionary:
 		var fac: Node = GameSession.current_scene_root
@@ -744,7 +744,7 @@ class MPWorker extends Node:
 			return {"ok": false}
 		var lp: Node = GameSession.local_player
 		var inv: Variant = lp.get("inventory") if lp != null else null
-		var inv_ok: bool = inv != null and inv.has_item("flashlight") and inv.has_item("walkie_talkie")
+		var inv_ok: bool = inv != null and inv.has_item("walkie_talkie") and not inv.has_item("flashlight")
 		return {
 			"ok": true,
 			"inserted": int(fac.get("power_cells_inserted")),

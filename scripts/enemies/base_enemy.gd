@@ -16,14 +16,19 @@ const STATE_ATTACK := 4
 const STATE_FLEE := 5
 const STATE_STUNNED := 6
 const STATE_SPECIAL := 7
+## Expansion M1 / lethality: Listener feeding on a dismembered victim (stationary, ignores noise).
+const STATE_FEEDING := 8
 
-const STATE_NAMES: Array[String] = ["idle", "patrol", "investigate", "chase", "attack", "flee", "stunned", "special"]
+const STATE_NAMES: Array[String] = ["idle", "patrol", "investigate", "chase", "attack", "flee", "stunned", "special", "feeding"]
 
 # ---- Network flag bits -----------------------------------------------------
 const FLAG_VISIBLE := 1
 const FLAG_RADIO_HIJACK := 2
 const FLAG_AGGRESSIVE := 4
 const FLAG_SPEAKING := 8
+## Expansion M1: chest lamp lit (Mimic mirrors its copied target's lamp on/off; replicated so
+## clients toggle the disguise avatar's chest lamp + additive cone). Bit 5 = 16.
+const FLAG_LAMP_ON := 16
 
 # ---- Tuning ----------------------------------------------------------------
 const STATE_SEND_INTERVAL := 0.1
@@ -59,6 +64,10 @@ const DOOR_EXIT_LEAD := 1.6
 ## rectangle (radius + wall), still counts as being at that room's door.
 const DOOR_ROOM_MARGIN := 0.9
 const DOOR_MARGIN_DOOR_RADIUS := 2.45
+## M5 fairness — floor-start spawn grace: a freshly spawned enemy holds position and does not
+## acquire targets, commit to director ambush orders or attack for this long (host only). Direct
+## damage or a stun wakes it immediately. Set `spawn_grace_time = 0` on an instance to opt out.
+const SPAWN_GRACE_TIME := 7.0
 
 @export var display_name: String = "Entity"
 @export var max_health: float = 100.0
@@ -67,6 +76,8 @@ const DOOR_MARGIN_DOOR_RADIUS := 2.45
 @export var attack_range: float = 2.0
 @export var attack_cooldown: float = 1.5
 @export var stun_duration: float = 5.0
+## Seconds of spawn grace applied when this enemy is set up (tests / special spawns may zero it).
+@export var spawn_grace_time: float = SPAWN_GRACE_TIME
 
 # ---- Public runtime state --------------------------------------------------
 var enemy_id: String = ""
@@ -122,6 +133,8 @@ var _last_noise_pos: Vector3 = Vector3.ZERO
 var _last_noise_loudness: float = 0.0
 var _last_noise_peer: int = 0
 var _last_noise_kind: String = ""
+## Host-only countdown of the floor-start spawn grace (never ticks on clients).
+var _spawn_grace_left: float = 0.0
 
 
 # ===========================================================================
@@ -151,6 +164,7 @@ func setup_enemy(new_enemy_id: String, spawn_floor_num: int) -> void:
 	_applied_visible = true
 	target_peer = 0
 	_attack_cd = 0.0
+	_spawn_grace_left = maxf(0.0, spawn_grace_time)
 	_stun_time = 0.0
 	_stun_immune_time = 0.0
 	_stun_prev_state = STATE_IDLE
@@ -202,6 +216,7 @@ func _ensure_initialized() -> void:
 		_yaw_target = rotation.y
 		_net_target_yaw = rotation.y
 		_host_mode = _compute_is_host()
+		_spawn_grace_left = maxf(0.0, spawn_grace_time)
 		net_flags = FLAG_VISIBLE
 		_reliable_flags_sent = -1
 		_applied_visible = true
@@ -285,6 +300,29 @@ func _build_visuals(root: Node3D) -> void:
 # Public API
 # ===========================================================================
 
+func _in_spawn_grace() -> bool:
+	## True while the floor-start grace is active (host only). Enemies in grace hold position and
+	## do not acquire targets, commit to ambush orders or attack.
+	return _spawn_grace_left > 0.0
+
+
+func _wake_from_spawn_grace() -> void:
+	## Direct damage or a stun ends the spawn grace immediately.
+	_spawn_grace_left = 0.0
+
+
+func _on_spawn_grace_tick(delta: float) -> void:
+	## Host-only: called instead of _ai_tick while the floor-start grace is active. Drop target
+	## locks and aggression, stand still. Subclasses may tick their non-aggressive timers here.
+	target_peer = 0
+	_set_flag(FLAG_AGGRESSIVE, false)
+	velocity.x = 0.0
+	velocity.z = 0.0
+	_stuck_check_timer = 0.0
+	_stuck_time = 0.0
+	_apply_gravity_and_slide(delta)
+
+
 func apply_noise(world_pos: Vector3, loudness: float, source_peer: int = 0, kind: String = "noise") -> void:
 	## Called on the host (or via VoiceService dispatch) when a world noise event happens.
 	if loudness <= 0.0 or not alive:
@@ -296,6 +334,9 @@ func apply_noise(world_pos: Vector3, loudness: float, source_peer: int = 0, kind
 	_last_noise_peer = source_peer
 	_last_noise_kind = kind
 	if not _is_host_mode():
+		return
+	if _in_spawn_grace():
+		# Nothing acquires targets during the floor-start grace.
 		return
 	_on_noise_heard(world_pos, loudness, source_peer, kind)
 
@@ -321,6 +362,8 @@ func apply_damage_from_host(amount: float, source_peer: int = 0) -> void:
 		return
 	if not alive or amount <= 0.0 or not is_finite(amount):
 		return
+	# Direct damage wakes the enemy out of its floor-start spawn grace.
+	_wake_from_spawn_grace()
 	health = maxf(0.0, health - amount)
 	_host_event("damaged", {"health": health, "max_health": max_health, "source_peer": source_peer, "amount": amount})
 	if health <= 0.0:
@@ -351,6 +394,8 @@ func get_state_info() -> Dictionary:
 		"host_mode": _is_host_mode(),
 		"stunned": _stun_time > 0.0,
 		"attack_cooldown_left": _attack_cd,
+		"spawn_grace_left": _spawn_grace_left,
+		"spawn_grace_time": spawn_grace_time,
 	}
 
 
@@ -413,6 +458,9 @@ func _host_tick(delta: float) -> void:
 			# other side next time (e.g. wall-hugging into a doorway jamb).
 			if _flat_distance(global_position, _sidestep_goal) > _sidestep_start_dist - SIDESTEP_PROGRESS_EPS:
 				_sidestep_sign = -_sidestep_sign
+	# Floor-start spawn grace ticks on the host only (clients never decrement it).
+	if _spawn_grace_left > 0.0:
+		_spawn_grace_left = maxf(0.0, _spawn_grace_left - delta)
 	_state_time += delta
 	if not alive:
 		_net_send_accum += delta
@@ -444,7 +492,10 @@ func _host_tick(delta: float) -> void:
 			_host_send_state()
 			_state_dirty = false
 		return
-	_ai_tick(delta)
+	if _spawn_grace_left > 0.0:
+		_on_spawn_grace_tick(delta)
+	else:
+		_ai_tick(delta)
 	# Smooth body yaw toward the AI's desired facing.
 	if not is_equal_approx(rotation.y, _yaw_target):
 		rotation.y = lerp_angle(rotation.y, _yaw_target, clampf(delta * TURN_SPEED, 0.0, 1.0))
@@ -504,6 +555,8 @@ func _host_apply_stun(duration: float, source_peer: int) -> void:
 		return
 	if _stun_time > 0.0 or state_id == STATE_STUNNED:
 		return
+	# A stun wakes the enemy out of its floor-start spawn grace.
+	_wake_from_spawn_grace()
 	var dur: float = clampf(duration, 0.5, 10.0)
 	_stun_prev_state = state_id
 	_attack_cd = maxf(_attack_cd, 0.75)
@@ -533,10 +586,13 @@ func _on_net_state_changed(_new_state: int) -> void:
 
 
 func _apply_net_flags(flags: int) -> void:
+	var changed: bool = flags != net_flags
 	net_flags = flags
 	var vis: bool = (flags & FLAG_VISIBLE) != 0
 	if vis != _applied_visible:
 		_apply_all_flags()
+	elif changed:
+		_on_flags_applied()
 
 
 func _apply_all_flags() -> void:
@@ -1019,6 +1075,66 @@ func _is_player_alive(p: Node) -> bool:
 	return true
 
 
+# ---- Chest lamp helpers (Expansion M1: the handheld flashlight item is gone; the chest lamp
+# ---- is the only player light, owned by PlayerController) ------------------------------------
+
+func _player_lamp_active(p: Node) -> bool:
+	## True when a living player's chest lamp is on with charge. Prefers the PlayerController API
+	## `is_flashlight_active()` (flashlight_on and battery > 0 and alive) and falls back to the
+	## `flashlight_on` + `flashlight_battery` properties.
+	if p == null or not is_instance_valid(p) or not _is_player_alive(p):
+		return false
+	if p.has_method("is_flashlight_active"):
+		var v: Variant = p.call("is_flashlight_active")
+		if v is bool:
+			return bool(v)
+	var on_v: Variant = p.get("flashlight_on")
+	var on: bool = on_v is bool and bool(on_v)
+	if not on:
+		return false
+	var bat_v: Variant = p.get("flashlight_battery")
+	if bat_v is float or bat_v is int:
+		return float(bat_v) > 0.0
+	return true
+
+
+func _player_lamp_range(p: Node, fallback: float = 12.0) -> float:
+	## Chest-lamp beam range of a player (PlayerController.get_light_range(), else `light_range`).
+	if p != null and is_instance_valid(p):
+		if p.has_method("get_light_range"):
+			var v: Variant = p.call("get_light_range")
+			if (v is float or v is int) and is_finite(float(v)) and float(v) > 0.0:
+				return float(v)
+		var rv: Variant = p.get("light_range")
+		if (rv is float or rv is int) and is_finite(float(rv)) and float(rv) > 0.0:
+			return float(rv)
+	return fallback
+
+
+func _is_player_crouched(p: Node) -> bool:
+	if p == null or not is_instance_valid(p):
+		return false
+	var cv: Variant = p.get("crouched")
+	if cv is bool and bool(cv):
+		return true
+	var c2: Variant = p.get("crouching")
+	if c2 is bool and bool(c2):
+		return true
+	if p.has_method("is_crouched"):
+		var c3: Variant = p.call("is_crouched")
+		if c3 is bool and bool(c3):
+			return true
+	return false
+
+
+func _player_chest_pos(p: Node, crouched: bool = false) -> Vector3:
+	## World position of a player's chest-lamp housing (the beam origin the Watcher/Lurker watch).
+	if p is Node3D:
+		var pp: Vector3 = (p as Node3D).global_position
+		return pp + Vector3(0.0, 0.85 if crouched else 1.2, 0.0)
+	return Vector3.ZERO
+
+
 func _peer_of(p: Node) -> int:
 	if p == null or not is_instance_valid(p):
 		return 0
@@ -1065,6 +1181,8 @@ func _flat_distance(a: Vector3, b: Vector3) -> float:
 func _try_attack(target: Node, _delta: float = 0.0, range_mult: float = 1.0) -> bool:
 	## Performs an immediate melee attack if target is in range and cooldown is ready.
 	## Returns true only when an attack was actually executed.
+	if _spawn_grace_left > 0.0:
+		return false
 	if target == null or not is_instance_valid(target) or not (target is Node3D):
 		return false
 	if not _is_player_alive(target):
@@ -1094,7 +1212,7 @@ func _on_attack_performed(_target: Node) -> void:
 
 
 func _try_attack_nearest_in_range() -> bool:
-	if _attack_cd > 0.0:
+	if _spawn_grace_left > 0.0 or _attack_cd > 0.0:
 		return false
 	for p in _get_living_players():
 		if _try_attack(p):

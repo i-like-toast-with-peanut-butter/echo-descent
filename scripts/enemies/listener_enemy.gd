@@ -5,21 +5,39 @@ extends BaseEnemy
 ## noise origin; it attacks anything close while alerted, then searches briefly and
 ## returns to patrol. Contract: ROADMAP.md §5.12.
 
-const NOISE_SCORE_THRESHOLD := 0.035
-const LOSE_TARGET_TIME := 4.0
+## Blind, acoustic-only hunter: it maps the facility by sound alone (no lamp/sight detection).
+## M5 fairness: tighter hearing (0.05 -> fresh range 20 m), longer trail memory (6 s).
+## Lethality retune: a LANDED strike is always lethal (9999 — kills 100 HP or 190 HP in one blow):
+## silence is the only defense. The blow is telegraphed (0.85 s first-contact wind-up, 0.55 s
+## follow-up swings, 1.8 s cooldown). After a kill it stays occupied tearing the victim's robot
+## chassis apart for FEED_DURATION (~8 s, state 8), ignoring everything — survivors can escape or
+## interrupt it with a Stun Baton (a stun cancels the feed immediately).
+const NOISE_SCORE_THRESHOLD := 0.05
+const LOSE_TARGET_TIME := 6.0
 const SEARCH_TIME := 4.0
 const PATROL_RADIUS := 6.0
 const PATROL_MIN_RADIUS := 2.0
 const ATTACK_ANIM_TIME := 0.45
+## Attack telegraph: the first swing of an engagement takes ENGAGE_WINDUP_TIME before it can land;
+## follow-up swings use WINDUP_TIME. The cooldown starts with the wind-up, so hit-to-hit spacing
+## is max(attack_cooldown, wind-up).
+const ENGAGE_WINDUP_TIME := 0.85
+const WINDUP_TIME := 0.55
+const WINDUP_REACH_SLACK := 0.45
+## Nominal listed strike stat (used as the printed bestiary figure); the landed blow is lethal.
+const STRIKE_DAMAGE := 40.0
+const LETHAL_STRIKE_DAMAGE := 9999.0
+const ATTACK_COOLDOWN := 1.8
+## How long the Listener stays occupied dismembering a victim's chassis after a lethal strike.
+const FEED_DURATION := 8.0
 const NOISE_VERTICAL_LIMIT := 4.0
 const ART_SONAR_BASE_ENERGY := 1.02
 const ART_LUNGE_TIME := 0.28
-## World nameplate: clearly above the head / ear fan (model top ~2.08 m, ears peak ~2.11 m when
-## flared) so it never overlaps the chest in the torch beam. Same billboard convention as the
-## Mimic / player nameplates (unshaded, outlined, world-scaled).
-const ART_NAME_LABEL_Y := 2.42
-const ART_NAME_LABEL_FONT := 36
-const ART_NAME_LABEL_PIXEL := 0.0036
+## Tearing animation (feeding) tuning — deterministic, headless-safe procedural offsets.
+const FEED_HUNCH := 0.42
+const FEED_BOB_AMP := 0.05
+const FEED_LUNGE_Z := 0.16
+const FEED_GLOW_BASE := 1.45
 ## Instance-local restyle of the imported organics (imported GLB: Flesh_Pale 0.64,0.65,0.62;
 ## Bone 0.71,0.68,0.60; Membrane 0.49,0.55,0.49 emitting). They read near-white under the
 ## flashlight, so tone them to a sickly pale grey-green / darker bone and pull the ear-membrane
@@ -31,6 +49,8 @@ const ART_MEMBRANE_GLOW := 0.55
 
 ## A noise qualifies when `loudness / max(1, distance) >= hearing_threshold`.
 var hearing_threshold: float = NOISE_SCORE_THRESHOLD
+## Seconds spent feeding on a victim after a lethal strike (exported; tests may shorten it).
+@export var feed_duration: float = FEED_DURATION
 
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _target_pos: Vector3 = Vector3.ZERO
@@ -48,23 +68,38 @@ var _patrol_wait: float = 0.0
 var _attack_anim: float = 0.0
 var _fx_swing: float = 0.0
 var _noise_events: int = 0
+var _windup_remaining: float = -1.0
+var _windup_target_peer: int = 0
+var _first_contact: bool = true
+
+# Feeding (post-kill dismemberment, state 8)
+var _feeding: bool = false
+var _feed_left: float = 0.0
+var _feed_target_peer: int = 0
+var _feed_facing_pos: Vector3 = Vector3.ZERO
+var _feed_anim_time: float = 0.0
+var _feed_events: int = 0
+var _feed_events_recv: int = 0
+var _feed_pose_active: bool = false
 
 # Art pack (Blender GLB) state. Null when the model is missing -> primitive fallback is used.
 var _art_root: Node3D = null
 var _art_ears: Node3D = null
+var _art_claws: Node3D = null
 var _art_sonar_glow: Node3D = null
 var _art_glow_mat: StandardMaterial3D = null
-var _art_name_label: Label3D = null
 var _art_time: float = 0.0
+var _claws_rest_pos: Vector3 = Vector3.ZERO
+var _claws_rest_rot: Vector3 = Vector3.ZERO
 
 
 func _init() -> void:
 	display_name = "Listener"
 	max_health = 70.0
 	move_speed = 4.8
-	attack_damage = 18.0
+	attack_damage = STRIKE_DAMAGE
 	attack_range = 1.9
-	attack_cooldown = 1.2
+	attack_cooldown = ATTACK_COOLDOWN
 	stun_duration = 5.0
 
 
@@ -83,6 +118,14 @@ func _setup_enemy() -> void:
 	_has_patrol_target = false
 	_patrol_wait = 0.6
 	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target_peer = 0
+	_first_contact = true
+	_feeding = false
+	_feed_left = 0.0
+	_feed_target_peer = 0
+	_feed_anim_time = 0.0
+	_feed_pose_active = false
 	var listening: bool = _is_host_mode()
 	if listening and state_id == STATE_IDLE:
 		_set_state(STATE_PATROL)
@@ -107,7 +150,11 @@ func _build_visuals(root: Node3D) -> void:
 		root.add_child(art)
 		_art_root = art
 		_art_ears = ArtLibrary.find_part(art, "Listener_Ears")
+		_art_claws = ArtLibrary.find_part(art, "Listener_Claws")
 		_art_sonar_glow = ArtLibrary.find_part(art, "Listener_SonarGlow")
+		if _art_claws != null:
+			_claws_rest_pos = _art_claws.position
+			_claws_rest_rot = _art_claws.rotation
 		# Localize the glow material for this instance (GLB materials are shared across instances).
 		_art_glow_mat = _localize_art_material(_art_sonar_glow, "E_Bio_Green")
 		if _art_glow_mat != null:
@@ -117,7 +164,7 @@ func _build_visuals(root: Node3D) -> void:
 		_style_art_organic(art)
 	else:
 		_build_primitive_visuals(root)
-	_build_name_label(root)
+	# No world-space nameplate / floating tag on the Listener (identity is visual-only).
 
 
 func _style_art_organic(art: Node3D) -> void:
@@ -128,16 +175,6 @@ func _style_art_organic(art: Node3D) -> void:
 	ArtMaterials.restyle(art, "Flesh_Pale", ART_SKIN_TINT, -1.0, "albedo", false)
 	ArtMaterials.restyle(art, "Bone", ART_BONE_TINT, -1.0, "albedo", false)
 	ArtMaterials.restyle(art, "Membrane", ART_MEMBRANE_TINT, ART_MEMBRANE_GLOW, "both", false)
-
-
-func _build_name_label(root: Node3D) -> void:
-	## Billboarded world nameplate above the head. Lives under the visual root, so death
-	## (BaseEnemy clears FLAG_VISIBLE -> _visual_root hidden) hides it; _update_art_life also
-	## toggles it explicitly with `alive`.
-	if root == null:
-		return
-	_art_name_label = _add_label(root, display_name, Vector3(0.0, ART_NAME_LABEL_Y, 0.0), Color(0.86, 0.93, 0.84, 0.95), ART_NAME_LABEL_FONT, ART_NAME_LABEL_PIXEL, true)
-	_art_name_label.name = "NameLabel"
 
 
 func _build_primitive_visuals(root: Node3D) -> void:
@@ -188,10 +225,70 @@ func _process(delta: float) -> void:
 	# Visual-only attack lunge (host and clients).
 	if _fx_swing > 0.0:
 		_fx_swing = maxf(0.0, _fx_swing - delta)
+	if _is_feeding_visual():
+		# Tearing animation: deterministic procedural offsets driven by the local feed clock.
+		_feed_anim_time += delta
+		_apply_feed_pose()
+		_update_art_life(delta)
+		return
+	if _feed_pose_active:
+		_reset_feed_pose()
 	if _visual_root != null and is_instance_valid(_visual_root):
 		var target_rot: float = -0.38 * clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
 		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
 	_update_art_life(delta)
+
+
+# ---- Feeding visuals (tearing the victim's chassis apart) -----------------------------------
+
+func _is_feeding_visual() -> bool:
+	## True on the host while `_feeding` and on clients while the replicated state is STATE_FEEDING
+	## (or a reliable feed event arrived).
+	if _feeding and _feed_left > 0.0:
+		return true
+	return state_id == STATE_FEEDING and alive and _feed_left > 0.0
+
+
+func _apply_feed_pose() -> void:
+	## Hunched-forward lunge bob, alternating claw rips, ear/sonar twitch pulses and periodic
+	## jitter bursts — pure Node3D transforms keyed off `_feed_anim_time` (no skeleton, headless-safe).
+	var t: float = _feed_anim_time
+	var burst: float = pow(maxf(0.0, sin(t * 4.2)), 6.0)
+	var jitter := Vector3(sin(t * 57.0), sin(t * 71.0), sin(t * 63.0)) * (0.03 * burst)
+	var rip: float = sin(t * 10.4)
+	var rip_abs: float = 0.5 + 0.5 * sin(t * 20.8)
+	if _visual_root != null and is_instance_valid(_visual_root):
+		_visual_root.position = Vector3(0.0, -0.14 + FEED_BOB_AMP * sin(t * 7.0) + jitter.y, -FEED_LUNGE_Z + 0.07 * sin(t * 6.5) + jitter.z)
+		_visual_root.rotation.x = FEED_HUNCH + 0.14 * sin(t * 8.6) + 0.05 * burst * sin(t * 44.0)
+		_visual_root.rotation.z = 0.06 * rip + jitter.x
+	if _art_claws != null and is_instance_valid(_art_claws):
+		_art_claws.position = _claws_rest_pos + Vector3(0.11 * rip, 0.10 * rip_abs + 0.04 * burst, 0.09 * cos(t * 10.4)) + jitter
+		_art_claws.rotation = _claws_rest_rot + Vector3(0.16 * rip_abs, 0.10 * rip, 0.20 * rip)
+	var ear_twitch: float = 0.94 + 0.06 * sin(t * 16.0) + 0.05 * absf(sin(t * 23.0)) + 0.08 * burst
+	if _art_ears != null and is_instance_valid(_art_ears):
+		_art_ears.scale = Vector3(ear_twitch + 0.04 * rip, ear_twitch, ear_twitch)
+	if _art_sonar_glow != null and is_instance_valid(_art_sonar_glow):
+		_art_sonar_glow.scale = Vector3.ONE * ear_twitch
+	if _art_glow_mat != null:
+		_art_glow_mat.emission_energy_multiplier = maxf(0.0, FEED_GLOW_BASE + 0.35 * sin(t * 14.0) + 1.25 * burst)
+	_feed_pose_active = true
+
+
+func _reset_feed_pose() -> void:
+	## Restores the neutral pose/offsets after feeding ends (or on stun/death).
+	_feed_pose_active = false
+	_feed_anim_time = 0.0
+	if _visual_root != null and is_instance_valid(_visual_root):
+		_visual_root.position = Vector3.ZERO
+		_visual_root.rotation.x = 0.0
+		_visual_root.rotation.z = 0.0
+	if _art_claws != null and is_instance_valid(_art_claws):
+		_art_claws.position = _claws_rest_pos
+		_art_claws.rotation = _claws_rest_rot
+	if _art_ears != null and is_instance_valid(_art_ears):
+		_art_ears.scale = Vector3.ONE
+	if _art_sonar_glow != null and is_instance_valid(_art_sonar_glow):
+		_art_sonar_glow.scale = Vector3.ONE
 
 
 func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMaterial3D:
@@ -214,11 +311,12 @@ func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMateri
 func _update_art_life(delta: float) -> void:
 	## Deterministic sonar-ear flare + bio-glow pulse driven by replicated state
 	## (art model only; primitive fallback simply has no nodes to animate).
-	if _art_name_label != null and is_instance_valid(_art_name_label):
-		_art_name_label.visible = alive
 	if _art_root == null or not is_instance_valid(_art_root):
 		return
 	_art_time += delta
+	if _is_feeding_visual():
+		# Pose, claws, ears and sonar pulse are driven by _apply_feed_pose().
+		return
 	var ear_scale: float = 1.0
 	var glow_energy: float = 0.85
 	if not alive:
@@ -256,6 +354,13 @@ func apply_noise(world_pos: Vector3, loudness: float, source_peer: int = 0, kind
 		return
 	if not alive or not _initialized or not _setup_done:
 		return
+	if _in_spawn_grace():
+		# Floor-start grace: nothing acquires targets from noise yet.
+		return
+	if _feeding or state_id == STATE_FEEDING:
+		# Feeding on a carcass: completely occupied, deaf to everything until the feed ends (or a
+		# stun / damage interrupts it).
+		return
 	if _stun_time > 0.0 or state_id == STATE_STUNNED:
 		return
 	if loudness <= 0.0 or not is_finite(loudness):
@@ -279,6 +384,9 @@ func apply_noise(world_pos: Vector3, loudness: float, source_peer: int = 0, kind
 	_searching = false
 	_search_timer = 0.0
 	_has_search_point = false
+	# A fresh hunt opens with the longer engage wind-up; a continued hunt keeps the normal swing.
+	if not already_hunting:
+		_first_contact = true
 	target_peer = source_peer if source_player != null else 0
 	# A noisy living player triggers a chase; faint or sourceless noises are investigated.
 	if source_player != null and (score >= threshold * 1.25 or dist <= 8.0 or already_hunting):
@@ -293,6 +401,11 @@ func apply_noise(world_pos: Vector3, loudness: float, source_peer: int = 0, kind
 # ===========================================================================
 
 func _ai_tick(delta: float) -> void:
+	if _tick_attack_windup(delta):
+		return
+	if _feeding:
+		_tick_feeding(delta)
+		return
 	if _attack_anim > 0.0:
 		_attack_anim -= delta
 		_hold_position(delta)
@@ -313,6 +426,175 @@ func _ai_tick(delta: float) -> void:
 			_tick_patrol(delta)
 
 
+func _on_spawn_grace_tick(delta: float) -> void:
+	## Floor-start grace: ignore noises/targets, no wind-up, stand still.
+	_has_target = false
+	_searching = false
+	_noise_timer = 0.0
+	_search_timer = 0.0
+	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target_peer = 0
+	if _feeding or _feed_pose_active:
+		_feeding = false
+		_feed_left = 0.0
+		_feed_target_peer = 0
+		_reset_feed_pose()
+	super._on_spawn_grace_tick(delta)
+
+
+# ===========================================================================
+# Feeding (post-kill dismemberment, state 8)
+# ===========================================================================
+
+func is_feeding() -> bool:
+	return _feeding
+
+
+func _begin_feeding(victim_peer: int, victim_pos: Vector3) -> void:
+	## Enters STATE_FEEDING for `feed_duration` seconds anchored at the strike position: stands
+	## still facing the victim, drops targets/aggression, ignores noise and attacks nobody else.
+	_feeding = true
+	_feed_left = maxf(0.5, feed_duration)
+	_feed_target_peer = victim_peer
+	_feed_facing_pos = victim_pos
+	_feed_anim_time = 0.0
+	_feed_events += 1
+	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target_peer = 0
+	_has_target = false
+	_searching = false
+	_noise_timer = 0.0
+	_search_timer = 0.0
+	_has_search_point = false
+	target_peer = 0
+	_set_flag(FLAG_AGGRESSIVE, false)
+	velocity.x = 0.0
+	velocity.z = 0.0
+	_face_point(victim_pos)
+	rotation.y = _yaw_target
+	_set_state(STATE_FEEDING)
+	# Reliable feed event so clients orient + animate for the full duration.
+	_host_event("listener_feed", {"pos": global_position, "duration": _feed_left, "target_peer": victim_peer, "facing": _yaw_target})
+	_state_dirty = true
+
+
+func _tick_feeding(delta: float) -> void:
+	## Host-only: counts down the feed. No movement, no targeting, no attacks on anyone else.
+	_feed_left = maxf(0.0, _feed_left - delta)
+	velocity.x = 0.0
+	velocity.z = 0.0
+	_stuck_check_timer = 0.0
+	_stuck_time = 0.0
+	_apply_gravity_and_slide(delta)
+	var vp: Vector3 = _feed_facing_pos
+	var vp_node: Node = _get_player_by_peer(_feed_target_peer) if _feed_target_peer > 0 else null
+	if vp_node != null and is_instance_valid(vp_node) and vp_node is Node3D:
+		vp = (vp_node as Node3D).global_position
+		_feed_facing_pos = vp
+	_face_point(vp)
+	_set_state(STATE_FEEDING)
+	target_peer = 0
+	_has_target = false
+	_searching = false
+	_noise_timer = 0.0
+	if _feed_left <= 0.0:
+		_end_feeding(STATE_PATROL)
+
+
+func _end_feeding(resume_state: int = STATE_PATROL) -> void:
+	## Leaves the feeding state (timer expiry, stun interrupt or damage interrupt). A fresh hunt
+	## gets the long first-contact wind-up again; nothing resumes the interrupted feed.
+	var was_feeding: bool = _feeding
+	_feeding = false
+	_feed_left = 0.0
+	_feed_target_peer = 0
+	_feed_anim_time = 0.0
+	_first_contact = true
+	_has_target = false
+	_searching = false
+	target_peer = 0
+	_noise_timer = 0.0
+	_search_timer = 0.0
+	_has_patrol_target = false
+	_patrol_wait = 0.5
+	_reset_feed_pose()
+	if was_feeding:
+		_host_event("listener_feed_end", {})
+	_set_state(resume_state)
+
+
+func _try_begin_attack() -> bool:
+	## Starts a telegraphed claw wind-up when a living player is inside attack range and the
+	## cooldown is ready. Returns true when a swing (or wind-up) owns this tick.
+	if _windup_remaining >= 0.0 or _attack_cd > 0.0 or _spawn_grace_left > 0.0:
+		return false
+	for p in _get_living_players():
+		if p is Node3D and _flat_distance(global_position, (p as Node3D).global_position) <= attack_range:
+			_begin_attack_windup(p)
+			return true
+	return false
+
+
+func _begin_attack_windup(target: Node) -> void:
+	_windup_remaining = ENGAGE_WINDUP_TIME if _first_contact else WINDUP_TIME
+	_first_contact = false
+	_windup_target_peer = _peer_of(target)
+	_attack_cd = attack_cooldown
+	velocity.x = 0.0
+	velocity.z = 0.0
+	_stuck_check_timer = 0.0
+	_stuck_time = 0.0
+	if target is Node3D:
+		_face_point((target as Node3D).global_position)
+	_set_state(STATE_ATTACK)
+	_host_event("windup", {"target_peer": _windup_target_peer, "duration": _windup_remaining})
+
+
+func _tick_attack_windup(delta: float) -> bool:
+	## Counts down an active claw wind-up; resolves the hit when it expires. True while winding up.
+	if _windup_remaining < 0.0:
+		return false
+	_windup_remaining -= delta
+	_hold_position(delta)
+	var t: Node = _get_player_by_peer(_windup_target_peer)
+	if t != null and is_instance_valid(t) and t is Node3D:
+		_face_point((t as Node3D).global_position)
+	_set_state(STATE_ATTACK)
+	if _windup_remaining <= 0.0:
+		_windup_remaining = -1.0
+		_resolve_attack_windup(t)
+	return true
+
+
+func _resolve_attack_windup(target: Node) -> void:
+	## Resolves a claw wind-up. A landed strike is LETHAL (9999): the victim's chassis is torn apart
+	## (`begin_dismembered_from_host` when Gameplay provides it) and the Listener begins feeding.
+	var hit: bool = false
+	var wpeer: int = _windup_target_peer
+	if target != null and is_instance_valid(target) and _is_player_alive(target) and target is Node3D:
+		var tpos: Vector3 = (target as Node3D).global_position
+		if _flat_distance(global_position, tpos) <= attack_range + WINDUP_REACH_SLACK:
+			if target.has_method("apply_damage_from_host"):
+				target.call("apply_damage_from_host", LETHAL_STRIKE_DAMAGE, display_name)
+				# Guarded: Gameplay's PlayerController tears the robot chassis into flying parts
+				# (networked + fade/free) — optional so early tests without the method still run.
+				if target.has_method("begin_dismembered_from_host"):
+					target.call("begin_dismembered_from_host", display_name, feed_duration)
+				hit = true
+				_host_event("attack", {"target_peer": wpeer, "damage": LETHAL_STRIKE_DAMAGE, "hit": true, "lethal": true})
+				_face_point(tpos)
+				rotation.y = _yaw_target
+				_begin_feeding(wpeer, tpos)
+				return
+	_windup_target_peer = 0
+	_host_event("attack", {"target_peer": wpeer, "damage": attack_damage, "hit": hit, "lethal": false})
+	# Whiffed (target stepped out of reach): recover briefly, keep hunting.
+	_attack_anim = ATTACK_ANIM_TIME
+	_set_state(STATE_CHASE if target_peer != 0 else STATE_INVESTIGATE)
+
+
 func _tick_hunt(delta: float) -> void:
 	_noise_timer += delta
 	if _searching:
@@ -322,7 +604,7 @@ func _tick_hunt(delta: float) -> void:
 		_begin_search()
 		_tick_search(delta)
 		return
-	if _try_attack_nearest_in_range():
+	if _try_begin_attack():
 		return
 	var goal: Vector3 = _target_pos if _has_target else global_position
 	var arrive: float = 0.7
@@ -347,7 +629,7 @@ func _begin_search() -> void:
 
 
 func _tick_search(delta: float) -> void:
-	if _try_attack_nearest_in_range():
+	if _try_begin_attack():
 		return
 	_search_timer -= delta
 	if _search_timer <= 0.0:
@@ -362,8 +644,10 @@ func _tick_search(delta: float) -> void:
 		_search_point = _search_origin + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
 		_search_point.y = global_position.y
 		_has_search_point = true
+	# Path-following (floor paths), not direct steering: a search point across a wall/doorway is
+	# routed through the doorway instead of grinding into the wall.
 	if _flat_distance(global_position, _search_point) > 0.45 and _stuck_time < 1.2:
-		_move_towards(_search_point, maxf(1.8, move_speed * 0.6), delta, 0.4, false, true)
+		_move_towards(_search_point, maxf(1.8, move_speed * 0.6), delta, 0.4, true, true)
 	elif _stuck_time >= 1.2:
 		_has_search_point = false
 		_hold_position(delta)
@@ -377,6 +661,7 @@ func _end_search() -> void:
 	_has_target = false
 	target_peer = 0
 	_noise_timer = 0.0
+	_first_contact = true
 	_has_patrol_target = false
 	_patrol_wait = 0.5
 	_set_state(STATE_PATROL)
@@ -427,6 +712,23 @@ func _on_attack_performed(target: Node) -> void:
 
 func _on_stunned(duration: float) -> void:
 	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target_peer = 0
+	# Stun interrupt: a feeding Listener drops the carcass at once; when the stun ends it resumes
+	# as PATROL (base restores _stun_prev_state) and never resumes the interrupted feed.
+	if _feeding or state_id == STATE_FEEDING or _stun_prev_state == STATE_FEEDING:
+		_feeding = false
+		_feed_left = 0.0
+		_feed_target_peer = 0
+		_feed_anim_time = 0.0
+		_reset_feed_pose()
+		_first_contact = true
+		_has_target = false
+		_searching = false
+		_noise_timer = 0.0
+		target_peer = 0
+		if _stun_prev_state == STATE_FEEDING:
+			_stun_prev_state = STATE_PATROL
 	super._on_stunned(duration)
 
 
@@ -435,9 +737,68 @@ func _on_stun_ended() -> void:
 		_patrol_wait = 0.2
 
 
-func _on_enemy_event(kind: String, _data: Dictionary) -> void:
-	if kind == "attack":
-		_fx_swing = 0.28
+func apply_damage_from_host(amount: float, source_peer: int = 0) -> void:
+	## Direct damage also interrupts a feed (normal wake behaviour): it leaves the carcass and
+	## hunts/investigates instead of continuing to tear.
+	var was_feeding: bool = _feeding
+	super.apply_damage_from_host(amount, source_peer)
+	if was_feeding and alive:
+		_end_feeding(STATE_INVESTIGATE)
+
+
+func _windup_reset_on_death() -> void:
+	_feeding = false
+	_feed_left = 0.0
+	_feed_target_peer = 0
+	_windup_remaining = -1.0
+	_windup_target_peer = 0
+	_attack_anim = 0.0
+	_reset_feed_pose()
+
+
+func _on_net_state_changed(new_state: int) -> void:
+	## Clients: mirror the replicated feeding state (state 8 -> tearing animation; leaving it resets).
+	if new_state == STATE_FEEDING:
+		if not _feeding:
+			_feeding = true
+			_feed_left = maxf(0.5, feed_duration)
+			_feed_anim_time = 0.0
+	elif _feeding and not _is_host_mode():
+		_feeding = false
+		_feed_left = 0.0
+		_reset_feed_pose()
+
+
+func _on_enemy_event(kind: String, data: Dictionary) -> void:
+	match kind:
+		"attack":
+			_fx_swing = 0.28
+		"listener_feed":
+			# Reliable feed start (runs on clients; the host's local handler runs too and keeps the
+			# same timers in step). Clients orient + animate from this event.
+			_feed_events_recv += 1
+			if not _is_host_mode():
+				_feeding = true
+				_feed_left = maxf(0.5, _as_float(data.get("duration", feed_duration), feed_duration))
+				_feed_target_peer = _as_int(data.get("target_peer", 0), 0)
+				_feed_anim_time = 0.0
+				var facing_v: Variant = data.get("facing", null)
+				if facing_v is float or facing_v is int:
+					rotation.y = float(facing_v)
+		"listener_feed_end":
+			_feed_events_recv += 1
+			if not _is_host_mode():
+				_feeding = false
+				_feed_left = 0.0
+				_feed_target_peer = 0
+				_reset_feed_pose()
+		"death":
+			_feeding = false
+			_feed_left = 0.0
+			_feed_target_peer = 0
+			_reset_feed_pose()
+		_:
+			pass
 
 
 # ===========================================================================
@@ -453,19 +814,30 @@ func get_state_info() -> Dictionary:
 	info["search_timer"] = _search_timer
 	info["hearing_threshold"] = hearing_threshold
 	info["noise_events"] = _noise_events
+	info["windup_remaining"] = _windup_remaining
+	info["first_contact"] = _first_contact
+	info["lethal_strike"] = true
+	info["strike_damage"] = LETHAL_STRIKE_DAMAGE
+	info["feeding"] = _feeding
+	info["feed_remaining"] = _feed_left
+	info["feed_duration"] = feed_duration
+	info["feed_events"] = _feed_events
+	info["feed_events_recv"] = _feed_events_recv
+	info["feed_anim_time"] = _feed_anim_time
+	info["feed_pose_active"] = _feed_pose_active
 	return info
 
 
 static func get_bestiary_entry() -> Dictionary:
 	var tips: Array[String] = [
-		"Walk or crouch in open corridors — sprint footsteps hand it a precise fix on your position.",
+		"Walk or crouch in open corridors — sprint footsteps hand it a precise fix on your position. A landed strike is lethal: silence is your only armor.",
+		"A landed strike is lethal. After a kill it spends ~8 seconds tearing the chassis apart — use that window to escape or stun it.",
 		"Tripwires and alarms ring like a dinner bell: crouch under the beam or avoid the corridor entirely.",
-		"When it reaches your last noise, freeze and stay silent for a few seconds until it loses interest.",
-		"A stunned Listener is harmless for five seconds — use that window to relocate quietly.",
+		"A stunned Listener is harmless for five seconds — use that window to relocate quietly, or to interrupt it while it feeds.",
 	]
 	return {
 		"name": "Listener",
 		"category": "enemy",
-		"lore": "Blind, gaunt and entirely without eyes, it maps the dark by sound alone. Sprint footsteps, panicked voices and shrieking alarms pull it across the facility with terrifying speed, and it claws at anything that moves too close.",
+		"lore": "Blind, gaunt and entirely without eyes, it maps the dark by sound alone — your chest lamp means nothing to it. Sprint footsteps, panicked voices and shrieking alarms pull it across the facility with terrifying speed, and one landed claw strike kills outright, whether you wear 100 or 190 points of chassis armor. Freeze and fall silent before the swing lands and it loses you again. When it does kill, it stays hunched over the wreck for ~8 seconds, tearing the robot chassis apart — the only window for the rest of the squad to escape or stun it.",
 		"survival_tips": tips,
 	}

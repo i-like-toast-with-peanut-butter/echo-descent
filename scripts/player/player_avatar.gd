@@ -6,15 +6,18 @@ extends Node3D
 ## tintable Suit_Base / Suit_Dark panels, four swappable visor meshes, chest-mounted lamp,
 ## pack LEDs) when available, otherwise the procedural primitive humanoid.
 ##
-## Common to both paths: billboard callsign nameplate `Label3D`, chest-lamp `SpotLight3D`
-## flashlight (`operator_chest_lamp` lens; legacy `operator_shoulder_lamp` fallback), radio
-## LED feedback, `_body` wrapper for crouch lean / first-person hiding.
+## Common to both paths: chest-lamp `SpotLight3D` flashlight (`operator_chest_lamp` lens; legacy
+## `operator_shoulder_lamp` fallback), radio LED feedback, `_body` wrapper for crouch lean /
+## first-person hiding. No world-space floating tags: there is NO callsign nameplate above the
+## avatar (players, remote proxies and Mimic copies are identified purely by chassis / paint /
+## visor / chest lamp / backpack and the HUD squad list). `callsign` stays as data only and
+## `get_nameplate_node()` always returns null (legacy, null-safe).
 ##
 ## Views:
 ##  - remote proxy / Mimic: full third-person avatar with its own chest light (`set_first_person(false)`);
 ##  - local player: `set_first_person_view(true)` + `set_external_flashlight(true)` keeps the
-##    torso / pelvis / legs / left arm visible as a first-person body (helmet, visors and
-##    nameplate hidden, shadows off) while PlayerController owns the camera-aimed chest beam;
+##    torso / pelvis / legs / left arm visible as a first-person body (helmet and visors hidden,
+##    shadows off) while PlayerController owns the camera-aimed chest beam;
 ##    `set_viewmodel_active(true)` hides the body right arm when the viewmodel hand holds an item;
 ##  - legacy `set_first_person(true)` still hides the whole body.
 ##
@@ -36,7 +39,7 @@ const VISOR_COLORS := {
 }
 
 const CROUCH_DROP := 0.42
-const NAME_HEIGHT := 2.1
+## (Removed) NAME_HEIGHT for the old floating callsign nameplate - no world-space player tag exists.
 ## Local first-person body offset (relative to the normal standing pose): the body is lowered and
 ## nudged slightly forward so the collar sits well below the eye camera (eye 1.68) and the forward
 ## view stays clean at rest; looking down (~-0.5 rad) reads the chest lamp, chest and legs.
@@ -72,8 +75,12 @@ const FP_BODY_PALETTE := {
 }
 
 # ---- Flashlight (dim-bunker tuning per ART_DIRECTION §4.2 / §11.1) --------
-const LIGHT_ENERGY := 3.0
-const LIGHT_ANGLE := 28.0
+## Chest-lamp beam tuning shared by remote / Mimic avatars (mirrors PlayerController's SPOT_*:
+## tight 22 deg focused line, 4.1 energy, long-ish falloff 1.05, hot-centre angle attenuation 1.2).
+const LIGHT_ENERGY := 4.1
+const LIGHT_ANGLE := 22.0
+const LIGHT_ATTENUATION := 1.05
+const LIGHT_ANGLE_ATTENUATION := 1.2
 const LIGHT_COLOR := Color(1.0, 0.88, 0.70, 1.0)
 
 # ---- Art pack (Blender GLB) integration ----------------------------------
@@ -102,6 +109,66 @@ const FP_LENS_GLOW_ON_ALBEDO := Color(0.62, 0.46, 0.26, 1.0)
 const FP_LENS_GLOW_SCALE := Vector3(1.0, 0.86, 0.56)   # flattened dome over the lens disc (lamp-local)
 const ART_WARM_EMITTER_COLOR := Color(1.0, 0.70, 0.40, 1.0)
 const ART_WARM_EMITTER_ON_ENERGY := 1.1
+## ---- Chest-lamp beam cone + aim clamp (Expansion M1) -------------------------------------------
+## Art FX helper (additive `chest_lamp_cone` shader wrapper); optional - the avatar falls back to a
+## built-in subtle additive cone mesh when it is missing.
+const ART_FX_PATH := "res://scripts/art/fx_library.gd"
+const LAMP_CONE_ANGLE_DEG := 22.0            # full cone angle (matches the 22 deg SpotLight3D spot angle)
+const LAMP_CONE_COLOR := Color(1.0, 0.84, 0.62, 1.0)
+const LAMP_CONE_ALPHA := 0.10                # fallback cone opacity at the lens (very subtle)
+const LAMP_CONE_RANGE_REF := 14.0            # reference range the fallback/art cone is modelled for
+## Remote / Mimic chest-lamp aim clamp (radians): -35 deg .. +42 deg, same as the local beam.
+const LAMP_AIM_PITCH_MIN := -0.6108652381980153   # -35 deg (matches PlayerController.LIGHT_AIM_PITCH_MIN)
+const LAMP_AIM_PITCH_MAX := 0.7330382858376184    # +42 deg (matches PlayerController.LIGHT_AIM_PITCH_MAX)
+## ---- Listener feeding / dismemberment debris (victim side) -------------------------------------
+## Piece definitions for `build_dismember_parts()`: one debris pivot per robot piece.
+const DISMEMBER_PART_DEFS := [
+	{"name": "Helmet", "kind": "helmet"},
+	{"name": "Torso", "kind": "torso"},
+	{"name": "Pelvis", "kind": "pelvis"},
+	{"name": "Backpack", "kind": "backpack"},
+	{"name": "ChestLamp", "kind": "lamp"},
+	{"name": "ArmL", "kind": "arm_l"},
+	{"name": "ArmR", "kind": "arm_r"},
+	{"name": "LegL", "kind": "leg_l"},
+	{"name": "LegR", "kind": "leg_r"},
+]
+## Art GLB part names per piece kind (first match wins; legacy shoulder lamp fallback).
+const DISMEMBER_ART_PARTS := {
+	"helmet": ["operator_helmet"],
+	"torso": ["operator_torso"],
+	"pelvis": ["operator_pelvis"],
+	"backpack": ["operator_backpack"],
+	"lamp": ["operator_chest_lamp", "operator_shoulder_lamp"],
+	"arm_l": ["operator_arm_l"],
+	"arm_r": ["operator_arm_r"],
+	"leg_l": ["operator_leg_l"],
+	"leg_r": ["operator_leg_r"],
+}
+## Procedural fallback body nodes (direct children of `_body`, plus `_head_pivot` children).
+const DISMEMBER_PRIMITIVE_PARTS := {
+	"torso": ["Torso", "ChestRig", "ChestPouchL", "ChestPouchR", "WaistSeal"],
+	"pelvis": ["Pelvis", "Belt", "BeltBuckle"],
+	"backpack": ["Backpack", "PackPanel", "PackStrip", "Bedroll", "Antenna"],
+	"lamp": ["LampHousing", "LampLens"],
+	"arm_l": ["ShoulderL", "ArmL", "GloveL", "CuffL"],
+	"arm_r": ["ShoulderR", "ArmR", "GloveR", "CuffR"],
+	"leg_l": ["LegL", "BootL", "KneePadL"],
+	"leg_r": ["LegR", "BootR", "KneePadR"],
+}
+const DISMEMBER_PRIMITIVE_HEAD: Array[String] = ["Neck", "Helmet", "HelmetBrow", "HelmetRidge", "Visor", "RadioBody", "RadioLed"]
+## Last-resort box stand-ins (body-space centre + size) when neither art nor primitive parts exist.
+const DISMEMBER_FALLBACK_BOXES := {
+	"helmet": {"centre": Vector3(0.0, 1.72, 0.0), "size": Vector3(0.30, 0.30, 0.32)},
+	"torso": {"centre": Vector3(0.0, 1.30, 0.0), "size": Vector3(0.44, 0.56, 0.26)},
+	"pelvis": {"centre": Vector3(0.0, 0.95, 0.0), "size": Vector3(0.36, 0.22, 0.24)},
+	"backpack": {"centre": Vector3(0.0, 1.34, 0.25), "size": Vector3(0.34, 0.42, 0.18)},
+	"lamp": {"centre": Vector3(0.0, 1.37, -0.21), "size": Vector3(0.12, 0.10, 0.10), "glow": true},
+	"arm_l": {"centre": Vector3(-0.33, 1.16, 0.0), "size": Vector3(0.12, 0.64, 0.14)},
+	"arm_r": {"centre": Vector3(0.33, 1.16, 0.0), "size": Vector3(0.12, 0.64, 0.14)},
+	"leg_l": {"centre": Vector3(-0.115, 0.48, 0.0), "size": Vector3(0.16, 0.90, 0.18)},
+	"leg_r": {"centre": Vector3(0.115, 0.48, 0.0), "size": Vector3(0.16, 0.90, 0.18)},
+}
 const ART_RADIO_IDLE_COLOR := Color(0.24, 0.62, 0.58, 1.0)
 const ART_RADIO_IDLE_ENERGY := 0.8
 const ART_RADIO_TX_COLOR := Color(0.36, 0.82, 0.34, 1.0)
@@ -112,6 +179,8 @@ static var _art_lib_cache: Script = null
 static var _art_lib_checked: bool = false
 static var _art_mats_cache: Script = null
 static var _art_mats_checked: bool = false
+static var _art_fx_cache: Script = null
+static var _art_fx_checked: bool = false
 
 var callsign: String = "Operator"
 var suit_color: Color = DEFAULT_SUIT_COLOR
@@ -134,6 +203,8 @@ var _render_layer: int = 0             # != 0: local FP body render layer bit (2
 
 var _built: bool = false
 var _body: Node3D = null
+## (Removed) floating callsign nameplate. Kept as an always-null legacy field so any external
+## null-safe introspection (`get("_nameplate")`) keeps working; nothing creates a Label3D here.
 var _nameplate: Label3D = null
 var _light: SpotLight3D = null
 
@@ -158,6 +229,11 @@ var _art_torso: Node3D = null
 var _art_lamp: Node3D = null
 var _art_lamp_rest: Transform3D = Transform3D.IDENTITY
 var _fp_mat_backup: Dictionary = {}     # FP palette material name -> original albedo (restore on FP exit)
+## Chest-lamp beam cone (Expansion M1): additive volume following the lamp's -Z. Created lazily;
+## child of `_light` for remote/Mimic avatars or of the local controller's chest light.
+var _lamp_cone: Node3D = null
+var _cone_is_art: bool = false          # true when the cone node comes from ArtFx.make_lamp_cone
+var _lamp_aim_pitch: float = 0.0        # clamped look pitch driving `_light` (remote / Mimic)
 # FP-only lens glow dome on the chest lamp (visible only in first-person body view).
 var _fp_lens_glow: MeshInstance3D = null
 var _fp_lens_glow_mat: StandardMaterial3D = null
@@ -365,8 +441,8 @@ func set_look_pitch(pitch: float) -> void:
 
 
 ## Local first-person body view: keeps torso / pelvis / legs / left arm visible (so looking down
-## reveals the suit and the chest lamp) while hiding the helmet, all visors and the nameplate that
-## would clip the eye-level camera. The legacy `set_first_person(true)` still hides the whole body.
+## reveals the suit and the chest lamp) while hiding the helmet and all visors that would clip the
+## eye-level camera. The legacy `set_first_person(true)` still hides the whole body.
 func set_first_person_view(enabled: bool) -> void:
 	if _fp_body_view == enabled:
 		return
@@ -454,6 +530,8 @@ func get_flashlight_node() -> SpotLight3D:
 	return _light
 
 
+## Legacy accessor kept for callers / tests: floating callsign nameplates were removed from
+## players (local, remote and Mimic alike), so this always returns null. Never null-throws.
 func get_nameplate_node() -> Label3D:
 	return _nameplate
 
@@ -496,6 +574,44 @@ static func _art_mats() -> Script:
 	return _art_mats_cache
 
 
+## Art FX library (`ArtFx` in scripts/art/fx_library.gd) - optional, fails soft (null -> the
+## avatar uses its built-in additive cone mesh instead).
+static func _art_fx() -> Script:
+	if not _art_fx_checked:
+		_art_fx_checked = true
+		if ResourceLoader.exists(ART_FX_PATH):
+			var res: Resource = load(ART_FX_PATH)
+			if res is Script:
+				_art_fx_cache = res as Script
+	return _art_fx_cache
+
+
+## Invokes a static ArtFx helper by matching its declared parameter names against `args_by_name`,
+## so optional parameters / renamed extras in the FX library never break this bridge. Returns
+## [called: bool, value: Variant] - `called` is true whenever the method was invoked (even if it
+## returns void / null); false when the method is missing or a required argument is unknown.
+static func _fx_call(fx: Script, method: String, args_by_name: Dictionary) -> Array:
+	if fx == null:
+		return [false, null]
+	for md in fx.get_script_method_list():
+		if str(md.get("name", "")) != method:
+			continue
+		var margs: Array = md.get("args", [])
+		var defaults: Array = md.get("default_args", [])
+		var required: int = margs.size() - defaults.size()
+		var call_args: Array = []
+		for i in margs.size():
+			var aname: String = str((margs[i] as Dictionary).get("name", ""))
+			if args_by_name.has(aname):
+				call_args.append(args_by_name[aname])
+			elif i < required:
+				return [false, null]
+			else:
+				break
+		return [true, fx.callv(method, call_args)]
+	return [false, null]
+
+
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
@@ -530,8 +646,7 @@ func _build_body() -> void:
 		_build_art_rig()
 	else:
 		_build_primitive_body()
-
-	_build_nameplate()
+	# No floating nameplate is built: identity is visual-only (chassis / paint / visor / lamp).
 
 
 ## Instantiates the robot chassis GLB for `chassis` through ArtLibrary (dynamic). Tries
@@ -630,7 +745,502 @@ func _attach_light_to(parent: Node, local_pos: Vector3) -> void:
 			lp.remove_child(_light)
 		parent.add_child(_light)
 	_light.position = local_pos
-	_light.rotation = Vector3.ZERO
+	_light.rotation = Vector3(_lamp_aim_pitch, 0.0, 0.0)
+
+
+## ---- Chest-lamp beam cone + aim (Expansion M1) ------------------------------------------------
+## Returns the chest-lamp additive beam cone (creating it on first use) and re-parents it under
+## `anchor` when given - the node whose -Z axis is the beam direction (the avatar's own `_light`
+## for remote / Mimic avatars, or the local player controller's camera-aimed chest light).
+## Uses ArtFx.make_lamp_cone(length, angle, color) when the FX library provides a matching helper;
+## otherwise builds the built-in subtle additive cone mesh. Returns null only if neither exists.
+func get_lamp_cone(anchor: Node = null) -> Node3D:
+	if _lamp_cone == null or not is_instance_valid(_lamp_cone):
+		_lamp_cone = _create_lamp_cone()
+	if _lamp_cone == null:
+		return null
+	var target: Node = anchor
+	if target == null and _light != null and is_instance_valid(_light):
+		target = _light
+	if target != null and is_instance_valid(target) and _lamp_cone.get_parent() != target:
+		var lp: Node = _lamp_cone.get_parent()
+		if lp != null:
+			lp.remove_child(_lamp_cone)
+		target.add_child(_lamp_cone)
+	if _lamp_cone is GeometryInstance3D:
+		(_lamp_cone as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_apply_cone_shape(_lamp_cone, _flashlight_range)
+	return _lamp_cone
+
+
+## True when the chest-lamp cone comes from ArtFx (false = built-in fallback mesh).
+func is_using_art_lamp_cone() -> bool:
+	return _cone_is_art and _lamp_cone != null and is_instance_valid(_lamp_cone)
+
+
+## The chest-lamp cone node (or null before it has been created).
+func get_lamp_cone_node() -> Node3D:
+	return _lamp_cone
+
+
+## Shows / hides the chest-lamp beam cone (ArtFx helper when the cone is an ArtFx cone, plus plain
+## node visibility so every path toggles instantly).
+func set_lamp_cone_enabled(enabled: bool, cone: Node3D = null) -> void:
+	var c: Node3D = cone if cone != null else _lamp_cone
+	if c == null or not is_instance_valid(c):
+		return
+	if _cone_is_art:
+		var fx: Script = _art_fx()
+		_fx_call(fx, "set_lamp_cone_enabled", {
+			"cone": c, "node": c, "mesh": c, "lamp_cone": c,
+			"enabled": enabled, "on": enabled, "active": enabled, "visible": enabled, "value": enabled,
+			"energy": 1.0,
+		})
+	c.visible = enabled
+
+
+## Retunes the cone length / angle to the current lamp range (upgrades change the beam length).
+func update_lamp_cone_range(range_m: float, cone: Node3D = null) -> void:
+	var c: Node3D = cone if cone != null else _lamp_cone
+	if c == null or not is_instance_valid(c):
+		return
+	_apply_cone_shape(c, range_m)
+
+
+## Aims the avatar's own chest lamp (and its cone, a child of `_light`) from a look pitch clamped
+## to the same range as the local beam (-35..+42 deg). Remote proxies call this with the synced
+## look pitch on every state apply; Mimic copies get the same API / cone with the default aim.
+func set_light_aim(pitch: float) -> void:
+	_lamp_aim_pitch = clampf(pitch, LAMP_AIM_PITCH_MIN, LAMP_AIM_PITCH_MAX) if is_finite(pitch) else 0.0
+	if _light != null and is_instance_valid(_light):
+		_light.rotation = Vector3(_lamp_aim_pitch, 0.0, 0.0)
+
+
+func get_light_aim_pitch() -> float:
+	return _lamp_aim_pitch
+
+
+func _create_lamp_cone() -> Node3D:
+	_cone_is_art = false
+	var length: float = clampf(_flashlight_range, 1.0, 80.0)
+	var fx: Script = _art_fx()
+	if fx != null:
+		var made_res: Array = _fx_call(fx, "make_lamp_cone", {
+			"light_range": length, "length": length, "length_m": length, "range": length, "range_m": length,
+			"max_range": length, "dist": length, "distance": length, "reach": length,
+			"angle": LAMP_CONE_ANGLE_DEG, "angle_deg": LAMP_CONE_ANGLE_DEG,
+			"cone_angle": LAMP_CONE_ANGLE_DEG, "cone_angle_deg": LAMP_CONE_ANGLE_DEG,
+			"color": LAMP_CONE_COLOR, "tint": LAMP_CONE_COLOR, "warm": LAMP_CONE_COLOR,
+			"energy": 1.0, "intensity": 1.0, "alpha": LAMP_CONE_ALPHA,
+		})
+		var made: Variant = made_res[1] if bool(made_res[0]) else null
+		if made is Node3D:
+			var art_cone: Node3D = made as Node3D
+			art_cone.name = "ChestLampCone"
+			art_cone.set_meta("lamp_cone_built_range", length)
+			if art_cone is GeometryInstance3D:
+				(art_cone as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_cone_is_art = true
+			return art_cone
+	var fb: MeshInstance3D = _build_fallback_lamp_cone()
+	if fb != null:
+		_apply_cone_shape(fb, length)
+	return fb
+
+
+## Built-in fallback cone (used when ArtFx / its chest-lamp cone helper is unavailable): a subtle
+## additive frustum along -Z, unit length / unit far radius, vertex-alpha fading from the lens to
+## the far end. Unshaded, no shadows, no depth write (never occludes); `_apply_cone_shape` scales
+## it to (tan(angle/2)*range, tan(angle/2)*range, range).
+func _build_fallback_lamp_cone() -> MeshInstance3D:
+	var segs: int = 20
+	var rings: Array = [
+		{"z": -0.03, "r": 0.03, "a": 1.0},
+		{"z": -0.55, "r": 0.56, "a": 0.5},
+		{"z": -1.0, "r": 1.0, "a": 0.0},
+	]
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	for ring in rings:
+		var z: float = float((ring as Dictionary)["z"])
+		var r: float = float((ring as Dictionary)["r"])
+		var a: float = float((ring as Dictionary)["a"])
+		for s in segs:
+			var ang: float = TAU * float(s) / float(segs)
+			var cx: float = cos(ang)
+			var cy: float = sin(ang)
+			verts.append(Vector3(cx * r, cy * r, z))
+			norms.append(Vector3(cx, cy, 0.0).normalized())
+			cols.append(Color(LAMP_CONE_COLOR.r, LAMP_CONE_COLOR.g, LAMP_CONE_COLOR.b, a))
+	for ring_i in rings.size() - 1:
+		var base0: int = ring_i * segs
+		var base1: int = (ring_i + 1) * segs
+		for s in segs:
+			var s2: int = (s + 1) % segs
+			idx.append(base0 + s)
+			idx.append(base1 + s)
+			idx.append(base1 + s2)
+			idx.append(base0 + s)
+			idx.append(base1 + s2)
+			idx.append(base0 + s2)
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_COLOR] = cols
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mat := StandardMaterial3D.new()
+	mat.resource_name = "LampConeFallback"
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = Color(LAMP_CONE_COLOR.r, LAMP_CONE_COLOR.g, LAMP_CONE_COLOR.b, LAMP_CONE_ALPHA)
+	mat.disable_receive_shadows = true
+	mat.disable_fog = true
+	mat.metallic = 0.0
+	mat.roughness = 1.0
+	var mi := MeshInstance3D.new()
+	mi.name = "ChestLampCone"
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.layers = 2   # matches ArtFx.CONE_RENDER_LAYER (render layer 2: viewmodel-safe / no fill-light blowout)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	mi.set_meta("lamp_cone_fallback", true)
+	return mi
+
+
+func _apply_cone_shape(cone: Node3D, range_m: float) -> void:
+	var length: float = clampf(range_m, 1.0, 80.0)
+	if _cone_is_art:
+		var fx: Script = _art_fx()
+		var upd: Array = _fx_call(fx, "update_lamp_cone", {
+			"cone": cone, "node": cone, "mesh": cone, "lamp_cone": cone,
+			"light_range": length, "length": length, "length_m": length, "range": length, "range_m": length, "max_range": length,
+			"angle": LAMP_CONE_ANGLE_DEG, "angle_deg": LAMP_CONE_ANGLE_DEG,
+			"cone_angle": LAMP_CONE_ANGLE_DEG, "cone_angle_deg": LAMP_CONE_ANGLE_DEG,
+			"energy": 1.0, "intensity": 1.0, "alpha": LAMP_CONE_ALPHA,
+			"color": LAMP_CONE_COLOR, "tint": LAMP_CONE_COLOR,
+		})
+		if bool(upd[0]):
+			return
+		if bool(cone.get_meta("art_lamp_cone", false)):
+			# Built by ArtFx (it carries ArtFx's own metadata) but the update helper signature no
+			# longer matches: leave its absolute-length mesh at the range it was built for.
+			return
+		# Non-ArtFx custom cone: scale uniformly relative to the range it was built for.
+		var built_range: float = float(cone.get_meta("lamp_cone_built_range", LAMP_CONE_RANGE_REF))
+		var s: float = maxf(0.05, length / maxf(0.1, built_range))
+		cone.scale = Vector3.ONE * s
+		return
+	var radius: float = length * tan(deg_to_rad(LAMP_CONE_ANGLE_DEG * 0.5))
+	cone.scale = Vector3(radius, radius, length)
+
+
+## Remote / Mimic avatars: keep the additive cone in sync with the avatar's own chest light.
+## (The local player's cone is driven by PlayerController under its camera-aimed chest light.)
+func _apply_lamp_cone() -> void:
+	if _external_flashlight:
+		return
+	var cone: Node3D = get_lamp_cone(null)
+	if cone == null:
+		return
+	update_lamp_cone_range(_flashlight_range, cone)
+	set_lamp_cone_enabled(_compute_light_visible(), cone)
+
+
+## ---- Listener feeding / dismemberment debris (victim side) -------------------------------------
+## Builds free-standing debris pieces for the robot's body under `parent` (in `parent_world_xf`
+## space, so they appear exactly where the victim stood / crouched / faced): Helmet (with the
+## selected visor), Torso, Pelvis, Backpack, ChestLamp, ArmL, ArmR, LegL, LegR. Each piece is a
+## Node3D pivot at the piece's visual centre, geometry baked in place, meta "dismember_kind" +
+## "dismember_radius". Art GLB parts are duplicated (procedural fallback body parts when the art
+## pack is missing, box stand-ins when even those are absent) and every material is duplicated per
+## debris piece - the live avatar's tinted / restyled look carries over, and changing the debris
+## (fade / shrink) never touches the live avatar's materials. The source avatar is hidden
+## (`set_alive(false)`) so no live duplicate remains; `set_alive(true)` restores it.
+func build_dismember_parts(parent: Node3D, parent_world_xf: Transform3D = Transform3D.IDENTITY) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if parent == null or not is_instance_valid(parent):
+		return out
+	if not _built:
+		_ensure_built()
+	if _body == null:
+		return out
+	var p_world: Transform3D = parent_world_xf
+	if parent.is_inside_tree():
+		p_world = parent.global_transform
+	var body_world: Transform3D = _body.global_transform if _body.is_inside_tree() else global_transform * _body.transform
+	var body_to_parent: Transform3D = p_world.affine_inverse() * body_world
+	var mat_cache: Dictionary = {}
+	for def in DISMEMBER_PART_DEFS:
+		var kind: String = str((def as Dictionary)["kind"])
+		var piece_name: String = "Dismember_%s" % str((def as Dictionary)["name"])
+		var sources: Array[Node3D] = _dismember_sources_for(kind)
+		var piece: Node3D = null
+		if not sources.is_empty():
+			piece = _clone_dismember_piece(kind, piece_name, sources, body_to_parent, mat_cache)
+		if piece == null:
+			piece = _build_fallback_dismember_piece(kind, piece_name, body_to_parent)
+		if piece == null:
+			continue
+		piece.name = piece_name
+		parent.add_child(piece)
+		out.append(piece)
+	# Hide the source avatar: only the torn-apart debris stays on screen.
+	set_alive(false)
+	return out
+
+
+## Source nodes (art GLB parts, or procedural body nodes) that make up piece `kind`.
+func _dismember_sources_for(kind: String) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if _art_root != null and is_instance_valid(_art_root):
+		var lib: Script = _art_lib()
+		var names: Array = DISMEMBER_ART_PARTS.get(kind, []) as Array
+		for nm_v in names:
+			var found: Node3D = null
+			if lib != null and lib.has_method("find_part"):
+				var raw: Variant = lib.find_part(_art_root, str(nm_v))
+				if raw is Node3D:
+					found = raw as Node3D
+			else:
+				found = _art_root.find_child(str(nm_v), true, false) as Node3D
+			if found != null:
+				out.append(found)
+				break
+		if kind == "helmet":
+			# Bundle the selected visor with the helmet (only the one that is on the live robot).
+			var visors: Dictionary = {}
+			if lib != null and lib.has_method("parts_with_prefix"):
+				var raw_v: Variant = lib.parts_with_prefix(_art_root, "operator_visor_")
+				if raw_v is Dictionary:
+					visors = raw_v as Dictionary
+			if visors.is_empty():
+				for c in _art_root.get_children():
+					if c is Node3D and str(c.name).begins_with("operator_visor_"):
+						visors[str(c.name)] = c
+			var picked: Node3D = null
+			for key in visors.keys():
+				var vn: Node3D = visors[key] as Node3D
+				if vn != null and vn.visible:
+					picked = vn
+					break
+			if picked == null:
+				picked = visors.get("operator_visor_" + _normalize_visor(visor_style), null) as Node3D
+			if picked == null and not visors.is_empty():
+				picked = visors[visors.keys()[0]] as Node3D
+			if picked != null:
+				out.append(picked)
+		return out
+	# Procedural fallback body (no art pack): direct children of `_body`, head under `_head_pivot`.
+	if kind == "helmet":
+		if _head_pivot != null and is_instance_valid(_head_pivot):
+			for nm in DISMEMBER_PRIMITIVE_HEAD:
+				var hn: Node = _head_pivot.get_node_or_null(NodePath(nm))
+				if hn is Node3D:
+					out.append(hn as Node3D)
+		return out
+	var prim_names: Array = DISMEMBER_PRIMITIVE_PARTS.get(kind, []) as Array
+	for nm_v in prim_names:
+		var key: String = str(nm_v)
+		var n: Node = null
+		if _head_pivot != null and is_instance_valid(_head_pivot):
+			n = _head_pivot.get_node_or_null(NodePath(key))
+		if n == null:
+			n = _body.get_node_or_null(NodePath(key))
+		if n is Node3D:
+			out.append(n as Node3D)
+	return out
+
+
+## Duplicates `sources` into one debris-pivot node at their combined visual centre.
+func _clone_dismember_piece(kind: String, piece_name: String, sources: Array[Node3D], body_to_parent: Transform3D, mat_cache: Dictionary) -> Node3D:
+	var clones: Array[Node3D] = []
+	var xfs: Array[Transform3D] = []
+	for src in sources:
+		if src == null or not is_instance_valid(src):
+			continue
+		var dup: Node3D = src.duplicate() as Node3D
+		if dup == null:
+			continue
+		_strip_dismember_clone(dup)
+		clones.append(dup)
+		xfs.append(body_to_parent * _local_xf_in(src, _body))
+	if clones.is_empty():
+		return null
+	# Combined AABB in parent space -> pivot at the piece's visual centre so it tumbles naturally.
+	var union_box := AABB()
+	var has_box := false
+	for i in clones.size():
+		var local_boxes: Array = []
+		_collect_clone_aabbs(clones[i], Transform3D.IDENTITY, local_boxes)
+		for b in local_boxes:
+			var box: AABB = xfs[i] * (b as AABB)
+			if not has_box:
+				union_box = box
+				has_box = true
+			else:
+				union_box = union_box.merge(box)
+	var pivot_pos: Vector3 = union_box.get_center() if has_box else xfs[0].origin
+	var pivot_xf := Transform3D(Basis.IDENTITY, pivot_pos)
+	var pivot_inv: Transform3D = pivot_xf.affine_inverse()
+	var pivot := Node3D.new()
+	pivot.name = piece_name
+	pivot.transform = pivot_xf
+	pivot.set_meta("dismember_kind", kind)
+	pivot.set_meta("dismember_radius", clampf((union_box.size * 0.5).length() if has_box else 0.25, 0.08, 0.9))
+	for i in clones.size():
+		var clone: Node3D = clones[i]
+		clone.transform = pivot_inv * xfs[i]
+		clone.visible = true
+		pivot.add_child(clone)
+		_clone_materials_independent(clone, mat_cache)
+	return pivot
+
+
+## Removes helper nodes that must never be duplicated into debris (lamp cone, FP lens dome, light,
+## nameplate).
+func _strip_dismember_clone(dup: Node3D) -> void:
+	for c in dup.get_children():
+		var nm: String = str(c.name)
+		if nm == "FPLensGlow" or nm == "Flashlight" or nm.begins_with("ChestLampCone") or c is Light3D or c is Label3D:
+			dup.remove_child(c)
+			c.free()
+
+
+## Transform of `node` relative to ancestor `ancestor` (ancestor's own transform excluded).
+func _local_xf_in(node: Node3D, ancestor: Node) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var cur: Node = node
+	var guard := 0
+	while cur != null and cur != ancestor and guard < 64:
+		guard += 1
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+
+## AABBs of all meshes under `node`, expressed in the coordinate space of `xf`'s origin (the clone
+## root). `xf` starts as identity at the clone root and accumulates child transforms. The box is
+## computed from the mesh vertex arrays (not MeshInstance3D.get_aabb, which queries the rendering
+## server and is noisy under the headless dummy renderer).
+func _collect_clone_aabbs(node: Node, xf: Transform3D, out: Array) -> void:
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh != null:
+			var box: AABB = _dismember_mesh_aabb(mi.mesh)
+			if box.size.length_squared() > 0.0:
+				out.append(xf * box)
+	for c in node.get_children():
+		if c is Node3D:
+			_collect_clone_aabbs(c, xf * (c as Node3D).transform, out)
+
+
+func _dismember_mesh_aabb(mesh: Mesh) -> AABB:
+	if mesh == null:
+		return AABB()
+	var has_box := false
+	var box := AABB()
+	for s in mesh.get_surface_count():
+		var arrays: Array = mesh.surface_get_arrays(s)
+		if arrays.size() <= Mesh.ARRAY_VERTEX:
+			continue
+		var verts: Variant = arrays[Mesh.ARRAY_VERTEX]
+		if not (verts is PackedVector3Array):
+			continue
+		for v in (verts as PackedVector3Array):
+			if not has_box:
+				box = AABB(v, Vector3.ZERO)
+				has_box = true
+			else:
+				box = box.expand(v)
+	return box if has_box else AABB()
+
+
+## Installs independent (duplicated) materials on every surface of the debris clone so the live
+## avatar's overrides are untouched (tint preserved via get_active_material; shared per debris
+## via `mat_cache` keyed by the source material instance).
+func _clone_materials_independent(root: Node, mat_cache: Dictionary) -> void:
+	for mi in _dismember_mesh_instances(root):
+		if mi.material_override != null:
+			# material_override supersedes per-surface materials: duplicate it (procedural body).
+			var ov: Material = mi.material_override
+			var okey: int = ov.get_instance_id()
+			var dup_ov: Material = mat_cache.get(okey, null) as Material
+			if dup_ov == null:
+				dup_ov = ov.duplicate() as Material
+				if dup_ov != null:
+					dup_ov.resource_name = ov.resource_name
+					mat_cache[okey] = dup_ov
+			if dup_ov != null:
+				mi.material_override = dup_ov
+			continue
+		if mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var active: Material = mi.get_active_material(i)
+			if active == null:
+				continue
+			var key: int = active.get_instance_id()
+			var dup_mat: Material = mat_cache.get(key, null) as Material
+			if dup_mat == null:
+				dup_mat = active.duplicate() as Material
+				if dup_mat != null:
+					dup_mat.resource_name = active.resource_name
+					mat_cache[key] = dup_mat
+			if dup_mat != null:
+				mi.set_surface_override_material(i, dup_mat)
+
+
+func _dismember_mesh_instances(node: Node) -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	if node is MeshInstance3D:
+		out.append(node as MeshInstance3D)
+	for c in node.get_children():
+		out.append_array(_dismember_mesh_instances(c))
+	return out
+
+
+## Procedural box stand-in for a piece (only when neither art nor primitive body parts exist).
+func _build_fallback_dismember_piece(kind: String, piece_name: String, body_to_parent: Transform3D) -> Node3D:
+	var spec: Dictionary = DISMEMBER_FALLBACK_BOXES.get(kind, {}) as Dictionary
+	if spec.is_empty():
+		return null
+	var size: Vector3 = spec.get("size", Vector3(0.2, 0.2, 0.2)) as Vector3
+	var centre: Vector3 = body_to_parent * (spec.get("centre", Vector3.ZERO) as Vector3)
+	var mi := MeshInstance3D.new()
+	mi.name = "FallbackPart"
+	var box := BoxMesh.new()
+	box.size = size
+	mi.mesh = box
+	var mat := StandardMaterial3D.new()
+	mat.resource_name = "Suit_Base"
+	var glow: bool = bool(spec.get("glow", false))
+	mat.albedo_color = Color(1.0, 0.74, 0.44, 1.0) if glow else suit_color
+	mat.roughness = 0.6
+	mat.metallic = 0.2
+	if glow:
+		mat.emission_enabled = true
+		mat.emission = Color(1.0, 0.72, 0.4, 1.0)
+		mat.emission_energy_multiplier = 1.4
+	mi.material_override = mat
+	var pivot := Node3D.new()
+	pivot.name = piece_name
+	pivot.transform = Transform3D(Basis.IDENTITY, centre)
+	pivot.set_meta("dismember_kind", kind)
+	pivot.set_meta("dismember_radius", clampf(size.length() * 0.5, 0.08, 0.9))
+	pivot.set_meta("dismember_fallback", true)
+	pivot.add_child(mi)
+	return pivot
 
 
 ## Sets the render layer bit(s) of every GeometryInstance3D in the avatar (local first-person body
@@ -789,31 +1399,13 @@ func _make_flashlight() -> SpotLight3D:
 	light.name = "Flashlight"
 	light.spot_range = _flashlight_range
 	light.spot_angle = LIGHT_ANGLE
-	light.spot_angle_attenuation = 0.65
-	light.spot_attenuation = 0.9
+	light.spot_angle_attenuation = LIGHT_ANGLE_ATTENUATION
+	light.spot_attenuation = LIGHT_ATTENUATION
 	light.light_energy = LIGHT_ENERGY
 	light.light_color = LIGHT_COLOR
 	light.shadow_enabled = false
 	light.visible = false
 	return light
-
-
-func _build_nameplate() -> void:
-	# ---- Nameplate (billboard, stays upright even when crouched) ----
-	_nameplate = Label3D.new()
-	_nameplate.name = "Nameplate"
-	_nameplate.text = callsign
-	_nameplate.font_size = 44
-	_nameplate.pixel_size = 0.0042
-	_nameplate.modulate = Color(0.88, 0.96, 1.0, 1.0)
-	_nameplate.outline_size = 14
-	_nameplate.outline_modulate = Color(0.02, 0.03, 0.05, 0.96)
-	_nameplate.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_nameplate.shaded = false
-	_nameplate.no_depth_test = false
-	_nameplate.double_sided = true
-	_nameplate.position = Vector3(0.0, NAME_HEIGHT, 0.0)
-	add_child(_nameplate)
 
 
 ## Primitive fallback humanoid (used only when the GLB operator cannot be loaded).
@@ -943,11 +1535,10 @@ func _apply_fp_body_palette(enabled: bool) -> void:
 			lib2.tint_operator(_art_root, suit_color)
 
 
+## Callsign is data only now: no floating label exists above the avatar, so there is nothing to
+## re-text or re-visibility here (HUD / roster read `callsign` through get_callsign()).
 func _apply_callsign() -> void:
-	if _nameplate == null:
-		return
-	_nameplate.text = callsign
-	_apply_visibility()
+	pass
 
 
 func _apply_visor() -> void:
@@ -1039,8 +1630,6 @@ func _apply_pose() -> void:
 			_art_lamp.transform = Transform3D(tilt * _art_lamp_rest.basis, _art_lamp_rest.origin + FP_LAMP_OFFSET)
 		else:
 			_art_lamp.transform = _art_lamp_rest
-	if _nameplate != null:
-		_nameplate.position.y = (NAME_HEIGHT - CROUCH_DROP) if _crouched else NAME_HEIGHT
 	_apply_head_pitch()
 
 
@@ -1069,6 +1658,7 @@ func _apply_flashlight() -> void:
 	if _light != null:
 		_light.spot_range = _flashlight_range
 		_light.visible = _compute_light_visible()
+	_apply_lamp_cone()   # additive beam cone follows lamp on/off + range (remote / Mimic avatars)
 	if _art_root != null:
 		# GLB operator: brighten the chest-lamp lens + warm emitter dot when on, dead when off.
 		var mats: Script = _art_mats()
@@ -1116,8 +1706,6 @@ func _apply_visibility() -> void:
 	visible = _alive
 	if _body != null:
 		_body.visible = body_view
-	if _nameplate != null:
-		_nameplate.visible = _alive and not _first_person and not _fp_body_view and callsign.strip_edges() != ""
 	if _light != null:
 		_light.visible = _compute_light_visible()
 	_apply_part_visibility()
@@ -1126,6 +1714,7 @@ func _apply_visibility() -> void:
 	if _body != null and want_shadows_off != _shadows_off:
 		_shadows_off = want_shadows_off
 		_set_shadow_recursive(_body, not want_shadows_off)
+	_apply_lamp_cone()   # remote / Mimic beam cone follows alive / first-person visibility too
 
 
 func _compute_light_visible() -> bool:

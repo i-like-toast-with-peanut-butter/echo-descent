@@ -33,7 +33,8 @@ const SIZE_RANGES := {
 	"operator_body_searcher": [Vector3(0.82, 2.04, 0.58), Vector3(0.98, 2.22, 0.85)],
 	"fp_hand_r": [Vector3(0.2, 0.3, 0.45), Vector3(0.34, 0.48, 0.66)],
 	"fp_hand_l": [Vector3(0.2, 0.3, 0.45), Vector3(0.34, 0.5, 0.66)],
-	"enemy_listener": [Vector3(0.85, 1.9, 0.6), Vector3(1.4, 2.3, 1.1)],
+	"enemy_listener": [Vector3(1.18, 1.9, 1.6), Vector3(1.45, 2.1, 1.86)],
+	"enemy_watcher": [Vector3(0.85, 1.9, 0.6), Vector3(1.4, 2.3, 1.1)],
 	"enemy_lurker": [Vector3(1.0, 1.0, 1.6), Vector3(1.6, 1.4, 2.1)],
 	"mimic_tell_eye": [Vector3(0.35, 0.2, 0.08), Vector3(0.65, 0.45, 0.25)],
 	"terminal_hub": [Vector3(1.0, 1.55, 0.6), Vector3(1.3, 1.9, 0.9)],
@@ -61,6 +62,7 @@ const SIZE_RANGES := {
 	"hub_signal_dish": [Vector3(1.7, 2.2, 1.4), Vector3(2.2, 2.65, 2.2)],
 	"hub_generator": [Vector3(1.9, 1.5, 1.1), Vector3(2.25, 1.8, 1.6)],
 	"hub_console_bank": [Vector3(2.3, 1.3, 0.9), Vector3(2.75, 1.8, 1.4)],
+	"hub_round_computer": [Vector3(5.8, 4.95, 5.8), Vector3(6.4, 5.05, 6.4)],
 	"hero_reactor_turbine": [Vector3(4.2, 4.6, 4.6), Vector3(5.6, 5.8, 6.3)],
 	"hero_culture_tank_broken": [Vector3(3.0, 4.2, 3.4), Vector3(4.8, 5.3, 5.0)],
 }
@@ -80,11 +82,13 @@ static func run_all() -> Dictionary:
 	test_material_instance_isolation()
 	test_fp_hand_viewmodels()
 	test_named_enemy_and_kit_nodes()
+	test_hub_round_computer()
 	test_elevator_doorway_and_pivots()
 	test_materials_and_textures()
 	test_old_analog_hardware()
 	test_icons_fonts_and_theme()
 	test_shaders()
+	test_fx_lamp_cone()
 	test_atmosphere_helpers()
 	test_audio_pack()
 	test_repo_hygiene_and_sizes()
@@ -105,8 +109,8 @@ static func run_all_failures() -> Array[String]:
 static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
 		"test_operator_chassis_variants", "test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
-		"test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
-		"test_icons_fonts_and_theme", "test_shaders", "test_atmosphere_helpers", "test_audio_pack", "test_repo_hygiene_and_sizes"]
+		"test_hub_round_computer", "test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
+		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -139,6 +143,13 @@ static func _bounds(node: Node) -> AABB:
 	if acc.has("aabb"):
 		return acc["aabb"] as AABB
 	return AABB(Vector3.ZERO, Vector3.ZERO)
+
+
+static func _node_bounds(root: Node, part_name: String) -> AABB:
+	var part := ArtLibrary.find_part(root, part_name)
+	if part == null:
+		return AABB()
+	return _bounds(part)
 
 
 static func _collect_bounds(node: Node, xf: Transform3D, acc: Dictionary) -> void:
@@ -209,11 +220,13 @@ static func _read_u32_le(bytes: PackedByteArray, off: int) -> int:
 
 static func test_library_api() -> void:
 	var ids := ArtLibrary.model_ids()
-	_check("ArtLibrary.model_ids has 44 assets", ids.size() == 44)
-	for required in ["operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_lurker", "terminal_hub", "terminal_vending",
+	_check("ArtLibrary.model_ids has 45 assets", ids.size() == 45)
+	_check("M1: item_flashlight removed from model_ids", not ids.has("item_flashlight"))
+	_check("art pack lists enemy_watcher + blind-redesigned enemy_listener", ids.has("enemy_watcher") and ids.has("enemy_listener"))
+	for required in ["operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_watcher", "enemy_lurker", "terminal_hub", "terminal_vending",
 			"console_coop", "supply_cache", "elevator_arch", "blast_door", "override_panel", "lab_tank",
-			"hub_signal_dish", "hub_generator", "hub_console_bank", "hero_reactor_turbine",
-			"hero_culture_tank_broken", "fp_hand_r", "fp_hand_l", "item_flashlight", "item_power_cell",
+			"hub_signal_dish", "hub_generator", "hub_console_bank", "hub_round_computer", "hero_reactor_turbine",
+			"hero_culture_tank_broken", "fp_hand_r", "fp_hand_l", "item_walkie_talkie", "item_power_cell",
 			"item_research_data", "tripwire_emitter", "ceiling_light", "vent_grate"]:
 		_check("model id listed: %s" % required, ids.has(required))
 	# missing assets fail soft (return null, never crash)
@@ -222,7 +235,8 @@ static func test_library_api() -> void:
 	_check("scene() null for unknown id", ArtLibrary.scene("definitely_missing_model") == null)
 	_check("model() null for unknown id", ArtLibrary.model("definitely_missing_model") == null)
 	_check("ui_icon() null for unknown icon", ArtLibrary.ui_icon("definitely_missing_icon") == null)
-	_check("item_model maps item id", ArtLibrary.item_model("flashlight") != null)
+	_check("item_model maps active item id", ArtLibrary.item_model("walkie_talkie") != null and ArtLibrary.item_model("battery_pack") != null)
+	_check("M1: item_flashlight removed (legacy model + item_model('flashlight') null)", not ArtLibrary.has_model("item_flashlight") and ArtLibrary.item_model("flashlight") == null)
 	var a := ArtLibrary.model("item_keycard")
 	var b := ArtLibrary.model("item_keycard")
 	_check("model() returns distinct instances", a != null and b != null and a != b)
@@ -248,7 +262,7 @@ static func test_models_load_and_budget() -> void:
 		var meshes := _mesh_instances(node)
 		_check("%s has mesh instances" % id, meshes.size() > 0)
 		var tris := ArtLibrary.count_triangles(node)
-		var tri_cap := 26000 if (id == "operator_body_bulwark" or id == "operator_body_searcher") else 22000
+		var tri_cap := 35000 if id == "hub_round_computer" else (26000 if (id == "operator_body_bulwark" or id == "operator_body_searcher") else 22000)
 		_check("%s triangle budget sane (%d <= %d)" % [id, tris, tri_cap], tris >= 300 and tris <= tri_cap)
 		var mats := _material_base_names(node)
 		_check("%s has materials" % id, mats.size() >= 1)
@@ -286,9 +300,11 @@ static func test_dimensions() -> void:
 		if id != "blast_door" and id != "ceiling_light" and id != "wall_pipe_set" and id != "override_panel" and id != "vent_grate" and id != "mimic_tell_eye" and not id.begins_with("fp_hand"):
 			_check("%s feet near y=0 (%.3f)" % [id, aabb.position.y], aabb.position.y > -0.06 and aabb.position.y < 0.08)
 		node.free()
-	# item pickups: all roughly 0.1-0.65 m, every pickup has at least one emissive accent material
-	var items := ["item_flashlight", "item_walkie_talkie", "item_battery_pack", "item_power_cell", "item_keycard",
+	# item pickups: 8 active models (Expansion M1 removed the handheld flashlight pickup art),
+	# all roughly 0.1-0.65 m, every pickup has at least one emissive accent material
+	var items := ["item_walkie_talkie", "item_battery_pack", "item_power_cell", "item_keycard",
 		"item_stun_baton", "item_motion_sensor", "item_research_data", "item_scrap"]
+	_check("active item pack has 8 models", items.size() == 8)
 	for iid in items:
 		var node := ArtLibrary.model(iid)
 		if node == null:
@@ -302,13 +318,13 @@ static func test_dimensions() -> void:
 	# specific emissive expectations
 	var glow_expect := {
 		"item_power_cell": ["PowerCore", "PowerCore_Yellow"],
-		"item_flashlight": ["LampLens"],
 		"item_research_data": ["PowerCore", "E_Green"],
 		"item_stun_baton": ["E_Cyan"],
 		"terminal_hub": ["Screen"],
 		"hub_console_bank": ["Screen"],
 		"enemy_lurker": ["Eye_Violet"],
 		"enemy_listener": ["E_Bio_Green"],
+		"enemy_watcher": ["E_Gaze_Amber", "E_Cyan", "E_Bio_Green"],
 		"supply_cache": ["E_Cyan", "E_Amber", "E_Green"],
 		"elevator_arch": ["E_Cyan", "E_Amber", "E_Red"],
 		"hero_reactor_turbine": ["E_Red"],
@@ -458,7 +474,7 @@ static func test_operator_chassis_variants() -> void:
 	_check("operator_model_id accepts full model id", ArtLibrary.operator_model_id("operator_body_bulwark") == "operator_body_bulwark")
 	_check("operator_model_id unknown -> recon", ArtLibrary.operator_model_id("definitely_not_a_chassis") == "operator_body" and ArtLibrary.operator_model_id("") == "operator_body")
 	var ids := ArtLibrary.model_ids()
-	_check("model_ids lists both variants (44 total)", ids.size() == 44 and ids.has("operator_body_bulwark") and ids.has("operator_body_searcher"))
+	_check("model_ids lists both variants (45 total)", ids.size() == 45 and ids.has("operator_body_bulwark") and ids.has("operator_body_searcher"))
 	var vm_b := ArtLibrary.operator_model("bulwark")
 	_check("operator_model('bulwark') loads bulwark GLB", vm_b != null and str(vm_b.name) == "operator_body_bulwark")
 	if vm_b != null:
@@ -740,15 +756,130 @@ static func _mesh_local_vertices(mi: MeshInstance3D) -> PackedVector3Array:
 # 5. Named enemy / kit nodes
 # ---------------------------------------------------------------------------
 
+static func _node_names(root: Node) -> Array[String]:
+	var out: Array[String] = []
+	if root == null:
+		return out
+	out.append(str(root.name))
+	for c in root.get_children():
+		out.append_array(_node_names(c))
+	return out
+
+
+static func _emission_energy_of(root: Node, mat_name: String) -> float:
+	for mi_v in _mesh_instances(root):
+		var mi := mi_v as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for s in mi.mesh.get_surface_count():
+			var mat := mi.get_active_material(s)
+			if mat is StandardMaterial3D and ArtMaterials.base_material_name(mat) == mat_name:
+				var sm := mat as StandardMaterial3D
+				return sm.emission_energy_multiplier if sm.emission_enabled else 0.0
+	return -1.0
+
+
 static func test_named_enemy_and_kit_nodes() -> void:
+	# --- The Tympanum: blind acoustic Listener (original non-humanoid design) -----------------
 	var listener := ArtLibrary.model("enemy_listener")
 	if listener != null:
 		var lp := ArtLibrary.extract_parts(listener, ["Listener_Body", "Listener_Ears", "Listener_Claws", "Listener_SonarGlow"])
 		for n in ["Listener_Body", "Listener_Ears", "Listener_Claws", "Listener_SonarGlow"]:
 			_check("enemy_listener node %s" % n, lp.has(n))
+		var lmats := _material_base_names(listener)
+		for req_m in ["Flesh_Pale", "Bone", "Membrane", "E_Bio_Green", "Hide_Blue", "Vein_Green", "Chitin_Dark", "Chitin_Pale", "Claw", "Flesh_Shadow", "Maw"]:
+			_check("enemy_listener material %s" % req_m, lmats.has(req_m))
+		# blind: zero eye nodes / eye materials / eye glows anywhere on the Tympanum
+		var bad_nodes: Array[String] = []
+		for nn in _node_names(listener):
+			if nn.to_lower().find("eye") >= 0:
+				bad_nodes.append(nn)
+		_check("enemy_listener has zero eye nodes (found=%s)" % str(bad_nodes), bad_nodes.is_empty())
+		var bad_mats: Array[String] = []
+		for mm in lmats:
+			if mm.to_lower().find("eye") >= 0:
+				bad_mats.append(mm)
+		_check("enemy_listener has zero eye materials (found=%s)" % str(bad_mats), bad_mats.is_empty())
+		var manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(MANIFEST_PATH))
+		var bad_art: Array[String] = []
+		if manifest is Dictionary:
+			var assets_d: Dictionary = (manifest as Dictionary).get("assets", {})
+			if assets_d.has("enemy_listener"):
+				var entry: Dictionary = assets_d["enemy_listener"]
+				for ob_v in entry.get("objects", []):
+					var ob: Dictionary = ob_v
+					if str(ob.get("name", "")).to_lower().find("eye") >= 0:
+						bad_art.append("node:" + str(ob.get("name", "")))
+					for om in ob.get("materials", []):
+						if str(om).to_lower().find("eye") >= 0:
+							bad_art.append("node-mat:" + str(om))
+				for mm2 in entry.get("materials", []):
+					if str(mm2).to_lower().find("eye") >= 0:
+						bad_art.append("mat:" + str(mm2))
+				_check("enemy_listener (Tympanum) compact GLB ~15k-26k tris (%.0f KB, %d tris)" % [int(entry.get("size_bytes", 0)) / 1024.0, int(entry.get("tris", 0))],
+						int(entry.get("size_bytes", 0)) > 150000 and int(entry.get("size_bytes", 0)) <= 560000 and int(entry.get("tris", 0)) >= 14000 and int(entry.get("tris", 0)) <= 26000)
+		_check("enemy_listener manifest has zero eye nodes/materials (found=%s)" % str(bad_art), bad_art.is_empty())
+		# sonar glow node is E_Bio_Green only and shares the dish/neck hub pivot with the ear dish
+		if lp.has("Listener_SonarGlow") and lp.has("Listener_Ears"):
+			var sg := lp["Listener_SonarGlow"] as Node3D
+			var er := lp["Listener_Ears"] as Node3D
+			var sg_mats := _material_base_names(sg)
+			_check("Listener_SonarGlow is E_Bio_Green only (%s)" % str(sg_mats), sg_mats.size() == 1 and sg_mats[0] == "E_Bio_Green")
+			var dish_hub := Vector3(0.0, 1.24, -0.44)
+			_check("Listener_Ears + Listener_SonarGlow share the dish/neck hub pivot (0, 1.24, -0.44) (got %s / %s)" % [str(er.position), str(sg.position)],
+					sg.position.distance_to(er.position) < 0.01 and er.position.distance_to(dish_hub) < 0.02)
+			if lp.has("Listener_Body") and lp.has("Listener_Claws"):
+				var lb := lp["Listener_Body"] as Node3D
+				var lc := lp["Listener_Claws"] as Node3D
+				_check("Listener_Body + Listener_Claws at origin (0,0,0)", lb.position.length() < 0.01 and lc.position.length() < 0.01)
+			# non-humanoid architecture: the dish (Ears) is the tallest part; Claws holds the four folded
+			# forelimbs; Body carries the long tail + crouched hind legs; no humanoid ribcage/arm nodes.
+			var ea := _bounds(er)
+			var ca := _bounds(lp["Listener_Claws"] as Node3D)
+			var ba := _bounds(lp["Listener_Body"] as Node3D)
+			_check("Tympanum ear dish tops the creature (Ears top y %.2f in 1.95..2.10)" % ea.end.y, ea.end.y >= 1.95 and ea.end.y <= 2.10)
+			_check("Tympanum forelimbs live in Listener_Claws (span x %.2f, y %.2f..%.2f)" % [ca.size.x, ca.position.y, ca.end.y],
+					ca.size.x >= 1.0 and ca.position.y >= 0.55 and ca.end.y <= 1.45)
+			_check("Tympanum body carries the long tail + crouched hind legs + torso (body depth %.2f > 1.5, height %.2f)" % [ba.size.z, ba.size.y],
+					ba.size.z > 1.5 and ba.size.y > 1.35 and ba.size.y < 1.6)
+			var flat_nodes := str(_node_names(listener)).to_lower()
+			_check("Tympanum has no humanoid ribcage/shoulder/eye nodes", not flat_nodes.contains("ribcage") and not flat_nodes.contains("shoulder") and not flat_nodes.contains("eye"))
+		# membrane stays dimmer than the sonar glow
+		var glow_e := _emission_energy_of(listener, "E_Bio_Green")
+		var mem_e := _emission_energy_of(listener, "Membrane")
+		_check("enemy_listener membrane (%.2f) dimmer than sonar glow (%.2f)" % [mem_e, glow_e], mem_e > 0.0 and glow_e > mem_e)
 		listener.free()
 	else:
 		_check("enemy_listener loads", false)
+	# --- sighted Watcher (old eyed Listener asset reused) ---------------------
+	var watcher := ArtLibrary.model("enemy_watcher")
+	if watcher != null:
+		var wp := ArtLibrary.extract_parts(watcher, ["Watcher_Body", "Watcher_Claws", "Watcher_Eyes"])
+		for n in ["Watcher_Body", "Watcher_Claws", "Watcher_Eyes"]:
+			_check("enemy_watcher node %s" % n, wp.has(n))
+		var wmats := _material_base_names(watcher)
+		for req_m in ["E_Gaze_Amber", "Eye_Dark", "Flesh_Pale", "Bone", "Membrane", "E_Cyan", "E_Bio_Green"]:
+			_check("enemy_watcher material %s" % req_m, wmats.has(req_m))
+		if wp.has("Watcher_Eyes"):
+			var we_mats := _material_base_names(wp["Watcher_Eyes"])
+			_check("Watcher_Eyes carries E_Gaze_Amber + E_Cyan + Eye_Dark (%s)" % str(we_mats),
+					we_mats.has("E_Gaze_Amber") and we_mats.has("E_Cyan") and we_mats.has("Eye_Dark"))
+		_check("enemy_watcher amber gaze emission strong (> 2.0, got %.2f)" % _emission_energy_of(watcher, "E_Gaze_Amber"),
+				_emission_energy_of(watcher, "E_Gaze_Amber") > 2.0)
+		_check("enemy_watcher has its own Watcher_* nodes (no Listener_Body)", not _node_names(watcher).has("Listener_Body"))
+		watcher.free()
+	else:
+		_check("enemy_watcher loads", false)
+	# enemy previews: studio lineup (new Listener + Watcher + Lurker + Mimic tell) + dark corridor shot
+	for pn in ["preview_enemies.png", "preview_enemies_corridor.png"]:
+		var pp := ProjectSettings.globalize_path(PREVIEWS_DIR + pn)
+		_check("enemy preview exists: %s" % pn, FileAccess.file_exists(pp))
+		if FileAccess.file_exists(pp):
+			var pb := FileAccess.get_file_as_bytes(pp)
+			var pw := _read_u32_be(pb, 16)
+			var ph := _read_u32_be(pb, 20)
+			_check("%s resolution sane (%dx%d)" % [pn, pw, ph], pw >= 800 and pw <= 1600 and ph >= 450 and ph <= 1000)
+			_check("%s size sane (%.1f KB)" % [pn, pb.size() / 1024.0], pb.size() > 50000 and pb.size() < 1.8 * 1048576.0)
 	var lurker := ArtLibrary.model("enemy_lurker")
 	if lurker != null:
 		var lp2 := ArtLibrary.extract_parts(lurker, ["Lurker_Body", "Lurker_EyeCluster"])
@@ -1029,7 +1160,7 @@ static func test_icons_fonts_and_theme() -> void:
 # ---------------------------------------------------------------------------
 
 static func test_shaders() -> void:
-	for sf in ["crt_overlay.gdshader", "hallucination.gdshader", "bunker_surface.gdshader"]:
+	for sf in ["crt_overlay.gdshader", "hallucination.gdshader", "bunker_surface.gdshader", "chest_lamp_cone.gdshader"]:
 		var sp: String = SHADERS_DIR + str(sf)
 		_check("shader exists: %s" % sf, FileAccess.file_exists(sp))
 		if FileAccess.file_exists(sp):
@@ -1043,6 +1174,207 @@ static func test_shaders() -> void:
 		var sm := ArtMaterials.make_bunker_surface(kind)
 		_check("make_bunker_surface('%s') returns ShaderMaterial" % kind, sm is ShaderMaterial and sm.shader != null)
 		_check("bunker surface '%s' has albedo texture param" % kind, sm.get_shader_parameter("albedo_tex") != null)
+
+
+# ---------------------------------------------------------------------------
+# 9a. ArtFx: soft additive chest-lamp cone (Expansion M1)
+# ---------------------------------------------------------------------------
+
+static func test_fx_lamp_cone() -> void:
+	var cone := ArtFx.make_lamp_cone()
+	_check("ArtFx.make_lamp_cone returns MeshInstance3D", cone != null and cone is MeshInstance3D)
+	if cone == null:
+		return
+	_check("ArtFx.is_lamp_cone true for created cone", ArtFx.is_lamp_cone(cone) and cone.has_meta("art_lamp_cone"))
+	_check("ArtFx cone render layer 2 (viewmodel-safe) + shadows off + GI disabled", cone.layers == 2 and cone.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and cone.gi_mode == GeometryInstance3D.GI_MODE_DISABLED)
+	_check("ArtFx cone has no children/collision and is visible by default", cone.get_child_count() == 0 and cone.visible)
+	var mat := cone.material_override
+	_check("ArtFx cone uses ShaderMaterial with chest_lamp_cone shader", mat is ShaderMaterial and (mat as ShaderMaterial).shader != null and (mat as ShaderMaterial).shader.resource_path.ends_with("chest_lamp_cone.gdshader"))
+	if mat is ShaderMaterial:
+		var sm := mat as ShaderMaterial
+		var pa: Variant = sm.get_shader_parameter("peak_alpha")
+		var en: Variant = sm.get_shader_parameter("energy")
+		var fl: Variant = sm.get_shader_parameter("fade_len")
+		var peak_alpha := float(pa) if pa != null else 0.0
+		_check("ArtFx shader peak_alpha subtle (%.3f in 0.06..0.14)" % peak_alpha, peak_alpha >= 0.06 and peak_alpha <= 0.14)
+		_check("ArtFx shader starts at energy 1.0", en != null and is_equal_approx(float(en), 1.0))
+		var exp_len := ArtFx.cone_length_for(12.0)
+		_check("ArtFx default length = 65%% of 12 m (%.2f m)" % exp_len, is_equal_approx(exp_len, 7.8) and fl != null and is_equal_approx(float(fl), exp_len))
+	# mesh bounds: forward -Z from the lens origin, length = 65% of range, radius ~ tan(angle/2)*len*0.85
+	var aabb := cone.mesh.get_aabb()
+	var exp_r := ArtFx.cone_radius_for(12.0, 28.0)
+	_check("ArtFx cone mesh extends forward -Z (z %.2f..%.2f)" % [aabb.position.z, aabb.end.z], aabb.position.z <= -7.5 and aabb.position.z >= -8.1 and aabb.end.z <= 0.02 and aabb.end.z >= -0.02)
+	_check("ArtFx cone length 60-70%% of range (%.2f m)" % aabb.size.z, aabb.size.z >= 7.2 and aabb.size.z <= 8.4)
+	_check("ArtFx cone radius ~ tan(angle/2)*len*0.85 (%.2f m; mesh half-width %.2f)" % [exp_r, aabb.size.x * 0.5], absf(aabb.size.x * 0.5 - exp_r) < exp_r * 0.08 and absf(aabb.size.y * 0.5 - exp_r) < exp_r * 0.08 and aabb.size.x > 2.5 and aabb.size.x < 4.5)
+	# enable / energy toggling
+	ArtFx.set_lamp_cone_enabled(cone, false, 0.5)
+	var e_off: Variant = (cone.material_override as ShaderMaterial).get_shader_parameter("energy")
+	_check("ArtFx.set_lamp_cone_enabled(false, 0.5) hides + sets energy", not cone.visible and e_off != null and is_equal_approx(float(e_off), 0.5) and is_equal_approx(float(cone.get_meta("art_cone_energy")), 0.5))
+	ArtFx.set_lamp_cone_enabled(cone, true, 1.25)
+	var e_on: Variant = (cone.material_override as ShaderMaterial).get_shader_parameter("energy")
+	_check("ArtFx.set_lamp_cone_enabled(true, 1.25) shows + sets energy", cone.visible and e_on != null and is_equal_approx(float(e_on), 1.25))
+	ArtFx.set_lamp_cone_enabled(cone, true, 99.0)
+	var e_clamp: Variant = (cone.material_override as ShaderMaterial).get_shader_parameter("energy")
+	_check("ArtFx energy clamps to <= 4.0", e_clamp != null and float(e_clamp) <= 4.001)
+	# retune geometry (update_lamp_cone)
+	ArtFx.update_lamp_cone(cone, 8.0, 22.0)
+	var aabb2 := cone.mesh.get_aabb()
+	var exp_r2 := ArtFx.cone_radius_for(8.0, 22.0)
+	var fl2: Variant = (cone.material_override as ShaderMaterial).get_shader_parameter("fade_len")
+	_check("ArtFx.update_lamp_cone retunes length (5.2 m) + radius + shader fade_len", is_equal_approx(aabb2.size.z, 5.2) and absf(aabb2.position.z + 5.2) < 0.05 and absf(aabb2.size.x * 0.5 - exp_r2) < exp_r2 * 0.08 and fl2 != null and is_equal_approx(float(fl2), 5.2))
+	_check("ArtFx.update_lamp_cone updates metadata", is_equal_approx(float(cone.get_meta("art_cone_length")), 5.2) and is_equal_approx(float(cone.get_meta("art_cone_light_range")), 8.0) and is_equal_approx(float(cone.get_meta("art_cone_angle_deg")), 22.0))
+	# different range/angle parameters scale cone size (bigger range/angle -> bigger cone)
+	var cone2 := ArtFx.make_lamp_cone(16.0, 40.0, Color(1.0, 0.86, 0.62))
+	var a2 := cone2.mesh.get_aabb()
+	_check("ArtFx range/angle params scale cone (16 m / 40 deg -> len 10.4, wide radius)", cone2 != null and is_equal_approx(ArtFx.cone_length_for(16.0), 10.4) and is_equal_approx(a2.size.z, 10.4) and a2.size.x > aabb2.size.x * 2.0)
+	cone2.free()
+	# clamps for tiny/huge inputs
+	var cone_min := ArtFx.make_lamp_cone(0.1, 1.0)
+	var a_min := cone_min.mesh.get_aabb()
+	_check("ArtFx extreme small light clamps length/radius", is_equal_approx(a_min.size.z, ArtFx.CONE_MIN_LENGTH) and is_equal_approx(a_min.size.x * 0.5, ArtFx.CONE_MIN_RADIUS))
+	cone_min.free()
+	var cone_max := ArtFx.make_lamp_cone(120.0, 120.0)
+	_check("ArtFx extreme large light clamps length <= 24 m and angle <= 80 deg", is_equal_approx(ArtFx.cone_length_for(120.0), ArtFx.CONE_MAX_LENGTH) and cone_max.mesh.get_aabb().size.z <= ArtFx.CONE_MAX_LENGTH + 0.01)
+	cone_max.free()
+	# null / non-cone safety
+	var n3 := Node3D.new()
+	_check("ArtFx.is_lamp_cone false for null/plain nodes", not ArtFx.is_lamp_cone(null) and not ArtFx.is_lamp_cone(n3))
+	n3.free()
+	var plain := MeshInstance3D.new()
+	_check("ArtFx.is_lamp_cone false for plain MeshInstance3D", not ArtFx.is_lamp_cone(plain))
+	ArtFx.set_lamp_cone_enabled(null, true, 1.0)
+	ArtFx.set_lamp_cone_enabled(plain, false, 0.5)
+	ArtFx.update_lamp_cone(null, 10.0, 30.0)
+	ArtFx.update_lamp_cone(plain, 10.0, 30.0)
+	_check("ArtFx set/update no-op on null/plain node without errors or meta", not plain.has_meta("art_lamp_cone") and plain.visible)
+	plain.free()
+	ArtFx.set_lamp_cone_enabled(cone, true, 1.0)
+	check_cone_preview()
+
+static func check_cone_preview() -> void:
+	var p := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_chest_lamp_cone.png")
+	_check("chest-lamp cone preview exists: assets/previews/preview_chest_lamp_cone.png", FileAccess.file_exists(p))
+	if FileAccess.file_exists(p):
+		var b := FileAccess.get_file_as_bytes(p)
+		var w := _read_u32_be(b, 16)
+		var h := _read_u32_be(b, 20)
+		_check("preview_chest_lamp_cone resolution sane (%dx%d)" % [w, h], w >= 800 and w <= 1600 and h >= 450 and h <= 1000)
+		_check("preview_chest_lamp_cone size sane (%.1f KB)" % (b.size() / 1024.0), b.size() > 50000 and b.size() < 1.7 * 1048576.0)
+
+
+# ---------------------------------------------------------------------------
+# 9c. Hub centrepiece: hub_round_computer (5.0 m ceiling-high round old mainframe / server)
+# ---------------------------------------------------------------------------
+
+static func test_hub_round_computer() -> void:
+	var m := ArtLibrary.model("hub_round_computer")
+	_check("hub_round_computer loads", m != null)
+	if m == null:
+		return
+	var nodes := _node_names(m)
+	for n in ["Ring_Desk", "Terminal_A", "Terminal_B", "Terminal_C", "Terminal_D",
+			"Core_Column", "Core_TapeBay", "Core_Spire", "CeilingJunction", "CableTrunk"]:
+		_check("hub_round_computer node %s" % n, nodes.has(n))
+	# dimensions: ceiling-high mainframe (top ~5.0 m), wide ring + floor cable loops within ~6.4 m
+	var bb := _bounds(m)
+	_check("hub_round_computer reaches the 5.0 m hub ceiling (top %.3f)" % bb.end.y, bb.end.y >= 4.95 and bb.end.y <= 5.05)
+	_check("hub_round_computer footprint 5.8-6.4 m incl. cable loops (x %.2f z %.2f)" % [bb.size.x, bb.size.z],
+			bb.size.x >= 5.8 and bb.size.x <= 6.4 and bb.size.z >= 5.8 and bb.size.z <= 6.4)
+	_check("hub_round_computer origin at floor centre (min y %.3f)" % bb.position.y, bb.position.y >= -0.01 and bb.position.y <= 0.05)
+	_check("hub_round_computer is centred on the origin (x/z symmetric bounds)",
+			absf(bb.position.x + bb.end.x) < 0.12 and absf(bb.position.z + bb.end.z) < 0.12)
+	# circular console ring around the base: outer r ~2.6 m, desk top ~1.08 m, 4 terminals on the ring
+	var rb := _node_bounds(m, "Ring_Desk")
+	_check("Ring_Desk outer radius ~2.6 m (x %.2f z %.2f)" % [rb.size.x * 0.5, rb.size.z * 0.5],
+			rb.size.x * 0.5 >= 2.55 and rb.size.x * 0.5 <= 2.72 and rb.size.z * 0.5 >= 2.55 and rb.size.z * 0.5 <= 2.72)
+	_check("Ring_Desk desk height ~1.0-1.2 m (top %.2f)" % rb.end.y, rb.end.y >= 1.02 and rb.end.y <= 1.22)
+	for tag in ["A", "B", "C", "D"]:
+		var tn := ArtLibrary.find_part(m, "Terminal_" + tag) as Node3D
+		if tn == null:
+			_check("Terminal_%s Node3D present" % tag, false)
+			continue
+		var r_xz := sqrt(tn.position.x * tn.position.x + tn.position.z * tn.position.z)
+		_check("Terminal_%s pivot on ring at r ~2.02 (%.2f)" % [tag, r_xz], absf(r_xz - 2.02) < 0.03 and absf(tn.position.y) < 0.01)
+		var tb := _bounds(tn)
+		_check("Terminal_%s CRT/desk height 1.55-1.85 m (top %.2f)" % [tag, tb.end.y], tb.end.y >= 1.55 and tb.end.y <= 1.85)
+	# emissives: only dim old display / lamp / tube glow materials; no neon / bright cyan strips
+	var mats := _material_base_names(m)
+	var emissives: Array[String] = []
+	for mm in mats:
+		if mm == "Screen" or mm.begins_with("E_"):
+			emissives.append(mm)
+	var allowed := ["Screen", "E_Amber", "E_Green", "E_Red", "E_Teal", "E_Warm", "E_White"]
+	var bad_em: Array[String] = []
+	for em in emissives:
+		if not allowed.has(em):
+			bad_em.append(em)
+	_check("hub_round_computer has dim CRT + old lamps (%s)" % str(emissives),
+			emissives.has("Screen") and emissives.has("E_Amber") and emissives.has("E_Teal") and emissives.has("E_Warm"))
+	_check("hub_round_computer has no neon / bright emissive materials (bad=%s)" % str(bad_em), bad_em.is_empty())
+	_check("hub_round_computer has no E_Cyan neon strip material", not mats.has("E_Cyan"))
+	var max_em := 0.0
+	for mi_v in _mesh_instances(m):
+		var mi := mi_v as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for si in mi.mesh.get_surface_count():
+			var mat := mi.get_active_material(si)
+			if mat is StandardMaterial3D:
+				var sm := mat as StandardMaterial3D
+				var bn := ArtMaterials.base_material_name(mat)
+				if sm.emission_enabled and (bn == "Screen" or bn.begins_with("E_")):
+					max_em = maxf(max_em, sm.emission_energy_multiplier)
+	_check("hub_round_computer emission energies dim (max %.2f <= 1.5)" % max_em, max_em > 0.5 and max_em <= 1.501)
+	# old mainframe / server hardware material presence
+	for req_m in ["M_Gunmetal", "M_Gunmetal_Light", "M_Olive_Drab", "M_Steel_Dark", "M_Khaki", "M_Amber",
+			"M_Rust", "M_Moss_Dark", "M_Glass", "M_Copper", "M_Rubber"]:
+		_check("hub_round_computer material %s" % req_m, mats.has(req_m))
+	# spire / ceiling junction: tower reaches ceiling, junction top at ~5.0 m, cable runs low to the floor
+	var cb := _node_bounds(m, "Core_Column")
+	_check("Core_Column lower mainframe drum tops out 2.0-2.55 m (%.2f)" % cb.end.y, cb.end.y >= 2.0 and cb.end.y <= 2.55)
+	var sb := _node_bounds(m, "Core_Spire")
+	_check("Core_Spire rises high (top %.2f, 4.5-4.9)" % sb.end.y, sb.end.y >= 4.5 and sb.end.y <= 4.9)
+	var jb := _node_bounds(m, "CeilingJunction")
+	_check("CeilingJunction flange top meets the 5.0 m ceiling (%.3f)" % jb.end.y, absf(jb.end.y - 5.0) <= 0.02 and jb.position.y >= 4.4)
+	var kb := _node_bounds(m, "CableTrunk")
+	_check("CableTrunk reaches floor (min y %.3f) and ceiling junction (top %.2f)" % [kb.position.y, kb.end.y],
+			kb.position.y <= 0.08 and kb.end.y >= 4.7)
+	_check("CableTrunk floor runs/loops stay within 3.2 m radius (x %.2f z %.2f)" % [kb.size.x, kb.size.z], kb.size.x <= 6.5 and kb.size.z <= 6.5)
+	# mainframe hardware geometry: tape-reel bays + tall stacked spire with reels/patch/relay hardware
+	var total_tris := ArtLibrary.count_triangles(m)
+	_check("hub_round_computer triangle budget 20k..35k (got %d)" % total_tris, total_tris >= 20000 and total_tris <= 35000)
+	var tape_node := ArtLibrary.find_part(m, "Core_TapeBay")
+	var spire_node := ArtLibrary.find_part(m, "Core_Spire")
+	var tb_tris := ArtLibrary.count_triangles(tape_node) if tape_node != null else 0
+	var sp_tris := ArtLibrary.count_triangles(spire_node) if spire_node != null else 0
+	_check("tape/patch mainframe hardware geometry: Core_TapeBay %d + Core_Spire %d tris" % [tb_tris, sp_tris], tb_tris >= 1200 and sp_tris >= 4000)
+	# manifest entry: GLB compact (<= ~1.4 MB) and all nodes listed
+	var manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(MANIFEST_PATH))
+	if manifest is Dictionary:
+		var assets_d: Dictionary = (manifest as Dictionary).get("assets", {})
+		if assets_d.has("hub_round_computer"):
+			var e: Dictionary = assets_d["hub_round_computer"]
+			var sz := int(e.get("size_bytes", 0))
+			_check("hub_round_computer GLB compact (%.0f KB, 20-35k tris, <= 1.45 MB)" % (sz / 1024.0),
+					sz > 500000 and sz <= 1450000 and int(e.get("tris", 0)) >= 20000 and int(e.get("tris", 0)) <= 35000)
+			var obj_names: Array[String] = []
+			for ob_v in e.get("objects", []):
+				obj_names.append(str((ob_v as Dictionary).get("name", "")))
+			for n in ["Ring_Desk", "Terminal_A", "Terminal_B", "Terminal_C", "Terminal_D", "Core_Column",
+					"Core_TapeBay", "Core_Spire", "CeilingJunction", "CableTrunk"]:
+				_check("manifest lists hub_round_computer node %s" % n, obj_names.has(n))
+		else:
+			_check("manifest contains hub_round_computer", false)
+	# preview: tall 3/4 mainframe render
+	var pp := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_hub_round_computer.png")
+	_check("hub round computer preview exists: assets/previews/preview_hub_round_computer.png", FileAccess.file_exists(pp))
+	if FileAccess.file_exists(pp):
+		var pb := FileAccess.get_file_as_bytes(pp)
+		var pw := _read_u32_be(pb, 16)
+		var ph := _read_u32_be(pb, 20)
+		_check("preview_hub_round_computer resolution sane (%dx%d)" % [pw, ph], pw >= 800 and pw <= 1600 and ph >= 450 and ph <= 1000)
+		_check("preview_hub_round_computer size sane (%.1f KB)" % (pb.size() / 1024.0), pb.size() > 50000 and pb.size() < 1.8 * 1048576.0)
+	m.free()
 
 
 # ---------------------------------------------------------------------------
@@ -1354,7 +1686,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 		var fp := ProjectSettings.globalize_path(MODELS_DIR + id + ".glb")
 		if FileAccess.file_exists(fp):
 			models_bytes += _file_size(fp)
-	_check("models total size reasonable (%.1f MB < 11.0 MB)" % (models_bytes / 1048576.0), models_bytes > 2000000 and models_bytes < 11.0 * 1048576.0)
+	_check("models total size reasonable (%.1f MB < 13.5 MB)" % (models_bytes / 1048576.0), models_bytes > 2000000 and models_bytes < 13.5 * 1048576.0)
 	var icons_bytes := 0
 	for ic in EXPECTED_ICONS:
 		icons_bytes += _file_size(ProjectSettings.globalize_path(ICONS_DIR + "icon_" + ic + ".svg"))
@@ -1377,7 +1709,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 			var h := _read_u32_be(b, 20)
 			_check("%s is square power-of-two <= 1024 (%dx%d)" % [tf, w, h], w == h and w >= 128 and w <= 1024 and (w & (w - 1)) == 0)
 	_check("textures total compact (%.2f MB < 2.2 MB)" % (tex_bytes / 1048576.0), tex_bytes > 500000 and tex_bytes < 2.2 * 1048576.0)
-	# previews: 8-11 studio renders + 6-8 in-engine integration review shots (1280x720, compact),
+	# previews: 8-14 studio renders + 6-8 in-engine integration review shots (1280x720, compact),
 	# all <= 1600 px wide. Studio previews may be up to 1.7 MB; integration shots stay <= 0.62 MB.
 	var dir := DirAccess.open(ProjectSettings.globalize_path(PREVIEWS_DIR)) if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(PREVIEWS_DIR)) else null
 	var preview_count := 0
@@ -1399,7 +1731,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 					_check("preview %s size sane (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 1.7 * 1048576.0)
 			fn = dir.get_next()
 		dir.list_dir_end()
-	_check("has %d studio preview images (8-12 expected)" % preview_count, preview_count >= 8 and preview_count <= 12)
+	_check("has %d studio preview images (8-15 expected)" % preview_count, preview_count >= 8 and preview_count <= 15)
 	_check("has %d integration review images (6-8 expected)" % integration_count, integration_count >= 6 and integration_count <= 8)
 	# no blender binaries / caches / zips committed inside the repo art folders
 	var bad := _find_forbidden_files("res://tools/art", [".blend", ".blend1", ".zip", ".exe", ".pyc", ".blend@"])
@@ -1415,6 +1747,10 @@ static func test_repo_hygiene_and_sizes() -> void:
 		_check("ART_DIRECTION.md lists ArtLibrary API", doc.find("ArtLibrary.model") >= 0 and doc.find("ArtMaterials") >= 0 and doc.find("ArtTheme") >= 0)
 		_check("ART_DIRECTION.md documents ArtAtmosphere helper", doc.find("ArtAtmosphere") >= 0 and doc.find("flicker_multiplier") >= 0 and doc.find("make_hallucination_overlay") >= 0)
 		_check("ART_DIRECTION.md documents chest lamp + FP viewmodel hands", doc.find("operator_chest_lamp") >= 0 and doc.find("fp_hand_r") >= 0 and doc.find("FP_HAND_R_CAMERA_POS") >= 0 and doc.find("CHEST_LAMP_LENS_LOCAL") >= 0)
+		_check("ART_DIRECTION.md documents ArtFx chest-lamp cone", doc.find("ArtFx") >= 0 and doc.find("make_lamp_cone") >= 0 and doc.find("set_lamp_cone_enabled") >= 0)
+		_check("ART_DIRECTION.md documents blind Listener + Watcher reuse", doc.find("enemy_watcher") >= 0 and doc.find("Watcher_Eyes") >= 0 and doc.find("eyeless") >= 0 and doc.find("E_Gaze_Amber") >= 0)
+		_check("ART_DIRECTION.md documents The Tympanum non-humanoid Listener", doc.find("Tympanum") >= 0 and doc.find("Hide_Blue") >= 0 and doc.find("auricle") >= 0 and doc.find("tuning-fork") >= 0)
+		_check("ART_DIRECTION.md documents hub_round_computer ceiling-high mainframe", doc.find("hub_round_computer") >= 0 and doc.find("CeilingJunction") >= 0 and doc.find("Core_Spire") >= 0 and doc.find("MAINFRAME") >= 0 and doc.find("5.0") >= 0)
 
 
 static func _file_size(abs_path: String) -> int:

@@ -18,19 +18,45 @@ extends Area3D
 ## the defaults from ItemDatabase.DEFAULT_CURRENCY_AMOUNTS are used (20 / 8).
 
 const MAX_PICKUP_DISTANCE := 3.5
-const FLOAT_HEIGHT := 0.5
-const BOB_AMPLITUDE := 0.065
-const SPIN_SPEED := 1.35
-const COLLISION_RADIUS := 0.45
-const COLLISION_HEIGHT := 1.7
-const ARC_GRAVITY := 18.0
+## Ground-rest loot (no floating / bobbing / spinning). The node origin rests REST_HEIGHT above
+## the floor surface; the visual root sits at the node origin (FLOAT_HEIGHT kept as the legacy
+## name for the visual-root base offset and is now 0).
+const FLOAT_HEIGHT := 0.0
+const REST_HEIGHT := 0.02                 # node origin above the floor surface it rests on
+const FALLBACK_REST_MIN_Y := 0.03         # safe low rest height when the floor raycast finds nothing
+const FALLBACK_REST_MAX_Y := 0.06
+const COLLISION_RADIUS := 0.45            # low ground-level pickup cylinder (not a tall column)
+const COLLISION_HEIGHT := 0.75            # spans y 0..0.75 (centre 0.375): looking down at loot hits it
+const SETTLE_RAY_UP := 0.5                # downward settle ray starts this far above the item
+const SETTLE_RAY_DOWN := 2.5              # ...and reaches 2.0 m below it
+const SETTLE_MAX_ATTEMPTS := 12           # physics ticks to retry while the floor is not flushed yet
+## No world-space labels / floating tags: items are pure resting 3D models on the floor. The HUD
+## prompt "(E) Pick up X" (get_interact_prompt via the interact ray) is the only naming.
 
 # Art pack (Blender GLB pickups, ART_DIRECTION §11.1). Loaded dynamically and fails soft:
-# when unavailable the procedural primitive icon + halo ring are built instead.
+# when unavailable the procedural primitive icon (also resting on the floor) is built instead.
 const ART_LIBRARY_PATH := "res://scripts/art/asset_library.gd"
-const ART_TARGET_MAX_DIM := 0.46   # longest model axis after legibility scaling (metres)
+const ART_TARGET_MAX_DIM := 0.46   # legacy default footprint (longest model axis, metres)
 const ART_MIN_SCALE := 0.9
 const ART_MAX_SCALE := 2.2
+
+## Per-item ground rest pose applied to the pickup model / primitive icon: euler rotation in
+## degrees (after centring + scaling) and target longest dimension in metres (0.26-0.56 m
+## footprints). Items lie naturally on the floor: walkie / battery / motion sensor / data pad on
+## their back, keycard flat, stun baton along the floor, power cell upright, scrap as a low pile.
+## The pose pass then drops the model so its lowest vertex sits exactly at the node origin plane
+## (nothing sinks below the floor) and centres its footprint on the pickup collider.
+const REST_POSES := {
+	"walkie_talkie": {"rot": Vector3(90.0, 28.0, 0.0), "size": 0.42},
+	"battery_pack": {"rot": Vector3(90.0, 22.0, 0.0), "size": 0.40},
+	"power_cell": {"rot": Vector3(0.0, 35.0, 0.0), "size": 0.42},
+	"keycard": {"rot": Vector3(0.0, -24.0, 0.0), "size": 0.28},
+	"stun_baton": {"rot": Vector3(0.0, 32.0, 0.0), "size": 0.54},
+	"motion_sensor": {"rot": Vector3(90.0, -18.0, 0.0), "size": 0.36},
+	"research_data": {"rot": Vector3(90.0, 38.0, 0.0), "size": 0.34},
+	"scrap": {"rot": Vector3(0.0, 42.0, 0.0), "size": 0.36},
+}
+const REST_POSE_DEFAULT := {"rot": Vector3.ZERO, "size": 0.40}
 
 static var _art_lib_cache: Script = null
 static var _art_lib_checked: bool = false
@@ -42,16 +68,17 @@ var _meta: Dictionary = {}
 var _picked: bool = false
 var _built: bool = false
 var _visual_root: Node3D = null
-var _spinner: Node3D = null
+var _pose_root: Node3D = null            # static rest-pose container (art model or primitive icon)
+## (Removed) world item name label. Kept as an always-null legacy field for null-safe callers
+## (`get("_label")` -> null); nothing creates a Label3D on a world item.
 var _label: Label3D = null
 var _shape: CollisionShape3D = null
 var _art_model: Node3D = null
 
 var _spawn_velocity: Vector3 = Vector3.ZERO
-var _has_arc: bool = false
-var _arc_offset: Vector3 = Vector3.ZERO
-var _anim_time: float = 0.0
-var _bob_phase: float = 0.0
+var _settle_pending: bool = false
+var _settle_attempts: int = 0
+var _ground_hit: bool = false            # last settle found a real floor surface
 
 
 # ---------------------------------------------------------------------------
@@ -83,12 +110,13 @@ func is_picked() -> bool:
 	return _picked
 
 
-## Optional launch velocity for dropped items. The visual arcs and settles at the
-## item's origin; gameplay collision stays at the node origin.
+## Spawn velocity is accepted for drop-spawner compatibility (GameSession passes it); ground loot
+## no longer arcs, bobs or spins - the item is settled onto the floor under its spawn position
+## and then stays perfectly still.
 func set_spawn_velocity(velocity: Vector3) -> void:
 	_spawn_velocity = velocity
-	_arc_offset = Vector3.ZERO
-	_has_arc = velocity.length_squared() > 0.01
+	if _built and is_inside_tree() and not _picked:
+		_request_settle()
 
 
 # ---------------------------------------------------------------------------
@@ -106,35 +134,89 @@ func _ready() -> void:
 	set_multiplayer_authority(1)
 	if _meta.is_empty():
 		_meta = ItemDatabase.get_item(item_id)
-	_bob_phase = float(absi(hash(str(get_path()))) % 628) * 0.01
 	_build_visuals()
+	_request_settle()
 
 
-func _process(delta: float) -> void:
+## No `_process`: items are completely static on the ground (no bob / spin / label polling).
+## `_physics_process` only retries the floor settle while it is still pending.
+func _physics_process(_delta: float) -> void:
 	if _picked or not _built:
 		return
-	_anim_time += delta
-	_update_visual_transform()
+	if _settle_pending:
+		settle_to_ground()
 
 
-func _physics_process(delta: float) -> void:
-	if _picked or not _built:
+# ---------------------------------------------------------------------------
+# Ground rest (settle to floor, no floating)
+# ---------------------------------------------------------------------------
+
+func _request_settle() -> void:
+	_settle_pending = true
+	_settle_attempts = 0
+	# Deferred so the spawner's position assignment right after add_child (drops) and the
+	# physics space are in place before the downward floor raycast runs.
+	call_deferred("_deferred_settle")
+
+
+func _deferred_settle() -> void:
+	if _picked or not _built or not is_inside_tree():
 		return
-	if _has_arc:
-		_spawn_velocity.y -= ARC_GRAVITY * delta
-		_arc_offset += _spawn_velocity * delta
-		if _arc_offset.y <= 0.0:
-			_arc_offset.y = 0.0
-			_has_arc = false
-	if _spinner != null:
-		_spinner.rotate_y(SPIN_SPEED * delta)
+	settle_to_ground()
 
 
-func _update_visual_transform() -> void:
-	if _visual_root == null:
-		return
-	var bob: float = sin(_anim_time * 2.2 + _bob_phase) * BOB_AMPLITUDE
-	_visual_root.position = Vector3(_arc_offset.x, FLOAT_HEIGHT + _arc_offset.y + bob, _arc_offset.z)
+## Settles the item onto the floor directly below its current position: downward raycast on the
+## world layer (1) from SETTLE_RAY_UP above the node down to 2.0 m below it. On a hit the node
+## origin is placed REST_HEIGHT above the surface. With no floor hit (no geometry yet, or a pure
+## logic test) the node keeps a safe low rest height (FALLBACK_REST_MIN_Y..FALLBACK_REST_MAX_Y)
+## and retries for a few physics ticks in case the floor collision was just added.
+## Returns true when a floor surface was hit.
+func settle_to_ground() -> bool:
+	_settle_pending = false
+	if not is_inside_tree():
+		_settle_pending = true
+		return false
+	var origin: Vector3 = global_position
+	var from: Vector3 = origin + Vector3(0.0, SETTLE_RAY_UP, 0.0)
+	var to: Vector3 = origin - Vector3(0.0, SETTLE_RAY_DOWN, 0.0)
+	var query := PhysicsRayQueryParameters3D.create(from, to, GameConfig.COLLISION_WORLD)
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space != null:
+		var hit: Dictionary = space.intersect_ray(query)
+		if not hit.is_empty():
+			var hit_pos: Vector3 = hit.get("position", Vector3.ZERO) as Vector3
+			global_position.y = hit_pos.y + REST_HEIGHT
+			_settle_attempts = 0
+			_ground_hit = true
+			return true
+	# No floor found: low safe rest height near the requested spot (never floating in mid-air).
+	_settle_attempts += 1
+	if _settle_attempts < SETTLE_MAX_ATTEMPTS:
+		_settle_pending = true
+	_ground_hit = false
+	global_position.y = clampf(origin.y, FALLBACK_REST_MIN_Y, FALLBACK_REST_MAX_Y)
+	return false
+
+
+## True when the last settle found a real floor surface below the item.
+func has_ground_hit() -> bool:
+	return _ground_hit
+
+
+# ---------------------------------------------------------------------------
+# Labels (removed): no world-space tags, kept as null-safe no-op API for callers/tests
+# ---------------------------------------------------------------------------
+
+## Legacy API: world item name labels were removed, so the label opacity is always 0.
+func get_label_alpha() -> float:
+	return 0.0
+
+
+## Legacy API: a world item never draws a floating label (the HUD prompt names it when aimed at).
+func is_label_visible() -> bool:
+	return false
 
 
 # ---------------------------------------------------------------------------
@@ -339,8 +421,6 @@ func _rpc_remove(picked_by: int) -> void:
 	remove_from_group("world_items")
 	if _visual_root != null and is_instance_valid(_visual_root):
 		_visual_root.visible = false
-	if _label != null and is_instance_valid(_label):
-		_label.visible = false
 	queue_free()
 
 
@@ -431,17 +511,19 @@ func _clear_children() -> void:
 			(child as Node3D).visible = false
 		child.queue_free()
 	_visual_root = null
-	_spinner = null
+	_pose_root = null
 	_label = null
 	_shape = null
 	_art_model = null
+	_ground_hit = false
+	_settle_pending = false
 
 
 func _rebuild_visuals() -> void:
 	_clear_children()
 	_built = false
 	_build_visuals()
-	_update_visual_transform()
+	_request_settle()
 
 
 func _build_visuals() -> void:
@@ -457,14 +539,15 @@ func _build_visuals() -> void:
 			col = c
 		display_name = str(meta.get("name", display_name))
 
-	# Visual root floats / bobs above the node origin.
+	# Visual root rests at the node origin (FLOAT_HEIGHT == 0): no floating, no bob, no spin.
 	_visual_root = Node3D.new()
 	_visual_root.name = "Visuals"
 	_visual_root.position = Vector3(0.0, FLOAT_HEIGHT, 0.0)
 	add_child(_visual_root)
 
-	# Pickup collider (the node's own Area3D shape): a generous column from the floor
-	# up past eye level so both looking down at loot and looking straight ahead works.
+	# Pickup collider (the node's own Area3D shape): a low ground-level cylinder resting on the
+	# floor (top ~0.75 m) so the interact ray hits when looking down at the loot, while standing
+	# at eye level does not catch it like the old tall column did.
 	var cyl := CylinderShape3D.new()
 	cyl.radius = COLLISION_RADIUS
 	cyl.height = COLLISION_HEIGHT
@@ -474,59 +557,25 @@ func _build_visuals() -> void:
 	_shape.position = Vector3(0.0, COLLISION_HEIGHT * 0.5, 0.0)
 	add_child(_shape)
 
-	# Rotating icon cluster.
-	_spinner = Node3D.new()
-	_spinner.name = "Spinner"
-	_visual_root.add_child(_spinner)
+	# Static rest-pose container (no rotation / bob animation - the item lies still on the floor).
+	_pose_root = Node3D.new()
+	_pose_root.name = "RestPose"
+	_visual_root.add_child(_pose_root)
 
-	# Preferred visual: Blender art-pack pickup model (origin at the visual centre, carries its
-	# own emissive accent). The primitive icon + halo ring are the fallback only.
+	# Preferred visual: Blender art-pack pickup model (its own baked accents only - this code adds
+	# no glow, halo ring, emissive discs or lights). Primitive icon fallback if art is unavailable.
 	_art_model = _create_item_art(item_id)
 	if _art_model != null:
-		_spinner.add_child(_art_model)
-		_fit_art_model(_art_model)
+		_pose_root.add_child(_art_model)
+		_apply_rest_pose(_art_model)
 	else:
-		var glow_col := col.lightened(0.25)
-		var body_mat := _make_mat(col, 0.35, 0.15, glow_col, 0.55)
+		var body_mat := _make_mat(col, 0.45, 0.15)
 		var dark_mat := _make_mat(col.darkened(0.55), 0.55, 0.4)
-		var hot_mat := _make_mat(glow_col, 0.2, 0.1, glow_col, 1.8)
+		var hot_mat := _make_mat(col.lightened(0.14), 0.3, 0.1)
 		_build_icon(item_id, body_mat, dark_mat, hot_mat)
-
-		# Soft halo ring beneath the icon so loot reads in the dark (fallback path only).
-		var ring := TorusMesh.new()
-		ring.inner_radius = 0.2
-		ring.outer_radius = 0.25
-		ring.rings = 20
-		ring.ring_segments = 6
-		var ring_mi := MeshInstance3D.new()
-		ring_mi.name = "GlowRing"
-		ring_mi.mesh = ring
-		ring_mi.material_override = _make_mat(glow_col.darkened(0.5), 0.4, 0.0, glow_col, 1.1)
-		ring_mi.position = Vector3(0.0, -0.3, 0.0)
-		ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_spinner.add_child(ring_mi)
-
-	# Floating name label.
-	_label = Label3D.new()
-	_label.name = "ItemLabel"
-	var label_text := display_name
-	if count > 1 and not bool(meta.get("auto_bank", false)):
-		label_text = "%s  x%d" % [display_name, count]
-	_label.text = label_text
-	_label.font_size = 40
-	_label.pixel_size = 0.0036
-	_label.modulate = col.lightened(0.4)
-	_label.outline_size = 12
-	_label.outline_modulate = Color(0.02, 0.03, 0.05, 0.95)
-	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.shaded = false
-	_label.no_depth_test = false
-	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.position = Vector3(0.0, 0.46, 0.0)
-	_visual_root.add_child(_label)
-
-	_anim_time = 0.0
-	_update_visual_transform()
+		_apply_rest_pose(_pose_root)
+	# No floating label / billboard of any kind: the item is just its resting 3D model. Naming
+	# comes from the HUD prompt "(E) Pick up X" when the interact ray is aimed at it.
 
 
 # ---------------------------------------------------------------------------
@@ -559,36 +608,101 @@ func _create_item_art(p_item_id: String) -> Node3D:
 	return model
 
 
-## Scales the pickup model so its longest axis reads at ~0.46 m and centres it on the spinner
-## axis (models are authored at item scale with their origin at the visual centre).
-func _fit_art_model(model: Node3D) -> void:
+## Per-item ground rest pose (see REST_POSES): {"rot": Vector3 (degrees), "size": target longest
+## axis in metres}. Unknown ids get a neutral flat-ish default.
+func get_rest_pose() -> Dictionary:
+	var def: Dictionary = REST_POSES.get(item_id, REST_POSE_DEFAULT) as Dictionary
+	return {"rot": def.get("rot", Vector3.ZERO), "size": float(def.get("size", ART_TARGET_MAX_DIM))}
+
+
+## Puts a pickup model / primitive icon cluster into its ground rest pose: scales it so its
+## longest axis matches the per-item `size` (0.26-0.56 m), rotates it to the per-item rest
+## rotation (lying flat / upright as appropriate), centres its footprint on the node origin and
+## drops it so the lowest vertex sits exactly at y = 0 in the visual-root frame. With the node
+## origin resting REST_HEIGHT above the floor, nothing sinks below the floor and models sit at
+## ~0.02 m above it.
+func _apply_rest_pose(pose: Node3D) -> void:
+	if pose == null or not is_instance_valid(pose):
+		return
+	var def: Dictionary = REST_POSES.get(item_id, REST_POSE_DEFAULT) as Dictionary
 	var state: Dictionary = {"has": false, "box": AABB()}
-	_collect_art_aabb(model, Transform3D.IDENTITY, state)
+	_collect_art_aabb(pose, pose.transform, state)
 	if not bool(state.get("has", false)):
 		return
 	var box: AABB = state["box"] as AABB
 	var max_dim: float = maxf(box.size.x, maxf(box.size.y, box.size.z))
 	if max_dim <= 0.001:
 		return
-	var s: float = clampf(ART_TARGET_MAX_DIM / max_dim, ART_MIN_SCALE, ART_MAX_SCALE)
+	var target: float = float(def.get("size", ART_TARGET_MAX_DIM))
+	var s: float = clampf(target / max_dim, ART_MIN_SCALE, ART_MAX_SCALE)
 	var center: Vector3 = box.get_center()
-	model.scale = Vector3(s, s, s)
-	model.position = -center * s
+	pose.scale = Vector3(s, s, s)
+	pose.position = -center * s
+	var rot_deg: Vector3 = def.get("rot", Vector3.ZERO) as Vector3
+	pose.rotation = rot_deg * (PI / 180.0)
+	# Rotated + scaled AABB in the visual-root frame -> centre the footprint, rest the bottom at 0.
+	var state2: Dictionary = {"has": false, "box": AABB()}
+	_collect_art_aabb(pose, pose.transform, state2)
+	if not bool(state2.get("has", false)):
+		return
+	var rbox: AABB = state2["box"] as AABB
+	var rcenter: Vector3 = rbox.get_center()
+	pose.position += Vector3(-rcenter.x, -rbox.position.y, -rcenter.z)
 
 
+## Collects the combined AABB (in the root frame) of every mesh under `node`. `xform` maps
+## `node`'s local space into that frame (include the node's own transform).
 func _collect_art_aabb(node: Node, xform: Transform3D, state: Dictionary) -> void:
 	if node is MeshInstance3D:
 		var mi: MeshInstance3D = node as MeshInstance3D
 		if mi.mesh != null:
-			var a: AABB = xform * mi.get_aabb()
-			if bool(state.get("has", false)):
-				state["box"] = (state["box"] as AABB).merge(a)
-			else:
-				state["box"] = a
-				state["has"] = true
+			var local_box: AABB = _mesh_aabb_local(mi.mesh)
+			if local_box.size.length_squared() > 0.0:
+				var a: AABB = xform * local_box
+				if bool(state.get("has", false)):
+					state["box"] = (state["box"] as AABB).merge(a)
+				else:
+					state["box"] = a
+					state["has"] = true
 	for c in node.get_children():
 		if c is Node3D:
 			_collect_art_aabb(c, xform * (c as Node3D).transform, state)
+
+
+## Mesh AABB computed from the vertex arrays (works for imported GLB meshes and primitives, and
+## never touches the rendering server - the headless dummy renderer has no mesh there).
+func _mesh_aabb_local(mesh: Mesh) -> AABB:
+	if mesh == null:
+		return AABB()
+	var has_box := false
+	var box := AABB()
+	for s in mesh.get_surface_count():
+		var arrays: Array = mesh.surface_get_arrays(s)
+		if arrays.size() <= Mesh.ARRAY_VERTEX:
+			continue
+		var verts: Variant = arrays[Mesh.ARRAY_VERTEX]
+		if not (verts is PackedVector3Array):
+			continue
+		for v in (verts as PackedVector3Array):
+			if not has_box:
+				box = AABB(v, Vector3.ZERO)
+				has_box = true
+			else:
+				box = box.expand(v)
+	return box if has_box else AABB()
+
+
+## World-space bounds of the resting visual (model / primitive icon, excluding the nameplate).
+## Read-only diagnostics for tests: bottom sits REST_HEIGHT above the floor, footprint centred.
+func get_visual_world_aabb() -> AABB:
+	if _pose_root == null or not is_instance_valid(_pose_root) or not is_inside_tree():
+		return AABB()
+	var state: Dictionary = {"has": false, "box": AABB()}
+	# pose_root local -> world
+	_collect_art_aabb(_pose_root, _pose_root.global_transform, state)
+	if not bool(state.get("has", false)):
+		return AABB()
+	return state["box"] as AABB
 
 
 ## True when the Blender pickup model is driving the visuals (false = primitive fallback).
@@ -602,49 +716,47 @@ func get_art_model() -> Node3D:
 
 func _build_icon(id: String, body_mat: Material, dark_mat: Material, hot_mat: Material) -> void:
 	match id:
-		"flashlight":
-			_add_mesh(_spinner, _cylinder_mesh(0.055, 0.055, 0.3), Vector3.ZERO, body_mat, Vector3(0.0, 0.0, deg_to_rad(90.0)), "LampBody")
-			_add_mesh(_spinner, _cylinder_mesh(0.078, 0.05, 0.09), Vector3(0.16, 0.0, 0.0), dark_mat, Vector3(0.0, 0.0, deg_to_rad(90.0)), "LampHead")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.02, 0.085, 0.085)), Vector3(0.208, 0.0, 0.0), hot_mat, Vector3.ZERO, "LampLens")
 		"walkie_talkie":
-			_add_mesh(_spinner, _box_mesh(Vector3(0.13, 0.3, 0.085)), Vector3.ZERO, body_mat, Vector3.ZERO, "Handset")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.08, 0.09, 0.03)), Vector3(0.0, 0.07, 0.05), dark_mat, Vector3.ZERO, "Speaker")
-			_add_mesh(_spinner, _cylinder_mesh(0.012, 0.012, 0.2), Vector3(0.045, 0.24, 0.0), dark_mat, Vector3.ZERO, "Antenna")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.05, 0.04, 0.03)), Vector3(-0.02, -0.06, 0.052), hot_mat, Vector3.ZERO, "Led")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.13, 0.3, 0.085)), Vector3.ZERO, body_mat, Vector3.ZERO, "Handset")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.08, 0.09, 0.03)), Vector3(0.0, 0.07, 0.05), dark_mat, Vector3.ZERO, "Speaker")
+			_add_mesh(_pose_root, _cylinder_mesh(0.012, 0.012, 0.2), Vector3(0.045, 0.24, 0.0), dark_mat, Vector3.ZERO, "Antenna")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.05, 0.04, 0.03)), Vector3(-0.02, -0.06, 0.052), hot_mat, Vector3.ZERO, "Led")
 		"battery_pack":
-			_add_mesh(_spinner, _cylinder_mesh(0.085, 0.085, 0.25), Vector3.ZERO, body_mat, Vector3.ZERO, "Cell")
-			_add_mesh(_spinner, _cylinder_mesh(0.035, 0.035, 0.05), Vector3(0.0, 0.15, 0.0), dark_mat, Vector3.ZERO, "Terminal")
-			_add_mesh(_spinner, _cylinder_mesh(0.089, 0.089, 0.04), Vector3(0.0, 0.03, 0.0), hot_mat, Vector3.ZERO, "ChargeBand")
+			_add_mesh(_pose_root, _cylinder_mesh(0.085, 0.085, 0.25), Vector3.ZERO, body_mat, Vector3.ZERO, "Cell")
+			_add_mesh(_pose_root, _cylinder_mesh(0.035, 0.035, 0.05), Vector3(0.0, 0.15, 0.0), dark_mat, Vector3.ZERO, "Terminal")
+			_add_mesh(_pose_root, _cylinder_mesh(0.089, 0.089, 0.04), Vector3(0.0, 0.03, 0.0), hot_mat, Vector3.ZERO, "ChargeBand")
 		"power_cell":
-			_add_mesh(_spinner, _cylinder_mesh(0.115, 0.115, 0.32), Vector3.ZERO, dark_mat, Vector3.ZERO, "CellCore")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.25, 0.075, 0.25)), Vector3(0.0, 0.09, 0.0), hot_mat, Vector3.ZERO, "StripeA")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.25, 0.075, 0.25)), Vector3(0.0, -0.09, 0.0), hot_mat, Vector3.ZERO, "StripeB")
-			_add_mesh(_spinner, _cylinder_mesh(0.045, 0.045, 0.07), Vector3(0.0, 0.19, 0.0), body_mat, Vector3.ZERO, "Cap")
+			_add_mesh(_pose_root, _cylinder_mesh(0.115, 0.115, 0.32), Vector3.ZERO, dark_mat, Vector3.ZERO, "CellCore")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.25, 0.075, 0.25)), Vector3(0.0, 0.09, 0.0), hot_mat, Vector3.ZERO, "StripeA")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.25, 0.075, 0.25)), Vector3(0.0, -0.09, 0.0), hot_mat, Vector3.ZERO, "StripeB")
+			_add_mesh(_pose_root, _cylinder_mesh(0.045, 0.045, 0.07), Vector3(0.0, 0.19, 0.0), body_mat, Vector3.ZERO, "Cap")
 		"keycard":
-			_add_mesh(_spinner, _box_mesh(Vector3(0.27, 0.025, 0.18)), Vector3.ZERO, body_mat, Vector3(0.0, 0.0, deg_to_rad(25.0)), "Card")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.25, 0.03, 0.045)), Vector3(0.0, 0.0, 0.0), dark_mat, Vector3(0.0, 0.0, deg_to_rad(25.0)), "MagneticStripe")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.06, 0.032, 0.06)), Vector3(-0.05, 0.0, 0.03), hot_mat, Vector3(0.0, 0.0, deg_to_rad(25.0)), "Chip")
+			# Flies flat in the XZ plane (yaw only) so the primitive card lies on the floor.
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.27, 0.025, 0.18)), Vector3.ZERO, body_mat, Vector3(0.0, deg_to_rad(25.0), 0.0), "Card")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.25, 0.03, 0.045)), Vector3(0.0, 0.0, 0.0), dark_mat, Vector3(0.0, deg_to_rad(25.0), 0.0), "MagneticStripe")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.06, 0.032, 0.06)), Vector3(-0.05, 0.0, 0.03), hot_mat, Vector3(0.0, deg_to_rad(25.0), 0.0), "Chip")
 		"stun_baton":
-			_add_mesh(_spinner, _cylinder_mesh(0.032, 0.032, 0.52), Vector3.ZERO, dark_mat, Vector3(0.0, 0.0, deg_to_rad(40.0)), "Rod")
-			_add_mesh(_spinner, _cylinder_mesh(0.045, 0.045, 0.15), Vector3(-0.150, -0.128, 0.0), body_mat, Vector3(0.0, 0.0, deg_to_rad(40.0)), "Grip")
-			_add_mesh(_spinner, _sphere_mesh(0.065), Vector3(0.175, 0.148, 0.0), hot_mat, Vector3.ZERO, "ArcTip")
+			# Rod lies along the floor (axis in the XZ plane) - low profile, no standing baton.
+			_add_mesh(_pose_root, _cylinder_mesh(0.032, 0.032, 0.52), Vector3(0.0, 0.035, 0.0), dark_mat, Vector3(0.0, 0.0, deg_to_rad(90.0)), "Rod")
+			_add_mesh(_pose_root, _cylinder_mesh(0.045, 0.045, 0.15), Vector3(-0.19, 0.035, 0.0), body_mat, Vector3(0.0, 0.0, deg_to_rad(90.0)), "Grip")
+			_add_mesh(_pose_root, _sphere_mesh(0.055), Vector3(0.245, 0.035, 0.0), hot_mat, Vector3.ZERO, "ArcTip")
 		"motion_sensor":
-			_add_mesh(_spinner, _box_mesh(Vector3(0.24, 0.16, 0.13)), Vector3.ZERO, dark_mat, Vector3.ZERO, "TrackerBody")
-			_add_mesh(_spinner, _sphere_mesh(0.085), Vector3(0.0, 0.085, 0.0), hot_mat, Vector3.ZERO, "Dome")
-			_add_mesh(_spinner, _cylinder_mesh(0.012, 0.012, 0.16), Vector3(0.085, 0.14, 0.0), body_mat, Vector3.ZERO, "StubAntenna")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.24, 0.16, 0.13)), Vector3.ZERO, dark_mat, Vector3.ZERO, "TrackerBody")
+			_add_mesh(_pose_root, _sphere_mesh(0.085), Vector3(0.0, 0.085, 0.0), hot_mat, Vector3.ZERO, "Dome")
+			_add_mesh(_pose_root, _cylinder_mesh(0.012, 0.012, 0.16), Vector3(0.085, 0.14, 0.0), body_mat, Vector3.ZERO, "StubAntenna")
 		"research_data":
-			_add_mesh(_spinner, _box_mesh(Vector3(0.24, 0.3, 0.035)), Vector3.ZERO, dark_mat, Vector3(0.0, 0.0, 0.0), "Datapad")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.19, 0.22, 0.045)), Vector3(0.0, 0.0, 0.0), body_mat, Vector3.ZERO, "ScreenGlass")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.14, 0.03, 0.055)), Vector3(0.0, 0.055, 0.0), hot_mat, Vector3.ZERO, "DataLineA")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.1, 0.03, 0.055)), Vector3(-0.02, 0.0, 0.0), hot_mat, Vector3.ZERO, "DataLineB")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.13, 0.03, 0.055)), Vector3(0.005, -0.055, 0.0), hot_mat, Vector3.ZERO, "DataLineC")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.24, 0.3, 0.035)), Vector3.ZERO, dark_mat, Vector3(0.0, 0.0, 0.0), "Datapad")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.19, 0.22, 0.045)), Vector3(0.0, 0.0, 0.0), body_mat, Vector3.ZERO, "ScreenGlass")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.14, 0.03, 0.055)), Vector3(0.0, 0.055, 0.0), hot_mat, Vector3.ZERO, "DataLineA")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.1, 0.03, 0.055)), Vector3(-0.02, 0.0, 0.0), hot_mat, Vector3.ZERO, "DataLineB")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.13, 0.03, 0.055)), Vector3(0.005, -0.055, 0.0), hot_mat, Vector3.ZERO, "DataLineC")
 		"scrap":
-			_add_mesh(_spinner, _box_mesh(Vector3(0.24, 0.12, 0.19)), Vector3(0.0, -0.03, 0.0), body_mat, Vector3(0.0, 0.0, deg_to_rad(12.0)), "PlateA")
-			_add_mesh(_spinner, _box_mesh(Vector3(0.17, 0.11, 0.14)), Vector3(0.05, 0.08, 0.04), dark_mat, Vector3(0.0, deg_to_rad(35.0), deg_to_rad(-22.0)), "PlateB")
-			_add_mesh(_spinner, _cylinder_mesh(0.03, 0.03, 0.28), Vector3(-0.04, 0.09, -0.02), hot_mat, Vector3(0.0, 0.0, deg_to_rad(62.0)), "Pipe")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.24, 0.12, 0.19)), Vector3(0.0, -0.03, 0.0), body_mat, Vector3(0.0, 0.0, deg_to_rad(12.0)), "PlateA")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.17, 0.11, 0.14)), Vector3(0.05, 0.08, 0.04), dark_mat, Vector3(0.0, deg_to_rad(35.0), deg_to_rad(-22.0)), "PlateB")
+			_add_mesh(_pose_root, _cylinder_mesh(0.03, 0.03, 0.28), Vector3(-0.04, 0.09, -0.02), hot_mat, Vector3(0.0, 0.0, deg_to_rad(62.0)), "Pipe")
 		_:
-			_add_mesh(_spinner, _box_mesh(Vector3(0.26, 0.26, 0.26)), Vector3.ZERO, body_mat, Vector3.ZERO, "FallbackCube")
-			_add_mesh(_spinner, _sphere_mesh(0.07), Vector3(0.0, 0.2, 0.0), hot_mat, Vector3.ZERO, "FallbackCore")
+			_add_mesh(_pose_root, _box_mesh(Vector3(0.26, 0.26, 0.26)), Vector3.ZERO, body_mat, Vector3.ZERO, "FallbackCube")
+			_add_mesh(_pose_root, _sphere_mesh(0.07), Vector3(0.0, 0.2, 0.0), hot_mat, Vector3.ZERO, "FallbackCore")
 
 
 func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:

@@ -3,7 +3,7 @@
 Camera-space conventions (Godot): camera looks along -Z, +Y up, +X right. The model is authored
 with Blender +Y = Godot -Z (forward), +X right, +Z up.
   * Origin (0, 0, 0) = palm / grip centre: the held item's grip sits at the origin with its long
-    axis roughly along Godot Z, pointing forward along -Z (e.g. item_flashlight lens towards -Z).
+    axis roughly along Godot Z, pointing forward along -Z (e.g. a hand torch lens or the hero end of an active item towards -Z; the old item_flashlight model was removed in Expansion M1).
   * Right hand (FP_HandR): articulated riveted steel fingers + thumb wrapping the grip bore
     (clear bore r ~0.034 for an implied 6-7 cm diameter handle); forearm runs back toward +Z
     (towards the camera), down (-Y) and slightly right (+X). Put it at roughly camera-local

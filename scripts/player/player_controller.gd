@@ -39,7 +39,15 @@ const STAMINA_SPRINT_MIN := 1.0
 const BATTERY_DRAIN_PER_SEC := 0.5
 const BATTERY_RESTORE_PCT := 0.6
 const FLASHLIGHT_BASE_RANGE := 14.0
-const SPOT_ANGLE := 28.0
+## Focused chest-lamp beam (dark-corridor lighting pass): a tight ~22 deg line instead of the old
+## wide 28 deg spread, with a brighter hot core so the narrow beam reads far down a dark corridor
+## while its edges fall quickly into black. `spot_angle_attenuation` > 1 concentrates light in the
+## centre; `spot_attenuation` >= 1 means the throw stays long but dies off faster far away.
+const SPOT_ANGLE := 22.0
+const SPOT_ENERGY := 4.1
+const SPOT_ATTENUATION := 1.05
+const SPOT_ANGLE_ATTENUATION := 1.2
+const SPOT_COLOR := Color(1.0, 0.88, 0.70, 1.0)   # warm lamp colour (unchanged)
 const LOW_BATTERY_FRACTION := 0.2
 
 # ---- Walkie-Talkie power state --------------------------------------------
@@ -51,13 +59,45 @@ const WALKIE_STATE_REPORT_STEP := 1.0      # report while draining at most once 
 # ---- Interaction / items --------------------------------------------------
 const INTERACT_RANGE := 2.8
 const DROP_DISTANCE := 1.2
-const DROP_HEIGHT := 0.5
-const DROP_MIN_Y := 0.35
+## Drops spawn just above the floor under the drop point; WorldItem settles onto the real floor
+## surface below (ground-rest loot, no floating pickup height).
+const DROP_HEIGHT := 0.05
+const DROP_MIN_Y := 0.05
 const GRANT_DROP_CHUNK := 10                # GameSession's drop RPC accepts at most 10 items per request
 const GRANT_DROP_RING_RADIUS := 0.30        # extra overflow chunks ring around the owner's feet
+## ---- Listener feeding / victim dismemberment ---------------------------------------------------
+## When the Listener lands its lethal strike it feeds on the victim for a few seconds, leaving the
+## other players time to escape. The host broadcasts `_rpc_dismembered` (call_local) and every
+## peer's proxy for the victim plays a short, purely local debris display (no extra RPCs):
+## violent scatter, tumbling bounces, sparks, then fade / shrink and free.
+const DISMEMBER_FEED_DURATION := 8.0        # default Listener FEEDING window (s) reported with the RPC
+const DISMEMBER_FLIGHT_TIME := 1.9          # scatter + tumbling / bouncing settles within this (s)
+const DISMEMBER_FADE_START := 2.5           # fade + shrink of the settled debris begins (s)
+const DISMEMBER_TOTAL_TIME := 3.4           # hard cap: all debris freed by this time (s, target 3.0-3.6)
+const DISMEMBER_GRAVITY := 11.0
+const DISMEMBER_LINEAR_DRAG := 0.35
+const DISMEMBER_ANGULAR_DRAG := 0.7
+const DISMEMBER_BOUNCE := 0.42
+const DISMEMBER_MAX_BOUNCES := 4
+const DISMEMBER_FLOOR_PAD := 0.05
+const DISMEMBER_FLOOR_BOUNCE_MIN_SPEED := 0.7
+const DISMEMBER_OUT_SPEED_MIN := 1.7
+const DISMEMBER_OUT_SPEED_MAX := 3.5
+const DISMEMBER_UP_SPEED_MIN := 2.6
+const DISMEMBER_UP_SPEED_MAX := 4.4
+const DISMEMBER_SPIN_MAX := 8.0
+const DISMEMBER_SPARK_BURST_TIMES := [0.0, 0.24, 0.5]
+const DISMEMBER_SPARK_PER_BURST := 5
+const DISMEMBER_SPARK_LIFE_MIN := 0.25
+const DISMEMBER_SPARK_LIFE_MAX := 0.6
+const DISMEMBER_SPARK_SIZE := Vector3(0.035, 0.035, 0.09)
+## Stun baton (M5 balance): 2.4 m reach, 5 s stun per enemy hit. The swing recovery is 1.4 s and
+## each enemy can only be stunned once per STUN_LOCKOUT_TIME (5 s stun + >= 3 s to recover), so one
+## enemy can never be permanently stun-locked by spamming the baton.
 const STUN_REACH := 2.4
 const STUN_CONE_DOT := 0.25
-const STUN_COOLDOWN := 1.0
+const STUN_COOLDOWN := 1.4
+const STUN_LOCKOUT_TIME := 8.0
 const MOTION_SENSOR_TIME := 25.0
 const SPRINT_FOOTSTEP_INTERVAL := 0.42
 const SPRINT_FOOTSTEP_LOUDNESS := 0.6
@@ -111,7 +151,6 @@ const VM_HAND_PALETTE := {
 	"M_Rust_Dark": Color(0.16, 0.11, 0.08, 1.0),
 }
 const VM_GHOST_DURATION := 0.38
-const VM_ANIM_FLASHLIGHT := 0.28
 const VM_ANIM_BATTERY := 0.44
 const VM_ANIM_STUN := 0.46
 const VM_ANIM_SENSOR := 0.44
@@ -120,7 +159,6 @@ const VM_ANIM_PRESENT := 0.36
 ## Per-item hold pose on the hand's grip axis: offset from the grip origin (metres), euler
 ## rotation in degrees, uniform model scale. Grip axis is Godot Z; forward is -Z.
 const VM_ITEM_POSES := {
-	"flashlight": {"pos": Vector3(-0.01, 0.035, -0.05), "rot": Vector3(0.0, 0.0, 0.0), "scale": 1.15},
 	"walkie_talkie": {"pos": Vector3(-0.035, 0.09, -0.05), "rot": Vector3(-14.0, 180.0, 8.0), "scale": 0.95},
 	"battery_pack": {"pos": Vector3(0.0, 0.055, -0.03), "rot": Vector3(-24.0, 180.0, 0.0), "scale": 1.15},
 	"power_cell": {"pos": Vector3(0.0, 0.06, -0.04), "rot": Vector3(-30.0, 180.0, 0.0), "scale": 0.95},
@@ -150,8 +188,8 @@ const BOOT_SWAY_FADE_START := 0.55           # rise fraction where the sway/stut
 const BOOT_STUTTER_AMP := 0.012              # tiny mechanical vertical stutter while rising (m)
 const BOOT_STUTTER_FREQ := 9.0
 const DEFAULT_KIT := [
-	{"id": "flashlight", "count": 1},
 	{"id": "walkie_talkie", "count": 1},
+	null,
 	null,
 	null,
 ]
@@ -226,6 +264,8 @@ var _stamina_regen_delay: float = 0.0
 var _sprint_exhausted: bool = false
 var _step_timer: float = 0.0
 var _stun_cooldown: float = 0.0
+var _stun_clock: float = 0.0            # local monotonic seconds for stun lockout timing
+var _stun_lockout: Dictionary = {}      # enemy instance id -> _stun_clock time the lockout expires
 var _report_timer: float = 0.0
 var _stats_poll_timer: float = 0.0
 var _state_send_timer: float = 0.0
@@ -238,7 +278,44 @@ var _walkie_reported_charge: float = -1.0
 var _walkie_report_timer: float = 0.0
 var _walkie_last_carried: bool = false  # last reported carried state (drop / reacquire triggers a report)
 var _vm_walkie_led_on: int = -1
-var _vm_flashlight_lens_on: int = -1
+
+# ---- Chest-lamp beam aim (Expansion M1): smoothed / swayed chest-light aim ---------------------
+## The chest lamp is the sole personal light. Its beam no longer follows the camera rigidly:
+## yaw/pitch are damped toward the camera with a clamped pitch range plus subtle idle / walk bob
+## sway (a touch more lag and a slight downward bias while crouched, stronger bob while sprinting).
+const LIGHT_AIM_PITCH_MIN := deg_to_rad(-35.0)   # lowest the chest beam will aim (looking down)
+const LIGHT_AIM_PITCH_MAX := deg_to_rad(42.0)    # highest the chest beam will aim (looking up)
+const LIGHT_AIM_YAW_RATE := 9.0                  # yaw follow damping (1/s): beam lags body turns
+const LIGHT_AIM_PITCH_RATE := 8.0                # pitch follow damping (1/s)
+const LIGHT_AIM_IDLE_SWAY_YAW := 0.012           # slow breathing sway (rad)
+const LIGHT_AIM_IDLE_SWAY_PITCH := 0.006
+const LIGHT_AIM_IDLE_SWAY_FREQ := 0.9
+const LIGHT_AIM_WALK_SWAY_YAW := 0.045           # walk bob yaw sweep (rad at full sprint speed)
+const LIGHT_AIM_WALK_SWAY_PITCH := 0.028
+const LIGHT_AIM_WALK_BOB_FREQ := 5.5
+const LIGHT_AIM_SPRINT_BOB_MULT := 1.55          # sprinting amplifies the bob sway
+const LIGHT_AIM_SPRINT_RATE_MULT := 1.12         # ...and tracks slightly faster
+const LIGHT_AIM_CROUCH_PITCH_BIAS := -0.05       # beam tips a little downward while crouched (rad)
+const LIGHT_AIM_CROUCH_RATE_MULT := 0.85         # ...with a touch more lag
+
+var _light_aim_yaw: float = 0.0                 # damped world-space yaw of the chest beam
+var _light_aim_pitch: float = 0.0               # damped pitch of the chest beam (clamped target)
+var _light_sway_t: float = 0.0                  # idle sway clock
+var _light_bob_phase: float = 0.0               # walk bob clock
+var _local_lamp_cone: Node3D = null             # additive chest-lamp cone (child of `flashlight`)
+
+# ---- Listener feeding / victim dismemberment (victim side) ----
+var _dismembered: bool = false                  # victim marked dismembered (until restore / alive reset)
+var _dismember_source: String = ""              # attacker name from the RPC ("Listener")
+var _dismember_feed_duration: float = 0.0       # FEEDING window reported with the RPC (s)
+var _dismember_part_count: int = 0              # body debris pieces spawned by the last dismemberment
+var _dismember_root: Node3D = null              # debris container (child of this node) while active
+var _dismember_pieces: Array[Dictionary] = []   # per-piece simulation state
+var _dismember_sparks: Array[Dictionary] = []   # short-lived spark flickers
+var _dismember_elapsed: float = 0.0
+var _dismember_rng_seed: int = 0
+var _dismember_spark_bursts_done: int = 0
+var _dismember_rpc_count: int = 0               # diagnostics: RPC handler invocations (incl. duplicates)
 
 # Remote proxy state
 var _net_pos: Vector3 = Vector3.ZERO
@@ -337,6 +414,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_clear_dismember()
 	if is_local_player:
 		boot_active = false
 		_boot_t = 0.0
@@ -423,10 +501,10 @@ func _build_local_nodes() -> void:
 	flashlight.name = "Flashlight"
 	flashlight.spot_range = FLASHLIGHT_BASE_RANGE
 	flashlight.spot_angle = SPOT_ANGLE
-	flashlight.spot_angle_attenuation = 0.65
-	flashlight.spot_attenuation = 0.9
-	flashlight.light_energy = 3.2
-	flashlight.light_color = Color(1.0, 0.88, 0.70, 1.0)
+	flashlight.spot_angle_attenuation = SPOT_ANGLE_ATTENUATION
+	flashlight.spot_attenuation = SPOT_ATTENUATION
+	flashlight.light_energy = SPOT_ENERGY
+	flashlight.light_color = SPOT_COLOR
 	flashlight.shadow_enabled = false
 	flashlight.visible = false
 	avatar.add_child(flashlight)
@@ -475,10 +553,11 @@ func _initialize_local() -> void:
 	walkie_on = false
 	walkie_charge = WALKIE_MAX_CHARGE
 	walkie_equipped = false
+	_snap_light_aim()
 	_apply_light_range()
 	_apply_local_light()
 
-	# Default kit (flashlight + walkie_talkie) unless a restore state supplies one.
+	# Default starter kit (walkie_talkie only) unless a restore state supplies one.
 	if not _pending_restore.is_empty():
 		var st: Dictionary = _pending_restore
 		_pending_restore = {}
@@ -541,6 +620,8 @@ func apply_restore_state(state: Dictionary) -> void:
 		return
 	if not is_local_player:
 		return
+	# A restored / revived victim is whole again: drop any feeding / dismemberment state.
+	_clear_dismember()
 	if not _built or inventory == null:
 		_pending_restore = state.duplicate(true)
 		_restored = true
@@ -551,7 +632,9 @@ func apply_restore_state(state: Dictionary) -> void:
 	var raw_inv = state.get("inventory", null)
 	if raw_inv is Array:
 		inventory.from_array(raw_inv as Array)
-	elif inventory.count_item("flashlight") == 0 and inventory.count_item("walkie_talkie") == 0:
+	elif inventory.get_slot(0).is_empty() and inventory.get_slot(1).is_empty() and inventory.get_slot(2).is_empty() and inventory.get_slot(3).is_empty():
+		# No inventory in the saved state and nothing carried yet -> fresh-start default kit.
+		# Any existing gear (even without a flashlight/walkie) is kept untouched.
 		inventory.from_array(_default_kit())
 	var raw_health: float = float(state.get("health", max_health))
 	health = clampf(raw_health, 50.0, max_health)
@@ -567,6 +650,7 @@ func apply_restore_state(state: Dictionary) -> void:
 	radio_active = false
 	motion_sensor_time = 0.0
 	_stun_cooldown = 0.0
+	_stun_lockout.clear()
 	hallucination_time = 0.0
 	_reset_camera_effects()
 	_low_battery_warned = false
@@ -584,6 +668,7 @@ func apply_restore_state(state: Dictionary) -> void:
 	_apply_crouch_geometry()
 	if avatar != null and is_instance_valid(avatar):
 		avatar.set_alive(true)
+	_snap_light_aim()
 	_apply_light_range()
 	_apply_local_light()
 	_sync_local_chest_light()
@@ -789,15 +874,22 @@ func _process(delta: float) -> void:
 	_update_scene_ready_ping(delta)
 	if alive and not _is_ui_blocked() and not boot_active:
 		_handle_action_input()
-	_sync_local_chest_light()
+	_sync_local_chest_light(delta)
 	_update_viewmodel(delta)
 
 
 func _physics_process(delta: float) -> void:
 	if not _built:
 		return
+	if _dismember_root != null:
+		_update_dismember_debris(delta)
 	if is_local_player:
+		_stun_clock += delta
 		_stun_cooldown = maxf(0.0, _stun_cooldown - delta)
+		if not _stun_lockout.is_empty():
+			for key in _stun_lockout.keys():
+				if float(_stun_lockout[key]) <= _stun_clock:
+					_stun_lockout.erase(key)
 		motion_sensor_time = maxf(0.0, motion_sensor_time - delta)
 		_update_walkie(delta)
 		if boot_active and alive:
@@ -1016,6 +1108,7 @@ func _finish_boot_standup() -> void:
 		if viewmodel_root != null and is_instance_valid(viewmodel_root):
 			# Re-evaluate visibility right away (alive + item selected -> hand shows again).
 			_update_viewmodel(0.0)
+		_snap_light_aim()
 		_sync_local_chest_light()
 
 
@@ -1157,8 +1250,9 @@ func _can_stand() -> bool:
 # Flashlight / battery
 # ===========================================================================
 
-## Toggles the chest-mounted flashlight (F key, or Left Click while the Flashlight item is
-## selected). Works regardless of the selected hotbar slot while alive and not UI-blocked.
+## Toggles the chest-mounted lamp - the sole personal light (Expansion M1 removed the handheld
+## Flashlight item). F (InputMap action `flashlight`) is the only toggle; it works regardless of
+## the selected hotbar slot while alive and not UI-blocked.
 func _toggle_flashlight() -> void:
 	if not is_local_player or not alive or boot_active:
 		return   # F is locked during the boot stand-up
@@ -1170,14 +1264,11 @@ func _toggle_flashlight() -> void:
 	else:
 		flashlight_on = false
 	_apply_local_light()
-	# Flashlight item in hand: quick wrist flick / switch click toward the centre.
-	if _selected_item_id() == "flashlight":
-		_play_viewmodel_use("flashlight_click", VM_ANIM_FLASHLIGHT, false)
 	stats_changed.emit()
 
 
-## Applies the local flashlight state: `flashlight` (chest-origin SpotLight3D aiming with the
-## camera), the avatar's chest-lamp lens emissive and the flashlight item in the viewmodel.
+## Applies the local chest-lamp state: `flashlight` (chest-origin SpotLight3D with the smoothed
+## aim), the avatar's chest-lamp lens emissive + FP lens dome, and the additive beam cone.
 func _apply_local_light() -> void:
 	if flashlight != null and is_instance_valid(flashlight):
 		var on: bool = flashlight_on and alive and flashlight_battery > 0.0
@@ -1185,7 +1276,7 @@ func _apply_local_light() -> void:
 		flashlight.visible = on
 		if avatar != null and is_instance_valid(avatar):
 			avatar.set_flashlight(on, get_light_range())
-	_update_viewmodel_flashlight_lens()
+	_sync_local_lamp_cone()
 
 
 func _apply_light_range() -> void:
@@ -1193,20 +1284,113 @@ func _apply_light_range() -> void:
 		flashlight.spot_range = get_light_range()
 	if avatar != null and is_instance_valid(avatar):
 		avatar.set_flashlight(flashlight_on and alive and flashlight_battery > 0.0, get_light_range())
-	_update_viewmodel_flashlight_lens()
+	_sync_local_lamp_cone()
 
 
-## Local chest flashlight: origin on the avatar's chest lamp lens (follows crouch + first-person
-## body pose), direction = camera yaw + pitch so the beam always aims where the camera looks.
-func _sync_local_chest_light() -> void:
+## Local chest-lamp cone: additive beam volume under the camera-aimed chest light, on render
+## layer 2 (with the FP body), no shadows. Hidden with the lamp / at 0 battery, retuned to the
+## current light range (upgrades).
+func _sync_local_lamp_cone() -> void:
+	if avatar == null or not is_instance_valid(avatar) or flashlight == null or not is_instance_valid(flashlight):
+		return
+	if _local_lamp_cone == null or not is_instance_valid(_local_lamp_cone):
+		_local_lamp_cone = avatar.get_lamp_cone(flashlight)
+		if _local_lamp_cone == null:
+			return
+		_set_cone_render_layer(_local_lamp_cone, VM_RENDER_LAYER)
+		_local_lamp_cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var on: bool = flashlight_on and alive and flashlight_battery > 0.0
+	avatar.update_lamp_cone_range(get_light_range(), _local_lamp_cone)
+	avatar.set_lamp_cone_enabled(on, _local_lamp_cone)
+
+
+func _set_cone_render_layer(node: Node, layer_bit: int) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).layers = layer_bit
+	for c in node.get_children():
+		_set_cone_render_layer(c, layer_bit)
+
+
+## Snaps the chest-beam aim exactly onto the camera (spawn / restore / after boot).
+func _snap_light_aim() -> void:
+	_light_aim_yaw = _yaw
+	_light_aim_pitch = clampf(_pitch, LIGHT_AIM_PITCH_MIN, LIGHT_AIM_PITCH_MAX)
+
+
+## Smoothed + swayed chest-beam aim (deterministic for a given delta and state):
+##  - yaw / pitch follow the camera through frame-rate independent exponential damping (the beam
+##    lags body turns and look changes); pitch target is clamped to LIGHT_AIM_PITCH_MIN..MAX so
+##    looking straight down / up does not point the lamp absurdly into the floor or ceiling;
+##  - subtle breathing sway when idle and a walk bob sweep while moving (stronger when sprinting),
+##    a small downward bias + slower follow while crouched.
+func _update_light_aim(delta: float) -> void:
+	var speed: float = Vector2(velocity.x, velocity.z).length()
+	var move_amt: float = clampf(speed / SPRINT_SPEED, 0.0, 1.0)
+	var rate_mult: float = 1.0
+	if crouched:
+		rate_mult *= LIGHT_AIM_CROUCH_RATE_MULT
+	if sprinting:
+		rate_mult *= LIGHT_AIM_SPRINT_RATE_MULT
+	if delta > 0.0:
+		var ky: float = 1.0 - exp(-LIGHT_AIM_YAW_RATE * rate_mult * delta)
+		var kp: float = 1.0 - exp(-LIGHT_AIM_PITCH_RATE * rate_mult * delta)
+		var dyaw: float = wrapf(_yaw - _light_aim_yaw, -PI, PI)
+		_light_aim_yaw = wrapf(_light_aim_yaw + dyaw * ky, -PI, PI)
+		_light_aim_pitch = lerpf(_light_aim_pitch, clampf(_pitch, LIGHT_AIM_PITCH_MIN, LIGHT_AIM_PITCH_MAX), kp)
+		_light_sway_t += delta
+		_light_bob_phase += delta * (LIGHT_AIM_WALK_BOB_FREQ + 5.0 * move_amt)
+
+
+## Camera-space yaw offset of the chest beam including sway (radians; add to _yaw for world yaw).
+func _light_aim_yaw_offset() -> float:
+	var speed: float = Vector2(velocity.x, velocity.z).length()
+	var move_amt: float = clampf(speed / SPRINT_SPEED, 0.0, 1.0)
+	var bob_mult: float = LIGHT_AIM_SPRINT_BOB_MULT if sprinting else 1.0
+	var yaw_sway: float = sin(_light_bob_phase) * LIGHT_AIM_WALK_SWAY_YAW * move_amt * bob_mult
+	yaw_sway += sin(_light_sway_t * LIGHT_AIM_IDLE_SWAY_FREQ) * LIGHT_AIM_IDLE_SWAY_YAW * (1.0 - 0.6 * move_amt)
+	return wrapf(_light_aim_yaw - _yaw, -PI, PI) + yaw_sway
+
+
+## Camera-space pitch of the chest beam including sway + crouch bias (radians, clamped).
+func _light_aim_pitch_applied() -> float:
+	var speed: float = Vector2(velocity.x, velocity.z).length()
+	var move_amt: float = clampf(speed / SPRINT_SPEED, 0.0, 1.0)
+	var bob_mult: float = LIGHT_AIM_SPRINT_BOB_MULT if sprinting else 1.0
+	var pitch_sway: float = cos(_light_bob_phase * 2.0) * LIGHT_AIM_WALK_SWAY_PITCH * move_amt * bob_mult * 0.5
+	pitch_sway += sin(_light_sway_t * LIGHT_AIM_IDLE_SWAY_FREQ * 1.4 + 0.7) * LIGHT_AIM_IDLE_SWAY_PITCH * (1.0 - 0.6 * move_amt)
+	var p: float = _light_aim_pitch + pitch_sway
+	if crouched:
+		p += LIGHT_AIM_CROUCH_PITCH_BIAS
+	return clampf(p, LIGHT_AIM_PITCH_MIN - 0.05, LIGHT_AIM_PITCH_MAX + 0.05)
+
+
+## Debug/test snapshot of the chest-beam aim (radians): smoothed target + applied camera-space
+## rotation and the world-space yaw.
+func get_light_aim() -> Dictionary:
+	return {
+		"yaw": wrapf(_light_aim_yaw, -PI, PI),
+		"pitch": _light_aim_pitch,
+		"world_yaw": wrapf(_yaw + _light_aim_yaw_offset(), -PI, PI),
+		"pitch_applied": _light_aim_pitch_applied(),
+		"yaw_offset": _light_aim_yaw_offset(),
+		"pitch_min": LIGHT_AIM_PITCH_MIN,
+		"pitch_max": LIGHT_AIM_PITCH_MAX,
+	}
+
+
+## Local chest lamp: origin = live chest-lamp lens (follows crouch + FP body pose); aim = smoothed
+## / swayed chest-beam aim (clamped pitch, damped follow, idle/walk sway) in avatar space. The
+## additive cone is a child of `flashlight`, so it follows the same origin + aim.
+func _sync_local_chest_light(delta: float = 0.0) -> void:
 	if flashlight == null or not is_instance_valid(flashlight):
 		return
 	if avatar == null or not is_instance_valid(avatar):
 		return
 	if flashlight.get_parent() != avatar:
 		return
+	_update_light_aim(delta)
 	flashlight.position = avatar.get_current_lamp_position()
-	flashlight.rotation = Vector3(_pitch, 0.0, 0.0)
+	flashlight.rotation = Vector3(_light_aim_pitch_applied(), _light_aim_yaw_offset(), 0.0)
 
 
 ## True only when switched on, alive and battery remains. Also reflects the synced
@@ -1282,8 +1466,6 @@ func use_selected_item() -> void:
 		return
 	var kind := str(meta.get("use_kind", ""))
 	match kind:
-		"toggle_flashlight":
-			_toggle_flashlight()
 		"battery":
 			_use_battery_pack()
 		"stun":
@@ -1380,6 +1562,7 @@ func request_stun_attack() -> void:
 	fwd = fwd.normalized()
 	var best: Node3D = null
 	var best_dist := INF
+	var blocked_target: Node3D = null    # nearest in-cone enemy still inside its stun lockout
 	if is_inside_tree():
 		var candidates: Array[Node] = get_tree().get_nodes_in_group("enemies")
 		for node in candidates:
@@ -1397,13 +1580,22 @@ func request_stun_attack() -> void:
 				dot = fwd.dot(flat / flat_len)
 			if dot <= STUN_CONE_DOT:
 				continue
+			if float(_stun_lockout.get(enemy.get_instance_id(), -1.0)) > _stun_clock:
+				# Per-enemy stun resistance: skip targets still inside their lockout window.
+				if blocked_target == null or dist < best_dist:
+					blocked_target = enemy
+				continue
 			if dist < best_dist:
 				best_dist = dist
 				best = enemy
 	if best != null:
+		_stun_lockout[best.get_instance_id()] = _stun_clock + STUN_LOCKOUT_TIME
 		if best.has_method("request_stun"):
 			best.call("request_stun", peer_id, global_position, look_dir, STUN_REACH)
 		_notify("Stun baton discharged!")
+	elif blocked_target != null:
+		# Nothing else in the cone and the only target is still recovering: no re-stun (no perma-lock).
+		_notify("Stun resisted — target is still recovering.")
 	else:
 		_notify("Stun baton missed: no enemy in range.")
 	stats_changed.emit()
@@ -1734,10 +1926,6 @@ func _build_primitive_viewmodel_item(item_id: String) -> Node3D:
 	var glow_mat := _make_vm_emissive(col.lightened(0.2), 1.4)
 	var lay90 := Vector3(deg_to_rad(90.0), 0.0, 0.0)
 	match item_id:
-		"flashlight":
-			_add_vm_cyl(root, 0.03, 0.24, Vector3.ZERO, body_mat, lay90, "Body")
-			_add_vm_cyl(root, 0.045, 0.07, Vector3(0.0, 0.0, -0.15), dark_mat, lay90, "Head")
-			_add_vm_cyl(root, 0.038, 0.02, Vector3(0.0, 0.0, -0.19), glow_mat, lay90, "Lens")
 		"stun_baton":
 			_add_vm_cyl(root, 0.018, 0.46, Vector3.ZERO, dark_mat, lay90, "Rod")
 			_add_vm_sphere(root, 0.032, Vector3(0.0, 0.0, -0.24), glow_mat, "Tip")
@@ -1757,7 +1945,6 @@ func _build_primitive_viewmodel_item(item_id: String) -> Node3D:
 ## Swaps the displayed held item (called whenever the selected slot's item id changes).
 func _set_viewmodel_item(item_id: String) -> void:
 	_vm_item_id = item_id
-	_vm_flashlight_lens_on = -1
 	_vm_walkie_led_on = -1
 	if _vm_item_holder == null or not is_instance_valid(_vm_item_holder):
 		return
@@ -1778,20 +1965,7 @@ func _set_viewmodel_item(item_id: String) -> void:
 	_vm_item_holder.position = off
 	_vm_item_holder.rotation = Vector3(deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z))
 	_vm_item_holder.scale = Vector3(scl, scl, scl)
-	_update_viewmodel_flashlight_lens()
 	_update_viewmodel_walkie_led()
-
-
-func _update_viewmodel_flashlight_lens() -> void:
-	if _vm_item_holder == null or not is_instance_valid(_vm_item_holder) or _vm_item_id != "flashlight":
-		return
-	var want: int = 1 if is_flashlight_active() else 0
-	if want == _vm_flashlight_lens_on:
-		return
-	_vm_flashlight_lens_on = want
-	var mats: Script = _vm_art_mats()
-	if mats != null:
-		mats.restyle(_vm_item_holder, "LampLens", Color(1.0, 0.74, 0.44, 1.0), 1.6 if want == 1 else 0.05, "emission")
 
 
 ## Walkie item LED in hand: dim when the radio is OFF, green/amber when ON.
@@ -1851,7 +2025,6 @@ func _spawn_viewmodel_ghost(kind: String) -> void:
 	_ghost_dur = VM_GHOST_DURATION
 	# Holder no longer owns an item: force a rebuild on the next refresh.
 	_vm_item_id = ""
-	_vm_flashlight_lens_on = -1
 	_vm_walkie_led_on = -1
 
 
@@ -1904,9 +2077,6 @@ func _viewmodel_anim_offsets() -> Dictionary:
 		return zero
 	var p: float = clampf(_vm_anim_t / _vm_anim_dur, 0.0, 1.0)
 	match _vm_anim_kind:
-		"flashlight_click":
-			var w: float = sin(p * PI)
-			return {"pos": Vector3(-0.05 * w, 0.02 * w, -0.015 * w), "rot": Vector3(-0.20 * w, 0.14 * w, -0.52 * w)}
 		"battery_use":
 			var w2: float = sin(p * PI)
 			return {"pos": Vector3(-0.07 * w2, 0.085 * w2, 0.015 * w2), "rot": Vector3(-0.22 * w2, -0.14 * w2, 1.15 * w2)}
@@ -2002,7 +2172,6 @@ func _update_viewmodel(delta: float) -> void:
 	# 8) Ghost exit + LED feedback.
 	_update_viewmodel_ghost(delta)
 	_update_viewmodel_walkie_led()
-	_update_viewmodel_flashlight_lens()
 
 
 ## The camera-space viewmodel root (child of the local Camera3D), or null on proxies.
@@ -2548,6 +2717,8 @@ func _grant_drop_position(chunk_index: int = 0) -> Vector3:
 func _die_local(source_name: String) -> void:
 	if not alive:
 		return
+	# Local victims never spawn third-person debris; make sure no feeding display is left running.
+	_clear_dismember_debris()
 	end_boot_standup()   # death during the boot cutscene restores camera/control immediately
 	alive = false
 	health = 0.0
@@ -2565,6 +2736,8 @@ func _die_local(source_name: String) -> void:
 	_interact_target = null
 	_set_prompt("")
 	hallucination_time = 0.0
+	_stun_cooldown = 0.0
+	_stun_lockout.clear()   # a fresh life starts with no per-enemy stun resistance
 	_reset_camera_effects()
 	# Hide the first-person body + viewmodel hand and drop any exiting ghost item.
 	_clear_viewmodel_ghost()
@@ -2592,7 +2765,7 @@ func _die_local(source_name: String) -> void:
 			var ang: float = float(i) * (PI * 0.5) + 0.6
 			var pos := Vector3(
 				global_position.x + cos(ang) * 0.9,
-				maxf(global_position.y + 0.45, DROP_MIN_Y),
+				maxf(global_position.y + DROP_HEIGHT, DROP_MIN_Y),
 				global_position.z + sin(ang) * 0.9
 			)
 			if has_node("/root/GameSession") and GameSession.has_method("request_drop_item"):
@@ -2620,6 +2793,434 @@ func _report_now() -> void:
 func _notify(text: String) -> void:
 	if has_node("/root/GameSession") and GameSession.has_method("post_notification"):
 		GameSession.post_notification(text)
+
+
+# ===========================================================================
+# Listener feeding: victim-side dismemberment (host broadcast + local debris)
+# ===========================================================================
+
+## Host only. The Listener has landed its lethal strike and started feeding on this victim:
+## broadcasts `_rpc_dismembered` to every peer (call_local, so the host's own view updates too).
+## Safe to call before or after the victim's damage / death has been applied on each peer: `alive`
+## may already be false and the avatar already hidden. No-op on clients / offline (non-host).
+func begin_dismembered_from_host(source_name: String = "Listener", duration: float = 8.0) -> void:
+	if not _is_host():
+		return
+	_broadcast_dismembered(source_name, duration)
+
+
+## Host broadcast core (kept separate so the RPC path can be exercised directly in tests).
+func _broadcast_dismembered(source_name: String, duration: float) -> void:
+	var src: String = source_name.strip_edges()
+	if src == "":
+		src = "Listener"
+	var dur: float = duration if is_finite(duration) and duration > 0.0 else DISMEMBER_FEED_DURATION
+	if is_inside_tree() and _net_online():
+		rpc("_rpc_dismembered", src, dur)
+	else:
+		_rpc_dismembered(src, dur)
+
+
+## Host-authoritative: "this victim is being torn apart by the Listener". Arrives on the victim's
+## player node on every peer (host's own player, host's proxy for a remote victim, each client's
+## copy). Robust to ordering with the damage / death sync: it never kills or revives the player
+## itself, works when `alive` is already false and the avatar already hidden, and ignores
+## duplicates (second call is a complete no-op).
+@rpc("authority", "call_local", "reliable")
+func _rpc_dismembered(source_name: String, duration: float) -> void:
+	_dismember_rpc_count += 1
+	if _dismembered:
+		return   # duplicate: no second debris, no restart
+	_dismembered = true
+	var src: String = source_name.strip_edges()
+	_dismember_source = src if src != "" else "Listener"
+	_dismember_feed_duration = duration if is_finite(duration) and duration > 0.0 else DISMEMBER_FEED_DURATION
+	_dismember_part_count = 0
+	if is_local_player:
+		# Local victim (incl. the host's own player): never spawn third-person debris in front of
+		# their own dead camera - the death overlay covers it. Mark the state; if death already
+		# ran, re-assert the normal hidden FP body / viewmodel (idempotent). If death has not been
+		# applied yet, the normal death path hides them when it arrives.
+		if not alive:
+			if avatar != null and is_instance_valid(avatar):
+				avatar.set_viewmodel_active(false)
+				avatar.set_alive(false)
+			if viewmodel_root != null and is_instance_valid(viewmodel_root):
+				viewmodel_root.visible = false
+		return
+	# Remote proxy (incl. the host's proxy for a remote victim): play the short local debris
+	# display at the victim's current position; no new RPCs, local-only visuals.
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_alive(false)   # keep the live proxy hidden even if the death sync arrives later
+	_spawn_dismember_debris()
+
+
+## True once this victim has been marked dismembered by the Listener (stays set while dead until
+## a restore / alive reset clears it).
+func is_dismembered() -> bool:
+	return _dismembered
+
+
+## Number of body debris pieces spawned for the (current / last) dismemberment (0 for local victims).
+func get_dismember_parts_count() -> int:
+	return _dismember_part_count
+
+
+## The debris root node while the display is running (child of this player node); null otherwise.
+func get_dismember_debris_root() -> Node3D:
+	if _dismember_root != null and is_instance_valid(_dismember_root):
+		return _dismember_root
+	return null
+
+
+## True while the debris display is on screen (between spawn and the DISMEMBER_TOTAL_TIME cap).
+func is_dismember_debris_active() -> bool:
+	return _dismember_root != null and is_instance_valid(_dismember_root)
+
+
+func get_dismember_source() -> String:
+	return _dismember_source
+
+
+func get_dismember_feed_duration() -> float:
+	return _dismember_feed_duration
+
+
+## Live debris piece pivots (empty once freed).
+func get_dismember_piece_nodes() -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	for piece in _dismember_pieces:
+		var node: Node3D = piece.get("node", null) as Node3D
+		if node != null and is_instance_valid(node):
+			out.append(node)
+	return out
+
+
+## Read-only snapshot of the debris simulation for tests / debug (positions are local to the
+## debris root / player node).
+func get_dismember_pieces_state() -> Array:
+	var out: Array = []
+	for piece in _dismember_pieces:
+		var node: Node3D = piece.get("node", null) as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		out.append({
+			"kind": str(piece.get("kind", "")),
+			"name": str(node.name),
+			"pos": node.position,
+			"base_pos": piece.get("base_pos", Vector3.ZERO),
+			"vel": piece.get("vel", Vector3.ZERO),
+			"ang_vel": piece.get("ang_vel", Vector3.ZERO),
+			"rot": node.rotation,
+			"settled": bool(piece.get("settled", false)),
+			"bounces": int(piece.get("bounces", 0)),
+			"floor_y": float(piece.get("floor_y", 0.0)),
+			"radius": float(piece.get("radius", 0.0)),
+			"fade_started": bool(piece.get("fade_started", false)),
+			"scale": node.scale,
+			"base_scale": piece.get("base_scale", Vector3.ONE),
+		})
+	return out
+
+
+## Spark flicker nodes currently parented under the debris root (for tests / debug).
+func get_dismember_spark_count() -> int:
+	var n := 0
+	for sp in _dismember_sparks:
+		var node: MeshInstance3D = sp.get("node", null) as MeshInstance3D
+		if node != null and is_instance_valid(node):
+			n += 1
+	return n
+
+
+## Spawns the local debris display at this proxy's current pose: duplicates the robot's body
+## pieces through the avatar and gives each a deterministic (seeded per victim) outward + upward
+## velocity and tumble spin, plus scheduled spark bursts.
+func _spawn_dismember_debris() -> void:
+	_clear_dismember_debris()
+	_dismember_part_count = 0
+	if not is_inside_tree() or avatar == null or not is_instance_valid(avatar):
+		return
+	var root := Node3D.new()
+	root.name = "DismemberDebris"
+	add_child(root)
+	root.transform = Transform3D.IDENTITY
+	_dismember_root = root
+	_dismember_elapsed = 0.0
+	_dismember_spark_bursts_done = 0
+	var rng := RandomNumberGenerator.new()
+	_dismember_rng_seed = (int(peer_id) * 7919 + 20261227) & 0x7fffffff
+	rng.seed = _dismember_rng_seed
+	var parts: Array[Node3D] = avatar.build_dismember_parts(root, root.global_transform)
+	_dismember_part_count = parts.size()
+	var centre := Vector3(0.0, 1.15, 0.0)
+	for i in parts.size():
+		var node: Node3D = parts[i]
+		var base_pos: Vector3 = node.position
+		var base_rot: Vector3 = node.rotation
+		var base_scale: Vector3 = node.scale
+		var radius: float = float(node.get_meta("dismember_radius", 0.25))
+		var kind: String = str(node.get_meta("dismember_kind", "part"))
+		# Outward = horizontal radial from the robot's centre (deterministic fan for core pieces).
+		var radial := Vector3(base_pos.x - centre.x, 0.0, base_pos.z - centre.z)
+		if radial.length() < 0.04:
+			var ang: float = float(i) * (TAU / maxf(1.0, float(parts.size()))) + 0.35
+			radial = Vector3(cos(ang), 0.0, sin(ang))
+		radial = radial.normalized().rotated(Vector3.UP, rng.randf_range(-0.45, 0.45))
+		var oomph: float = 1.15 if kind in ["lamp", "backpack", "helmet"] or kind.begins_with("arm") else 1.0
+		var vel: Vector3 = radial * rng.randf_range(DISMEMBER_OUT_SPEED_MIN, DISMEMBER_OUT_SPEED_MAX) * oomph \
+			+ Vector3.UP * rng.randf_range(DISMEMBER_UP_SPEED_MIN, DISMEMBER_UP_SPEED_MAX) * oomph \
+			+ Vector3(rng.randf_range(-0.4, 0.4), 0.0, rng.randf_range(-0.4, 0.4))
+		var ang_vel := Vector3(
+			rng.randf_range(-DISMEMBER_SPIN_MAX, DISMEMBER_SPIN_MAX),
+			rng.randf_range(-DISMEMBER_SPIN_MAX, DISMEMBER_SPIN_MAX),
+			rng.randf_range(-DISMEMBER_SPIN_MAX, DISMEMBER_SPIN_MAX))
+		var mats: Array = _collect_dismember_materials(node)
+		for m in mats:
+			var bm: BaseMaterial3D = m as BaseMaterial3D
+			if bm != null:
+				bm.set_meta("dismember_base_alpha", bm.albedo_color.a)
+		_dismember_pieces.append({
+			"node": node,
+			"kind": kind,
+			"radius": radius,
+			"base_pos": base_pos,
+			"base_rot": base_rot,
+			"base_scale": base_scale,
+			"vel": vel,
+			"ang_vel": ang_vel,
+			"rot": base_rot,
+			"floor_y": DISMEMBER_FLOOR_PAD + radius * 0.55,
+			"bounces": 0,
+			"settled": false,
+			"mats": mats,
+			"fade_started": false,
+		})
+	# First spark burst at t = 0 happens on the first update tick (see _update_dismember_debris).
+
+
+## Unique materials (may be BaseMaterial3D or others) on a debris piece, for the fade pass.
+func _collect_dismember_materials(node: Node) -> Array:
+	var out: Array = []
+	var seen: Dictionary = {}
+	var stack: Array = [node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			var mi: MeshInstance3D = n as MeshInstance3D
+			if mi.material_override != null:
+				var om: Material = mi.material_override
+				if not seen.has(om.get_instance_id()):
+					seen[om.get_instance_id()] = true
+					out.append(om)
+			elif mi.mesh != null:
+				for i in mi.mesh.get_surface_count():
+					var m: Material = mi.get_active_material(i)
+					if m != null and not seen.has(m.get_instance_id()):
+						seen[m.get_instance_id()] = true
+						out.append(m)
+		for c in n.get_children():
+			stack.append(c)
+	return out
+
+
+## Advances the debris display by `delta` seconds: scatter / tumble / gravity / floor bounces,
+## spark flickers, then fade + shrink (from DISMEMBER_FADE_START) and free everything at
+## DISMEMBER_TOTAL_TIME. Called every physics tick for live proxies; tests call it directly with
+## fixed steps for deterministic checks.
+func _update_dismember_debris(delta: float) -> void:
+	if _dismember_root == null or not is_instance_valid(_dismember_root):
+		_dismember_root = null
+		_dismember_pieces.clear()
+		_dismember_sparks.clear()
+		return
+	var dt: float = maxf(0.0, delta)
+	_dismember_elapsed += dt
+	var t: float = _dismember_elapsed
+	# Scheduled electrical spark bursts around the torn chest / lamp.
+	for bi in DISMEMBER_SPARK_BURST_TIMES.size():
+		if t >= float(DISMEMBER_SPARK_BURST_TIMES[bi]) and _dismember_spark_bursts_done <= bi:
+			_dismember_spark_bursts_done = bi + 1
+			_spawn_dismember_spark_burst(bi)
+	# Body pieces: ballistic flight with tumbling, gravity and a few bounces, then rest.
+	for piece in _dismember_pieces:
+		var node: Node3D = piece.get("node", null) as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		if not bool(piece.get("settled", false)):
+			if t <= DISMEMBER_FLIGHT_TIME:
+				var vel: Vector3 = piece.get("vel", Vector3.ZERO) as Vector3
+				vel.y -= DISMEMBER_GRAVITY * dt
+				var drag: float = maxf(0.0, 1.0 - DISMEMBER_LINEAR_DRAG * dt)
+				vel.x *= drag
+				vel.z *= drag
+				var pos: Vector3 = node.position + vel * dt
+				var floor_y: float = float(piece.get("floor_y", 0.1))
+				if pos.y <= floor_y:
+					pos.y = floor_y
+					var bounces: int = int(piece.get("bounces", 0))
+					if vel.y < -DISMEMBER_FLOOR_BOUNCE_MIN_SPEED and bounces < DISMEMBER_MAX_BOUNCES:
+						vel.y = -vel.y * DISMEMBER_BOUNCE
+						vel.x *= 0.62
+						vel.z *= 0.62
+						piece["bounces"] = bounces + 1
+						piece["ang_vel"] = (piece.get("ang_vel", Vector3.ZERO) as Vector3) * 0.72
+					else:
+						vel = Vector3.ZERO
+						piece["settled"] = true
+						piece["ang_vel"] = Vector3.ZERO
+					# Scuffing friction while touching the floor.
+					var scuff: float = maxf(0.0, 1.0 - 1.6 * dt)
+					vel.x *= scuff
+					vel.z *= scuff
+				piece["vel"] = vel
+				node.position = pos
+				var ang: Vector3 = piece.get("ang_vel", Vector3.ZERO) as Vector3
+				if ang.length_squared() > 1e-8:
+					ang *= maxf(0.0, 1.0 - DISMEMBER_ANGULAR_DRAG * dt)
+					piece["ang_vel"] = ang
+					var rot: Vector3 = (piece.get("rot", Vector3.ZERO) as Vector3) + ang * dt
+					piece["rot"] = rot
+					node.rotation = rot
+			else:
+				# Flight window over: rest anything still airborne on the floor.
+				var fy: float = float(piece.get("floor_y", 0.1))
+				var p2: Vector3 = node.position
+				p2.y = minf(p2.y, fy)
+				node.position = p2
+				piece["vel"] = Vector3.ZERO
+				piece["ang_vel"] = Vector3.ZERO
+				piece["settled"] = true
+	var fade_k: float = clampf((t - DISMEMBER_FADE_START) / maxf(0.01, DISMEMBER_TOTAL_TIME - DISMEMBER_FADE_START), 0.0, 1.0)
+	if t >= DISMEMBER_FADE_START and fade_k > 0.0:
+		for piece in _dismember_pieces:
+			_apply_dismember_fade(piece, fade_k)
+	_update_dismember_sparks(dt)
+	if t >= DISMEMBER_TOTAL_TIME:
+		_clear_dismember_debris()
+
+
+## Fade + shrink of one settled piece: materials (duplicated per debris, never the live avatar's)
+## go alpha -> 0, the pivot shrinks to ~55 %.
+func _apply_dismember_fade(piece: Dictionary, k: float) -> void:
+	var node: Node3D = piece.get("node", null) as Node3D
+	if node == null or not is_instance_valid(node):
+		return
+	var first: bool = not bool(piece.get("fade_started", false))
+	var base_scale: Vector3 = piece.get("base_scale", Vector3.ONE) as Vector3
+	node.scale = base_scale * lerpf(1.0, 0.55, clampf(k, 0.0, 1.0))
+	for m in piece.get("mats", []) as Array:
+		var bm: BaseMaterial3D = m as BaseMaterial3D
+		if bm == null or not is_instance_valid(bm):
+			continue
+		if first:
+			bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		var base_a: float = float(bm.get_meta("dismember_base_alpha", bm.albedo_color.a))
+		var c: Color = bm.albedo_color
+		c.a = clampf(base_a * (1.0 - clampf(k, 0.0, 1.0)), 0.0, 1.0)
+		bm.albedo_color = c
+	if first:
+		piece["fade_started"] = true
+
+
+## Current chest / lamp-piece position (spark origin).
+func _dismember_chest_origin() -> Vector3:
+	var fallback := Vector3(0.0, 1.3, 0.0)
+	for piece in _dismember_pieces:
+		if str(piece.get("kind", "")) == "lamp":
+			var lamp_node: Node3D = piece.get("node", null) as Node3D
+			if lamp_node != null and is_instance_valid(lamp_node):
+				return lamp_node.position
+	for piece in _dismember_pieces:
+		if str(piece.get("kind", "")) == "torso":
+			var torso_node: Node3D = piece.get("node", null) as Node3D
+			if torso_node != null and is_instance_valid(torso_node):
+				return torso_node.position
+	return fallback
+
+
+## Small emissive spark flickers flying out of the torn chest (never counted as body pieces).
+func _spawn_dismember_spark_burst(_burst_index: int) -> void:
+	if _dismember_root == null or not is_instance_valid(_dismember_root):
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = (_dismember_rng_seed + 977 * _dismember_spark_bursts_done + 13) & 0x7fffffff
+	var origin: Vector3 = _dismember_chest_origin()
+	var mat := StandardMaterial3D.new()
+	mat.resource_name = "DismemberSpark"
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(1.0, 0.84, 0.5, 1.0)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.72, 0.32, 1.0)
+	mat.emission_energy_multiplier = 5.0
+	mat.disable_receive_shadows = true
+	var box := BoxMesh.new()
+	box.size = DISMEMBER_SPARK_SIZE
+	for i in DISMEMBER_SPARK_PER_BURST:
+		var mi := MeshInstance3D.new()
+		mi.name = "Spark_%d_%d" % [_dismember_spark_bursts_done, i]
+		mi.mesh = box
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var ang: float = rng.randf_range(0.0, TAU)
+		var out_spd: float = rng.randf_range(0.9, 3.2)
+		mi.position = origin + Vector3(rng.randf_range(-0.12, 0.12), rng.randf_range(-0.08, 0.12), rng.randf_range(-0.1, 0.1))
+		mi.rotation = Vector3(rng.randf_range(-PI, PI), rng.randf_range(-PI, PI), rng.randf_range(-PI, PI))
+		_dismember_root.add_child(mi)
+		_dismember_sparks.append({
+			"node": mi,
+			"vel": Vector3(cos(ang) * out_spd, rng.randf_range(0.8, 2.6), sin(ang) * out_spd),
+			"life": rng.randf_range(DISMEMBER_SPARK_LIFE_MIN, DISMEMBER_SPARK_LIFE_MAX),
+			"age": 0.0,
+		})
+
+
+func _update_dismember_sparks(dt: float) -> void:
+	for sp in _dismember_sparks:
+		var node: MeshInstance3D = sp.get("node", null) as MeshInstance3D
+		if node == null or not is_instance_valid(node):
+			continue
+		var age: float = float(sp.get("age", 0.0)) + dt
+		sp["age"] = age
+		var life: float = maxf(0.01, float(sp.get("life", 0.4)))
+		if age >= life:
+			node.visible = false
+			continue
+		var vel: Vector3 = sp.get("vel", Vector3.ZERO) as Vector3
+		vel.y -= 9.8 * dt
+		sp["vel"] = vel
+		var pos: Vector3 = node.position + vel * dt
+		if pos.y < 0.03:
+			pos.y = 0.03
+			vel.y = 0.0
+			sp["vel"] = vel
+		node.position = pos
+		node.rotation = node.rotation + Vector3(6.0, 4.0, 8.0) * dt
+		var k: float = clampf(age / life, 0.0, 1.0)
+		node.scale = Vector3.ONE * maxf(0.05, 1.0 - k)
+		# Electrical flicker: on/off strobe faster than the eye can settle.
+		node.visible = fmod(age, 0.08) < 0.055
+
+
+## Frees the debris display (pieces, sparks, root) and resets the simulation, keeping the
+## dismembered mark. Safe to call at any time (no-op when nothing is active).
+func _clear_dismember_debris() -> void:
+	if _dismember_root != null and is_instance_valid(_dismember_root):
+		_dismember_root.queue_free()
+	_dismember_root = null
+	_dismember_pieces.clear()
+	_dismember_sparks.clear()
+	_dismember_elapsed = 0.0
+	_dismember_spark_bursts_done = 0
+
+
+## Full reset: frees any debris and clears the dismembered mark (restore / revive / tree exit).
+func _clear_dismember() -> void:
+	_clear_dismember_debris()
+	_dismembered = false
+	_dismember_source = ""
+	_dismember_feed_duration = 0.0
+	_dismember_part_count = 0
 
 
 # ===========================================================================
@@ -2815,12 +3416,25 @@ func apply_remote_state(_state_peer: int, pos: Vector3, yaw_val: float, pitch_va
 	var now_crouched: bool = (flags & FLAG_CROUCH) != 0
 	var now_light: bool = ((flags & FLAG_FLASHLIGHT) != 0) and _net_battery_ratio > 0.0 and now_alive
 	var now_radio: bool = ((flags & FLAG_RADIO) != 0) and now_alive
+	# Listener feeding / dismemberment: while the debris display runs, the dead proxy must never
+	# pop back as a live body from a stale alive state packet. Once the display has finished, an
+	# alive state means the victim is genuinely back (revived / reset): clear the mark and let the
+	# normal systems show the avatar again.
+	if _dismembered:
+		if is_dismember_debris_active():
+			now_alive = false
+			now_crouched = false
+			now_light = false
+			now_radio = false
+		elif now_alive:
+			_clear_dismember()
 	alive = now_alive
 	crouched = now_crouched
-	sprinting = (flags & FLAG_SPRINT) != 0
+	sprinting = (flags & FLAG_SPRINT) != 0 and alive
 	flashlight_on = now_light
 	radio_active = now_radio
 	max_health = get_max_health()
+	max_stamina = get_max_stamina()
 	max_battery = get_max_battery()
 	health = max_health * _net_health_ratio
 	flashlight_battery = max_battery * _net_battery_ratio
@@ -2836,6 +3450,9 @@ func apply_remote_state(_state_peer: int, pos: Vector3, yaw_val: float, pitch_va
 		if first:
 			avatar.rotation.y = _avatar_rot_y
 			avatar.set_look_pitch(_avatar_pitch)
+	# Chest lamp + volumetric cone aim with the synced (clamped) look pitch on every state apply.
+	if avatar.has_method("set_light_aim"):
+		avatar.set_light_aim(_avatar_pitch)
 
 
 func _update_remote_proxy(delta: float) -> void:
@@ -2852,6 +3469,9 @@ func _update_remote_proxy(delta: float) -> void:
 	_avatar_pitch = lerpf(_avatar_pitch, _net_pitch, w)
 	avatar.rotation.y = _avatar_rot_y
 	avatar.set_look_pitch(_avatar_pitch)
+	# Keep the remote/Mimic chest lamp + beam cone aimed with the interpolated look pitch.
+	if avatar.has_method("set_light_aim"):
+		avatar.set_light_aim(_avatar_pitch)
 
 
 func _is_valid_state(pos: Vector3, yaw_val: float, pitch_val: float, hr: float, br: float, halluc: float) -> bool:
@@ -2898,11 +3518,28 @@ func _get_roster() -> Dictionary:
 	return {}
 
 
+## Starter / emergency kit (Expansion M1: walkie_talkie only + empty slots). Prefers
+## GameSession.DEFAULT_INVENTORY when it is a clean, still-valid kit (no removed ids such as the
+## old handheld flashlight, no auto-bank currencies); otherwise falls back to the walkie-only kit.
 func _default_kit() -> Array:
 	if is_inside_tree() and has_node("/root/GameSession"):
 		var kit = GameSession.get("DEFAULT_INVENTORY")
 		if kit is Array and not (kit as Array).is_empty():
-			return (kit as Array).duplicate(true)
+			var clean: Array = []
+			var valid := true
+			for i in 4:
+				var raw: Variant = (kit as Array)[i] if i < (kit as Array).size() else null
+				if raw is Dictionary:
+					var id: String = str((raw as Dictionary).get("id", ""))
+					var meta: Dictionary = ItemDatabase.get_item(id)
+					if meta.is_empty() or bool(meta.get("auto_bank", false)):
+						valid = false
+						break
+					clean.append({"id": id, "count": maxi(1, int((raw as Dictionary).get("count", 1)))})
+				else:
+					clean.append(null)
+			if valid:
+				return clean
 	return DEFAULT_KIT.duplicate(true)
 
 

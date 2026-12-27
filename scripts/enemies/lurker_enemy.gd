@@ -13,7 +13,22 @@ const OBSERVE_INTERVAL := 0.12
 const FLEE_SPEED := 5.6
 const CHASE_SPEED := 4.6
 const HIDE_CONFIRM_TIME := 1.5
-const HIDDEN_EMERGE_RADIUS := 7.0
+## M5 fairness: the hidden Lurker only emerges when a nearby player is within 5.5 m (was 7 m).
+const HIDDEN_EMERGE_RADIUS := 5.5
+## Attack telegraph: a normal claw takes WINDUP_TIME to land (the cooldown starts with the
+## wind-up, so hit-to-hit spacing is max(attack_cooldown, wind-up)).
+const WINDUP_TIME := 0.65
+const WINDUP_REACH_SLACK := 0.5
+## Lethality retune: the hidden-emerge ambush strike is lethal (9999) after a clear 0.8 s
+## telegraph. It only lands if launched from HIDDEN and the target stays unobserved and in leap
+## reach for the whole wind-up; looking at the Lurker, catching it in the chest-lamp beam or
+## stepping out of reach aborts it (back to FLEE/hide, no hit). Once revealed (damage/stun) or
+## after the ambush strike is spent, its claw hits for 35 (3 hits kill a fresh 100 HP player).
+const CLAW_DAMAGE := 35.0
+const LETHAL_DAMAGE := 9999.0
+const AMBUSH_WINDUP_TIME := 0.8
+const AMBUSH_REACH_SLACK := 0.6
+const ATTACK_COOLDOWN := 2.1
 const LOW_BATTERY_RATIO := 0.2
 const HIDDEN_ISOLATION_RADIUS := 8.0
 const PATROL_RADIUS := 5.0
@@ -47,6 +62,13 @@ var _ambush_target: Node = null
 var _lose_timer: float = 0.0
 var _chase_time: float = 0.0
 var _attack_anim: float = 0.0
+var _windup_remaining: float = -1.0
+var _windup_target: Node = null
+## True while the active wind-up is the lethal hidden-emerge ambush strike.
+var _windup_lethal: bool = false
+## Armed by `_host_emerge`: the first strike of an ambush is lethal until it lands, is aborted
+## (gaze / lamp beam / out of reach -> FLEE) or the Lurker is revealed (damage / stun).
+var _ambush_strike_ready: bool = false
 
 # Patrol
 var _patrol_target: Vector3 = Vector3.ZERO
@@ -57,6 +79,7 @@ var _patrol_wait: float = 0.0
 var _fx_swing: float = 0.0
 var _hide_count: int = 0
 var _emerge_count: int = 0
+var _aborts: int = 0
 
 # Art pack (Blender GLB) state. Null when the model is missing -> primitive fallback is used.
 var _art_root: Node3D = null
@@ -72,9 +95,11 @@ func _init() -> void:
 	display_name = "Lurker"
 	max_health = 90.0
 	move_speed = 3.2
-	attack_damage = 28.0
+	# Lethality retune: a revealed/claw strike hits for 35 (3 hits at 100 HP) every 2.1 s with the
+	# 0.65 s wind-up telegraph; the hidden-emerge ambush strike is lethal (9999, 0.8 s telegraph).
+	attack_damage = CLAW_DAMAGE
 	attack_range = 1.9
-	attack_cooldown = 1.8
+	attack_cooldown = ATTACK_COOLDOWN
 	stun_duration = 5.0
 
 
@@ -98,6 +123,10 @@ func _setup_enemy() -> void:
 	_lose_timer = 0.0
 	_chase_time = 0.0
 	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	_ambush_strike_ready = false
 	_has_patrol_target = false
 	_patrol_wait = 0.8
 	_observe_timer = 0.0
@@ -324,8 +353,21 @@ func _is_battery_low(p: Node) -> bool:
 # Host AI
 # ===========================================================================
 
+func _on_spawn_grace_tick(delta: float) -> void:
+	## Floor-start grace: no observe/flee/emerge, no wind-up, stand still.
+	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	_ambush_strike_ready = false
+	_ambush_grace = 0.0
+	super._on_spawn_grace_tick(delta)
+
+
 func _ai_tick(delta: float) -> void:
 	if not alive:
+		return
+	if _tick_attack_windup(delta):
 		return
 	if _attack_anim > 0.0:
 		_attack_anim -= delta
@@ -360,6 +402,10 @@ func _ai_tick(delta: float) -> void:
 
 func _begin_flee() -> void:
 	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	_ambush_strike_ready = false
 	_chase_time = 0.0
 	_ambush_target = null
 	_ambush_target_peer = 0
@@ -492,6 +538,10 @@ func _enter_hidden() -> void:
 	_has_hide_target = false
 	_flee_repath_timer = 0.0
 	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	_ambush_strike_ready = false
 	velocity = Vector3.ZERO
 	_set_state(STATE_SPECIAL)
 	# Push the final position first, then reliably vanish (reliable event + flags).
@@ -555,6 +605,11 @@ func _host_emerge(peer: int) -> void:
 	_ambush_grace = AMBUSH_GRACE_TIME
 	_attack_cd = 0.0
 	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	# The first strike launched from this hidden ambush is the lethal one.
+	_ambush_strike_ready = true
 	_lose_timer = 0.0
 	_chase_time = 0.0
 	_observe_timer = 0.0
@@ -614,8 +669,14 @@ func _tick_chase(delta: float) -> void:
 	var tpos: Vector3 = (target as Node3D).global_position
 	var dist: float = _flat_distance(global_position, tpos)
 	_face_point(tpos)
-	if _try_attack(target):
-		return  # _on_attack_performed started the attack wind-up
+	if _ambush_strike_ready and _observed:
+		# Counterplay: looking at the ambushing Lurker (gaze or chest-lamp beam) before its strike
+		# is launched aborts the ambush — it bolts back to cover instead of hitting.
+		_abort_ambush()
+		return
+	if _attack_cd <= 0.0 and dist <= attack_range and _windup_remaining < 0.0:
+		_begin_attack_windup(target, _ambush_strike_ready)
+		return
 	if _attack_cd > 0.0 and dist <= attack_range + 0.35:
 		_face_point(tpos)
 		_hold_position(delta)
@@ -626,6 +687,116 @@ func _tick_chase(delta: float) -> void:
 	_face_point(tpos)
 	if _chase_time > MAX_CHASE_TIME or dist > 32.0:
 		_begin_flee()
+
+
+func _begin_attack_windup(target: Node, lethal: bool = false) -> void:
+	## Starts the telegraphed claw: hold position facing the target, land the hit after
+	## AMBUSH_WINDUP_TIME (lethal hidden-emerge ambush strike) or WINDUP_TIME (normal claw).
+	_windup_lethal = lethal
+	_windup_remaining = AMBUSH_WINDUP_TIME if lethal else WINDUP_TIME
+	_windup_target = target
+	_ambush_target = target
+	_ambush_target_peer = _peer_of(target)
+	_attack_cd = attack_cooldown
+	velocity.x = 0.0
+	velocity.z = 0.0
+	_stuck_check_timer = 0.0
+	_stuck_time = 0.0
+	if target is Node3D:
+		_face_point((target as Node3D).global_position)
+	_set_state(STATE_ATTACK)
+	_host_event("windup", {"target_peer": _ambush_target_peer, "duration": _windup_remaining, "lethal": lethal})
+
+
+func _tick_attack_windup(delta: float) -> bool:
+	## Counts down an active claw wind-up; resolves the hit when it expires. True while winding up.
+	## A lethal ambush strike is aborted (FLEE/hide, no hit) if the target is observed (gaze or
+	## chest-lamp beam) or moves out of leap reach during the wind-up.
+	if _windup_remaining < 0.0:
+		return false
+	if _windup_lethal:
+		_host_scan_observers()
+		var lt: Node = _windup_target
+		if _observed:
+			_abort_ambush()
+			return true
+		if lt == null or not is_instance_valid(lt) or not _is_player_alive(lt) or not (lt is Node3D):
+			_cancel_lethal_windup()
+			return true
+		if _flat_distance(global_position, (lt as Node3D).global_position) > attack_range + AMBUSH_REACH_SLACK:
+			_abort_ambush()
+			return true
+	_windup_remaining -= delta
+	_hold_position(delta)
+	var t: Node = _windup_target
+	if t != null and is_instance_valid(t) and t is Node3D:
+		_face_point((t as Node3D).global_position)
+		_ambush_target = t
+	_set_state(STATE_ATTACK)
+	if _windup_remaining <= 0.0:
+		_windup_remaining = -1.0
+		_resolve_attack_windup(t)
+	return true
+
+
+func _cancel_lethal_windup() -> void:
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	_ambush_strike_ready = false
+	_lose_timer = 0.0
+	_set_state(STATE_CHASE)
+
+
+func _abort_ambush() -> void:
+	## Gaze / chest-lamp beam / target stepped out of reach: the lethal ambush is called off and
+	## the Lurker re-enters FLEE (it will hide again) without dealing any damage.
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	_ambush_strike_ready = false
+	_aborts += 1
+	_host_event("ambush_abort", {"target_peer": _ambush_target_peer})
+	_begin_flee()
+
+
+func _resolve_attack_windup(target: Node) -> void:
+	var hit: bool = false
+	var lethal: bool = _windup_lethal
+	_windup_lethal = false
+	if target == null or not is_instance_valid(target) or not _is_player_alive(target) or not (target is Node3D):
+		_windup_target = null
+		_ambush_strike_ready = false
+		_host_event("attack", {"target_peer": _ambush_target_peer, "damage": attack_damage, "hit": false, "lethal": false})
+		_attack_anim = ATTACK_ANIM_TIME
+		_lose_timer = 0.0
+		_set_state(STATE_CHASE)
+		return
+	var tpos: Vector3 = (target as Node3D).global_position
+	var dist: float = _flat_distance(global_position, tpos)
+	if lethal and (dist > attack_range + AMBUSH_REACH_SLACK):
+		# Stepped out of leap range as the blow fell: abort (no lethal hit).
+		_windup_target = null
+		_abort_ambush()
+		return
+	var reach: float = attack_range + (AMBUSH_REACH_SLACK if lethal else WINDUP_REACH_SLACK)
+	var dmg: float = LETHAL_DAMAGE if lethal else attack_damage
+	if dist <= reach:
+		if target.has_method("apply_damage_from_host"):
+			target.call("apply_damage_from_host", dmg, display_name)
+			hit = true
+	if lethal:
+		# The ambush strike is spent (landed): any further chase uses the normal 35 claw.
+		_ambush_strike_ready = false
+	_windup_target = null
+	_host_event("attack", {"target_peer": _ambush_target_peer, "damage": dmg, "hit": hit, "lethal": lethal})
+	if hit and target != null and is_instance_valid(target):
+		_on_attack_performed(target)
+	else:
+		# Whiffed (target stepped out of reach): recover briefly, keep chasing.
+		_attack_anim = ATTACK_ANIM_TIME
+		_lose_timer = 0.0
+		_set_state(STATE_CHASE)
 
 
 func _face_ambush_target() -> void:
@@ -679,8 +850,30 @@ func _on_attack_performed(target: Node) -> void:
 	_set_state(STATE_ATTACK)
 
 
+func apply_damage_from_host(amount: float, source_peer: int = 0) -> void:
+	## Taking damage reveals the Lurker: an ambush strike in progress is cancelled (no lethal hit)
+	## and the ambush strike is spent — from here it keeps chasing with the normal 35 claw.
+	var was_lethal: bool = _windup_lethal and _windup_remaining >= 0.0
+	var was_ready: bool = _ambush_strike_ready
+	super.apply_damage_from_host(amount, source_peer)
+	if not alive:
+		return
+	if was_lethal or was_ready:
+		_ambush_strike_ready = false
+		if was_lethal:
+			_cancel_lethal_windup()
+			# The interrupted ambush converts into a quick normal swipe (0.45 s + 0.65 s wind-up).
+			_attack_cd = minf(_attack_cd, 0.45)
+		_ambush_grace = 0.0
+
+
 func _on_stunned(duration: float) -> void:
 	_attack_anim = 0.0
+	_windup_remaining = -1.0
+	_windup_target = null
+	_windup_lethal = false
+	_ambush_strike_ready = false
+	_ambush_grace = 0.0
 	super._on_stunned(duration)
 
 
@@ -720,20 +913,24 @@ func get_state_info() -> Dictionary:
 	info["ambush_target_peer"] = _ambush_target_peer
 	info["hide_count"] = _hide_count
 	info["emerge_count"] = _emerge_count
+	info["abort_count"] = _aborts
+	info["windup_remaining"] = _windup_remaining
+	info["windup_lethal"] = _windup_lethal and _windup_remaining >= 0.0
+	info["ambush_strike_ready"] = _ambush_strike_ready
 	info["stuck_time"] = _stuck_time
 	return info
 
 
 static func get_bestiary_entry() -> Dictionary:
 	var tips: Array[String] = [
-		"Sweep your flashlight beam across dark corners — direct light within range forces it to bolt.",
+		"Sweep your chest lamp beam across dark corners — direct light within range forces it to bolt, and the same beam aimed at a lunging Lurker breaks its ambush.",
 		"Never let your battery fall below 20 percent: a dying light invites it to emerge and strike.",
-		"Stay close to teammates. An isolated player is its favourite target.",
-		"If it hides, either keep a steady light on the spot with a partner or leave the area before it repositions.",
+		"If it bursts out of hiding, turn to face it or snap your chest lamp on it during its lunge — a Lurker caught in the light or stepped out of reach aborts the ambush and flees. A revealed Lurker's claw hits for 35.",
+		"Stay close to teammates. An isolated player is its favourite target, and if it hides, keep a steady light on the spot or leave the area before it repositions.",
 	]
 	return {
 		"name": "Lurker",
 		"category": "enemy",
-		"lore": "A low, pale, spindly thing that cannot bear to be seen. Your gaze and a charged flashlight burn its cover, so it bolts for a dark hiding place the moment you look at it — then creeps back out when you turn away or your battery runs dry.",
+		"lore": "A low, pale, spindly thing that cannot bear to be seen. Your gaze and a charged chest lamp burn its cover, so it bolts for a dark hiding place the moment you look at it — then creeps back out when you turn away or your battery runs dry. From hiding its first strike is a lethal ambush lunge after a long, hissing wind-up: look at it, catch it in your lamp beam, or step out of its reach to make it abort. Once revealed or after the lunge is spent, its claw hits for 35.",
 		"survival_tips": tips,
 	}

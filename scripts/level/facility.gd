@@ -14,6 +14,10 @@ const ELEVATOR_DEPART_RADIUS := 6.5
 const ELEVATOR_INSERT_RADIUS := 9.0
 const CONSOLE_USE_RADIUS := 9.0
 const CACHE_OPEN_RADIUS := 5.5
+const WATCHER_ENEMY_PATH := "res://scripts/enemies/watcher_enemy.gd"
+# Deterministic loot rests on the floor (was a floating y = 0.45 pickup height); shared with the
+# generator constant so tests assert the same ground origin.
+const ITEM_GROUND_Y := FacilityGenerator.WORLD_ITEM_GROUND_Y
 
 # ---- Public state (synced on all peers; mutated on host only) --------------
 var run_seed: int = 0
@@ -39,7 +43,6 @@ var _elevator: ElevatorInteractable = null
 var _elevator_pos: Vector3 = Vector3.ZERO
 var _console_room_ids: Array[int] = []
 var _console_nodes: Array = []
-var _console_labels: Array = []
 var _cache_nodes: Dictionary = {}
 var _point_rng: RandomNumberGenerator = null
 # Purely visual practical-light animation (flicker / pulse) gathered from the geometry metadata.
@@ -81,11 +84,9 @@ class ElevatorInteractable extends Area3D:
 	var _amber_mat: StandardMaterial3D = null
 	var _red_mat: StandardMaterial3D = null
 	var _light: OmniLight3D = null
-	var _name_label: Label3D = null
-	var _status_label: Label3D = null
 	var _art_node: Node3D = null
 	var _state: Dictionary = {"unlocked": false, "inserted": 0, "required": 2, "console_online": false, "arm": false}
-	var _base_energy: float = 0.32
+	var _base_energy: float = 0.42
 	var _t: float = 0.0
 	var _built: bool = false
 
@@ -145,13 +146,13 @@ class ElevatorInteractable extends Area3D:
 		var inserted: int = int(_state.get("inserted", 0))
 		var required: int = maxi(1, int(_state.get("required", 2)))
 		var col := COL_LOCKED
-		_base_energy = 0.32
+		_base_energy = 0.42
 		if unlocked:
 			col = COL_OPEN
-			_base_energy = 0.52
+			_base_energy = 0.54
 		elif online or arm:
 			col = COL_ARMED
-			_base_energy = 0.40
+			_base_energy = 0.47
 		if _ring_mat != null:
 			_ring_mat.albedo_color = col.darkened(0.72)
 			_ring_mat.emission = col
@@ -161,18 +162,8 @@ class ElevatorInteractable extends Area3D:
 		if _light != null:
 			_light.light_color = col
 			_light.light_energy = _base_energy
-		var status := ""
-		if unlocked:
-			status = "UNLOCKED  ·  PRESS E TO DEPART"
-		elif inserted < required:
-			status = "LOCKED  ·  POWER CELLS %d / %d" % [inserted, required]
-		elif not online:
-			status = "LOCKED  ·  CO-OP CONSOLE OFFLINE"
-		else:
-			status = "LOCKED"
-		if _status_label != null:
-			_status_label.text = status
-			_status_label.modulate = Color(0.64, 0.86, 0.62, 1.0) if unlocked else Color(0.82, 0.78, 0.66, 1.0)
+		# No floating world tags: the elevator state reads through its local glow / ring / beacon
+		# colour and the HUD interact prompt (get_interact_prompt).
 
 	func _make_mat(color: Color, roughness: float, metallic: float, emission: Color = Color(0, 0, 0), energy: float = 0.0) -> StandardMaterial3D:
 		var m := StandardMaterial3D.new()
@@ -251,9 +242,6 @@ class ElevatorInteractable extends Area3D:
 				_art_node = inst as Node3D
 			elif inst is Node:
 				(inst as Node).free()
-		var label_y := 2.34
-		var status_y := 2.0
-		var label_z := 1.04
 		var light_pos := Vector3(0, 2.55, 0.2)
 		if _art_node != null:
 			_art_node.name = "ArtElevatorArch"
@@ -262,47 +250,20 @@ class ElevatorInteractable extends Area3D:
 			_replace_model_mat(_art_node, "E_Cyan", _ring_mat)
 			_replace_model_mat(_art_node, "E_Amber", _amber_mat)
 			_replace_model_mat(_art_node, "E_Red", _red_mat)
-			# Floating labels sit just above the arch, facing the approach (-Z).
-			label_y = 3.34
-			status_y = 3.02
-			label_z = -0.1
 			light_pos = Vector3(0, 2.1, -0.65)
 		else:
 			_build_primitive_elevator(root)
 
-		# Labels face local -Z (toward the approach).
-		_name_label = Label3D.new()
-		_name_label.name = "ElevatorName"
-		_name_label.text = "AIRLOCK ELEVATOR"
-		_name_label.font_size = 56
-		_name_label.pixel_size = 0.0052
-		_name_label.modulate = Color(0.86, 0.84, 0.74, 1.0)
-		_name_label.outline_size = 16
-		_name_label.outline_modulate = Color(0.01, 0.014, 0.012, 1.0)
-		_name_label.shaded = false
-		_name_label.position = Vector3(0, label_y, label_z)
-		_name_label.rotation.y = PI
-		root.add_child(_name_label)
-
-		_status_label = Label3D.new()
-		_status_label.name = "ElevatorStatus"
-		_status_label.font_size = 32
-		_status_label.pixel_size = 0.0044
-		_status_label.modulate = Color(0.82, 0.78, 0.66, 1.0)
-		_status_label.outline_size = 12
-		_status_label.outline_modulate = Color(0.01, 0.014, 0.012, 1.0)
-		_status_label.shaded = false
-		_status_label.position = Vector3(0, status_y, label_z)
-		_status_label.rotation.y = PI
-		root.add_child(_status_label)
-
-		# Weak state-coloured practical light (teal locked / amber armed / moss unlocked).
+		# No floating world tags: the arch, state ring/beacons and local glow identify the lift;
+		# the HUD prompt gives interaction text.
+		# Weak state-coloured local glow (teal locked / amber armed / moss unlocked): modest 0.42-0.54
+		# energy, 3.4 m range so the elevator stays findable without lighting the hero room.
 		_light = OmniLight3D.new()
 		_light.name = "ElevatorLight"
 		_light.position = light_pos
 		_light.light_color = COL_LOCKED
-		_light.light_energy = 0.32
-		_light.omni_range = 4.6
+		_light.light_energy = 0.42
+		_light.omni_range = 3.4
 		_light.omni_attenuation = 1.75
 		_light.shadow_enabled = false
 		root.add_child(_light)
@@ -461,8 +422,16 @@ func _build_items() -> void:
 		item.name = str(ld.get("name", "Item_%03d" % i))
 		item.setup(str(ld.get("item_id", "")), int(ld.get("count", 1)))
 		var pos: Vector3 = ld.get("position", Vector3.ZERO)
-		item.position = Vector3(pos.x, 0.45, pos.z)
+		# Loot lies on the floor: the plan's loot xy is already validated walkable floor (room
+		# inset, clear of crates/hero set pieces/keep-out islands); no floating pickup height.
+		item.position = Vector3(pos.x, ITEM_GROUND_Y, pos.z)
 		_items_root.add_child(item)
+		# Guarded hand-off to newer WorldItem revisions that expose a ground-settle helper (raycast
+		# under the spawn to rest on the surface); harmless when the method is absent.
+		for settle_m in ["settle_to_ground", "snap_to_ground", "settle_on_floor"]:
+			if item.has_method(str(settle_m)):
+				item.call(str(settle_m))
+				break
 
 
 func _build_enemies() -> void:
@@ -470,11 +439,18 @@ func _build_enemies() -> void:
 	for i in enemies.size():
 		var ed: Dictionary = enemies[i]
 		var kind: String = str(ed.get("kind", "lurker"))
-		var enemy: Variant = null
+		var enemy: Node = null
 		if kind == "mimic":
 			enemy = MimicEnemy.new()
 		elif kind == "listener":
 			enemy = ListenerEnemy.new()
+		elif kind == "watcher":
+			# WatcherEnemy (sighted chest-lamp hunter) is resolved dynamically: if the enemy
+			# agent's script is not present / not yet compilable the level still builds with a
+			# temporary Listener substitute instead of losing the spawn.
+			enemy = _new_watcher_enemy()
+			if enemy == null:
+				enemy = ListenerEnemy.new()
 		else:
 			enemy = LurkerEnemy.new()
 		if enemy == null:
@@ -484,8 +460,25 @@ func _build_enemies() -> void:
 		if enemy.has_method("setup_enemy"):
 			enemy.setup_enemy(spawn_name, floor_num)
 		var epos: Vector3 = ed.get("position", Vector3.ZERO)
-		enemy.position = Vector3(epos.x, 0.0, epos.z)
+		if enemy is Node3D:
+			(enemy as Node3D).position = Vector3(epos.x, 0.0, epos.z)
 		_enemies_root.add_child(enemy)
+
+
+## Dynamically instantiates WatcherEnemy when `scripts/enemies/watcher_enemy.gd` exists and is a
+## loadable BaseEnemy subclass; returns null otherwise so `_build_enemies` can fall back.
+func _new_watcher_enemy() -> Node:
+	if not ResourceLoader.exists(WATCHER_ENEMY_PATH):
+		return null
+	var ws: Resource = load(WATCHER_ENEMY_PATH)
+	if ws == null or not (ws is Script) or not (ws as Script).can_instantiate():
+		return null
+	var inst: Variant = (ws as Script).new()
+	if inst is BaseEnemy:
+		return inst as Node
+	if inst is Node:
+		(inst as Node).free()
+	return null
 
 
 func _build_traps() -> void:
@@ -540,24 +533,8 @@ func _build_consoles() -> void:
 		console.transform = Transform3D(Basis.looking_at(toward, Vector3.UP), console_pos)
 		_consoles_root.add_child(console)
 		_console_nodes.append(console)
-
-		# Floating "co-op sync" hint sign above the console's own nameplate (CoopConsole
-		# renders "[ E ] ACTIVATE SYNC" at ~2.22 m and its name at ~2.48 m, so the level
-		# sign sits near the ceiling to avoid overlapping text).
-		var hint := Label3D.new()
-		hint.name = "%s_Hint" % console_name
-		hint.text = "CO-OP SYNC\nPRESS BOTH CONSOLES WITHIN 12 s"
-		hint.font_size = 34
-		hint.pixel_size = 0.0040
-		hint.modulate = Color(0.62, 0.9, 1.0, 0.95)
-		hint.outline_size = 12
-		hint.outline_modulate = Color(0.02, 0.02, 0.03, 1.0)
-		hint.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		hint.shaded = false
-		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		hint.position = console_pos + Vector3(0.0, 2.96, 0.0)
-		_decor_root.add_child(hint)
-		_console_labels.append(hint)
+		# No level-level floating co-op hint sign: CoopConsole carries its own prompt/state
+		# (Gameplay scope) and the HUD prompt guides interaction.
 
 
 func _build_caches() -> void:
@@ -627,27 +604,6 @@ func _update_state_visuals() -> void:
 		var c: Variant = _console_nodes[i]
 		if c != null and is_instance_valid(c) and c.has_method("set_online"):
 			c.set_online(console_online)
-	for i in _console_labels.size():
-		var lbl: Label3D = _console_labels[i]
-		if lbl == null or not is_instance_valid(lbl):
-			continue
-		var letter := "A" if i == 0 else "B"
-		var other_letter := "B" if i == 0 else "A"
-		if console_online:
-			lbl.text = "CO-OP SYNC COMPLETE\nONLINE"
-			lbl.modulate = Color(0.5, 1.0, 0.65, 0.95)
-		elif _is_host() and _coop_wait_left > 0.0:
-			if _pending_console_id == i:
-				lbl.text = "CONSOLE %s ARMED\nPRESS CONSOLE %s (%d s)" % [letter, other_letter, int(ceil(_coop_wait_left))]
-			else:
-				lbl.text = "PRESS E TO SYNC\nCONSOLE %s (%d s left)" % [letter, int(ceil(_coop_wait_left))]
-			lbl.modulate = Color(1.0, 0.85, 0.4, 1.0)
-		elif arm:
-			lbl.text = "CO-OP SYNC\nSYNCING… %d s" % int(ceil(_arm_time_left))
-			lbl.modulate = Color(1.0, 0.85, 0.4, 1.0)
-		else:
-			lbl.text = "CO-OP SYNC\nPRESS BOTH CONSOLES WITHIN 12 s"
-			lbl.modulate = Color(0.62, 0.9, 1.0, 0.95)
 	for cid in _cache_nodes.keys():
 		if caches_opened.has(int(cid)):
 			var cache: Variant = _cache_nodes[cid]

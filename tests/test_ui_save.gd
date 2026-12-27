@@ -23,7 +23,7 @@ var _suite_done: bool = false
 
 func _initialize() -> void:
 	# Watchdog: a runtime error inside an awaited probe would otherwise leave the tree running.
-	create_timer(150.0).timeout.connect(func() -> void:
+	create_timer(240.0).timeout.connect(func() -> void:
 		if not _suite_done:
 			print("test_ui_save: WATCHDOG TIMEOUT — aborting")
 			quit(4)
@@ -39,6 +39,7 @@ func _initialize() -> void:
 	await _probe_walkie_chip_states()
 	await _probe_battery_percent()
 	await _probe_intro_cutscene()
+	await _probe_m5_saves_rewards_vending()
 	_suite_done = true
 	print("")
 	print("test_ui_save: %d passed, %d failed" % [_passed, _failed])
@@ -67,6 +68,7 @@ func _run_sync_suite() -> void:
 	_test_save_round_trip()
 	_test_overwrite()
 	_test_list_saves()
+	_test_three_slot_states()
 	_test_corrupt_and_non_dict()
 	_test_delete_and_cleanup()
 	_test_bestiary_scan()
@@ -111,7 +113,7 @@ func _sample_state() -> Dictionary:
 			"uuid_alpha": {
 				"peer_id": 1,
 				"name": "Operator One",
-				"inventory": [{"id": "flashlight", "count": 1}, null, {"id": "battery_pack", "count": 2}, null],
+				"inventory": [{"id": "stun_baton", "count": 1}, null, {"id": "battery_pack", "count": 2}, null],
 				"health": 87.5,
 				"battery": 61.25,
 			},
@@ -303,6 +305,65 @@ func _test_list_saves() -> void:
 		_check(not s3.has("error"), "slot 3 entry has no error key")
 	else:
 		_check(false, "slot 3 entry present in list_saves()")
+
+
+func _test_three_slot_states() -> void:
+	print("[test_ui_save] list_saves() mixed three-slot states (valid / empty / corrupt / incomplete)")
+	var sm = _autoload_node("SaveManager")
+	if sm == null:
+		return
+	# Snapshot every slot so nothing outside this test is ever left changed.
+	var snap: Array = []
+	for slot in [1, 2, 3]:
+		var p: String = sm.slot_path(slot)
+		var had: bool = FileAccess.file_exists(p)
+		snap.append({"slot": slot, "path": p, "had": had, "text": FileAccess.get_file_as_string(p) if had else ""})
+	# Slot 1: valid save with 2 survivors, upgrades, economy and per-player walkie state.
+	var s1: Dictionary = {
+		"version": 1, "seed": 424242, "floor_depth": 4, "active_slot": 1,
+		"research": 140, "scrap": 22, "upgrades": {"suit_plating": 1, "flashlight_overcharge": 2},
+		"saved_at": "2026-12-26T12:00:00",
+		"players": {
+			"alpha": {"peer_id": 1, "name": "Probe A", "health": 90.0, "battery": 120.0, "walkie_on": true, "walkie_charge": 64.0},
+			"beta": {"peer_id": 2, "name": "Probe B", "health": 60.0, "battery": 80.0, "walkie_on": false, "walkie_charge": 100.0},
+		},
+	}
+	sm.save_run(1, s1)
+	sm.delete_save(2)         # slot 2 empty
+	_write_raw(sm.slot_path(3), "{ \"seed\": 99, \"floor_depth\": ")  # slot 3 truncated/corrupt
+	var listed: Array = sm.list_saves() as Array
+	_check(listed.size() == 3, "mixed slots: list_saves() still returns 3 entries")
+	if listed.size() == 3:
+		var e1: Dictionary = listed[0] as Dictionary
+		var e2: Dictionary = listed[1] as Dictionary
+		var e3: Dictionary = listed[2] as Dictionary
+		_check(bool(e1.get("exists", false)) and bool(e1.get("valid", false)) and not bool(e1.get("incomplete", true)), "mixed slots: slot 1 is a valid save")
+		_check(int(e1.get("floor_depth", 0)) == 4 and int(e1.get("seed", 0)) == 424242 and int(e1.get("players", 0)) == 2 and int(e1.get("research", 0)) == 140 and int(e1.get("scrap", 0)) == 22 and str(e1.get("saved_at", "")) == "2026-12-26T12:00:00", "mixed slots: slot 1 metadata lists floor 4 / seed 424242 / 2 survivors / 140 Research / 22 Scrap / saved_at")
+		_check(bool(e1.get("has_walkie_state", false)) and not e1.has("error"), "mixed slots: slot 1 metadata reports stored walkie state (walkie_on / walkie_charge) and no error")
+		_check(not bool(e2.get("exists", true)) and not bool(e2.get("valid", true)) and not e2.has("error") and int(e2.get("floor_depth", -1)) == 0 and int(e2.get("seed", -1)) == 0 and int(e2.get("players", -1)) == 0, "mixed slots: slot 2 (empty) reports exists=false, valid=false, no error and a zeroed summary")
+		_check(not bool(e3.get("exists", true)) and not bool(e3.get("valid", true)) and str(e3.get("error", "")) == "corrupt" and int(e3.get("slot", 0)) == 3, "mixed slots: slot 3 (corrupt) reports exists=false, valid=false, error='corrupt' while neighbouring slots are still listed")
+	# Incomplete save: parseable JSON missing a usable seed -> exists but not valid, no 'corrupt' error.
+	_write_raw(sm.slot_path(2), "{\"version\": 1, \"floor_depth\": 2, \"saved_at\": \"2026-12-26T12:00:00\", \"research\": 30}")
+	listed = sm.list_saves() as Array
+	if listed.size() == 3:
+		var i2: Dictionary = listed[1] as Dictionary
+		_check(bool(i2.get("exists", false)) and not bool(i2.get("valid", true)) and bool(i2.get("incomplete", false)) and not i2.has("error") and int(i2.get("floor_depth", 0)) == 2 and int(i2.get("seed", -1)) == 0 and int(i2.get("research", 0)) == 30, "mixed slots: incomplete JSON (floor 2, seed 0) is exists=true / valid=false / incomplete=true with no 'corrupt' error")
+	# Noisy JSON: numeric strings coerce, negatives clamp to 0, array players are counted.
+	_write_raw(sm.slot_path(2), "{\"seed\": \"777\", \"floor_depth\": -3, \"research\": -50, \"scrap\": \"oops\", \"players\": [{\"walkie_charge\": 40.0}]}")
+	listed = sm.list_saves() as Array
+	if listed.size() == 3:
+		var w2: Dictionary = listed[1] as Dictionary
+		_check(int(w2.get("seed", 0)) == 777 and int(w2.get("floor_depth", -1)) == 0 and int(w2.get("research", -1)) == 0 and int(w2.get("scrap", -1)) == 0 and int(w2.get("players", -1)) == 1 and bool(w2.get("has_walkie_state", false)), "mixed slots: string/array noise is coerced safely (seed '777'->777, floor -3->0, research -50->0, scrap 'oops'->0, array players counted)")
+	var raw2: Dictionary = sm.load_run(2)
+	_check(int(raw2.get("seed", 0)) == 777 and str(raw2.get("scrap", "")) == "oops", "mixed slots: load_run returns the stored JSON object verbatim for GameSession to validate")
+	# Restore every snapshot.
+	for s in snap:
+		var d: Dictionary = s as Dictionary
+		var sp: String = str(d.get("path", ""))
+		if bool(d.get("had", false)):
+			_write_raw(sp, str(d.get("text", "")))
+		elif FileAccess.file_exists(sp):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(sp))
 
 
 func _test_corrupt_and_non_dict() -> void:
@@ -1043,6 +1104,28 @@ func _run_m2_probes() -> void:
 		return
 	var hud: Node = gs.get_node_or_null("HUD")
 	_check(hud != null and hud.is_in_group("hud"), "M2: HUD present alongside HubUI")
+	# Expansion M1 live starter kit: Walkie-Talkie in slot 0, slots 1-3 empty (no handheld flashlight item),
+	# and the HUD hotbar renders exactly that.
+	if hud != null:
+		await _frames(2)
+		var lp0: Node = gs.get("local_player") as Node
+		var starter_slots: Array = []
+		if lp0 != null:
+			var inv0: Variant = lp0.get("inventory")
+			if inv0 != null and inv0 is Object:
+				var slv: Variant = (inv0 as Object).get("slots")
+				if typeof(slv) == TYPE_ARRAY:
+					starter_slots = slv as Array
+		var s0_id: String = str((starter_slots[0] as Dictionary).get("id", "")) if starter_slots.size() > 0 and typeof(starter_slots[0]) == TYPE_DICTIONARY else ""
+		var s1_empty: bool = starter_slots.size() == 4 and starter_slots[1] == null and starter_slots[2] == null and starter_slots[3] == null
+		_check(s0_id == "walkie_talkie" and s1_empty, "Expansion M1 starter kit: live unit spawns with Walkie-Talkie in slot 0 and slots 1-3 empty (no handheld flashlight) (slot0='%s' size=%d)" % [s0_id, starter_slots.size()])
+		var hn: Array = hud.get("_slot_name_labels") as Array
+		var hi: Array = hud.get("_slot_icons") as Array
+		var hsub1: Label = _find(hud, "SlotSub1") as Label
+		var hotbar_start_ok: bool = hn.size() == 4 and hi.size() == 4
+		if hotbar_start_ok:
+			hotbar_start_ok = (hn[0] as Label).text == "WALKIE-TALKIE" and (hn[1] as Label).text == "EMPTY" and (hn[2] as Label).text == "EMPTY" and (hn[3] as Label).text == "EMPTY" and (hi[0] as TextureRect).visible and (hi[0] as TextureRect).texture == UIArt.icon("radio") and not (hi[1] as TextureRect).visible and not (hi[2] as TextureRect).visible and not (hi[3] as TextureRect).visible and hsub1 != null and hsub1.text.begins_with("PWR ")
+		_check(hotbar_start_ok, "Expansion M1 starter kit: HUD hotbar shows WALKIE-TALKIE + PWR read-out in slot 1, EMPTY in slots 2-4, radio icon only, and no flashlight icon")
 	var hub_notif_box: Node = _find(hud, "Notifications") if hud != null else null
 	var hub_notif_state: Dictionary = (hud.call("get_notification_state") as Dictionary) if hud != null else {}
 	var hub_notif_txt: String = str(hub_notif_state.get("text", ""))
@@ -1272,7 +1355,7 @@ func _probe_hud_radio(hud: Node, gs: Node, vs: Node) -> void:
 		Input.action_release("radio_transmit")
 	hud.call("_on_voice_radio_activity", false)
 	var walkie_idx: int = _walkie_find_slot(lp, "walkie_talkie")
-	var other_idx: int = _walkie_find_slot(lp, "flashlight")
+	var other_idx: int = _walkie_find_slot(lp, "stun_baton")
 	if other_idx < 0 or other_idx == walkie_idx:
 		other_idx = 1 if walkie_idx == 0 else 0
 	_check(walkie_idx >= 0 and lp.has_method("set_walkie_power") and lp.get("walkie_on") != null, "M3 radio: live player carries a Walkie-Talkie with the walkie power API (walkie_on / set_walkie_power)")
@@ -1671,11 +1754,15 @@ func _probe_locker(ui: Node, gs: Node, nm: Node) -> void:
 	_check(preview != null and str(preview.get("chassis")) == "searcher", "M5 locker: switching to Searcher updates the preview chassis")
 	await _press(ui, "ChassisButton_bulwark")
 	await _frames(1)
+	# Start from preset 1 (Signal Cyan) so the change to preset 2 (Hazard Orange) is always visible,
+	# even when the saved profile already uses the Hazard Orange paint.
+	await _press(ui, "SuitPreset1")
+	await _frames(1)
 	var cap_before: String = _label_text(ui, "SuitPreviewCaption")
 	await _press(ui, "SuitPreset2")
 	await _frames(1)
 	var cap_after: String = _label_text(ui, "SuitPreviewCaption")
-	_check(cap_before != cap_after and cap_after.contains("LIVE PREVIEW"), "M2 locker: selecting a preset updates the live preview ('%s')" % cap_after)
+	_check(cap_before != cap_after and cap_after.contains("LIVE PREVIEW"), "M2 locker: selecting a preset updates the live preview ('%s' -> '%s')" % [cap_before, cap_after])
 	_check(_label_text(ui, "LockerFeedbackLabel").contains("UNSAVED CHANGES"), "M2 locker: unapplied change hint shown ('%s')" % _label_text(ui, "LockerFeedbackLabel"))
 	var split_idx: int = -1
 	if visor_opt != null:
@@ -1726,7 +1813,7 @@ func _probe_meta(ui: Node, gs: Node, nm: Node) -> void:
 	_check(_label_text(ui, "MetaBalanceLabel") == "0", "M2 meta: Core Data balance label shows 0 ('%s')" % _label_text(ui, "MetaBalanceLabel"))
 	_check(_btn_text(ui, "MetaBuy_vitality") == "BUY  ·  40", "M2 meta: Buy button shows the 40 Core Data cost ('%s')" % _btn_text(ui, "MetaBuy_vitality"))
 	var battery_row: String = _collect_labels(_find(ui, "MetaRow_battery"))
-	_check(battery_row.contains("NEXT LEVEL  +15% flashlight battery capacity"), "M2 meta: battery row shows +15% per level ('%s')" % battery_row.replace("\n", " "))
+	_check(battery_row.contains("NEXT LEVEL  +15% lamp battery capacity"), "M2 meta: battery row shows +15% per level for the chest lamp battery ('%s')" % battery_row.replace("\n", " "))
 	var vitality_row: String = _collect_labels(_find(ui, "MetaRow_vitality"))
 	_check(vitality_row.contains("NEXT LEVEL  +10 max health"), "M2 meta: vitality row shows +10 max health per level")
 	_check(not _btn_disabled(ui, "MetaBuy_vitality"), "M2 meta: Buy button clickable when unaffordable (so the player gets feedback)")
@@ -2027,7 +2114,7 @@ func _probe_load_saved(gs: Node, nm: Node, sm: Node) -> void:
 		"version": 1, "seed": 424242, "floor_depth": 3, "active_slot": 3,
 		"research": 55, "scrap": 9, "upgrades": {"flashlight_overcharge": 1, "suit_plating": 1},
 		"core_awarded_floor": 3, "saved_at": "2026-12-26T12:00:00",
-		"players": {"probe_uuid": {"peer_id": 1, "name": "Probe", "inventory": [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null], "health": 80.0, "battery": 70.0}},
+		"players": {"probe_uuid": {"peer_id": 1, "name": "Probe", "inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "stun_baton", "count": 1}, null, null], "health": 80.0, "battery": 70.0}},
 	}
 	_check(bool(sm.call("save_run", TEST_SLOT, restored_state)), "M2 load: saved run written to slot 3 for the load test")
 	_check(bool(gs.call("host_fresh_lobby", 18932)), "M2 load: second host lobby started")
@@ -2150,7 +2237,10 @@ func _probe_art_theme_m35() -> void:
 			icons_ok = false
 			print("  [info] missing icon: %s" % n)
 	_check(icons_ok, "M3.5 icons: all 22 SVG icons resolve through UIArt.icon()")
-	_check(UIArt.item_icon("flashlight") == UIArt.icon("power") and UIArt.item_icon("walkie_talkie") == UIArt.icon("radio") and UIArt.item_icon("battery_pack") == UIArt.icon("battery") and UIArt.item_icon("research_data") == UIArt.icon("research") and UIArt.item_icon("scrap") == UIArt.icon("scrap"), "M3.5 icons: inventory item ids map to the §11.4 icon set")
+	var icon_map_ok: bool = UIArt.item_icon("walkie_talkie") == UIArt.icon("radio") and UIArt.item_icon("battery_pack") == UIArt.icon("battery") and UIArt.item_icon("power_cell") == UIArt.icon("power") and UIArt.item_icon("keycard") == UIArt.icon("override") and UIArt.item_icon("stun_baton") == UIArt.icon("warning") and UIArt.item_icon("motion_sensor") == UIArt.icon("eye") and UIArt.item_icon("research_data") == UIArt.icon("research") and UIArt.item_icon("scrap") == UIArt.icon("scrap")
+	var icon_map_nonnull: bool = UIArt.item_icon("walkie_talkie") != null and UIArt.item_icon("battery_pack") != null and UIArt.item_icon("power_cell") != null and UIArt.item_icon("keycard") != null and UIArt.item_icon("stun_baton") != null and UIArt.item_icon("motion_sensor") != null and UIArt.item_icon("research_data") != null and UIArt.item_icon("scrap") != null
+	_check(icon_map_ok and icon_map_nonnull and UIArt.ITEM_ICONS.size() == 8, "M3.5 icons: the 8 remaining inventory item ids map to the §11.4 icon set (walkie/battery/power/keycard/baton/sensor/research/scrap)")
+	_check(not UIArt.ITEM_ICONS.has("flashlight") and UIArt.item_icon("flashlight") == null and UIArt.item_icon("") == null and UIArt.item_icon("no_such_item") == null, "Expansion M1 icons: removed handheld 'flashlight' is not an item icon key and item_icon() returns null for it / unknown ids")
 	_check(UIArt.item_icon("not_a_real_item") == null and UIArt.icon("no_such_icon") == null and UIArt.button_variant("warn") == "primary", "M3.5 fallback: unknown items/icons return null and kinds map safely")
 
 	# --- Main menu ---
@@ -2251,10 +2341,10 @@ func _probe_art_theme_m35() -> void:
 			if vic == null or vic.texture == null:
 				vit_icons_ok = false
 		_check(vit_icons_ok, "M3.5 HUD: vitals rows carry health / stamina / battery icons")
-		# Hotbar item icons + mono names via a minimal fake inventory.
+		# Hotbar item icons + mono names via a minimal fake inventory (no handheld flashlight item).
 		var inv := _FakeInventory.new()
 		inv.slots = [
-			{"id": "flashlight", "count": 1},
+			{"id": "stun_baton", "count": 1},
 			{"id": "walkie_talkie", "count": 1},
 			{"id": "battery_pack", "count": 2},
 			null,
@@ -2267,16 +2357,52 @@ func _probe_art_theme_m35() -> void:
 		var ic2: TextureRect = _find(thud, "SlotIcon2") as TextureRect
 		var ic3: TextureRect = _find(thud, "SlotIcon3") as TextureRect
 		var ic4: TextureRect = _find(thud, "SlotIcon4") as TextureRect
-		_check(ic1 != null and ic1.visible and ic1.texture == UIArt.icon("power"), "M3.5 HUD: hotbar slot 1 shows the flashlight icon")
+		_check(ic1 != null and ic1.visible and ic1.texture != null and ic1.texture == UIArt.icon("warning"), "M3.5 HUD: hotbar slot 1 shows the stun-baton warning icon (no flashlight icon exists any more)")
 		_check(ic2 != null and ic2.visible and ic2.texture == UIArt.icon("radio"), "M3.5 HUD: hotbar slot 2 shows the walkie-talkie radio icon")
 		_check(ic3 != null and ic3.visible and ic3.texture == UIArt.icon("battery") and ic4 != null and not ic4.visible, "M3.5 HUD: hotbar slot 3 shows the battery icon and the empty slot hides its icon")
 		var names: Array = thud.get("_slot_name_labels") as Array
-		var name2: Label = null
-		if names.size() > 1:
-			name2 = names[1] as Label
-		_check(name2 != null and name2.text == "WALKIE-TALKIE" and name2.get_theme_font("font") == UIArt.font("mono"), "M3.5 HUD: hotbar item names stay intact in the mono read-out font")
+		var name1: Label = names[0] as Label if names.size() > 0 else null
+		var name2: Label = names[1] as Label if names.size() > 1 else null
+		_check(name1 != null and name1.text == "STUN BATON" and name2 != null and name2.text == "WALKIE-TALKIE" and name2.get_theme_font("font") == UIArt.font("mono"), "M3.5 HUD: hotbar item names stay intact in the mono read-out font ('%s' / '%s')" % [name1.text if name1 != null else "<missing>", name2.text if name2 != null else "<missing>"])
 		var sub2: Label = _find(thud, "SlotSub2") as Label
 		_check(sub2 != null and sub2.text == "PWR 100%  ·  OFF", "M3.5 HUD: hotbar walkie slot carries the charge/power read-out ('%s')" % (sub2.text if sub2 != null else "<missing>"))
+		# Starter kit layout: Walkie-Talkie in slot 0, slots 1-3 empty.
+		inv.slots = [{"id": "walkie_talkie", "count": 1}, null, null, null]
+		fp.selected_slot = 0
+		fp.walkie_on = false
+		fp.walkie_charge = 100.0
+		thud.call("_update_hotbar", fp)
+		await _frames(1)
+		var ic1b: TextureRect = _find(thud, "SlotIcon1") as TextureRect
+		var ic2b: TextureRect = _find(thud, "SlotIcon2") as TextureRect
+		var ic3b: TextureRect = _find(thud, "SlotIcon3") as TextureRect
+		var ic4b: TextureRect = _find(thud, "SlotIcon4") as TextureRect
+		var n1b: Label = (thud.get("_slot_name_labels") as Array)[0] as Label
+		var n2b: Label = (thud.get("_slot_name_labels") as Array)[1] as Label
+		var n3b: Label = (thud.get("_slot_name_labels") as Array)[2] as Label
+		var n4b: Label = (thud.get("_slot_name_labels") as Array)[3] as Label
+		var sub1b: Label = _find(thud, "SlotSub1") as Label
+		var sub2b: Label = _find(thud, "SlotSub2") as Label
+		_check(n1b.text == "WALKIE-TALKIE" and n2b.text == "EMPTY" and n3b.text == "EMPTY" and n4b.text == "EMPTY" and ic1b.visible and ic1b.texture == UIArt.icon("radio") and not ic2b.visible and not ic3b.visible and not ic4b.visible and sub1b.text == "PWR 100%  ·  OFF" and sub2b.text == "", "Expansion M1 hotbar: starter kit renders Walkie-Talkie + PWR read-out in slot 1 and EMPTY slots 2-4 with icons hidden ('%s' | '%s' | '%s' | '%s')" % [n1b.text, n2b.text, n3b.text, n4b.text])
+		# All four slots empty: every slot renders EMPTY with its icon hidden, no charge sub-line.
+		inv.slots = [null, null, null, null]
+		thud.call("_update_hotbar", fp)
+		await _frames(1)
+		var empty_ok: bool = true
+		for i in range(4):
+			if ((thud.get("_slot_name_labels") as Array)[i] as Label).text != "EMPTY":
+				empty_ok = false
+			if ((thud.get("_slot_sub_labels") as Array)[i] as Label).text != "":
+				empty_ok = false
+			var eic: TextureRect = _find(thud, "SlotIcon%d" % (i + 1)) as TextureRect
+			if eic == null or eic.visible or eic.texture != null:
+				empty_ok = false
+		_check(empty_ok, "Expansion M1 hotbar: all four empty slots render EMPTY with hidden icons and blank charge sub-lines (no stale item/icon or leftover walkie read-out)")
+		# Restore the mixed layout for the glass check below.
+		inv.slots = [{"id": "stun_baton", "count": 1}, {"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, null]
+		fp.selected_slot = 0
+		thud.call("_update_hotbar", fp)
+		await _frames(1)
 		var slot_panels: Array = thud.get("_slot_panels") as Array
 		var slot0_glass: ColorRect = null
 		if slot_panels.size() > 0:
@@ -2546,7 +2672,7 @@ func _probe_walkie_chip_states() -> void:
 	var fp := _FakePlayer.new()
 	fp.name = "WalkieMatrixPlayer"
 	var inv := _FakeInventory.new()
-	inv.slots = [{"id": "flashlight", "count": 1}, null, null, null]
+	inv.slots = [{"id": "stun_baton", "count": 1}, null, null, null]
 	fp.inventory = inv
 	root.add_child(fp)
 	gs.set("local_player", fp)
@@ -2563,7 +2689,7 @@ func _probe_walkie_chip_states() -> void:
 	_check(str(thud.call("get_radio_indicator_state")) == "hidden" and panel != null and not panel.visible, "Walkie HUD: chip hidden when the player has no Walkie-Talkie")
 
 	# (b) Walkie carried, powered OFF, 100% -> OFF chip.
-	inv.slots = [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
+	inv.slots = [{"id": "stun_baton", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
 	fp.selected_slot = 0
 	fp.walkie_on = false
 	fp.walkie_charge = 100.0
@@ -2815,7 +2941,7 @@ func _probe_subtitle_live(hud: Node, gs: Node) -> void:
 		_check(false, "M4 subtitles: live probe requires local player, subtitle widgets and GameSession.net_show_subtitle")
 		return
 	var walkie_idx: int = _walkie_find_slot(lp, "walkie_talkie")
-	var other_idx: int = _walkie_find_slot(lp, "flashlight")
+	var other_idx: int = _walkie_find_slot(lp, "stun_baton")
 	if other_idx < 0 or other_idx == walkie_idx:
 		other_idx = 1 if walkie_idx == 0 else 0
 	# Walkie OFF, sitting in the pocket: all radio output is gated.
@@ -2997,7 +3123,7 @@ func _probe_subtitle_ux() -> void:
 	var fp := _FakePlayer.new()
 	fp.name = "SubtitleUxPlayer"
 	fp.inventory = _FakeInventory.new()
-	fp.inventory.slots = [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
+	fp.inventory.slots = [{"id": "stun_baton", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
 	fp.current_prompt = "[E] Use the terminal"
 	root.add_child(fp)
 	gs.set("local_player", fp)
@@ -3337,7 +3463,7 @@ func _probe_recon_story_ui() -> void:
 	var fp := _FakePlayer.new()
 	fp.name = "M5StoryPlayer"
 	fp.inventory = _FakeInventory.new()
-	fp.inventory.slots = [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
+	fp.inventory.slots = [{"id": "stun_baton", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
 	root.add_child(fp)
 	gs.set("local_player", fp)
 	thud.call("_poll_state")
@@ -3835,3 +3961,505 @@ func _probe_intro_cutscene() -> void:
 		nm.set("profile", prof_mem.duplicate(true))
 	_check(nm.get("profile") != null and str(gs.get("phase")) == "menu" and not bool(nm.call("is_online")), "Intro: probe restored the profile snapshot and left the game offline on the menu")
 	_check(str(nm.call("has_seen_intro")) == str(bool(prof_mem.get("intro_seen", false))).to_lower(), "Intro: has_seen_intro() restored to its original value (%s)" % str(nm.call("has_seen_intro")))
+
+
+# ===========================================================================
+# M5: save-slot UX / Core Data feedback / endless-upgrade / load roundtrip UI probe
+# ===========================================================================
+
+func _autosave_state_is(hud: Node, state: String) -> bool:
+	if hud == null or not is_instance_valid(hud) or not hud.has_method("get_autosave_status"):
+		return false
+	var st: Dictionary = hud.call("get_autosave_status") as Dictionary
+	return str(st.get("state", "")) == state
+
+
+func _hud_has_notification(hud: Node, text: String) -> bool:
+	if hud == null or not is_instance_valid(hud) or not hud.has_method("get_notification_state"):
+		return false
+	var st: Dictionary = hud.call("get_notification_state") as Dictionary
+	if str(st.get("text", "")) == text or str(st.get("body", "")) == text:
+		return true
+	var q: Array = hud.get("_notif_queue") as Array
+	for item_v in q:
+		if typeof(item_v) == TYPE_DICTIONARY:
+			var item: Dictionary = item_v as Dictionary
+			var body: String = str(item.get("body", ""))
+			if body == text or ("SURFACE COMMAND: " + body) == text:
+				return true
+	return false
+
+
+func _hud_core_is(hud: Node, want: String) -> bool:
+	if hud == null or not is_instance_valid(hud):
+		return false
+	var lbl: Label = hud.get("_core_label") as Label
+	return lbl != null and lbl.text == want
+
+
+func _hud_res_is(hud: Node, want: String) -> bool:
+	if hud == null or not is_instance_valid(hud):
+		return false
+	var lbl: Label = hud.get("_research_label") as Label
+	return lbl != null and lbl.text == want
+
+
+func _battery_hud_is(hud: Node, want_text: String, want_max: float) -> bool:
+	if hud == null or not is_instance_valid(hud):
+		return false
+	var lbl: Label = hud.get("_val_battery") as Label
+	var bar: ProgressBar = hud.get("_bar_battery") as ProgressBar
+	return lbl != null and bar != null and lbl.text == want_text and absf(bar.max_value - want_max) < 0.05 and absf(bar.value - bar.max_value) < 0.05
+
+
+func _slot_file_text(sm: Node, slot: int) -> String:
+	if sm == null:
+		return ""
+	var pv: Variant = sm.call("slot_path", slot)
+	var p: String = str(pv) if typeof(pv) == TYPE_STRING else ""
+	if p == "" or not FileAccess.file_exists(p):
+		return ""
+	return FileAccess.get_file_as_string(p)
+
+
+func _slot_save_safe(sm: Node, slot: int) -> Dictionary:
+	if sm == null or not sm.has_method("load_run"):
+		return {}
+	var v: Variant = sm.call("load_run", slot)
+	if typeof(v) == TYPE_DICTIONARY:
+		return v as Dictionary
+	return {}
+
+
+func _saved_run_matches(sm: Node, slot: int, floor_depth: int, research: int, upgrades: Dictionary) -> bool:
+	if sm == null or not sm.has_method("load_run"):
+		return false
+	var sv: Variant = sm.call("load_run", slot)
+	if typeof(sv) != TYPE_DICTIONARY:
+		return false
+	var d: Dictionary = sv as Dictionary
+	if int(d.get("floor_depth", -1)) != floor_depth or int(d.get("research", -1)) != research:
+		return false
+	if int(d.get("active_slot", -1)) != slot:
+		return false
+	var up_v: Variant = d.get("upgrades", {})
+	if typeof(up_v) != TYPE_DICTIONARY:
+		return false
+	var up: Dictionary = up_v as Dictionary
+	if up.size() != upgrades.size():
+		return false
+	for k in upgrades.keys():
+		if int(up.get(k, -1)) != int(upgrades[k]):
+			return false
+	return true
+
+
+func _probe_m5_saves_rewards_vending() -> void:
+	print("[test_ui_save] M5 saves / Core Data / endless-upgrade / load-roundtrip probe")
+	var gs: Node = _autoload_node("GameSession")
+	var nm: Node = _autoload_node("NetworkManager")
+	var sm: Node = _autoload_node("SaveManager")
+	if gs == null or nm == null or sm == null:
+		_check(false, "M5 saves: GameSession + NetworkManager + SaveManager autoloads required")
+		return
+	# --- Snapshot profile + every save slot (all restored at the end) ---
+	var prof_path: String = "user://profile.cfg"
+	var prof_had: bool = FileAccess.file_exists(prof_path)
+	var prof_backup: String = FileAccess.get_file_as_string(prof_path) if prof_had else ""
+	nm.call("get_profile")
+	var prof_mem: Dictionary = {}
+	var pv: Variant = nm.get("profile")
+	if typeof(pv) == TYPE_DICTIONARY:
+		prof_mem = (pv as Dictionary).duplicate(true)
+	var core_start: int = int(nm.call("get_core_data"))
+	var slot_snap: Array = []
+	for slot in [1, 2, 3]:
+		var sp: String = str(sm.call("slot_path", slot))
+		var shad: bool = FileAccess.file_exists(sp)
+		slot_snap.append({"slot": slot, "path": sp, "had": shad, "text": FileAccess.get_file_as_string(sp) if shad else ""})
+
+	# --- Seed three mixed slots: 1 valid (2 survivors + walkie state), 2 corrupt, 3 empty ---
+	var s1: Dictionary = {
+		"version": 1, "seed": 777001, "floor_depth": 3, "active_slot": 1,
+		"research": 99, "scrap": 12, "upgrades": {"flashlight_overcharge": 1, "suit_plating": 1},
+		"core_awarded_floor": 3, "saved_at": "2026-12-26T12:00:00",
+		"players": {
+			"probe_a": {"peer_id": 1, "name": "Probe A", "inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "stun_baton", "count": 1}, null, null], "health": 80.0, "battery": 70.0, "walkie_on": true, "walkie_charge": 82.0},
+			"probe_b": {"peer_id": 2, "name": "Probe B", "inventory": [{"id": "battery_pack", "count": 1}, null, null, null], "health": 65.0, "battery": 100.0, "walkie_on": false, "walkie_charge": 100.0},
+		},
+	}
+	_check(bool(sm.call("save_run", 1, s1)), "M5 saves: seeded slot 1 with a 2-survivor save (upgrades, economy, walkie state)")
+	_write_raw(str(sm.call("slot_path", 2)), "{ corrupt json")
+	_check(bool(sm.call("delete_save", 3)), "M5 saves: slot 3 cleared for the fresh-run checks")
+	var slot1_sentinel: String = _slot_file_text(sm, 1)
+	var slot2_sentinel: String = _slot_file_text(sm, 2)
+
+	# =====================================================================
+	# Phase A: Hub Descent modal — mixed slots, corrupt/incomplete guards, wrong-slot safety
+	# =====================================================================
+	_check(bool(gs.call("host_fresh_lobby", 18934)), "M5 saves: host_fresh_lobby(18934) starts the lobby")
+	var hub_ok: bool = await _wait_for_scene(gs, "hub", "hub_ui")
+	await _frames(3)
+	_check(hub_ok, "M5 saves: back in the Surface Hub")
+	var ui: Node = gs.get_node_or_null("SceneUI")
+	var hud: Node = gs.get_node_or_null("HUD")
+	_check(ui != null and hud != null, "M5 saves: HubUI and HUD present")
+	if ui == null or hud == null:
+		return
+	gs.call("request_terminal", "descent_elevator", gs.get("local_player"))
+	await _frames(3)
+	_check(_btn_text(ui, "SlotButton1") == "SLOT 1  ·  FLOOR 3 SAVE" and _btn_text(ui, "SlotButton2") == "SLOT 2  ·  DAMAGED FILE" and _btn_text(ui, "SlotButton3") == "SLOT 3  ·  EMPTY", "M5 saves: slot buttons label mixed states ('%s' / '%s' / '%s')" % [_btn_text(ui, "SlotButton1"), _btn_text(ui, "SlotButton2"), _btn_text(ui, "SlotButton3")])
+	_check(_btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 1" and _btn_text(ui, "LoadSavedButton") == "LOAD SAVED RUN  ·  SLOT 1" and not _btn_disabled(ui, "LoadSavedButton") and int(gs.get("active_slot")) == 1, "M5 saves: modal opens on GameSession.active_slot (slot 1) with Load enabled for the valid save")
+	var d1: String = _collect_labels(_find(ui, "ElevatorDetailBox"))
+	_check(d1.contains("SAVED RUN — FLOOR 3") and d1.contains("777001") and d1.contains("SURVIVORS") and d1.contains("2") and d1.contains("99") and d1.contains("12") and d1.contains("2026-12-26 12:00 UTC") and d1.contains("ACTIVE SLOT") and d1.contains("1"), "M5 saves: slot 1 summary lists floor 3 / seed 777001 / 2 survivors / 99 Research / 12 Scrap / saved-at / active slot")
+	await _press(ui, "SlotButton2")
+	await _frames(2)
+	_check(int(gs.get("active_slot")) == 2 and _btn_disabled(ui, "LoadSavedButton") and _btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 2", "M5 saves: selecting corrupt slot 2 sets active_slot 2, disables Load and retargets Start to slot 2")
+	var d2: String = _collect_labels(_find(ui, "ElevatorDetailBox"))
+	_check(d2.contains("DAMAGED SAVE FILE — SLOT 2") and d2.contains("cannot load it") and _label_text(ui, "ElevatorFeedbackLabel").contains("no valid save"), "M5 saves: corrupt slot shows DAMAGED SAVE FILE detail and 'no valid save' feedback")
+	ui.call("_on_elevator_load_pressed")
+	await _frames(2)
+	_check(_label_text(ui, "ElevatorFeedbackLabel") == "Slot 2 has no valid saved run to load." and str(gs.get("phase")) == "hub" and str(gs.get("scene_id")) == "hub" and bool(ui.call("is_modal_open")) and _block_count(gs) == 1, "M5 saves: Load on a damaged slot refuses, keeps the modal open and never leaves the Hub")
+	await _press(ui, "SlotButton3")
+	await _frames(2)
+	_check(int(gs.get("active_slot")) == 3 and _btn_disabled(ui, "LoadSavedButton") and _btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 3" and _collect_labels(_find(ui, "ElevatorDetailBox")).contains("EMPTY SLOT — SLOT 3"), "M5 saves: empty slot 3 disables Load and is explained as EMPTY SLOT")
+	# Incomplete save (valid JSON, seed 0) -> not loadable, never loaded.
+	_write_raw(str(sm.call("slot_path", 3)), "{\"version\": 1, \"seed\": 0, \"floor_depth\": 2, \"saved_at\": \"2026-12-26T12:00:00\"}")
+	await _push_escape()
+	await _frames(2)
+	gs.call("request_terminal", "descent_elevator", gs.get("local_player"))
+	await _frames(3)
+	await _press(ui, "SlotButton3")
+	await _frames(2)
+	var inc_listed: Array = sm.call("list_saves") as Array
+	var inc_meta: Dictionary = inc_listed[2] as Dictionary if inc_listed.size() >= 3 else {}
+	_check(_btn_text(ui, "SlotButton3") == "SLOT 3  ·  INCOMPLETE SAVE" and _btn_disabled(ui, "LoadSavedButton") and _collect_labels(_find(ui, "ElevatorDetailBox")).contains("INCOMPLETE SAVE — SLOT 3") and bool(inc_meta.get("incomplete", false)) and not bool(inc_meta.get("valid", true)), "M5 saves: incomplete save (seed 0) is labelled INCOMPLETE SAVE / incomplete=true and Load stays disabled")
+	ui.call("_on_elevator_load_pressed")
+	await _frames(2)
+	var guard_fb: String = _label_text(ui, "ElevatorFeedbackLabel")
+	var direct_load: Variant = gs.call("host_load_saved_run", 3)
+	await _frames(2)
+	_check(guard_fb == "Slot 3 has no valid saved run to load." and typeof(direct_load) == TYPE_BOOL and not bool(direct_load) and str(gs.get("phase")) == "hub" and str(gs.get("scene_id")) == "hub", "M5 saves: incomplete slot is rejected by both the modal handler and GameSession.host_load_saved_run (no transition)")
+	await _push_escape()
+	await _frames(2)
+	# Fresh run on slot 3 must never touch the sentinel saves in slots 1 / 2.
+	_check(bool(sm.call("delete_save", 3)), "M5 saves: slot 3 cleared again for the fresh descent")
+	gs.call("request_terminal", "descent_elevator", gs.get("local_player"))
+	await _frames(3)
+	await _press(ui, "SlotButton3")
+	await _frames(2)
+	await _press(ui, "StartDescentButton")
+	var in_fac: bool = await _wait_for_scene(gs, "facility", "", 8.0)
+	await _frames(3)
+	_check(in_fac and int(gs.get("floor_depth")) == 1 and int(gs.get("active_slot")) == 3 and str(gs.get("phase")) == "facility", "M5 saves: START NEW DESCENT on slot 3 enters facility floor 1 with active_slot 3")
+	_check(_slot_file_text(sm, 1) == slot1_sentinel and _slot_file_text(sm, 2) == slot2_sentinel and not bool(sm.call("has_save", 3)), "M5 saves: starting a new run on slot 3 leaves slots 1 and 2 byte-identical and writes nothing before the first Airlock")
+
+	# =====================================================================
+	# Phase B: Airlock floor 1 — autosave indicator, Core Data award, vending upgrades
+	# =====================================================================
+	gs.call("facility_request_airlock")
+	var in_air1: bool = await _wait_for_scene(gs, "airlock", "airlock_ui", 8.0)
+	await _frames(3)
+	_check(in_air1 and int(gs.get("floor_depth")) == 1, "M5 autosave: from_facility entry reaches the floor 1 Airlock")
+	var aui: Node = gs.get_node_or_null("SceneUI")
+	var hud1: Node = gs.get_node_or_null("HUD")
+	var lp: Node = gs.get("local_player") as Node
+	if aui == null or hud1 == null or lp == null:
+		_check(false, "M5 autosave: AirlockUI, HUD and local player present")
+		return
+	hud1.call("_poll_state")
+	var as0: Dictionary = hud1.call("get_autosave_status") as Dictionary
+	var banner_lbl: Label = _find(hud1, "AirlockBannerLabel") as Label
+	var autosave_lbl: Label = _find(hud1, "AutosaveStatusLabel") as Label
+	_check(as0.get("label_visible", false) == true and str(as0.get("state", "")) == "pending" and str(as0.get("text", "")) == "AUTOSAVE // SLOT 3 STANDING BY" and int(as0.get("slot", 0)) == 3, "M5 autosave: Airlock HUD shows 'AUTOSAVE // SLOT 3 STANDING BY' on arrival (state=%s text='%s')" % [str(as0.get("state", "")), str(as0.get("text", ""))])
+	_check(banner_lbl != null and banner_lbl.text.contains("AIRLOCK") and banner_lbl.text.contains("READY CHECK") and autosave_lbl != null and autosave_lbl.get_theme_font("font") == UIArt.font("mono"), "M5 autosave: autosave line sits in the Airlock banner as a mono CRT read-out under the airlock status ('%s')" % (banner_lbl.text if banner_lbl != null else "<missing>"))
+	# Core Data extracted notification + award (+30 for floor 1) and resource row refresh.
+	var core1: int = core_start + 30
+	var cd_notif: bool = await _poll_until(_hud_has_notification.bind(hud1, "Core Data extracted: +30"), 3.0, 0.05)
+	await _frames(1)
+	var nst1: Dictionary = hud1.call("get_notification_state") as Dictionary
+	_check(cd_notif and str(nst1.get("text", "")) == "Core Data extracted: +30" and str(nst1.get("phase", "")) == "typing", "M5 core: Airlock entry types the 'Core Data extracted: +30' notification first (state=%s)" % str(nst1.get("phase", "")))
+	var core_lbl1: Label = hud1.get("_core_label") as Label
+	_check(int(nm.call("get_core_data")) == core1 and core_lbl1 != null and core_lbl1.text == str(core1), "M5 core: top-right HUD Core Data row refreshes to %d after the award (label='%s')" % [core1, core_lbl1.text if core_lbl1 != null else "<missing>"])
+	# Standard GameSession autosave lands ~0.8 s after arrival -> banner flips to ARCHIVED.
+	var arch_ok: bool = await _poll_until(_autosave_state_is.bind(hud1, "archived"), 4.0, 0.05)
+	await _frames(2)
+	var as1: Dictionary = hud1.call("get_autosave_status") as Dictionary
+	var as_text1: String = str(as1.get("text", ""))
+	_check(arch_ok and bool(as1.get("archived", false)) and int(as1.get("slot", 0)) == 3 and as_text1.begins_with("AUTOSAVE // SLOT 3 ARCHIVED") and as_text1.contains("UTC") and str(as1.get("saved_at", "")).ends_with("UTC") and autosave_lbl != null and autosave_lbl.get_theme_color("font_color").is_equal_approx(UIArt.PHOSPHOR), "M5 autosave: banner flips to green '%s' once the slot file changes on disk" % as_text1)
+	var s3: Dictionary = _slot_save_safe(sm, 3)
+	var s3_players: Dictionary = {}
+	if typeof(s3.get("players", null)) == TYPE_DICTIONARY:
+		s3_players = s3.get("players", {}) as Dictionary
+	var walkie_saved: bool = false
+	for pk in s3_players.keys():
+		var pe: Variant = s3_players[pk]
+		if typeof(pe) == TYPE_DICTIONARY and (pe as Dictionary).has("walkie_on") and (pe as Dictionary).has("walkie_charge"):
+			walkie_saved = true
+	_check(int(s3.get("floor_depth", -1)) == 1 and int(s3.get("active_slot", -1)) == 3 and int(s3.get("research", -1)) == 0 and s3_players.size() == 1 and walkie_saved, "M5 saves: slot 3 autosave written for the new run (floor 1, active_slot 3, 1 survivor with walkie_on/walkie_charge)")
+	_check(_slot_file_text(sm, 1) == slot1_sentinel and _slot_file_text(sm, 2) == slot2_sentinel, "M5 saves: the Airlock autosave only wrote the active slot (slots 1 and 2 untouched)")
+
+	# --- Vending floor 1: pips/costs, maxed, Med-Gel repeat, scrap conversion, no stale affordability ---
+	gs.call("add_run_currency", "research", 115)
+	gs.call("add_run_currency", "scrap", 20)
+	await _frames(3)
+	var res_lbl1: Label = hud1.get("_research_label") as Label
+	var scrap_lbl1: Label = hud1.get("_scrap_label") as Label
+	_check(res_lbl1 != null and res_lbl1.text == "115" and scrap_lbl1 != null and scrap_lbl1.text == "20", "M5 vending: HUD top-right economy follows add_run_currency (research=%s scrap=%s)" % [res_lbl1.text if res_lbl1 != null else "<missing>", scrap_lbl1.text if scrap_lbl1 != null else "<missing>"])
+	gs.call("request_terminal", "vending", gs.get("local_player"))
+	await _frames(3)
+	_check(bool(aui.call("is_modal_open")) and str(aui.call("get_open_terminal_type")) == "vending" and _block_count(gs) == 1, "M5 vending: Vending Terminal opens with one UI block")
+	_check(_label_text(aui, "VendingResearchLabel") == "115" and _label_text(aui, "VendingScrapLabel") == "20" and _label_text(aui, "VendingCoreLabel") == str(core1), "M5 vending: balance header shows Research 115 / Scrap 20 / Core Data %d" % core1)
+	var offers_ok: bool = _btn_text(aui, "Buy_flashlight_overcharge") == "BUY  ·  55" and not _btn_disabled(aui, "Buy_flashlight_overcharge") and _btn_text(aui, "Buy_suit_plating") == "BUY  ·  50" and not _btn_disabled(aui, "Buy_suit_plating") and _btn_text(aui, "Buy_runner_serum") == "BUY  ·  45" and not _btn_disabled(aui, "Buy_runner_serum") and _btn_text(aui, "Buy_med_gel") == "HEAL TEAM" and not _btn_disabled(aui, "Buy_med_gel") and _btn_text(aui, "Buy_convert_scrap") == "RECYCLE 5 SCRAP" and not _btn_disabled(aui, "Buy_convert_scrap")
+	_check(offers_ok, "M5 vending: all five offers enabled and priced at level 0 (55 / 50 / 45 / HEAL TEAM 25 / RECYCLE 5 SCRAP)")
+	var cards0: String = _collect_labels(_find(aui, "OfferCard_flashlight_overcharge")) + "|" + _collect_labels(_find(aui, "OfferCard_suit_plating")) + "|" + _collect_labels(_find(aui, "OfferCard_runner_serum")) + "|" + _collect_labels(_find(aui, "OfferCard_med_gel")) + "|" + _collect_labels(_find(aui, "OfferCard_convert_scrap"))
+	_check(cards0.contains("LEVEL 0 / 2") and cards0.contains("REPEATABLE") and cards0.contains("CONVERSION  ·  5 SCRAP → 12 RESEARCH"), "M5 vending: upgrade cards show level pips text LEVEL 0 / 2; Med-Gel is badged REPEATABLE and Scrap conversion badged 5 SCRAP → 12 RESEARCH")
+	# Buy Halide Overcharge (55) -> 60 left; the next level (90) must not stay affordable.
+	await _press(aui, "Buy_flashlight_overcharge")
+	await _frames(3)
+	var oc_btn1: Button = _find(aui, "Buy_flashlight_overcharge") as Button
+	var oc_card1: String = _collect_labels(_find(aui, "OfferCard_flashlight_overcharge"))
+	_check(int(gs.get("research_total")) == 60 and int((gs.get("run_upgrades") as Dictionary).get("flashlight_overcharge", 0)) == 1 and _label_text(aui, "VendingResearchLabel") == "60", "M5 vending: Halide Overcharge bought for 55 -> level 1, Research 60, header refreshed")
+	_check(_btn_text(aui, "Buy_flashlight_overcharge") == "BUY  ·  90" and _btn_disabled(aui, "Buy_flashlight_overcharge") and oc_btn1 != null and not _sb_bg(oc_btn1, "normal").is_equal_approx(UIArt.AMBER_BG) and oc_card1.contains("LEVEL 1 / 2") and oc_card1.contains("90 Research  ·  have 60"), "M5 vending: after the purchase the 90-cost level 2 is immediately disabled (no stale affordability) and shows 'have 60' with LEVEL 1 / 2 pips ('%s')" % oc_card1.replace("\n", " "))
+	# Buy Suit Plating (50) -> 10 left: Med-Gel flips to disabled, Recycle Scrap stays enabled.
+	await _press(aui, "Buy_suit_plating")
+	await _frames(3)
+	var mg_card1: String = _collect_labels(_find(aui, "OfferCard_med_gel"))
+	_check(int(gs.get("research_total")) == 10 and int((gs.get("run_upgrades") as Dictionary).get("suit_plating", 0)) == 1 and _btn_text(aui, "Buy_suit_plating") == "BUY  ·  85" and _btn_disabled(aui, "Buy_suit_plating") and _collect_labels(_find(aui, "OfferCard_suit_plating")).contains("LEVEL 1 / 2") and _btn_disabled(aui, "Buy_med_gel") and mg_card1.contains("25 Research  ·  have 10") and not _btn_disabled(aui, "Buy_convert_scrap"), "M5 vending: after Suit Plating (Research 10) Med-Gel flips to disabled with 'have 10' while Scrap conversion stays enabled")
+	# Scrap conversion: 5 Scrap -> 12 Research.
+	await _press(aui, "Buy_convert_scrap")
+	await _frames(3)
+	_check(int(gs.get("scrap_total")) == 15 and int(gs.get("research_total")) == 22 and _label_text(aui, "VendingScrapLabel") == "15" and _label_text(aui, "VendingResearchLabel") == "22" and not _btn_disabled(aui, "Buy_convert_scrap") and _btn_disabled(aui, "Buy_med_gel") and _btn_disabled(aui, "Buy_flashlight_overcharge"), "M5 vending: Recycle Scrap converts 5 -> 12 (15 Scrap / 22 Research) and disabled offers stay disabled")
+	# Grant 200 -> offers affordable again; max out overcharge + plating; serum to level 1.
+	gs.call("add_run_currency", "research", 200)
+	await _frames(3)
+	_check(_label_text(aui, "VendingResearchLabel") == "222" and not _btn_disabled(aui, "Buy_flashlight_overcharge") and _btn_text(aui, "Buy_flashlight_overcharge") == "BUY  ·  90" and _sb_bg(_find(aui, "Buy_flashlight_overcharge") as Button, "normal").is_equal_approx(UIArt.AMBER_BG) and not _btn_disabled(aui, "Buy_med_gel"), "M5 vending: after adding 200 Research the level 2 offer and Med-Gel flip back to amber/enabled")
+	await _press(aui, "Buy_flashlight_overcharge")
+	await _frames(3)
+	_check(int((gs.get("run_upgrades") as Dictionary).get("flashlight_overcharge", 0)) == 2 and _btn_text(aui, "Buy_flashlight_overcharge") == "MAXED" and _btn_disabled(aui, "Buy_flashlight_overcharge") and _collect_labels(_find(aui, "OfferCard_flashlight_overcharge")).contains("LEVEL 2 / 2") and _collect_labels(_find(aui, "OfferCard_flashlight_overcharge")).contains("MAXED"), "M5 vending: Halide Overcharge reaches level 2 -> MAXED, disabled, LEVEL 2 / 2 pips (Research %d)" % int(gs.get("research_total")))
+	await _press(aui, "Buy_suit_plating")
+	await _frames(3)
+	_check(int((gs.get("run_upgrades") as Dictionary).get("suit_plating", 0)) == 2 and _btn_text(aui, "Buy_suit_plating") == "MAXED" and _btn_disabled(aui, "Buy_suit_plating") and int(gs.get("research_total")) == 47, "M5 vending: Suit Plating reaches level 2 -> MAXED (Research 47)")
+	await _press(aui, "Buy_runner_serum")
+	await _frames(3)
+	_check(int((gs.get("run_upgrades") as Dictionary).get("runner_serum", 0)) == 1 and _btn_text(aui, "Buy_runner_serum") == "BUY  ·  75" and _btn_disabled(aui, "Buy_runner_serum") and _collect_labels(_find(aui, "OfferCard_runner_serum")).contains("LEVEL 1 / 2") and int(gs.get("research_total")) == 2, "M5 vending: Runner's Serum level 1 -> next cost 75 disabled at Research 2 with LEVEL 1 / 2 pips")
+	# Med-Gel is repeatable (and heals the squad) while Research lasts.
+	gs.call("add_run_currency", "research", 30)
+	await _frames(3)
+	lp.set("health", 40.0)
+	await _frames(1)
+	await _press(aui, "Buy_med_gel")
+	await _frames(3)
+	var heal_ok1: bool = float(lp.get("health")) >= float(lp.call("get_max_health")) - 0.01
+	_check(heal_ok1 and int(gs.get("research_total")) == 7 and _label_text(aui, "VendingFeedbackLabel").begins_with("Purchased: Med-Gel Infusion"), "M5 vending: Med-Gel heals the damaged player to full for 25 Research (health %.0f / %.0f, Research 7)" % [float(lp.get("health")), float(lp.call("get_max_health"))])
+	gs.call("add_run_currency", "research", 25)
+	await _frames(3)
+	_check(not _btn_disabled(aui, "Buy_med_gel") and _btn_text(aui, "Buy_med_gel") == "HEAL TEAM", "M5 vending: Med-Gel is offered again once 25 Research is available (repeatable)")
+	await _press(aui, "Buy_med_gel")
+	await _frames(3)
+	_check(int(gs.get("research_total")) == 7 and _label_text(aui, "VendingFeedbackLabel").begins_with("Purchased: Med-Gel Infusion") and _btn_disabled(aui, "Buy_med_gel"), "M5 vending: second Med-Gel purchase succeeds (Research 7 left) and the button disables again")
+	# Purchases re-schedule the Airlock autosave: slot 3 refreshes with the new build and the banner stays archived.
+	var rearch_ok: bool = await _poll_until(_saved_run_matches.bind(sm, 3, 1, 7, {"flashlight_overcharge": 2, "suit_plating": 2, "runner_serum": 1}), 4.0, 0.05)
+	await _frames(3)
+	var as2: Dictionary = hud1.call("get_autosave_status") as Dictionary
+	_check(rearch_ok and str(as2.get("state", "")) == "archived" and str(as2.get("text", "")).begins_with("AUTOSAVE // SLOT 3 ARCHIVED"), "M5 autosave: purchases trigger a fresh autosave - slot 3 now stores floor 1 with overcharge 2 / plating 2 / serum 1 and Research 7; banner stays ARCHIVED ('%s')" % str(as2.get("text", "")))
+	_check(_slot_file_text(sm, 1) == slot1_sentinel and _slot_file_text(sm, 2) == slot2_sentinel, "M5 saves: repeated autosaves after purchases still only write slot 3")
+	await _push_escape()
+	await _frames(2)
+	_check(not bool(aui.call("is_modal_open")) and _block_count(gs) == 0, "M5 vending: Esc closes vending and releases the UI block")
+
+	# =====================================================================
+	# Phase C: endless run — economy/upgrades persist between floors, HUD reflects them
+	# =====================================================================
+	gs.call("add_run_currency", "research", 100)
+	gs.call("add_run_currency", "scrap", 10)
+	await _frames(2)
+	gs.call("request_terminal", "host_override", gs.get("local_player"))
+	await _frames(3)
+	await _press(aui, "OverrideConfirmButton")
+	var in_fac2: bool = await _wait_for_scene(gs, "facility", "", 8.0)
+	await _frames(3)
+	var hud1b: Node = gs.get_node_or_null("HUD")
+	_check(in_fac2 and int(gs.get("floor_depth")) == 2 and int(gs.get("research_total")) == 107 and int(gs.get("scrap_total")) == 25 and int((gs.get("run_upgrades") as Dictionary).get("runner_serum", 0)) == 1 and int((gs.get("run_upgrades") as Dictionary).get("flashlight_overcharge", 0)) == 2, "M5 endless: descending to floor 2 keeps run economy and upgrades (Research 107, Scrap 25, overcharge 2 / plating 2 / serum 1)")
+	var scrap_lbl2: Label = hud1b.get("_scrap_label") as Label if hud1b != null else null
+	_check(hud1b != null and _hud_res_is(hud1b, "107") and scrap_lbl2 != null and scrap_lbl2.text == "25", "M5 endless: floor 2 HUD top-right economy shows the carried Research 107 / Scrap 25")
+	gs.call("facility_request_airlock")
+	var in_air2: bool = await _wait_for_scene(gs, "airlock", "airlock_ui", 8.0)
+	await _frames(3)
+	var aui2: Node = gs.get_node_or_null("SceneUI")
+	var hud2: Node = gs.get_node_or_null("HUD")
+	_check(in_air2 and int(gs.get("floor_depth")) == 2 and aui2 != null and hud2 != null, "M5 endless: floor 2 Airlock reached with AirlockUI and HUD")
+	if aui2 == null or hud2 == null:
+		return
+	var core2: int = core_start + 30 + 40   # floor 1 award 30; floor 2 award 20 + 10 x 2 = 40
+	var cd2: bool = await _poll_until(_hud_has_notification.bind(hud2, "Core Data extracted: +40"), 3.0, 0.05)
+	var core2_ok: bool = await _poll_until(_hud_core_is.bind(hud2, str(core2)), 2.0, 0.05)
+	_check(cd2 and core2_ok and int(nm.call("get_core_data")) == core2, "M5 core: floor 2 Airlock awards +40 (20 + 10 x 2) -> Core Data %d, notification typed and HUD row refreshed" % core2)
+	gs.call("request_terminal", "vending", gs.get("local_player"))
+	await _frames(3)
+	_check(_label_text(aui2, "VendingResearchLabel") == "107" and _label_text(aui2, "VendingScrapLabel") == "25", "M5 endless: floor 2 vending header shows the carried economy (107 Research / 25 Scrap)")
+	var serum2_card: String = _collect_labels(_find(aui2, "OfferCard_runner_serum"))
+	_check(_btn_text(aui2, "Buy_flashlight_overcharge") == "MAXED" and _btn_disabled(aui2, "Buy_flashlight_overcharge") and _btn_text(aui2, "Buy_suit_plating") == "MAXED" and _btn_disabled(aui2, "Buy_suit_plating") and _btn_text(aui2, "Buy_runner_serum") == "BUY  ·  75" and not _btn_disabled(aui2, "Buy_runner_serum") and serum2_card.contains("LEVEL 1 / 2"), "M5 endless: floor 2 vending keeps purchased levels (overcharge/plating MAXED, serum LEVEL 1 / 2 priced 75 and affordable)")
+	await _press(aui2, "Buy_runner_serum")
+	await _frames(3)
+	_check(int((gs.get("run_upgrades") as Dictionary).get("runner_serum", 0)) == 2 and _btn_text(aui2, "Buy_runner_serum") == "MAXED" and _btn_disabled(aui2, "Buy_runner_serum") and int(gs.get("research_total")) == 32, "M5 endless: buying Runner's Serum level 2 on floor 2 spends 75 (Research 32) and maxes it")
+	await _push_escape()
+	await _frames(2)
+	# Floor 2 autosave: the next floor overwrites only slot 3; the HUD indicator re-arms per airlock.
+	var arch2: bool = await _poll_until(_autosave_state_is.bind(hud2, "archived"), 4.0, 0.05)
+	var arch2b: bool = await _poll_until(_saved_run_matches.bind(sm, 3, 2, 32, {"flashlight_overcharge": 2, "suit_plating": 2, "runner_serum": 2}), 4.0, 0.05)
+	var as_f2: Dictionary = hud2.call("get_autosave_status") as Dictionary
+	_check(arch2 and arch2b and str(as_f2.get("text", "")).begins_with("AUTOSAVE // SLOT 3 ARCHIVED") and _slot_file_text(sm, 1) == slot1_sentinel and _slot_file_text(sm, 2) == slot2_sentinel, "M5 autosave: floor 2 Airlock archives floor 2 + finished upgrades to slot 3 only; HUD indicator shows '%s'" % str(as_f2.get("text", "")))
+
+	# =====================================================================
+	# Phase D: back to hub — meta terminal enough/insufficient/newly-affordable + next-spawn bonuses
+	# =====================================================================
+	gs.call("host_return_to_menu")
+	var menu_ok: bool = await _wait_for_scene(gs, "main_menu", "", 8.0)
+	await _frames(3)
+	_check(menu_ok and not bool(nm.call("is_online")) and _slot_file_text(sm, 1) == slot1_sentinel and _slot_file_text(sm, 2) == slot2_sentinel, "M5 saves: leaving the run returns to the main menu and leaves sentinel slots 1 / 2 intact")
+	# Deterministic Core Data / meta values for the archive terminal checks (profile restored at the end).
+	var prof_now: Dictionary = nm.get("profile") as Dictionary
+	prof_now["core_data"] = 0
+	prof_now["meta_upgrades"] = {"vitality": 0, "battery": 0, "stamina": 0}
+	nm.emit_signal("profile_updated", nm.call("get_profile"))
+	_check(bool(gs.call("host_fresh_lobby", 18934)), "M5 meta: lobby restarted for the Core Data archive checks")
+	var hub2_ok: bool = await _wait_for_scene(gs, "hub", "hub_ui")
+	await _frames(3)
+	var ui2: Node = gs.get_node_or_null("SceneUI")
+	var hudm: Node = gs.get_node_or_null("HUD")
+	_check(hub2_ok and ui2 != null and hudm != null, "M5 meta: back in the Hub with HubUI and HUD")
+	if ui2 == null or hudm == null:
+		return
+	gs.call("request_terminal", "meta_progression", gs.get("local_player"))
+	await _frames(3)
+	_check(_label_text(ui2, "MetaBalanceLabel") == "0" and _label_text(ui2, "MetaState_vitality") == "NEED 40 MORE CORE DATA" and _label_text(ui2, "MetaState_battery") == "NEED 40 MORE CORE DATA" and _label_text(ui2, "MetaState_stamina") == "NEED 40 MORE CORE DATA", "M5 meta: insufficient state reads NEED 40 MORE CORE DATA on every row at 0 Core Data ('%s')" % _label_text(ui2, "MetaState_vitality"))
+	_check(_btn_text(ui2, "MetaBuy_vitality") == "BUY  ·  40" and not _sb_bg(_find(ui2, "MetaBuy_vitality") as Button, "normal").is_equal_approx(UIArt.AMBER_BG) and not _btn_disabled(ui2, "MetaBuy_vitality"), "M5 meta: unaffordable Buy stays clickable for feedback in the neutral steel style")
+	# Award Core Data while the terminal is open (Airlock-style profile_updated): rows rebuild live.
+	prof_now = nm.get("profile") as Dictionary
+	prof_now["core_data"] = 40
+	nm.emit_signal("profile_updated", nm.call("get_profile"))
+	await _frames(3)
+	var vit_btn1: Button = _find(ui2, "MetaBuy_vitality") as Button
+	_check(_label_text(ui2, "MetaBalanceLabel") == "40" and _label_text(ui2, "MetaState_vitality") == "NEWLY AFFORDABLE  ·  READY TO BUY" and _label_text(ui2, "MetaState_battery") == "NEWLY AFFORDABLE  ·  READY TO BUY" and _label_text(ui2, "MetaState_stamina") == "NEWLY AFFORDABLE  ·  READY TO BUY", "M5 meta: profile_updated rebuilds the open archive live - all three 40-cost rows flip to 'NEWLY AFFORDABLE  ·  READY TO BUY'")
+	_check(vit_btn1 != null and _sb_bg(vit_btn1, "normal").is_equal_approx(UIArt.AMBER_BG) and _hud_core_is(hudm, "40"), "M5 core: HUD top-right Core Data row follows profile_updated immediately (40) and the affordable Buy uses the amber plate")
+	var vit_state_lbl: Label = _find(ui2, "MetaState_vitality") as Label
+	var vit_state_col: Color = vit_state_lbl.get_theme_color("font_color") if vit_state_lbl != null else Color.BLACK
+	_check(vit_state_col.is_equal_approx(UIArt.MOSS), "M5 meta: newly affordable state is highlighted in moss green (#%s)" % vit_state_col.to_html(false))
+	await _press(ui2, "MetaBuy_vitality")
+	await _frames(3)
+	var fb_v: String = _label_text(ui2, "MetaFeedbackLabel")
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 1 and int(nm.call("get_core_data")) == 0 and _label_text(ui2, "MetaBalanceLabel") == "0" and _btn_text(ui2, "MetaBuy_vitality") == "BUY  ·  80" and _label_text(ui2, "MetaState_vitality") == "NEED 80 MORE CORE DATA" and fb_v.contains("Vitality upgraded to level 1") and fb_v.contains("next spawn"), "M5 meta: buying Vitality deducts 40 -> 0, moves to next cost 80 / NEED 80 MORE and shows 'applies from your next spawn' feedback ('%s')" % fb_v)
+	_check(_hud_core_is(hudm, "0") and _label_text(ui2, "MetaState_battery") == "NEED 40 MORE CORE DATA", "M5 core: HUD Core Data row drops to 0 after the purchase and sibling rows refresh affordability")
+	prof_now = nm.get("profile") as Dictionary
+	prof_now["core_data"] = 45
+	nm.emit_signal("profile_updated", nm.call("get_profile"))
+	await _frames(3)
+	_check(_label_text(ui2, "MetaState_battery") == "NEWLY AFFORDABLE  ·  READY TO BUY" and _label_text(ui2, "MetaState_stamina") == "NEWLY AFFORDABLE  ·  READY TO BUY" and _btn_text(ui2, "MetaBuy_stamina") == "BUY  ·  40", "M5 meta: a second award to 45 Core Data marks Battery + Stamina newly affordable")
+	# A repeat profile refresh (no state change) clears the "NEWLY" highlight back to the steady enough state.
+	nm.emit_signal("profile_updated", nm.call("get_profile"))
+	await _frames(3)
+	_check(_label_text(ui2, "MetaState_battery") == "ENOUGH CORE DATA  ·  READY TO BUY" and _label_text(ui2, "MetaState_stamina") == "ENOUGH CORE DATA  ·  READY TO BUY", "M5 meta: once acknowledged, rows settle to 'ENOUGH CORE DATA  ·  READY TO BUY' (steady enough state)")
+	await _press(ui2, "MetaBuy_battery")
+	await _frames(3)
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("battery", 0)) == 1 and int(nm.call("get_core_data")) == 5 and _label_text(ui2, "MetaState_stamina") == "NEED 35 MORE CORE DATA" and _hud_core_is(hudm, "5"), "M5 meta: Battery level 1 bought for 40 (5 Core Data left); Stamina now shows NEED 35 MORE CORE DATA")
+	await _push_escape()
+	await _frames(2)
+	# Meta bonuses apply on the next spawn: new lobby -> new local player has the upgraded caps.
+	gs.call("host_return_to_menu")
+	var m2: bool = await _wait_for_scene(gs, "main_menu", "", 8.0)
+	await _frames(2)
+	_check(m2 and bool(gs.call("host_fresh_lobby", 18934)), "M5 meta: lobby restarted to verify next-spawn bonuses")
+	var hub3_ok: bool = await _wait_for_scene(gs, "hub", "hub_ui")
+	await _frames(3)
+	var hud3: Node = gs.get_node_or_null("HUD")
+	var lp3: Node = gs.get("local_player") as Node
+	var max_hp3: float = float(lp3.call("get_max_health")) if lp3 != null and lp3.has_method("get_max_health") else -1.0
+	var max_bat3: float = float(lp3.call("get_max_battery")) if lp3 != null and lp3.has_method("get_max_battery") else -1.0
+	var lp3_maxbat_var: float = float(lp3.get("max_battery")) if lp3 != null else -1.0
+	var lp3_bat_var: float = float(lp3.get("flashlight_battery")) if lp3 != null else -1.0
+	_check(hub3_ok and lp3 != null and lp3.has_method("get_battery_ratio") and absf(max_hp3 - 110.0) < 0.01 and absf(max_bat3 - 115.0) < 0.01 and absf(lp3_maxbat_var - 115.0) < 0.01 and absf(lp3_bat_var - 115.0) < 0.01, "M5 meta: next spawn carries the perks - max health %.1f (Vitality 1), max battery %.1f (Battery 1) with a full 115 charge (player vars %.1f / %.1f)" % [max_hp3, max_bat3, lp3_maxbat_var, lp3_bat_var])
+	var bat_hud_ok: bool = await _poll_until(_battery_hud_is.bind(hud3, "100%", 115.0), 2.5, 0.05)
+	var bat_lbl3: Label = hud3.get("_val_battery") as Label if hud3 != null else null
+	var bat_bar3: ProgressBar = hud3.get("_bar_battery") as ProgressBar if hud3 != null else null
+	_check(bat_hud_ok and bat_lbl3 != null and bat_bar3 != null and is_equal_approx(bat_bar3.max_value, 115.0) and absf(bat_bar3.value / maxf(bat_bar3.max_value, 0.001) - 1.0) < 0.001, "M5 battery: HUD reads '100%%' with the bar full at 115 / 115 upgraded capacity (label='%s' bar=%.0f/%.0f)" % [bat_lbl3.text if bat_lbl3 != null else "<missing>", bat_bar3.value if bat_bar3 != null else -1.0, bat_bar3.max_value if bat_bar3 != null else -1.0])
+
+	# =====================================================================
+	# Phase E: multi-survivor save summary + Load roundtrip (host_load_saved_run)
+	# =====================================================================
+	var s3_mp: Dictionary = {
+		"version": 1, "seed": 888002, "floor_depth": 4, "active_slot": 3,
+		"research": 130, "scrap": 21, "upgrades": {"flashlight_overcharge": 1, "suit_plating": 1},
+		"core_awarded_floor": 4, "saved_at": "2026-12-26T12:00:00",
+		"players": {
+			"probe_a": {"peer_id": 1, "name": "Probe A", "inventory": [{"id": "walkie_talkie", "count": 1}, {"id": "stun_baton", "count": 1}, null, null], "health": 90.0, "battery": 80.0, "walkie_on": true, "walkie_charge": 76.0},
+			"probe_b": {"peer_id": 2, "name": "Probe B", "inventory": [{"id": "battery_pack", "count": 1}, null, null, null], "health": 70.0, "battery": 100.0, "walkie_on": false, "walkie_charge": 100.0},
+		},
+	}
+	_check(bool(sm.call("save_run", 3, s3_mp)), "M5 load: wrote a 2-survivor slot 3 save (floor 4, seed 888002, upgrades + economy)")
+	var ui3: Node = gs.get_node_or_null("SceneUI")
+	gs.call("request_terminal", "descent_elevator", gs.get("local_player"))
+	await _frames(3)
+	if ui3 == null:
+		ui3 = gs.get_node_or_null("SceneUI")
+	_check(ui3 != null, "M5 load: Descent Elevator modal reopened in the Hub")
+	if ui3 == null:
+		return
+	await _press(ui3, "SlotButton3")
+	await _frames(2)
+	var d3: String = _collect_labels(_find(ui3, "ElevatorDetailBox"))
+	_check(_btn_text(ui3, "SlotButton3") == "SLOT 3  ·  FLOOR 4 SAVE" and _btn_text(ui3, "LoadSavedButton") == "LOAD SAVED RUN  ·  SLOT 3" and not _btn_disabled(ui3, "LoadSavedButton") and int(gs.get("active_slot")) == 3, "M5 load: slot 3 (multi-survivor save) shows FLOOR 4 SAVE and enables Load with active_slot 3")
+	_check(d3.contains("SAVED RUN — FLOOR 4") and d3.contains("888002") and d3.contains("SURVIVORS") and d3.contains("2") and d3.contains("130") and d3.contains("21") and d3.contains("2026-12-26 12:00 UTC"), "M5 load: Descent modal summary lists floor 4 / seed 888002 / 2 survivors / Research 130 / Scrap 21 / saved-at")
+	await _press(ui3, "LoadSavedButton")
+	var in_air_load: bool = await _wait_for_scene(gs, "airlock", "airlock_ui", 8.0)
+	await _frames(3)
+	var aui3: Node = gs.get_node_or_null("SceneUI")
+	var hud4: Node = gs.get_node_or_null("HUD")
+	_check(in_air_load and str(gs.get("phase")) == "airlock" and int(gs.get("floor_depth")) == 4 and int(gs.get("run_seed")) == 888002 and int(gs.get("active_slot")) == 3, "M5 load: Load Saved Run triggers host_load_saved_run(3) -> floor 4 / seed 888002 in the Airlock with active_slot 3")
+	_check(int(gs.get("research_total")) == 130 and int(gs.get("scrap_total")) == 21 and int((gs.get("run_upgrades") as Dictionary).get("flashlight_overcharge", 0)) == 1 and int((gs.get("run_upgrades") as Dictionary).get("suit_plating", 0)) == 1, "M5 load: restored economy and upgrades match the slot summary (130 Research / 21 Scrap / overcharge 1 / plating 1)")
+	var scrap_lbl4: Label = hud4.get("_scrap_label") as Label if hud4 != null else null
+	_check(aui3 != null and hud4 != null and _hud_res_is(hud4, "130") and scrap_lbl4 != null and scrap_lbl4.text == "21" and _block_count(gs) == 0, "M5 load: restored HUD shows Research 130 / Scrap 21 and the modal released its UI block")
+	if aui3 != null:
+		gs.call("request_terminal", "vending", gs.get("local_player"))
+		await _frames(3)
+		var oc_card_load: String = _collect_labels(_find(aui3, "OfferCard_flashlight_overcharge"))
+		_check(_label_text(aui3, "VendingResearchLabel") == "130" and _label_text(aui3, "VendingScrapLabel") == "21" and _btn_text(aui3, "Buy_flashlight_overcharge") == "BUY  ·  90" and oc_card_load.contains("LEVEL 1 / 2") and _btn_text(aui3, "Buy_suit_plating") == "BUY  ·  85", "M5 load: loaded vending shows level 1 upgrades at their next prices (overcharge 90, plating 85) and the restored balances")
+		await _push_escape()
+		await _frames(2)
+	# Loaded run keeps archiving into the same slot: file updated ~0.8 s after the Airlock appears.
+	var load_arch: bool = await _poll_until(_autosave_state_is.bind(hud4, "archived"), 4.0, 0.05)
+	var as_load: Dictionary = {} if hud4 == null else (hud4.call("get_autosave_status") as Dictionary)
+	_check(load_arch and str(as_load.get("text", "")).begins_with("AUTOSAVE // SLOT 3 ARCHIVED"), "M5 autosave: loaded run's Airlock autosave flips the HUD indicator to '%s'" % str(as_load.get("text", "")))
+
+	# =====================================================================
+	# Cleanup: menu, slots, profile
+	# =====================================================================
+	if bool(nm.call("is_online")):
+		gs.call("host_return_to_menu")
+		await _wait_for_scene(gs, "main_menu", "", 8.0)
+		await _frames(2)
+	for s_v in slot_snap:
+		var sd: Dictionary = s_v as Dictionary
+		var sp2: String = str(sd.get("path", ""))
+		if bool(sd.get("had", false)):
+			_write_raw(sp2, str(sd.get("text", "")))
+		elif FileAccess.file_exists(sp2):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(sp2))
+	if prof_had:
+		var pf: FileAccess = FileAccess.open(prof_path, FileAccess.WRITE)
+		if pf != null:
+			pf.store_string(prof_backup)
+			pf.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(prof_path))
+	if not prof_mem.is_empty():
+		nm.set("profile", prof_mem.duplicate(true))
+	await _frames(2)
+	_check(str(gs.get("phase")) == "menu" and not bool(nm.call("is_online")) and int(nm.call("get_core_data")) == int(prof_mem.get("core_data", -1)), "M5 cleanup: offline on the menu with Core Data restored (%d)" % int(nm.call("get_core_data")))
+	var mu_after: Dictionary = nm.call("get_meta_upgrades") as Dictionary
+	var mu_orig: Dictionary = prof_mem.get("meta_upgrades", {}) as Dictionary if typeof(prof_mem.get("meta_upgrades", {})) == TYPE_DICTIONARY else {}
+	var mu_ok: bool = true
+	for mk in ["vitality", "battery", "stamina"]:
+		if int(mu_after.get(mk, 0)) != int(mu_orig.get(mk, 0)):
+			mu_ok = false
+	_check(mu_ok and _slot_file_text(sm, 1) == str((slot_snap[0] as Dictionary).get("text", "")) and _slot_file_text(sm, 2) == str((slot_snap[1] as Dictionary).get("text", "")) and _slot_file_text(sm, 3) == str((slot_snap[2] as Dictionary).get("text", "")), "M5 cleanup: meta upgrades and all three save slots restored to their original values")

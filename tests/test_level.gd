@@ -40,6 +40,10 @@ static func run_all() -> Dictionary:
 		test_hero_detour_side(),
 		test_hide_spots_and_robustness(),
 		test_geometry_builder(),
+		test_hub_layout(),
+		test_world_item_ground(),
+		test_dark_lighting_contract(),
+		test_floating_label_policy(),
 	]
 	for suite_v in suites:
 		var suite: Dictionary = suite_v
@@ -64,7 +68,7 @@ static func run_all_failures() -> Array[String]:
 
 ## Detailed per-test entry points (each returns {passed, failed, failures}).
 static func get_test_functions() -> Array[String]:
-	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder"]
+	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy"]
 
 
 static func _result(failures: Array[String], passed: int) -> Dictionary:
@@ -85,8 +89,11 @@ static func _expected_rooms(floor_num: int) -> int:
 	return clampi(6 + floor_num * 2, 6, 20)
 
 
+const ENEMY_KINDS: Array[String] = ["mimic", "listener", "lurker", "watcher"]
+
+
 static func _expected_enemies(floor_num: int) -> int:
-	return clampi(3 + _half_floor(floor_num), 3, 9)
+	return clampi(4 + _half_floor(floor_num), 4, 10)
 
 
 static func _expected_cells(floor_num: int) -> int:
@@ -114,7 +121,7 @@ static func test_determinism() -> Dictionary:
 	var passed := 0
 	var gen := FacilityGenerator.new()
 	for seed_v in SEEDS:
-		for fl in range(1, 11):
+		for fl in range(1, 16):
 			var a: Dictionary = gen.generate(seed_v, fl)
 			var b: Dictionary = gen.generate(seed_v, fl)
 			if _expect(failures, JSON.stringify(a) == JSON.stringify(b), "non-deterministic JSON seed=%d floor=%d" % [seed_v, fl]):
@@ -391,7 +398,7 @@ static func test_loot_and_caches() -> Dictionary:
 	var passed := 0
 	var gen := FacilityGenerator.new()
 	for seed_v in [1234, 4242, 7777]:
-		for fl in range(1, 11):
+		for fl in range(1, 16):
 			var plan: Dictionary = gen.generate(seed_v, fl)
 			var tag := "seed=%d floor=%d" % [seed_v, fl]
 			var rooms: Array = plan["rooms"]
@@ -554,9 +561,11 @@ static func test_loot_and_caches() -> Dictionary:
 static func test_lights() -> Dictionary:
 	var failures: Array[String] = []
 	var passed := 0
+	var std_total := 0
+	var unlit_total := 0
 	var gen := FacilityGenerator.new()
 	for seed_v in [1234, 4242, 7777]:
-		for fl in [1, 2, 3, 5, 6, 10]:
+		for fl in [1, 2, 3, 5, 6, 10, 12, 15]:
 			var plan: Dictionary = gen.generate(seed_v, fl)
 			var tag := "seed=%d floor=%d" % [seed_v, fl]
 			var rooms: Array = plan["rooms"]
@@ -589,14 +598,16 @@ static func test_lights() -> Dictionary:
 					failures.append("%s light colour is not Color" % tag)
 				if pos.y <= 0.2 or pos.y >= rh - 0.05:
 					failures.append("%s light y %.2f outside room height %.1f" % [tag, pos.y, rh])
-				# Sparse & dim budget (ART_DIRECTION §4.2 / §11.5).
+				# Sparse & dim budget (dark-corridor lighting pass): rooms are atmospheric pools, not
+				# lit halls. Corridors carry no live plan lights at all (asserted in geometry builder).
+				var rtype_l: String = str(room["type"])
 				if kind == "pool":
 					if not is_spot:
 						failures.append("%s pool light in room %d must be a SpotLight shaft" % [tag, rid])
-					if energy < 0.9 or energy > 2.2:
-						failures.append("%s pool energy %.2f out of 0.9..2.2" % [tag, energy])
-					if lrange < 8.0 or lrange > 14.0:
-						failures.append("%s pool range %.1f out of 8..14" % [tag, lrange])
+					if energy < 1.05 or energy > 1.55:
+						failures.append("%s pool energy %.2f out of 1.05..1.55" % [tag, energy])
+					if lrange < 8.8 or lrange > 12.2:
+						failures.append("%s pool range %.1f out of 8.8..12.2" % [tag, lrange])
 					var ang: float = float(l.get("angle", 0.0))
 					if ang < 24.0 or ang > 36.0:
 						failures.append("%s pool angle %.1f out of 24..36" % [tag, ang])
@@ -608,12 +619,24 @@ static func test_lights() -> Dictionary:
 				else:
 					if is_spot:
 						failures.append("%s non-pool light in room %d should be an OmniLight" % [tag, rid])
-					if energy < 0.35 or energy > 1.0:
-						failures.append("%s %s energy %.2f out of 0.35..1.0" % [tag, kind, energy])
-					if lrange < 2.0 or lrange > 5.0:
-						failures.append("%s %s range %.1f out of 2..5" % [tag, kind, lrange])
-					if kind == "beacon" and is_hero and energy > 0.85:
-						failures.append("%s beacon too bright (%.2f)" % [tag, energy])
+					if energy < 0.28 or energy > 0.85:
+						failures.append("%s %s energy %.2f out of 0.28..0.85" % [tag, kind, energy])
+					if lrange < 2.7 or lrange > 5.2:
+						failures.append("%s %s range %.1f out of 2.7..5.2" % [tag, kind, lrange])
+					if rtype_l == "start":
+						if energy < 0.36 or energy > 0.55 or lrange < 2.8 or lrange > 3.8:
+							failures.append("%s start lamp energy %.2f range %.1f out of 0.36..0.55 / 2.8..3.8" % [tag, energy, lrange])
+					elif is_hero:
+						if kind == "crt":
+							if energy < 0.42 or energy > 0.6 or lrange < 3.0 or lrange > 3.6:
+								failures.append("%s hero crt energy %.2f range %.1f out of 0.42..0.6 / 3.0..3.6" % [tag, energy, lrange])
+						elif energy < 0.42 or energy > 0.85 or lrange < 3.3 or lrange > 5.2:
+							failures.append("%s hero %s energy %.2f range %.1f out of 0.42..0.85 / 3.3..5.2" % [tag, kind, energy, lrange])
+						if kind == "beacon" and energy > 0.72:
+							failures.append("%s beacon too bright (%.2f)" % [tag, energy])
+					else:
+						if energy < 0.28 or energy > 0.47 or lrange < 2.7 or lrange > 3.6:
+							failures.append("%s standard %s energy %.2f range %.1f out of 0.28..0.47 / 2.7..3.6" % [tag, kind, energy, lrange])
 			# Per-room budget: hero rooms = 1 shaft + 1-2 lamps; start = 1; standard = 0-1.
 			var unlit_standard := 0
 			var standard_count := 0
@@ -645,6 +668,15 @@ static func test_lights() -> Dictionary:
 			var max_allowed: int = rooms.size() + int(plan.get("hero_count", 0)) * 2
 			if lights.size() > max_allowed:
 				failures.append("%s too many live lights: %d > %d" % [tag, lights.size(), max_allowed])
+			std_total += standard_count
+			unlit_total += unlit_standard
+			passed += 1
+	# Aggregate: most standard rooms are fully dark (no live light at all), only a minority get a
+	# weak emergency lamp.
+	if std_total > 0:
+		var unlit_frac: float = float(unlit_total) / float(std_total)
+		if _expect(failures, unlit_frac >= 0.6 and unlit_frac <= 0.92,
+				"standard rooms dark fraction %.2f (%d/%d) outside 0.60..0.92" % [unlit_frac, unlit_total, std_total]):
 			passed += 1
 	return _result(failures, passed)
 
@@ -653,26 +685,50 @@ static func test_lights() -> Dictionary:
 # 6. Enemies & traps
 # ---------------------------------------------------------------------------
 
+static func _bfs_dist_from_edges(edges: Array, room_count: int) -> Array[int]:
+	var adj: Array = []
+	for _i in room_count:
+		adj.append([])
+	for e_v in edges:
+		var e: Dictionary = e_v
+		(adj[int(e["a"])] as Array).append(int(e["b"]))
+		(adj[int(e["b"])] as Array).append(int(e["a"]))
+	var dist: Array[int] = []
+	dist.resize(room_count)
+	dist.fill(-1)
+	dist[0] = 0
+	var queue: Array = [0]
+	var head := 0
+	while head < queue.size():
+		var cur: int = int(queue[head])
+		head += 1
+		for nb in (adj[cur] as Array):
+			if dist[int(nb)] == -1:
+				dist[int(nb)] = dist[cur] + 1
+				queue.append(int(nb))
+	return dist
+
+
 static func test_enemies_and_traps() -> Dictionary:
 	var failures: Array[String] = []
 	var passed := 0
 	var gen := FacilityGenerator.new()
 	for seed_v in [1234, 4242, 7777]:
-		for fl in range(1, 11):
+		for fl in range(1, 16):
 			var plan: Dictionary = gen.generate(seed_v, fl)
 			var tag := "seed=%d floor=%d" % [seed_v, fl]
 			var rooms: Array = plan["rooms"]
 			var enemies: Array = plan["enemies"]
 			var want_enemies := _expected_enemies(fl)
-			if enemies.size() != want_enemies:
-				failures.append("%s enemy count %d != %d" % [tag, enemies.size(), want_enemies])
+			if enemies.size() != want_enemies or enemies.size() > 10:
+				failures.append("%s enemy count %d != %d (max 10)" % [tag, enemies.size(), want_enemies])
 			var kinds: Dictionary = {}
 			var enemy_names: Dictionary = {}
 			for i in enemies.size():
 				var ed: Dictionary = enemies[i]
 				var kind: String = str(ed.get("kind", ""))
 				kinds[kind] = int(kinds.get(kind, 0)) + 1
-				if not (kind == "mimic" or kind == "listener" or kind == "lurker"):
+				if not ENEMY_KINDS.has(kind):
 					failures.append("%s enemy %d bad kind '%s'" % [tag, i, kind])
 				var nm: String = str(ed.get("name", ""))
 				if nm != "Enemy_%03d" % i or enemy_names.has(nm):
@@ -692,9 +748,13 @@ static func test_enemies_and_traps() -> Dictionary:
 				var min_c: float = 4.6 if is_hero else 1.4
 				if Vector2(pos.x - rc.x, pos.z - rc.z).length() < min_c:
 					failures.append("%s enemy %d spawned in the room-centre keep-out zone" % [tag, i])
-			for needed in ["mimic", "listener", "lurker"]:
+			for needed in ENEMY_KINDS:
 				if int(kinds.get(needed, 0)) < 1:
 					failures.append("%s missing enemy kind %s" % [tag, needed])
+			# Deeper-floor rotation weighting: floors 12+ fill the full six-slot rotation
+			# (Watcher/Listener x2 extras, Lurker/Mimic x1) on top of the guaranteed base four.
+			if fl >= 12 and (int(kinds.get("watcher", 0)) != 3 or int(kinds.get("listener", 0)) != 3 or int(kinds.get("lurker", 0)) != 2 or int(kinds.get("mimic", 0)) != 2):
+				failures.append("%s floor 12+ roster composition unexpected %s" % [tag, str(kinds)])
 			# Normal enemies must never spawn inside a blast-door leaf room: a lockdown would seal
 			# them in (e.g. a lurker fleeing to a hide spot) until the 18 s failsafe.
 			var blast_room_ids: Dictionary = {}
@@ -709,6 +769,22 @@ static func test_enemies_and_traps() -> Dictionary:
 				var eroom: int = int(ers.get("room", -1))
 				if blast_room_ids.has(eroom):
 					failures.append("%s enemy %d (%s) spawned inside blast-door leaf room %d" % [tag, i, str(ers.get("kind", "")), eroom])
+			# M5 spawn distance: enemies spawn at graph distance >= 2 from the start room (blast
+			# rooms excluded); distance-1 rooms are only a fallback when no deeper room exists.
+			var edist: Array[int] = _bfs_dist_from_edges(plan["edges"], rooms.size())
+			var has_far_room := false
+			for di in range(1, rooms.size()):
+				if not blast_room_ids.has(di) and int(edist[di]) >= 2:
+					has_far_room = true
+					break
+			for i in enemies.size():
+				var ers2: Dictionary = enemies[i]
+				var eroom2: int = int(ers2.get("room", -1))
+				if eroom2 <= 0 or eroom2 >= rooms.size():
+					continue
+				var need_dist: int = 2 if has_far_room else 1
+				if int(edist[eroom2]) < need_dist:
+					failures.append("%s enemy %d (%s) spawned at BFS distance %d from start (room %d, need >= %d)" % [tag, i, str(ers2.get("kind", "")), int(edist[eroom2]), eroom2, need_dist])
 			passed += 1
 
 			var traps: Array = plan["traps"]
@@ -1088,7 +1164,7 @@ static func test_hide_spots_and_robustness() -> Dictionary:
 	var passed := 0
 	var gen := FacilityGenerator.new()
 	for seed_v in [1234, 4242, 7777, 42]:
-		for fl in range(1, 13):
+		for fl in range(1, 16):
 			var plan: Dictionary = gen.generate(seed_v, fl)
 			var tag := "seed=%d floor=%d" % [seed_v, fl]
 			# --- Determinism ---
@@ -1188,6 +1264,127 @@ static func test_hide_spots_and_robustness() -> Dictionary:
 				var ed: Dictionary = ed_v
 				if blast_ids.has(int(ed["room"])):
 					failures.append("%s enemy %s spawns inside blast-door room %d" % [tag, str(ed["name"]), int(ed["room"])])
+			# --- M5: enemy spawn distance, endless scaling (floors 1-15), early-floor fairness, lighting ---
+			var m5_dist: Array[int] = _bfs_dist_from_edges(plan["edges"], rc_n)
+			var m5_far_rooms := 0
+			for m5_i in range(1, rc_n):
+				if not blast_ids.has(m5_i) and int(m5_dist[m5_i]) >= 2:
+					m5_far_rooms += 1
+			if m5_far_rooms < 1:
+				failures.append("%s no non-blast room at graph distance >= 2 from start" % tag)
+			for ed_v4 in enemies:
+				var ed4: Dictionary = ed_v4
+				var m5_erid: int = int(ed4["room"])
+				if m5_erid <= 0 or m5_erid >= rc_n:
+					continue
+				var m5_need: int = 2 if m5_far_rooms > 0 else 1
+				if int(m5_dist[m5_erid]) < m5_need:
+					failures.append("%s enemy %s spawned at BFS distance %d from start (room %d, need >= %d)" % [tag, str(ed4["name"]), int(m5_dist[m5_erid]), m5_erid, m5_need])
+			var m5_exp_enemies: int = clampi(4 + _half_floor(fl), 4, 10)
+			if enemies.size() != m5_exp_enemies or enemies.size() > 10:
+				failures.append("%s enemy count %d != clamped scaling %d (max 10)" % [tag, enemies.size(), m5_exp_enemies])
+			var m5_kinds: Dictionary = {}
+			for ed_k_v in enemies:
+				var ed_k: Dictionary = ed_k_v
+				var kk: String = str(ed_k.get("kind", ""))
+				m5_kinds[kk] = int(m5_kinds.get(kk, 0)) + 1
+			for k_need in ENEMY_KINDS:
+				if int(m5_kinds.get(k_need, 0)) < 1:
+					failures.append("%s roster missing guaranteed kind %s (%s)" % [tag, k_need, str(m5_kinds)])
+			if fl >= 8:
+				# Deep-floor rotation (4+ consecutive slots of the six-slot weighted order) always
+				# yields at least as many Watcher / Listener extras as Mimic extras.
+				if int(m5_kinds.get("watcher", 0)) < int(m5_kinds.get("mimic", 0)) or int(m5_kinds.get("listener", 0)) < int(m5_kinds.get("mimic", 0)):
+					failures.append("%s deep-floor roster not weighted toward Watcher/Listener (%s)" % [tag, str(m5_kinds)])
+			if fl >= 12 and (int(m5_kinds.get("watcher", 0)) != 3 or int(m5_kinds.get("listener", 0)) != 3):
+				failures.append("%s floor 12+ roster should be Watcher 3 / Listener 3 (%s)" % [tag, str(m5_kinds)])
+			var m5_req: int = int(plan["power_cells_required"])
+			var m5_exp_cells: int = clampi(2 + _half_floor(fl), 2, 4)
+			if m5_req != m5_exp_cells or m5_req < 2 or m5_req > 4:
+				failures.append("%s power cell requirement %d != clamped scaling %d" % [tag, m5_req, m5_exp_cells])
+			var m5_traps: Dictionary = {"blast_door": 0, "tripwire": 0, "vent": 0}
+			for t5_v in (plan["traps"] as Array):
+				var t5: Dictionary = t5_v
+				var t5k: String = str(t5["kind"])
+				m5_traps[t5k] = int(m5_traps.get(t5k, 0)) + 1
+			if int(m5_traps["blast_door"]) != clampi(1 + int(floor(float(fl) / 3.0)), 1, 2) or int(m5_traps["blast_door"]) > 2:
+				failures.append("%s blast door count %d out of clamped scaling" % [tag, int(m5_traps["blast_door"])])
+			if int(m5_traps["tripwire"]) != clampi(1 + _half_floor(fl), 1, 4) or int(m5_traps["tripwire"]) > 4:
+				failures.append("%s tripwire count %d out of clamped scaling" % [tag, int(m5_traps["tripwire"])])
+			if int(m5_traps["vent"]) != clampi(1 + _half_floor(fl), 1, 4) or int(m5_traps["vent"]) > 4:
+				failures.append("%s vent count %d out of clamped scaling" % [tag, int(m5_traps["vent"])])
+			# Loot scaling + early-floor supply floor (batteries / research / scrap).
+			var m5_loose: Dictionary = {}
+			var m5_research := 0
+			var m5_scrap := 0
+			for ld5_v in (plan["loot"] as Array):
+				var ld5: Dictionary = ld5_v
+				var iid5: String = str(ld5.get("item_id", ""))
+				m5_loose[iid5] = int(m5_loose.get(iid5, 0)) + 1
+				if iid5 == "research_data":
+					m5_research += int(ld5.get("count", 0))
+				elif iid5 == "scrap":
+					m5_scrap += int(ld5.get("count", 0))
+			if int(m5_loose.get("battery_pack", 0)) != 3 + _half_floor(fl):
+				failures.append("%s battery_pack stacks %d != %d" % [tag, int(m5_loose.get("battery_pack", 0)), 3 + _half_floor(fl)])
+			if int(m5_loose.get("research_data", 0)) < 4 or int(m5_loose.get("research_data", 0)) > 9:
+				failures.append("%s research_data stacks %d outside 4..9" % [tag, int(m5_loose.get("research_data", 0))])
+			if int(m5_loose.get("scrap", 0)) < 4 or int(m5_loose.get("scrap", 0)) > 9:
+				failures.append("%s scrap stacks %d outside 4..9" % [tag, int(m5_loose.get("scrap", 0))])
+			for m5_it in ["keycard", "stun_baton", "motion_sensor"]:
+				if int(m5_loose.get(m5_it, 0)) < 1 or int(m5_loose.get(m5_it, 0)) > 2:
+					failures.append("%s %s count %d outside 1..2" % [tag, m5_it, int(m5_loose.get(m5_it, 0))])
+			if int(m5_loose.get("walkie_talkie", 0)) != 1:
+				failures.append("%s walkie_talkie count %d != 1" % [tag, int(m5_loose.get("walkie_talkie", 0))])
+			var m5_batteries: int = int(m5_loose.get("battery_pack", 0))
+			var m5_research_total: int = m5_research
+			var m5_scrap_total: int = m5_scrap
+			for cd5_v in (plan["caches"] as Array):
+				var cd5: Dictionary = cd5_v
+				for it5_v in (cd5.get("contents", []) as Array):
+					var it5: Dictionary = it5_v
+					var iid5b: String = str(it5.get("item_id", ""))
+					if iid5b == "battery_pack":
+						m5_batteries += int(it5.get("count", 0))
+					elif iid5b == "research_data":
+						m5_research_total += int(it5.get("count", 0))
+					elif iid5b == "scrap":
+						m5_scrap_total += int(it5.get("count", 0))
+			if fl <= 3 and (m5_batteries < 4 or m5_research_total < 80 or m5_scrap_total < 30):
+				failures.append("%s early-floor supplies too thin: batteries=%d research=%d scrap=%d" % [tag, m5_batteries, m5_research_total, m5_scrap_total])
+			# Dark-corridor lighting budget stays coherent at every floor: hero = 1 shaft (1.05..1.55
+			# energy, 8.8..12.2 m) + 2..3 weak lamps (0.42..0.85); start 1 small pool; standard <= 1
+			# weak lamp (0.28..0.47, 2.7..3.6 m); total within budget.
+			var m5_lcount: Dictionary = {}
+			var m5_pools: Dictionary = {}
+			for l5_v in (plan["lights"] as Array):
+				var l5: Dictionary = l5_v
+				var l5rid: int = int(l5.get("room", -1))
+				m5_lcount[l5rid] = int(m5_lcount.get(l5rid, 0)) + 1
+				if str(l5.get("kind", "")) == "pool":
+					m5_pools[l5rid] = int(m5_pools.get(l5rid, 0)) + 1
+					if not bool(l5.get("spot", false)) or float(l5.get("energy", 0.0)) < 1.05 or float(l5.get("energy", 0.0)) > 1.55:
+						failures.append("%s hero pool shaft out of budget" % tag)
+					if float(l5.get("range", 0.0)) < 8.8 or float(l5.get("range", 0.0)) > 12.2:
+						failures.append("%s hero pool range %.1f out of 8.8..12.2" % [tag, float(l5.get("range", 0.0))])
+				else:
+					if bool(l5.get("spot", false)) or float(l5.get("energy", 0.0)) < 0.28 or float(l5.get("energy", 0.0)) > 0.85:
+						failures.append("%s practical emitter out of budget (kind=%s energy=%.2f)" % [tag, str(l5.get("kind", "")), float(l5.get("energy", 0.0))])
+					if float(l5.get("range", 0.0)) < 2.7 or float(l5.get("range", 0.0)) > 5.2:
+						failures.append("%s practical range %.1f out of 2.7..5.2" % [tag, float(l5.get("range", 0.0))])
+			for m5_li in rc_n:
+				var m5_lr: Dictionary = rooms[m5_li]
+				var m5_cnt: int = int(m5_lcount.get(m5_li, 0))
+				if bool(m5_lr.get("is_hero", false)):
+					if int(m5_pools.get(m5_li, 0)) != 1 or m5_cnt < 2 or m5_cnt > 3:
+						failures.append("%s hero room %d light budget invalid (lights=%d pools=%d)" % [tag, m5_li, m5_cnt, int(m5_pools.get(m5_li, 0))])
+				elif str(m5_lr.get("type", "")) == "start":
+					if m5_cnt != 1:
+						failures.append("%s start room light count %d != 1" % [tag, m5_cnt])
+				elif m5_cnt > 1:
+					failures.append("%s standard room %d has %d lights (> 1)" % [tag, m5_li, m5_cnt])
+			if (plan["lights"] as Array).size() > rc_n + int(plan["hero_count"]) * 2:
+				failures.append("%s total live lights %d exceed budget %d" % [tag, (plan["lights"] as Array).size(), rc_n + int(plan["hero_count"]) * 2])
 			# --- Fixed room obstacles + prop / point collision checks ---
 			var fixed_by_room: Dictionary = {}
 			for rv in rooms:
@@ -1422,6 +1619,11 @@ static func test_geometry_builder() -> Dictionary:
 		var lights := 0
 		var csg_nodes := 0
 		var world_env := 0
+		var env_node: WorldEnvironment = null
+		var corridor_fixtures := 0
+		var corridor_lens_overrides := 0
+		var corridor_lens_max_emission := 0.0
+		var corridor_glow_lights := 0
 		var visible_static := 0
 		var landmark_nodes := 0
 		while not stack.is_empty():
@@ -1442,23 +1644,52 @@ static func test_geometry_builder() -> Dictionary:
 				var mi := n as MeshInstance3D
 				if mi.mesh == null:
 					failures.append("%s mesh instance without mesh (%s)" % [tag, str(mi.name)])
+				# Corridor ceiling fixtures: dead lenses only (emissive override <= 0.18, never a light).
+				var anc: Node = mi.get_parent()
+				var under_corr_fixture := false
+				for _d in 4:
+					if anc == null:
+						break
+					if str(anc.name).begins_with("CorrFixture"):
+						under_corr_fixture = true
+						break
+					anc = anc.get_parent()
+				if under_corr_fixture:
+					for s_i in mi.get_surface_override_material_count():
+						var om := mi.get_surface_override_material(s_i)
+						if om is StandardMaterial3D:
+							corridor_lens_overrides += 1
+							var sm := om as StandardMaterial3D
+							if sm.emission_enabled:
+								corridor_lens_max_emission = maxf(corridor_lens_max_emission, sm.emission_energy_multiplier)
 			elif n is CollisionShape3D:
 				shapes += 1
 				if (n as CollisionShape3D).shape == null:
 					failures.append("%s collision shape without resource (%s)" % [tag, str(n.name)])
 			elif n is OmniLight3D or n is SpotLight3D:
-				lights += 1
 				var any_l := n as Light3D
-				if not any_l.has_meta("bunker_base_energy"):
-					failures.append("%s practical light %s lacks flicker metadata" % [tag, str(n.name)])
-				if any_l.light_energy > 2.25:
-					failures.append("%s light %s too bright (%.2f)" % [tag, str(n.name), any_l.light_energy])
-				if any_l.light_energy < 0.3:
-					failures.append("%s light %s too dim to matter (%.2f)" % [tag, str(n.name), any_l.light_energy])
+				if str(n.name).begins_with("CorrDyingLight"):
+					# Allowed exception: tiny dying corridor glimmer (<= 0.08 energy, <= 1.5 m range).
+					corridor_glow_lights += 1
+					if any_l.light_energy > 0.08 or not (any_l is OmniLight3D) or (any_l as OmniLight3D).omni_range > 1.5:
+						failures.append("%s corridor glimmer %s too strong (energy %.2f range %.1f)" % [tag, str(n.name), any_l.light_energy, (any_l as OmniLight3D).omni_range if any_l is OmniLight3D else 99.0])
+				else:
+					lights += 1
+					if not any_l.has_meta("bunker_base_energy"):
+						failures.append("%s practical light %s lacks flicker metadata" % [tag, str(n.name)])
+					if any_l.light_energy > 2.25:
+						failures.append("%s light %s too bright (%.2f)" % [tag, str(n.name), any_l.light_energy])
+					if any_l.light_energy < 0.28:
+						failures.append("%s light %s too dim to matter (%.2f)" % [tag, str(n.name), any_l.light_energy])
+					if any_l is OmniLight3D and (any_l as OmniLight3D).omni_range > 5.2:
+						failures.append("%s lamp %s range %.1f spills beyond a local pool" % [tag, str(n.name), (any_l as OmniLight3D).omni_range])
 			elif n is WorldEnvironment:
 				world_env += 1
+				env_node = n as WorldEnvironment
 			if str(n.name).begins_with("Landmark_"):
 				landmark_nodes += 1
+			if str(n.name).begins_with("CorrFixture"):
+				corridor_fixtures += 1
 			if str(n.get_class()).begins_with("CSG"):
 				csg_nodes += 1
 			for c in n.get_children():
@@ -1469,13 +1700,41 @@ static func test_geometry_builder() -> Dictionary:
 			passed += 1
 		if _expect(failures, meshes > static_bodies, "%s expected decorative meshes beyond colliders" % tag):
 			passed += 1
-		# Live practicals: plan lights + sparse corridor fixtures (never more than rooms + hero*2 + 24).
+		# Live practicals: exactly the plan's room lights, plus at most one tiny dying glimmer on
+		# every 3rd corridor (<= 0.08 energy / 1.5 m). Corridor ceiling fixtures are dead meshes.
 		var expected_plan: int = (plan["lights"] as Array).size()
-		var max_lights: int = expected_plan + 24
-		if _expect(failures, lights >= 1 and lights <= max_lights, "%s live lights %d outside 1..%d" % [tag, lights, max_lights]):
+		var max_corr_glow: int = int((plan["edges"] as Array).size() / 3) + 1
+		if _expect(failures, lights == expected_plan and lights >= 1, "%s room live lights %d != plan lights %d" % [tag, lights, expected_plan]):
+			passed += 1
+		if _expect(failures, corridor_glow_lights <= max_corr_glow and corridor_glow_lights * 3 <= int((plan["edges"] as Array).size()) + 3,
+				"%s corridor glimmer lights %d exceed one per 3 corridors (edges %d)" % [tag, corridor_glow_lights, (plan["edges"] as Array).size()]):
+			passed += 1
+		if _expect(failures, corridor_fixtures > 0, "%s expected dead corridor ceiling fixtures" % tag):
+			passed += 1
+		if _expect(failures, corridor_lens_overrides > 0 and corridor_lens_max_emission <= 0.22,
+				"%s corridor fixture lens overrides %d max emission %.2f (must be dead <= 0.22)" % [tag, corridor_lens_overrides, corridor_lens_max_emission]):
 			passed += 1
 		if _expect(failures, world_env == 1, "%s expected exactly one WorldEnvironment" % tag):
 			passed += 1
+		if env_node != null and env_node.environment != null:
+			var env := env_node.environment
+			if _expect(failures, env.ambient_light_energy >= 0.012 and env.ambient_light_energy <= 0.022,
+					"%s ambient energy %.3f outside dark band 0.012..0.022" % [tag, env.ambient_light_energy]):
+				passed += 1
+			if _expect(failures, env.fog_enabled and env.fog_density >= 0.045 and env.fog_density <= 0.065,
+					"%s fog density %.3f outside dark band 0.045..0.065" % [tag, env.fog_density]):
+				passed += 1
+			if _expect(failures, env.fog_light_energy >= 0.08 and env.fog_light_energy <= 0.24,
+					"%s fog light energy %.2f outside dark band 0.08..0.24" % [tag, env.fog_light_energy]):
+				passed += 1
+			if _expect(failures, env.background_color.r <= 0.02 and env.background_color.g <= 0.02 and env.background_color.b <= 0.02,
+					"%s background colour not near-black (%s)" % [tag, str(env.background_color)]):
+				passed += 1
+			if _expect(failures, env.tonemap_exposure >= 0.95 and env.tonemap_exposure <= 1.05,
+					"%s tonemap exposure %.3f outside 0.95..1.05" % [tag, env.tonemap_exposure]):
+				passed += 1
+		else:
+			failures.append("%s WorldEnvironment has no Environment" % tag)
 		if _expect(failures, csg_nodes == 0, "%s CSG nodes are forbidden" % tag):
 			passed += 1
 		if _expect(failures, total_nodes < 9000, "%s geometry too heavy (%d nodes)" % [tag, total_nodes]):
@@ -1581,3 +1840,315 @@ static func _dist_point_segment_xz(p: Vector3, a: Vector3, b: Vector3) -> float:
 	var t: float = clampf(pa.dot(ba) / denom, 0.0, 1.0)
 	var proj := Vector2(a.x, a.z) + ba * t
 	return Vector2(p.x, p.z).distance_to(proj)
+
+
+# ---------------------------------------------------------------------------
+# 9. Hub layout constants (round mainframe collider + 8 ring spawns + terminal contract)
+# ---------------------------------------------------------------------------
+
+static func test_hub_layout() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	# Hub layout constants live in FacilityGenerator (pure class_name, no autoload dependency), so
+	# this suite stays usable from static/pure contexts while hub.gd aliases the same values.
+	var desk_r: float = FacilityGenerator.HUB_MAINFRAME_DESK_RADIUS
+	var desk_h: float = FacilityGenerator.HUB_MAINFRAME_DESK_HEIGHT
+	var core_r: float = FacilityGenerator.HUB_MAINFRAME_CORE_RADIUS
+	var core_h: float = FacilityGenerator.HUB_MAINFRAME_CORE_HEIGHT
+	var ring_r: float = FacilityGenerator.HUB_SPAWN_RING_RADIUS
+	var ring_n: int = FacilityGenerator.HUB_SPAWN_RING_COUNT
+	var model_h: float = FacilityGenerator.HUB_MAINFRAME_MODEL_HEIGHT
+	# Round mainframe collider (M5 follow-up): desk ring ~2.5 m x 1.2 m + floor-to-ceiling spire
+	# column ~1.15 m radius; the art GLB tower is ~5.0 m tall and the hub adds the 5.0..5.6 ceiling
+	# junction so the spire meets the 5.6 m roof slab.
+	if desk_r < 2.45 or desk_r > 2.55:
+		failures.append("hub mainframe desk collider radius %.2f outside 2.45..2.55 m" % desk_r)
+	if desk_h < 1.1 or desk_h > 1.2:
+		failures.append("hub mainframe desk collider height %.2f outside 1.1..1.2 m" % desk_h)
+	if core_r < 1.0 or core_r > 1.2 or core_r >= desk_r:
+		failures.append("hub mainframe spire collider radius %.2f outside 1.0..1.2 m" % core_r)
+	if core_h < 5.0 or core_h > 5.6 or core_h <= desk_h:
+		failures.append("hub mainframe spire collider height %.2f not floor-to-ceiling (need 5.0..5.6 m)" % core_h)
+	if model_h < 4.8 or model_h > 5.2:
+		failures.append("hub mainframe model height %.2f outside ~5.0 m" % model_h)
+	if core_h < model_h - 0.001:
+		failures.append("hub mainframe spire collider %.2f shorter than the %.2f m model top" % [core_h, model_h])
+	# 8 spawns on a 4.6..5.2 m ring leaving >= 2.7 m clear walk ring outside the desk collider.
+	if ring_n != 8:
+		failures.append("hub spawn ring count %d != 8" % ring_n)
+	if ring_r < 4.6 or ring_r > 5.2:
+		failures.append("hub spawn ring radius %.2f outside 4.6..5.2 m" % ring_r)
+	if ring_r - desk_r < 2.7 - 0.001:
+		failures.append("hub clear walk ring %.2f m < 2.7 m outside mainframe collider" % (ring_r - desk_r))
+	if ring_r - desk_r - 0.35 < 2.3:
+		failures.append("hub spawn ring leaves < 2.3 m after player capsule radius 0.35")
+	passed += 6
+	var spawns: Array = []
+	for k2 in ring_n:
+		var ang: float = TAU * float(k2) / float(ring_n)
+		var dirv := Vector3(cos(ang), 0.0, sin(ang))
+		var pos := dirv * ring_r + Vector3(0.0, 0.05, 0.0)
+		if absf(pos.x) > 14.0 or absf(pos.z) > 11.0:
+			failures.append("hub spawn %d at %s too close to the hall wall" % [k2, str(pos)])
+		if Vector2(pos.x, pos.z).length() - desk_r < 2.7 - 0.001:
+			failures.append("hub spawn %d overlaps the mainframe walk ring" % k2)
+		for prev in spawns:
+			if Vector2(pos.x - (prev as Vector3).x, pos.z - (prev as Vector3).z).length() < 2.5:
+				failures.append("hub spawn %d too close to another spawn" % k2)
+				break
+		spawns.append(pos)
+		passed += 1
+	# Terminal contract: 6 defs, types/names/positions pinned; spawn ring clear of them.
+	var expect := {
+		"mic_calibration": {"name": "Mic Calibration", "pos": Vector3(-11.4, 0.0, -5.2)},
+		"locker": {"name": "Chassis & Optic Locker", "pos": Vector3(-11.4, 0.0, 5.2)},
+		"meta_progression": {"name": "Meta-Progression", "pos": Vector3(11.4, 0.0, -5.2)},
+		"field_manual": {"name": "Field Manual", "pos": Vector3(11.4, 0.0, 5.2)},
+		"descent_elevator": {"name": "Descent Elevator", "pos": Vector3(0.0, 0.0, -10.7)},
+		"host_settings": {"name": "Host Console", "pos": Vector3(7.6, 0.0, -10.7)},
+	}
+	var defs: Array = FacilityGenerator.HUB_TERMINAL_DEFS
+	if defs.size() != 6:
+		failures.append("hub TERMINAL_DEFS has %d entries (expected 6)" % defs.size())
+	var seen_types: Dictionary = {}
+	for d_v in defs:
+		var d: Dictionary = d_v
+		var t: String = str(d.get("type", ""))
+		seen_types[t] = true
+		if not expect.has(t):
+			failures.append("hub terminal unexpected type '%s'" % t)
+			continue
+		var ex: Dictionary = expect[t]
+		if str(d.get("name", "")) != str(ex["name"]):
+			failures.append("hub terminal %s name '%s' != '%s'" % [t, str(d.get("name", "")), str(ex["name"])])
+		var dpos: Vector3 = d.get("pos", Vector3.ZERO)
+		if not dpos.is_equal_approx(ex["pos"] as Vector3):
+			failures.append("hub terminal %s position %s != %s" % [t, str(dpos), str(ex["pos"])])
+		for sp_v in spawns:
+			var sp: Vector3 = sp_v
+			if Vector2(sp.x - dpos.x, sp.z - dpos.z).length() < 2.0:
+				failures.append("hub spawn ring too close to terminal %s" % t)
+				break
+		passed += 1
+	for et in expect.keys():
+		if not seen_types.has(et):
+			failures.append("hub terminal missing required type '%s'" % et)
+	# Source-level contract for hub.gd (no compile/autoload dependency): the old sci-fi centre
+	# identifiers are gone, the round mainframe GLB + colliders + art fallback + painted floor
+	# markings + ring spawns are wired to the shared FacilityGenerator constants.
+	var f: FileAccess = FileAccess.open("res://scripts/level/hub.gd", FileAccess.READ)
+	if f == null:
+		failures.append("hub.gd source not readable for static contract check")
+	else:
+		var src: String = f.get_as_text()
+		for banned in ["PlatformRing", "BeaconOrb", "PedestalBlock", "DaisGlow", "glow_teal", "glow_amber", "glow_red", "teal_panel", "GuideLift", "GuideSide", "PlatformInlay", "AntennaMast"]:
+			if src.find(banned) != -1:
+				failures.append("hub.gd still references old sci-fi element '%s'" % banned)
+		for needed_tok in ["hub_round_computer", "MainframeDeskBlock", "MainframeCoreBlock", "COMMAND MAINFRAME", "paint_amber", "FacilityGenerator.HUB_MAINFRAME_DESK_RADIUS", "FacilityGenerator.HUB_SPAWN_RING_RADIUS", "FacilityGenerator.HUB_MAINFRAME_MODEL_HEIGHT", "FacilityGenerator.HUB_TERMINAL_DEFS", "SPAWN_RING_COUNT", "CableTrunk", "MainframeCeilingJunction", "CeilingCollar", "TowerCable"]:
+			if src.find(needed_tok) == -1:
+				failures.append("hub.gd missing expected mainframe token '%s'" % needed_tok)
+		passed += 1
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 10. World items rest on the ground (no floating pickup height)
+# ---------------------------------------------------------------------------
+
+static func test_world_item_ground() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	var ground_y: float = FacilityGenerator.WORLD_ITEM_GROUND_Y
+	if ground_y < 0.03 or ground_y > 0.09:
+		failures.append("WORLD_ITEM_GROUND_Y %.3f outside ground band 0.03..0.09" % ground_y)
+	passed += 1
+	# Deterministic loot / cache / walkie plan positions are on the floor plane (y = 0).
+	var gen := FacilityGenerator.new()
+	for fl in [1, 2, 3]:
+		var plan: Dictionary = gen.generate(1234, fl)
+		for ld_v in (plan["loot"] as Array):
+			var ld: Dictionary = ld_v
+			var lp: Vector3 = ld["position"]
+			if absf(lp.y) > 0.001:
+				failures.append("floor %d loot %s plan y=%.3f not on the floor plane" % [fl, str(ld["item_id"]), lp.y])
+		for cd_v in (plan["caches"] as Array):
+			var cp: Vector3 = (cd_v as Dictionary)["position"]
+			if absf(cp.y) > 0.001:
+				failures.append("floor %d cache plan y=%.3f not on the floor plane" % [fl, cp.y])
+		passed += 1
+	# facility.gd `_build_items` spawns deterministic WorldItems at ITEM_GROUND_Y (not 0.45),
+	# with a guarded hand-off to any ground-settle helper newer WorldItem revisions expose.
+	var f: FileAccess = FileAccess.open("res://scripts/level/facility.gd", FileAccess.READ)
+	if f == null:
+		failures.append("facility.gd source not readable for ground-item contract check")
+	else:
+		var src: String = f.get_as_text()
+		if src.find("const ITEM_GROUND_Y := FacilityGenerator.WORLD_ITEM_GROUND_Y") == -1:
+			failures.append("facility.gd ITEM_GROUND_Y is not wired to FacilityGenerator.WORLD_ITEM_GROUND_Y")
+		var i0: int = src.find("func _build_items()")
+		var i1: int = src.find("func _build_enemies()", maxi(i0, 0))
+		if i0 < 0 or i1 <= i0:
+			failures.append("facility.gd _build_items block not found")
+		else:
+			var blk: String = src.substr(i0, i1 - i0)
+			if blk.find("WorldItem.new()") == -1:
+				failures.append("facility.gd _build_items no longer builds WorldItems")
+			if blk.find("item.position = Vector3(pos.x, ITEM_GROUND_Y, pos.z)") == -1:
+				failures.append("facility.gd _build_items does not spawn items at ground level")
+			if blk.find("0.45") != -1:
+				failures.append("facility.gd _build_items still references the old 0.45 floating height")
+			if blk.find("settle") == -1 or blk.find("has_method") == -1:
+				failures.append("facility.gd _build_items missing guarded WorldItem ground-settle hand-off")
+		passed += 1
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 11. Dark-corridor lighting contract (user lighting direction)
+# ---------------------------------------------------------------------------
+
+static func _source_text(res_path: String) -> String:
+	var f: FileAccess = FileAccess.open(res_path, FileAccess.READ)
+	return f.get_as_text() if f != null else ""
+
+
+static func _fn_block(src: String, start_marker: String, end_marker: String) -> String:
+	var i0: int = src.find(start_marker)
+	if i0 < 0:
+		return ""
+	var i1: int = src.find(end_marker, i0 + start_marker.length())
+	return src.substr(i0, (i1 - i0) if i1 > i0 else (src.length() - i0))
+
+
+static func test_dark_lighting_contract() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	# Facility environment: near-black ambient / thick dark fog / exposure ~1.0 constants.
+	if _expect(failures, FacilityGenerator.FACILITY_AMBIENT_ENERGY >= 0.012 and FacilityGenerator.FACILITY_AMBIENT_ENERGY <= 0.022,
+			"FACILITY_AMBIENT_ENERGY %.3f outside dark band 0.012..0.022" % FacilityGenerator.FACILITY_AMBIENT_ENERGY):
+		passed += 1
+	if _expect(failures, FacilityGenerator.FACILITY_FOG_DENSITY >= 0.045 and FacilityGenerator.FACILITY_FOG_DENSITY <= 0.065,
+			"FACILITY_FOG_DENSITY %.3f outside dark band 0.045..0.065" % FacilityGenerator.FACILITY_FOG_DENSITY):
+		passed += 1
+	if _expect(failures, FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY >= 0.08 and FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY <= 0.24,
+			"FACILITY_FOG_LIGHT_ENERGY %.2f outside dark band 0.08..0.24" % FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY):
+		passed += 1
+	var gen_src: String = _source_text("res://scripts/level/facility_generator.gd")
+	var env_blk: String = _fn_block(gen_src, "func _make_environment()", "\n# ---")
+	if env_blk == "":
+		env_blk = _fn_block(gen_src, "func _make_environment()", "\nfunc ")
+	if _expect(failures, env_blk != "", "generator _make_environment() not found"):
+		passed += 1
+		if _expect(failures, env_blk.find("env.ambient_light_energy = FACILITY_AMBIENT_ENERGY") != -1
+				and env_blk.find("env.fog_density = FACILITY_FOG_DENSITY") != -1
+				and env_blk.find("env.fog_light_energy = FACILITY_FOG_LIGHT_ENERGY") != -1
+				and env_blk.find("env.tonemap_exposure = 1.0") != -1
+				and env_blk.find("env.background_mode = Environment.BG_COLOR") != -1,
+				"generator _make_environment() does not apply the dark facility overrides"):
+			passed += 1
+	# Corridors: zero live lights, dead ceiling fixtures only, no live-corridor selector left.
+	var corr_blk: String = _fn_block(gen_src, "func _build_corridor(", "\nfunc ")
+	if _expect(failures, corr_blk != "", "generator _build_corridor() not found"):
+		passed += 1
+		if _expect(failures, corr_blk.find("SpotLight3D.new") == -1
+				and corr_blk.count("OmniLight3D.new") == 1
+				and corr_blk.find("CorrDyingLight") != -1 and corr_blk.find("gl.light_energy = 0.07") != -1
+				and corr_blk.find("gl.omni_range = 1.4") != -1 and corr_blk.find("idx % 3 == 0") != -1
+				and corr_blk.find("CorrLamp") == -1 and corr_blk.find("dead_lens") != -1
+				and gen_src.find("_corridor_is_live") == -1,
+				"corridor builder must create only the tiny every-3rd dying glimmer (0.07 / 1.4 m), no live lights"):
+			passed += 1
+	# Interactables keep small local glows (modest energy / range, not whole-room fill).
+	var fac_src: String = _source_text("res://scripts/level/facility.gd")
+	if _expect(failures, fac_src.find("_light.light_energy = 0.42") != -1 and fac_src.find("_light.omni_range = 3.4") != -1
+			and fac_src.find("_base_energy = 0.42") != -1 and fac_src.find("_base_energy = 0.47") != -1
+			and fac_src.find("_base_energy = 0.54") != -1,
+			"facility elevator local glow not in modest 0.42..0.54 / 3.4 m band"):
+		passed += 1
+	var cache_src: String = _source_text("res://scripts/level/supply_cache.gd")
+	if _expect(failures, cache_src.find("_light.light_energy = 0.5") != -1 and cache_src.find("_light.omni_range = 3.2") != -1
+			and cache_src.find("0.50 + 0.06 * wave") != -1,
+			"supply cache local glow not in modest 0.44..0.56 / 3.2 m band"):
+		passed += 1
+	var console_src: String = _source_text("res://scripts/items/coop_console.gd")
+	if _expect(failures, console_src.find("const ACCENT_LIGHT_BASE := 0.42") != -1
+			and console_src.find("const ACCENT_LIGHT_WAVE := 0.06") != -1
+			and console_src.find("const ACCENT_LIGHT_RANGE := 3.4") != -1,
+			"co-op console local glow not in modest 0.36..0.48 / 3.4 m band"):
+		passed += 1
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 12. Floating world-tag policy: no facility tags; hub/airlock console + sign tags only
+# ---------------------------------------------------------------------------
+
+static func _count_sub(src: String, needle: String) -> int:
+	var n := 0
+	var i: int = src.find(needle)
+	while i != -1:
+		n += 1
+		i = src.find(needle, i + needle.length())
+	return n
+
+
+static func test_floating_label_policy() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	# Facility: zero level-owned floating tags (elevator name/status, co-op sync hint sign, cache
+	# tag). Local glows and prompts remain.
+	var fac_src: String = _source_text("res://scripts/level/facility.gd")
+	if _expect(failures, fac_src.find("Label3D") == -1 and fac_src.find("_add_label") == -1
+			and fac_src.find("_console_labels") == -1 and fac_src.find("ElevatorName") == -1
+			and fac_src.find("ElevatorStatus") == -1 and fac_src.find("_Hint\"") == -1
+			and fac_src.find("CO-OP SYNC\\nPRESS BOTH") == -1,
+			"facility.gd still creates floating Label3D world tags"):
+		passed += 1
+	if _expect(failures, fac_src.find("ElevatorLight") != -1 and fac_src.find("get_interact_prompt(") != -1
+			and fac_src.find("CoopConsole.new()") != -1 and fac_src.find("SupplyCache.new()") != -1,
+			"facility.gd must keep elevator local glow, interact prompts and console/cache spawns"):
+		passed += 1
+	var cache_src: String = _source_text("res://scripts/level/supply_cache.gd")
+	if _expect(failures, cache_src.find("Label3D") == -1 and cache_src.find("CacheLabel") == -1
+			and cache_src.find("SUPPLY CACHE") == -1 and cache_src.find("_label") == -1,
+			"supply_cache.gd still has the floating cache label"):
+		passed += 1
+	if _expect(failures, cache_src.find("func set_opened(") != -1 and cache_src.find("func get_interact_prompt(") != -1
+			and cache_src.find("CacheLight") != -1 and cache_src.find("_apply_opened_visuals") != -1,
+			"supply_cache.gd must keep crate visuals, local glow, prompt and opened state"):
+		passed += 1
+	var gen_src: String = _source_text("res://scripts/level/facility_generator.gd")
+	if _expect(failures, gen_src.find("Label3D") == -1, "facility_generator.gd must not create Label3D tags"):
+		passed += 1
+	# Hub terminals + airlock terminals keep NameLabel & HintLabel via HubTerminal (2 per terminal).
+	var term_src: String = _source_text("res://scripts/level/hub_terminal.gd")
+	if _expect(failures, _count_sub(term_src, "Label3D.new()") == 2 and term_src.find("\"NameLabel\"") != -1
+			and term_src.find("\"HintLabel\"") != -1,
+			"hub_terminal.gd must keep NameLabel + HintLabel (2 Label3D per console)"):
+		passed += 1
+	if _expect(failures, FacilityGenerator.HUB_TERMINAL_DEFS.size() == 6,
+			"hub must still define 6 terminal defs (6 consoles x 2 tags)"):
+		passed += 1
+	# Hub: console tags + environmental signage only (mainframe plaques + wall/lift/banner signs).
+	var hub_src: String = _source_text("res://scripts/level/hub.gd")
+	if _expect(failures, _count_sub(hub_src, "Label3D.new()") == 1 and _count_sub(hub_src, "_add_label(") - 1 == 8
+			and hub_src.find("HubTerminal.new()") != -1,
+			"hub.gd label creation changed: Label3D.new=%d _add_label calls=%d" % [_count_sub(hub_src, "Label3D.new()"), _count_sub(hub_src, "_add_label(") - 1]):
+		passed += 1
+	var hub_tokens_ok := true
+	for tok in ["\"MainframeLabel\"", "\"LiftSign\"", "\"SignTitle\"", "\"SignSub\"", "\"SignNote\"", "\"WallSignW\"", "\"WallSignE\"", "\"GenSign\""]:
+		if hub_src.find(tok) == -1:
+			hub_tokens_ok = false
+	if _expect(failures, hub_tokens_ok, "hub.gd missing mainframe plaque / banner / wall / lift signage labels"):
+		passed += 1
+	# Airlock: 3 HubTerminal consoles (kept console tags) + hatch sign, status panel and uplink note.
+	var air_src: String = _source_text("res://scripts/level/airlock.gd")
+	var td0: int = air_src.find("const TERMINAL_DEFS := [")
+	var td1: int = air_src.find("]", td0) if td0 != -1 else -1
+	var air_defs: int = _count_sub(air_src.substr(td0, maxi(0, td1 - td0)), "\"type\":") if td0 != -1 and td1 > td0 else 0
+	if _expect(failures, _count_sub(air_src, "Label3D.new()") == 1 and _count_sub(air_src, "_add_label(") - 1 == 3
+			and air_src.find("HubTerminal.new()") != -1 and air_defs == 3
+			and air_src.find("\"vending\"") != -1 and air_src.find("\"ready_check\"") != -1 and air_src.find("\"host_override\"") != -1,
+			"airlock.gd must keep 3 HubTerminal consoles + 3 environmental/status labels (Label3D.new=%d calls=%d defs=%d)" % [_count_sub(air_src, "Label3D.new()"), _count_sub(air_src, "_add_label(") - 1, air_defs]):
+		passed += 1
+	if _expect(failures, air_src.find("\"HatchSign\"") != -1 and air_src.find("\"StatusLabel\"") != -1 and air_src.find("\"UplinkNote\"") != -1,
+			"airlock.gd missing hatch sign / status panel / uplink note labels"):
+		passed += 1
+	return _result(failures, passed)

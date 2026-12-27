@@ -5,7 +5,7 @@ Usage:
   blender -b --factory-startup -P tools/art/build_all.py -- operator enemies
   blender -b --factory-startup -P tools/art/build_all.py -- --list
 
-Modules: operator, enemies, facility, hub, heroes, fp_hand, items (each exposes build() -> {asset_id: stats}).
+Modules: operator, operator_variants, enemies, listener, watcher, facility, hub, hub_round, heroes, fp_hand, items (each exposes build() -> {asset_id: stats}).
 """
 import importlib
 import os
@@ -18,7 +18,7 @@ if HERE not in sys.path:
 
 from lib_art import merge_manifest  # noqa: E402
 
-MODULES = ["operator", "operator_variants", "enemies", "facility", "hub", "heroes", "fp_hand", "items"]
+MODULES = ["operator", "operator_variants", "enemies", "listener", "watcher", "facility", "hub", "hub_round", "heroes", "fp_hand", "items"]
 
 
 def main():

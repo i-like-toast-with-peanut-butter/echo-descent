@@ -108,6 +108,8 @@ func _describe_slot(slot: int) -> Dictionary:
 	var base: Dictionary = {
 		"slot": slot,
 		"exists": false,
+		"valid": false,
+		"incomplete": false,
 		"floor_depth": 0,
 		"seed": 0,
 		"saved_at": "",
@@ -115,6 +117,7 @@ func _describe_slot(slot: int) -> Dictionary:
 		"research": 0,
 		"scrap": 0,
 		"version": 0,
+		"has_walkie_state": false,
 	}
 	var path: String = slot_path(slot)
 	if not FileAccess.file_exists(path):
@@ -125,19 +128,43 @@ func _describe_slot(slot: int) -> Dictionary:
 		return base
 	var data: Dictionary = parsed as Dictionary
 	base["exists"] = true
-	base["floor_depth"] = _as_int(data.get("floor_depth", 0), 0)
+	base["floor_depth"] = maxi(0, _as_int(data.get("floor_depth", 0), 0))
 	base["seed"] = _as_int(data.get("seed", 0), 0)
 	base["saved_at"] = _as_str(data.get("saved_at", ""))
-	base["research"] = _as_int(data.get("research", 0), 0)
-	base["scrap"] = _as_int(data.get("scrap", 0), 0)
-	base["version"] = _as_int(data.get("version", 0), 0)
+	base["research"] = maxi(0, _as_int(data.get("research", 0), 0))
+	base["scrap"] = maxi(0, _as_int(data.get("scrap", 0), 0))
+	base["version"] = maxi(0, _as_int(data.get("version", 0), 0))
+	# Resumable only when both a non-zero run seed and a floor >= 1 are present (the same
+	# rule GameSession.host_load_saved_run enforces). A parseable file that fails that rule
+	# is flagged "incomplete" rather than being advertised as a loadable save.
+	base["valid"] = int(base["seed"]) != 0 and int(base["floor_depth"]) >= 1
+	base["incomplete"] = not bool(base["valid"])
+	# Player count + whether the per-player entries carry walkie state (walkie_on /
+	# walkie_charge). The walkie flag is metadata only - the slot summary never displays it.
 	var players_v: Variant = data.get("players", null)
+	var players_count: int = 0
+	var walkie_flag: bool = false
 	if typeof(players_v) == TYPE_DICTIONARY:
-		base["players"] = (players_v as Dictionary).size()
+		var pmap: Dictionary = players_v as Dictionary
+		players_count = pmap.size()
+		for k in pmap.keys():
+			var entry: Variant = pmap[k]
+			if typeof(entry) == TYPE_DICTIONARY:
+				var ed: Dictionary = entry as Dictionary
+				if ed.has("walkie_on") or ed.has("walkie_charge"):
+					walkie_flag = true
+					break
 	elif typeof(players_v) == TYPE_ARRAY:
-		base["players"] = (players_v as Array).size()
-	else:
-		base["players"] = 0
+		var parr: Array = players_v as Array
+		players_count = parr.size()
+		for e in parr:
+			if typeof(e) == TYPE_DICTIONARY:
+				var ed2: Dictionary = e as Dictionary
+				if ed2.has("walkie_on") or ed2.has("walkie_charge"):
+					walkie_flag = true
+					break
+	base["players"] = maxi(0, players_count)
+	base["has_walkie_state"] = walkie_flag
 	return base
 
 

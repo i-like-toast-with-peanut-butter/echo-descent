@@ -392,18 +392,21 @@ def scene_enemies():
     scatter_floor_dressing(
         puddles=[(-0.6, 1.1, 1.0, 0.5), (1.4, 0.9, 0.8, 0.45)],
         mosses=[(-2.2, 0.6, 0.8, 0.6, 0.18), (2.3, 1.0, 0.7, 0.5, 0.16), (0.4, 2.0, 0.6, 0.4, 0.12), (-0.4, -0.4, 0.5, 0.4, 0.1)])
-    import_glb("enemy_listener", loc=(-1.15, 0.15, 0.0), rot_z=0.42)
-    import_glb("enemy_lurker", loc=(1.05, 0.55, 0.0), rot_z=-0.55, dim={"Eye_Violet": 0.95})
-    import_glb("mimic_tell_eye", loc=(0.08, 1.55, 0.78), rot_z=0.18, scale=1.12, rot=(0.06, 0.0, 0.0),
+    # Expansion M1 lineup (screen left -> right): blind eyeless Listener, sighted Watcher,
+    # Mimic tell prop (floating visor eye), Lurker crawler
+    import_glb("enemy_listener", loc=(1.82, 0.22, 0.0), rot_z=0.30)
+    import_glb("enemy_watcher", loc=(-0.28, 0.44, 0.0), rot_z=-0.22)
+    import_glb("enemy_lurker", loc=(-1.38, 0.62, 0.0), rot_z=-0.42, dim={"Eye_Violet": 0.95})
+    import_glb("mimic_tell_eye", loc=(0.20, 1.74, 1.08), rot_z=-0.10, scale=1.04, rot=(0.06, 0.0, 0.0),
                dim={"VisorGlow": 0.4, "M_Glass": 1.0, "E_Amber": 0.6})
     # near-black keep: one weak cold pool from high front-left, a little warm bounce, sickly rims
-    add_spot("WeakTorch", (-1.5, 4.4, 2.9), (0.15, 0.4, 0.85), (0.82, 0.84, 0.74), 360.0, 44.0, 0.85, 0.22)
-    add_area("BounceWarm", (0.9, 3.4, 1.2), (0.1, 0.3, 0.7), (0.95, 0.76, 0.56), 60.0, 2.0)
-    add_area("RimTeal", (-2.8, -2.0, 2.3), (-0.6, 0.2, 1.2), (0.24, 0.62, 0.58), 170.0, 1.0)
+    add_spot("WeakTorch", (1.35, 4.9, 2.9), (0.05, 0.4, 0.85), (0.82, 0.84, 0.74), 400.0, 46.0, 0.85, 0.22)
+    add_area("BounceWarm", (0.9, 3.8, 1.2), (0.1, 0.3, 0.7), (0.95, 0.76, 0.56), 60.0, 2.0)
+    add_area("RimTeal", (-2.9, -2.0, 2.3), (-0.6, 0.2, 1.2), (0.24, 0.62, 0.58), 170.0, 1.0)
     add_area("RimBile", (0.4, -2.2, 1.1), (0.0, 0.3, 0.9), (0.34, 0.68, 0.30), 60.0, 1.0)
-    add_area("RimViolet", (2.8, -1.4, 1.4), (1.0, 0.5, 0.8), (0.50, 0.24, 0.68), 130.0, 1.0)
-    add_point("MimicGlint", (0.1, 2.25, 0.95), (0.62, 0.30, 0.74), 5.0, 0.06)
-    add_camera((-0.05, 6.35, 0.98), (0.0, 0.2, 0.92), lens=46.0)
+    add_area("RimViolet", (2.9, -1.4, 1.4), (0.6, 0.5, 1.0), (0.50, 0.24, 0.68), 130.0, 1.0)
+    add_point("MimicGlint", (0.02, 2.4, 0.98), (0.62, 0.30, 0.74), 5.0, 0.06)
+    add_camera((0.0, 7.05, 1.02), (0.0, 0.25, 0.92), lens=40.0)
     render("preview_enemies", samples=72)
 
 
@@ -568,26 +571,63 @@ def scene_hub():
     render("preview_hub", samples=72)
 
 
+def scene_hub_round():
+    """Hub centrepiece: 5 m ceiling-high round old-military mainframe/server - tall 3/4 view."""
+    setup_scene(world_color=(0.001, 0.0014, 0.0012), floor_kind="wet", exposure=0.15, glare_mix=-0.5)
+    scatter_floor_dressing(
+        puddles=[(-1.9, 4.2, 1.0, 0.5), (2.4, 3.95, 0.9, 0.45), (-4.1, 1.4, 0.8, 0.4)],
+        mosses=[(-3.3, 3.3, 0.55, 0.45, 0.15), (1.5, 4.35, 0.6, 0.45, 0.15), (4.1, 1.4, 0.55, 0.5, 0.15),
+                (-4.3, -1.7, 0.65, 0.5, 0.16)])
+    wall = _mat("HubRoundWall", (0.06, 0.064, 0.056), 0.08, 0.9)
+    ceil = _mat("HubRoundCeil", (0.045, 0.048, 0.043), 0.12, 0.88)
+    beam_m = _mat("HubRoundBeam", (0.038, 0.041, 0.037), 0.30, 0.70)
+    # dark 5.0 m high cavernous hub shell: back wall + ceiling slab (underside exactly at 5.0 m) + ribs
+    add_box_prim("HubRoundBackWall", (0.0, -4.4, 2.7), (16.0, 0.3, 5.6), wall)
+    add_box_prim("HubRoundCeiling", (0.0, 0.5, 5.10), (16.0, 11.6, 0.20), ceil)
+    for x in (-5.4, -2.7, 0.0, 2.7, 5.4):
+        add_box_prim(f"HubRoundPilaster{x}", (x, -4.24, 2.7), (0.36, 0.18, 5.6),
+                     _mat(f"HubRoundPil{x}", (0.045, 0.048, 0.042), 0.25, 0.72))
+    for y in (-3.1, -0.2, 2.9):
+        add_box_prim(f"HubRoundCeilBeam{y}", (0.0, y, 4.935), (15.6, 0.20, 0.13), beam_m)
+    for x in (-3.3, 3.3):
+        add_box_prim(f"HubRoundCeilJoist{x}", (x, 0.5, 4.94), (0.16, 10.6, 0.12), beam_m)
+    import_glb("hub_round_computer", loc=(0.0, 0.0, 0.0),
+               dim={"Screen": 0.95, "E_Warm": 1.0, "E_Teal": 0.85, "E_Amber": 0.85, "E_Green": 0.7,
+                    "E_Red": 0.6, "E_White": 0.6})
+    # low-key hub lighting: weak warm torch pool from high front-right, cool key from the left,
+    # teal/amber rims from behind, low cool fill, faint warm glow near the reel/tube banks
+    add_spot("RoundTorch", (-4.0, 7.3, 6.2), (0.0, 0.2, 2.35), (0.86, 0.82, 0.70), 1850.0, 54.0, 0.9, 0.35)
+    add_spot("RoundKey", (5.2, 5.2, 5.1), (0.5, 0.4, 2.2), (0.58, 0.70, 0.64), 820.0, 58.0, 0.9, 0.35)
+    add_area("RoundRimTeal", (5.4, -3.4, 4.6), (0.0, 0.0, 2.6), (0.22, 0.54, 0.52), 360.0, 1.8)
+    add_area("RoundRimAmber", (-5.6, -3.0, 4.2), (0.0, 0.0, 2.3), (0.92, 0.50, 0.16), 360.0, 1.8)
+    add_area("RoundFillDim", (0.0, 9.0, 3.2), (0.0, 0.0, 2.2), (0.42, 0.50, 0.54), 220.0, 3.6)
+    add_point("RoundTapeGlow", (0.95, 1.15, 2.85), (1.0, 0.66, 0.36), 42.0, 0.25)
+    add_point("RoundTapeGlowHi", (0.85, 0.85, 3.45), (1.0, 0.66, 0.36), 26.0, 0.25)
+    add_point("RoundTubeGlow", (0.0, 1.05, 1.78), (1.0, 0.62, 0.30), 20.0, 0.25)
+    add_camera((-3.95, 8.8, 3.05), (-0.05, 0.02, 2.36), lens=30.0)
+    render("preview_hub_round_computer", samples=64)
+
+
 def scene_items():
     """Dim tabletop of wet planks: items picked out by one warm torch pool + faint rims."""
     setup_scene(world_color=(0.001, 0.0013, 0.0012), floor_kind="wet", exposure=0.1)
     table_m = _mat("TableWood", (0.045, 0.04, 0.033), 0.02, 0.84)
     add_box_prim("Bench", (0.3, 0.25, -0.03), (4.2, 1.9, 0.08), table_m)
-    # two rows of worn pickups on a damp workbench, lit by one warm torch pool + faint rims
+    # two rows of the 8 active pickups on a damp workbench, lit by one warm torch pool + faint rims
+    # (Expansion M1 removed the handheld item_flashlight pickup; the chest lamp remains on the robot)
     items = [
         # back row
-        ("item_flashlight", (-1.70, 0.52, 0.05), 0.42, 2.15),
-        ("item_walkie_talkie", (-1.02, 0.55, 0.0), 0.20, 2.1),
-        ("item_battery_pack", (-0.36, 0.52, 0.02), 0.35, 2.2),
-        ("item_research_data", (0.34, 0.54, 0.05), 0.20, 2.1),
-        ("item_scrap", (1.08, 0.52, 0.03), 0.5, 2.1),
+        ("item_walkie_talkie", (-1.46, 0.55, 0.0), 0.20, 2.1),
+        ("item_battery_pack", (-0.47, 0.52, 0.02), 0.35, 2.2),
+        ("item_research_data", (0.47, 0.54, 0.05), 0.20, 2.1),
+        ("item_scrap", (1.42, 0.52, 0.03), 0.5, 2.1),
         # front row
-        ("item_power_cell", (-1.45, -0.30, 0.12), 0.35, 2.3),
-        ("item_keycard", (-0.66, -0.34, 0.06), 0.85, 2.9),
-        ("item_stun_baton", (0.18, -0.30, 0.04), 0.32, 2.25),
-        ("item_motion_sensor", (1.05, -0.32, 0.08), 0.10, 2.4),
+        ("item_power_cell", (-1.25, -0.30, 0.12), 0.35, 2.3),
+        ("item_keycard", (-0.42, -0.34, 0.06), 0.85, 2.9),
+        ("item_stun_baton", (0.42, -0.30, 0.04), 0.32, 2.25),
+        ("item_motion_sensor", (1.30, -0.32, 0.08), 0.10, 2.4),
     ]
-    dims = {"PowerCore": 0.55, "PowerCore_Yellow": 0.6, "E_Green": 0.6, "E_Cyan": 0.55, "E_White": 0.55, "LampLens": 0.8}
+    dims = {"PowerCore": 0.55, "PowerCore_Yellow": 0.6, "E_Green": 0.6, "E_Cyan": 0.55, "E_White": 0.55}
     for iid, (x, y, z), rz, sc in items:
         import_glb(iid, loc=(x, y, 0.02 + z), rot_z=rz, rot=(0.03, 0.0, 0.0), scale=sc, dim=dims)
     add_spot("TorchPool", (-0.3, 3.0, 3.2), (-0.25, 0.15, 0.1), (1.0, 0.80, 0.56), 190.0, 64.0, 0.9, 0.06)
@@ -733,8 +773,9 @@ def scene_hero_rooms():
 
 
 def scene_fp_view():
-    """First-person viewmodel mock: fp_hand_r gripping item_flashlight at camera-space
-    (0.24, -0.24, -0.38), optional fp_hand_l support hand, dim warm lamp bounce in a dark bunker."""
+    """First-person viewmodel mock: fp_hand_r robot gripper holding a primitive hand torch at
+    camera-space (0.24, -0.24, -0.38), optional fp_hand_l support gripper, dim warm lamp bounce.
+    (Expansion M1 removed item_flashlight.glb, so the preview torch is built from primitives.)"""
     setup_scene(world_color=(0.0015, 0.002, 0.002), floor=False, exposure=-0.15, glare_mix=-0.55,
                 res=(1440, 810), samples=96)
     # dark wet bunker floor below camera eye height + out-of-focus concrete wall ahead (Blender +Y = Godot -Z)
@@ -757,11 +798,30 @@ def scene_fp_view():
         "M_Bare": (0.18, 0.165, 0.145), "M_Rust": (0.14, 0.065, 0.028), "M_Rust_Dark": (0.055, 0.032, 0.018),
     }
     import_glb("fp_hand_r", loc=hand_loc, rot=hand_rot, tint=sleeve_tint)
-    # held flashlight: sits at the grip centre nudged forward; scale 1.25 for the preview
+    # held hand torch (primitive stand-in since Expansion M1 removed item_flashlight.glb):
+    # old steel body + rubber grip rings + flared bezel + warm dim lens, sitting at the grip centre
     item_loc = (hand_loc[0] + 0.008, hand_loc[1] + 0.075, hand_loc[2] + 0.004)
-    item_tint = {"M_Steel_Light": (0.17, 0.18, 0.16), "M_Steel_Dark": (0.04, 0.045, 0.042), "M_White": (0.20, 0.185, 0.15),
-                 "M_Amber": (0.24, 0.15, 0.035), "M_Rubber": (0.03, 0.032, 0.03), "M_Khaki": (0.16, 0.14, 0.09)}
-    import_glb("item_flashlight", loc=item_loc, rot=hand_rot, scale=1.25, tint=item_tint, dim={"LampLens": 1.0})
+    tx_dx, tx_dy = -math.sin(0.19), math.cos(0.19)
+    torch_rot = (-math.pi * 0.5, 0.0, 0.19)
+    t_steel = _mat("PreviewTorchSteel", (0.042, 0.047, 0.043), 0.55, 0.48)
+    t_light = _mat("PreviewTorchLight", (0.15, 0.16, 0.14), 0.6, 0.42)
+    t_rubber = _mat("PreviewTorchRubber", (0.018, 0.020, 0.018), 0.05, 0.86)
+    t_amber = _mat("PreviewTorchAmber", (0.24, 0.14, 0.035), 0.08, 0.72)
+    t_lens = _mat("PreviewTorchLens", (0.32, 0.25, 0.14), 0.0, 0.26, emission=(1.0, 0.76, 0.46), strength=1.35)
+
+    def tpt(along, up=0.0):
+        return (item_loc[0] + tx_dx * along, item_loc[1] + tx_dy * along, item_loc[2] + up)
+
+    add_cyl_prim("PreviewTorchBody", tpt(-0.025), 0.041, 0.275, t_steel, rot=torch_rot, verts=16)
+    for k, gy in enumerate((-0.106, -0.056, -0.006)):
+        add_cyl_prim(f"PreviewTorchGrip{k}", tpt(gy), 0.046, 0.026, t_rubber, rot=torch_rot, verts=16)
+    add_cyl_prim("PreviewTorchTail", tpt(-0.186), 0.047, 0.050, t_light, rot=torch_rot, verts=16)
+    add_cyl_prim("PreviewTorchCollar", tpt(0.106), 0.052, 0.028, t_amber, rot=torch_rot, verts=16)
+    add_cyl_prim("PreviewTorchFlare", tpt(0.160), 0.058, 0.085, t_light, rot=torch_rot, verts=16)
+    add_cyl_prim("PreviewTorchHead", tpt(0.208), 0.074, 0.055, t_light, rot=torch_rot, verts=16)
+    add_cyl_prim("PreviewTorchBezel", tpt(0.242), 0.082, 0.034, t_steel, rot=torch_rot, verts=16)
+    add_cyl_prim("PreviewTorchLens", tpt(0.262), 0.065, 0.014, t_lens, rot=torch_rot, verts=16)
+    add_box_prim("PreviewTorchSwitch", tpt(-0.030, 0.045), (0.030, 0.080, 0.020), t_amber, rot=(0.0, 0.0, 0.19))
     # optional left support hand cradling the barrel further forward
     import_glb("fp_hand_l", loc=(0.175, 0.915, -0.215), rot=(-0.04, 0.05, -0.19), scale=0.90, tint=sleeve_tint)
     # --- light: a thin warm haze pool from the failing torch, dim bounce on the robot hand,
@@ -790,6 +850,7 @@ SCENES = {
     "airlock": scene_airlock,
     "props": scene_props,
     "hub": scene_hub,
+"hub_round": scene_hub_round,
     "items": scene_items,
     "corridor": scene_diorama,
     "hero_rooms": scene_hero_rooms,

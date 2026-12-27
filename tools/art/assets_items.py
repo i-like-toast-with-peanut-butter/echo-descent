@@ -9,37 +9,6 @@ from lib_art import (PI, TAU, add_box, add_clump, add_cyl, add_prism, add_sphere
                      add_torus, add_tube, bolts, finish_asset, join, reset)
 
 
-def _item_flashlight():
-    reset("item_flashlight", meta={
-        "category": "item", "description": "Flashlight, 0.37 m long, beam axis along Godot -Z "
-        "(forward). Warm emissive lens (LampLens). Origin centre.",
-    })
-    p = []
-    # body along Y
-    p.append(add_cyl("Body", 0.033, 0.22, (0, -0.02, 0), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.008))
-    for y in (-0.085, -0.045, -0.005):
-        p.append(add_cyl(f"GripRing{y}", 0.037, 0.02, (0, y, 0), "M_Rubber", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.006))
-    p.append(add_cyl("TailCap", 0.038, 0.045, (0, -0.145, 0), "M_Steel_Light", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.01))
-    p.append(add_torus("LanyardRing", 0.026, 0.007, (0, -0.185, 0), "M_Steel_Dark", rot=(0, 0, 0), major_segs=12, minor_segs=5))
-    p.append(add_cyl("HeadFlare", 0.033, 0.10, (0, 0.135, 0), "M_Steel_Light", rot=(PI * 0.5, 0, 0), segs=14, radius_top=0.064, bevel=0.006))
-    p.append(add_cyl("Bezel", 0.07, 0.035, (0, 0.195, 0), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=16, bevel=0.01))
-    p.append(add_cyl("Lens", 0.056, 0.022, (0, 0.212, 0), "LampLens", rot=(PI * 0.5, 0, 0), segs=16))
-    for k in range(4):
-        a = k * PI * 0.5 + PI * 0.25
-        p.append(add_box(f"BezelNotch{k}", (0.018, 0.03, 0.016), (math.cos(a) * 0.066, 0.205, math.sin(a) * 0.066), "M_Steel",
-                         rot=(0, -a, 0), bevel=0.004))
-    p.append(add_cyl("CollarRing", 0.044, 0.022, (0, 0.085, 0), "M_Amber", rot=(PI * 0.5, 0, 0), segs=14, bevel=0.005))
-    p.append(add_box("SwitchBase", (0.026, 0.07, 0.02), (0, -0.03, 0.036), "M_Steel", bevel=0.008))
-    p.append(add_box("Switch", (0.018, 0.036, 0.016), (0, -0.03, 0.05), "M_Amber", bevel=0.006))
-    p.append(add_sphere("ChargeLed", 0.011, (0, 0.025, 0.04), "E_Cyan", subdiv=1))
-    # field wear: repair tape, rust blooming on the head, mud on the tail cap
-    p.append(add_cyl("TapeBand", 0.0355, 0.03, (0, -0.112, 0), "M_Khaki", rot=(PI * 0.5, 0, 0), segs=14))
-    p.append(add_clump("FlashRust", (0.018, 0.075, 0.028), (0.07, 0.11, 0.022), "M_Rust", seed=401, blobs=3))
-    p.append(add_clump("FlashMud", (-0.02, -0.14, -0.02), (0.06, 0.07, 0.05), "M_Rust_Dark", seed=402, blobs=2))
-    join(p, "Flashlight", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
-
-
 def _item_walkie_talkie():
     reset("item_walkie_talkie", meta={
         "category": "item", "description": "Handheld radio with whip antenna, speaker grille, amber PTT, "
@@ -311,7 +280,6 @@ def _item_scrap():
 
 def build():
     return {
-        "item_flashlight": _item_flashlight(),
         "item_walkie_talkie": _item_walkie_talkie(),
         "item_battery_pack": _item_battery_pack(),
         "item_power_cell": _item_power_cell(),
