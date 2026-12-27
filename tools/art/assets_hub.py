@@ -268,123 +268,13 @@ def _hub_generator():
     return finish_asset()
 
 
-def _hub_console_bank():
-    reset("hub_console_bank", meta={
-        "category": "hub_hero",
-        "description": "Old command console bank: 2.52 x 0.98 x 1.44 m. Three analog CRT stations with "
-                       "dim 'Screen' panels, chunky key decks, trackballs/knobs, peeling institutional-green "
-                       "bay panels, olive cabinet, side LED equipment racks (many dead lamps), cable tray, "
-                       "grime/rust/moss. Origin floor centre, front -Z.",
-        "notes": "Hero hub prop; 'Screen' materials are runtime tintable, LED clusters E_Cyan/E_Green/E_Amber.",
-    })
-    p = []
-    # plinth + cabinet
-    p.append(add_box("Plinth", (2.32, 0.76, 0.10), (0, -0.02, 0.05), "M_Steel_Dark", bevel=0.026))
-    p.append(add_box("Cabinet", (2.26, 0.68, 0.60), (0, -0.04, 0.46), "M_Olive", bevel=0.04))
-    p.append(add_box("Kick", (2.10, 0.04, 0.085), (0, 0.295, 0.12), "M_Black", bevel=0.014))
-    # lower front bay panels
-    for i, x in enumerate((-0.76, 0.0, 0.76)):
-        p.append(add_box(f"BayPanel{i}", (0.62, 0.045, 0.40), (x, 0.305, 0.44), "M_Teal_Paint", bevel=0.022))
-        p.append(add_box(f"BayFrameT{i}", (0.66, 0.03, 0.035), (x, 0.325, 0.625), "M_Steel", bevel=0.01))
-        p.append(add_box(f"BayFrameB{i}", (0.66, 0.03, 0.035), (x, 0.325, 0.255), "M_Steel", bevel=0.01))
-        for k in range(3):
-            p.append(add_box(f"BayVent{i}_{k}", (0.38, 0.02, 0.026), (x - 0.04, 0.333, 0.36 + k * 0.05), "M_Black", bevel=0.006))
-        p.append(add_cyl(f"BayHandle{i}", 0.017, 0.15, (x + 0.23, 0.345, 0.44), "M_Steel_Light", segs=8))
-        p.append(add_sphere(f"BayLed{i}", 0.014, (x - 0.24, 0.333, 0.57), "E_Green" if i == 1 else "E_Cyan", subdiv=1))
-        p.append(add_box(f"BayStripe{i}", (0.20, 0.02, 0.026), (x - 0.16, 0.333, 0.295), "M_Amber", bevel=0.006))
-    # slanted control deck
-    ang = -0.14
-    deck_c = (0.0, 0.03, 0.87)
-    p.append(add_box("Deck", (2.28, 0.74, 0.09), deck_c, "M_Steel_Dark", rot=(ang, 0, 0), bevel=0.03))
-    po = _rx(0.0, 0.052, ang)
-    p.append(add_box("DeckTop", (2.16, 0.62, 0.024), (0, deck_c[1] + po[1], deck_c[2] + po[2]), "M_Rubber", rot=(ang, 0, 0), bevel=0.014))
-    p.append(add_box("DeckFrontLip", (2.22, 0.05, 0.055), (0, deck_c[1] + 0.365, deck_c[2] - 0.085), "M_Steel_Light", bevel=0.016))
-    for s, sx in enumerate((-0.76, 0.0, 0.76)):
-        # keyboard slab + keys
-        ky = deck_c[1] + 0.175
-        kz = deck_c[2] + 0.052
-        p.append(add_box(f"Keyboard{s}", (0.54, 0.21, 0.03), (sx, ky, kz), "M_Steel_Dark", rot=(ang, 0, 0), bevel=0.012))
-        _keys(p, f"Key{s}_", sx, ky, kz, 8, 2, 0.058, 0.066, "M_White", "M_Amber", alt_idx=(3 + s, 12 + s), ang=ang,
-              size=(0.042, 0.02, 0.036))
-        # trackball + rotary knobs to the left/right of each keyboard
-        tb_x = sx + 0.34 if s < 2 else sx - 0.36
-        if s == 2:
-            tb_x = sx + 0.36
-        p.append(add_sphere(f"Trackball{s}", 0.042, (tb_x, ky + 0.02, kz + 0.025), "M_Steel_Light", subdiv=2))
-        p.append(add_torus(f"TrackballBezel{s}", 0.048, 0.014, (tb_x, ky + 0.02, kz + 0.012), "M_Steel_Dark", major_segs=14, minor_segs=5))
-        kn_x = sx - 0.36 if s > 0 else sx - 0.36
-        if s == 0:
-            kn_x = sx + 0.36
-            p.append(add_cyl(f"Knob{s}A", 0.03, 0.04, (kn_x - 0.085, ky + 0.02, kz + 0.03), "M_Steel_Dark", rot=(ang - 0.2, 0, 0), segs=10, bevel=0.006))
-            p.append(add_cyl(f"Knob{s}B", 0.03, 0.04, (kn_x, ky + 0.02, kz + 0.03), "M_Amber", rot=(ang - 0.2, 0, 0), segs=10, bevel=0.006))
-        else:
-            p.append(add_cyl(f"Knob{s}A", 0.03, 0.04, (kn_x - 0.08, ky + 0.02, kz + 0.03), "M_Steel_Dark", rot=(ang - 0.2, 0, 0), segs=10, bevel=0.006))
-            p.append(add_cyl(f"Knob{s}B", 0.03, 0.04, (kn_x, ky + 0.02, kz + 0.03), "M_Amber", rot=(ang - 0.2, 0, 0), segs=10, bevel=0.006))
-        # CRT monitors (centre one slightly larger + raised)
-        mz = 1.20 if s == 1 else 1.165
-        mw = 0.70 if s == 1 else 0.62
-        mh = 0.44 if s == 1 else 0.39
-        lean = 0.10
-        p.append(add_box(f"MonFoot{s}", (0.38, 0.28, 0.04), (sx, -0.06, 0.945), "M_Steel_Dark", bevel=0.016))
-        p.append(add_box(f"MonNeck{s}", (0.20, 0.18, 0.07), (sx, -0.06, 0.995), "M_Steel_Dark", bevel=0.02))
-        p.append(add_box(f"MonHousing{s}", (mw, 0.42, mh), (sx, -0.075, mz), "M_Steel_Dark", rot=(lean, 0, 0), bevel=0.042))
-        p.append(add_box(f"MonBezel{s}", (mw - 0.075, 0.045, mh - 0.07), (sx, -0.075 + 0.207, mz + 0.02), "M_Black", rot=(lean, 0, 0), bevel=0.022))
-        p.append(add_box(f"Screen{s}", (mw - 0.165, 0.03, mh - 0.16), (sx, -0.075 + 0.232, mz + 0.028), "Screen", rot=(lean, 0, 0), bevel=0.014))
-        # UI blocks
-        sw = mw - 0.19
-        for k, (dy, dz, frac, xoff) in enumerate(((0.085, 0.0, 0.72, -0.03), (0.02, 0.0, 0.50, -0.10), (-0.045, 0.0, 0.62, -0.06))):
-            p.append(add_box(f"Ui{s}_{k}", (sw * frac, 0.012, 0.026), (sx + xoff, -0.075 + 0.250, mz + 0.028 + dy + 0.01),
-                             "M_Black", rot=(lean, 0, 0), bevel=0.004))
-        p.append(add_sphere(f"MonLed{s}", 0.012, (sx + mw * 0.36, -0.075 + 0.238, mz - mh * 0.36), "E_Green", subdiv=1))
-        for k, kx in enumerate((mw * 0.30, mw * 0.39)):
-            p.append(add_cyl(f"MonKnob{s}_{k}", 0.018, 0.026, (sx + kx, -0.075 + 0.236, mz - mh * 0.42 - k * 0.06), "M_Steel_Light",
-                             rot=(PI * 0.5 + lean, 0, 0), segs=8))
-        for k in range(3):
-            p.append(add_box(f"MonRearVent{s}_{k}", (mw - 0.22, 0.02, 0.022), (sx, -0.075 - 0.215, mz - 0.06 + k * 0.05), "M_Black", bevel=0.005))
-    # central antenna + cable loops
-    p.append(add_cyl("Mast", 0.014, 0.34, (0.0, -0.16, 1.58), "M_Steel_Light", segs=6)) if False else None
-    p.append(add_cyl("MastBase", 0.035, 0.05, (-0.26, -0.22, 1.445), "M_Steel_Dark", segs=8))
-    p.append(add_cyl("Mast", 0.012, 0.20, (-0.26, -0.22, 1.565), "M_Steel_Light", segs=6))
-    p.append(add_sphere("MastTip", 0.02, (-0.26, -0.22, 1.67), "E_Amber", subdiv=1))
-    for k, x in enumerate((-0.42, -0.2, 0.16, 0.42)):
-        p.append(add_tube(f"TopCable{k}", [(x, -0.14, 1.44), (x + 0.02, -0.30, 1.46), (x + 0.04, -0.40, 1.38),
-                                           (x + 0.04, -0.42, 1.20), (x + 0.02, -0.38, 1.0)], 0.024, "M_Rubber", sides=8, samples=4))
-    # side equipment racks
-    for s in (-1.0, 1.0):
-        rx = s * 1.145
-        p.append(add_box(f"SideRack{s}", (0.24, 0.56, 0.90), (rx, -0.04, 0.55), "M_Steel_Dark", bevel=0.025))
-        p.append(add_box(f"SideRackBase{s}", (0.26, 0.60, 0.07), (rx, -0.04, 0.08), "M_Steel", bevel=0.014))
-        p.append(add_box(f"SideRackTop{s}", (0.22, 0.50, 0.08), (rx, -0.04, 1.045), "M_Teal_Paint", bevel=0.02))
-        for k in range(6):
-            z = 0.26 + k * 0.125
-            p.append(add_box(f"RackUnit{s}_{k}", (0.20, 0.035, 0.10), (rx, 0.255, z), "M_Steel" if k % 2 else "M_Black", bevel=0.012))
-            for j in range(3):
-                m = ["E_Cyan", "M_Black", "E_Green", "M_Steel_Light", "E_Amber", "M_Black", "M_Steel_Light", "E_Red"][
-                    (k * 2 + j + (2 if s < 0 else 0)) % 8]
-                p.append(add_box(f"RackLed{s}_{k}_{j}", (0.024, 0.014, 0.022), (rx - 0.055 + j * 0.04, 0.276, z + 0.012), m, bevel=0.004))
-            p.append(add_box(f"RackStrip{s}_{k}", (0.075, 0.012, 0.02), (rx + s * -0.045 + 0.0, 0.276, z - 0.02), "E_Cyan", bevel=0.004)) if False else None
-        p.append(add_box(f"RackHandle{s}", (0.022, 0.035, 0.22), (rx + s * -0.06, 0.278, 0.64), "M_Steel_Light", bevel=0.008))
-    # rear vent panel
-    p.append(add_box("RearPanel", (1.9, 0.04, 0.44), (0, -0.385, 0.44), "M_Steel", bevel=0.02))
-    for i in range(4):
-        p.append(add_box(f"RearVent{i}", (1.5, 0.02, 0.03), (0, -0.41, 0.32 + i * 0.07), "M_Black", bevel=0.008))
-    # --- abandoned bunker dress: moss on the base and right monitor, rust drips, tape, slime puddle
-    p.append(add_clump("BankMossL", (-0.98, 0.34, 0.14), (0.24, 0.16, 0.09), "M_Moss_Dark", seed=321, blobs=4))
-    p.append(add_clump("BankMossR", (0.72, 0.32, 0.14), (0.20, 0.15, 0.08), "M_Moss", seed=326, blobs=3))
-    p.append(add_clump("BankMossTop", (0.74, -0.05, 1.378), (0.26, 0.20, 0.035), "M_Moss_Dark", seed=322, blobs=4))
-    p.append(add_clump("BankRustTop", (-0.74, 0.02, 1.372), (0.22, 0.18, 0.03), "M_Rust", seed=327, blobs=3))
-    p.append(add_streak("BankRustA", (-0.58, 0.334, 0.62), 0.28, width=0.06, thick=0.024, mat="M_Rust", seed=323))
-    p.append(add_streak("BankRustB", (0.62, 0.33, 0.60), 0.22, width=0.05, thick=0.022, mat="M_Rust_Dark", seed=324))
-    p.append(add_streak("BankRustC", (0.06, 0.334, 0.48), 0.24, width=0.055, thick=0.022, mat="M_Rust", seed=328))
-    p.append(add_box("BankTape", (0.30, 0.03, 0.055), (-0.22, 0.332, 0.25), "M_Khaki", rot=(0.0, 0.04, 0.0), bevel=0.008))
-    p.append(add_puddle("BankPuddle", (-0.12, 0.46, 0.004), 0.48, 0.15, "M_Slime", seed=325))
-    join(p, "Hub_Console_Bank", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
+
 
 
 def build():
+    import assets_old_hw as ohw
     return {
         "hub_signal_dish": _hub_signal_dish(),
         "hub_generator": _hub_generator(),
-        "hub_console_bank": _hub_console_bank(),
+        "hub_console_bank": ohw.build_hub_console_bank(),
     }

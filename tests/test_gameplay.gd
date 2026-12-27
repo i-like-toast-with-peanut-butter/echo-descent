@@ -932,7 +932,7 @@ func _test_player_controller_local() -> void:
 	# Look helpers.
 	var dir0: Vector3 = p.get_look_direction()
 	_check("default look direction is -Z", dir0.distance_to(Vector3(0, 0, -1)) < 0.01, str(dir0))
-	_check("look origin ~ eye height (1.68, above collar)", absf(p.get_look_origin().y - 1.68) < 0.03, "y=%.3f" % p.get_look_origin().y)
+	_check("look origin ~ eye height (1.68, above collar)", absf(p.head.position.y - 1.68) < 0.01 and absf(p.get_look_origin().y - 1.68) < 0.06, "head=%.3f origin=%.3f" % [p.head.position.y, p.get_look_origin().y])
 	p.apply_look_delta(Vector2(100.0, 0.0))
 	_check("look delta turns yaw", absf(p.rotation.y) > 0.01 and absf(p.get_look_direction().length() - 1.0) < 0.001)
 	p.apply_look_delta(Vector2(-100.0, 0.0))
@@ -1116,6 +1116,14 @@ func _test_player_controller_remote() -> void:
 	var r_light: SpotLight3D = r.avatar.get_flashlight_node()
 	_check("proxy avatar light is at the chest lamp lens (chest lamp on new asset)", r_light.get_parent() == r.avatar.get_body_node() and r.avatar.get_lamp_source() == "operator_chest_lamp" and r_light.position.distance_to(Vector3(0.0, 1.37, -0.44)) < 0.01, "%s @ %s" % [r.avatar.get_lamp_source(), str(r_light.position)])
 	_check("proxy avatar chest light points forward (-Z) with tuning intact", r_light.rotation.length() < 0.001 and r_light.light_energy >= 2.6 and r_light.light_energy <= 3.4 and r_light.spot_angle >= 26.0 and r_light.spot_angle <= 29.0 and r_light.spot_attenuation >= 0.8 and r_light.spot_attenuation <= 1.0)
+	# Remote proxies / Mimic copies keep the normal full-body look: no FP torso trim, lamp at its
+	# rest position, no FP lens glow dome, and the player's suit colour (not the FP palette).
+	if r.avatar.is_using_art_model():
+		var am_r: Script = load("res://scripts/art/material_library.gd")
+		var r_torso: Node3D = r.avatar.get_art_root().get_node_or_null("operator_torso") as Node3D
+		var r_lamp: Node3D = r.avatar.get_lamp_node()
+		var r_suit: Variant = am_r.find_material(r.avatar.get_art_root(), "Suit_Base")
+		_check("proxy / Mimic full-body avatars keep their own look: torso scale 1, lamp at rest, no visible FP glow dome, suit colour intact", r_torso != null and r_torso.scale.distance_to(Vector3.ONE) < 0.001 and r_lamp != null and r_lamp.position.distance_to(Vector3(0.0, 1.37, -0.19)) < 0.001 and r.avatar._fp_lens_glow != null and not r.avatar._fp_lens_glow.visible and not r.avatar.is_first_person_view() and r_suit is StandardMaterial3D and _col_close((r_suit as StandardMaterial3D).albedo_color, Color("#44aa66"), 0.03), "scale=%s lamp=%s suit=%s" % [str(r_torso.scale if r_torso != null else Vector3.ZERO), str(r_lamp.position if r_lamp != null else Vector3.ZERO), str((r_suit as StandardMaterial3D).albedo_color if r_suit is StandardMaterial3D else Color.BLACK)])
 	# Mimic-style copy: configuring/toggling the avatar calls used by MimicEnemy keeps the chest light in sync.
 	r.avatar.configure({"name": "Ghost", "suit_color": Color(0.8, 0.3, 0.15), "visor": "veteran", "alive": true})
 	r.avatar.set_first_person(false)

@@ -144,7 +144,7 @@ def build_terminal_hub():
                        radius=0.011, height=0.014, material="M_Bare"))
     p.append(add_box("HousingTop", (1.02, 0.42, 0.038), (0.0, hc[1] - 0.025, 1.596), "M_Gunmetal", rot=(lean, 0.0, 0.0), bevel=0.014))
     c_crt = pn(hc, lean, 0.0, 0.0, 0.035)
-    crt(p, "Crt", c_crt, lean, 0.78, 0.43, bar=0.062, depth=0.058, dy=0.180, bezel="M_Steel_Light",
+    crt(p, "Crt", c_crt, lean, 0.78, 0.43, bar=0.062, depth=0.058, dy=0.204, bezel="M_Steel_Light",
         inner="M_Steel_Dark", glass="M_DarkGlass", screen="Screen", screen_inset=0.030, ui_rows=3, rivets=True,
         corner=True, hood=True, hood_mat="M_Gunmetal")
     # switch / lamp strip under the CRT on the housing face
@@ -519,8 +519,6 @@ def build_supply_cache():
     body.append(add_sphere("Beacon", 0.021, (-0.058, 0.448, 0.535), "E_Amber", subdiv=2))
     body.append(add_box("BeaconHood", (0.078, 0.020, 0.010), (-0.058, 0.440, 0.558), "M_Gunmetal_Light", bevel=0.003))
     # chunky reader keys (3) + green ready lamp
-    for k, (kz, mk) in enumerate(((0.348, "M_White"), (0.320, "M_White"), (0.348, None))):
-        pass
     for k, (kx, kz, mk) in enumerate(((0.035, 0.356, "M_White"), (0.085, 0.356, "M_White"), (0.060, 0.308, "M_RedPaint"))):
         body.append(add_box(f"ReadKey{k}", (0.042, 0.022, 0.032), (kx, 0.420, kz), mk, bevel=0.006))
     body.append(add_sphere("LockLed", 0.010, (0.050, 0.428, 0.535), "E_Green", subdiv=1))
@@ -656,8 +654,8 @@ def build_override_panel():
     p.append(add_box("SafetyCover", (0.215, 0.018, 0.165), cov_c, "M_Gunmetal_Light", rot=(ca, 0.0, 0.0), bevel=0.010))
     p.append(add_box("CoverStripe", (0.19, 0.006, 0.022), pn(c_h, ca, 0.0, 0.012, -0.138), "M_Amber", rot=(ca, 0.0, 0.0), bevel=0.0))
     p.append(add_box("CoverTab", (0.070, 0.022, 0.030), pn(c_h, ca, 0.0, 0.002, -0.162), "M_Steel_Dark", rot=(ca, 0.0, 0.0), bevel=0.006))
-    p.append(rivet_list("CoverRivets", [pn(c_h, ca, sx * 0.088, 0.014, -0.026), pn(c_h, ca, sx * 0.088, 0.014, -0.110) for sx in ()] if False else
-                        [pn(c_h, ca, -0.088, 0.014, -0.026), pn(c_h, ca, 0.088, 0.014, -0.026), pn(c_h, ca, -0.088, 0.014, -0.110), pn(c_h, ca, 0.088, 0.014, -0.110)], ca, 0.008, 0.011, "M_Bare"))
+    p.append(rivet_list("CoverRivets", [pn(c_h, ca, -0.088, 0.014, -0.026), pn(c_h, ca, 0.088, 0.014, -0.026),
+                                        pn(c_h, ca, -0.088, 0.014, -0.110), pn(c_h, ca, 0.088, 0.014, -0.110)], ca, 0.008, 0.011, "M_Bare"))
     # ---- caged amber warning bulb on the top flange -----------------------
     p.append(add_cyl("WarningBase", 0.044, 0.034, (-0.115, 0.100, 0.296), "M_Steel_Dark", segs=12, bevel=0.008))
     p.append(add_cyl("WarningNeck", 0.030, 0.022, (-0.115, 0.100, 0.322), "M_Gunmetal_Light", segs=10, bevel=0.005))
@@ -668,7 +666,7 @@ def build_override_panel():
     p.append(add_cyl("TopPilotBase", 0.022, 0.020, (0.115, 0.110, 0.290), "M_Steel_Dark", segs=8, bevel=0.004))
     p.append(add_sphere("TopPilotRed", 0.017, (0.115, 0.110, 0.306), "E_Red", subdiv=1))
     # ---- junction box + conduit + cables below ----------------------------
-    p.append(add_box("JunctionBox", (0.115, 0.085, 0.135), (-0.115, 0.058, -0.315), "M_Gunmetal", bevel=0.020))
+    p.append(add_box("JunctionBox", (0.115, 0.085, 0.135), (-0.115, 0.058, -0.315), "M_Olive_Drab", bevel=0.020))
     p.append(bolts("JunctionBolts", [(-0.155, 0.102, -0.255), (-0.075, 0.102, -0.255)], "Y", radius=0.009, height=0.012, material="M_Bare"))
     p.append(add_cyl("ConduitDown", 0.026, 0.20, (-0.115, 0.070, -0.35), "M_Gunmetal_Light", segs=10, bevel=0.005))
     p.append(add_cyl("ConduitCollarA", 0.034, 0.030, (-0.115, 0.070, -0.248), "M_Steel_Dark", segs=10, bevel=0.005))
@@ -712,7 +710,7 @@ def build_hub_console_bank():
     # ---- plinth + lower cabinet -------------------------------------------
     p.append(add_box("Plinth", (2.36, 0.80, 0.10), (0.0, -0.02, 0.05), "M_Steel_Dark", bevel=0.026))
     p.append(add_box("Kick", (2.14, 0.035, 0.075), (0.0, 0.302, 0.10), "M_Black", bevel=0.012))
-    p.append(bolts("PlinthBolts", [(x, 0.36, 0.092) for x in spread(-1.08, 1.08, 7)], "Z", radius=0.020, height=0.018, material="M_Bare"))
+    p.append(bolts("PlinthBolts", [(x, 0.36, 0.092) for x in spread(-1.08, 1.08, 5)], "Z", radius=0.020, height=0.018, material="M_Bare"))
     p.append(add_box("Cabinet", (2.30, 0.72, 0.62), (0.0, -0.04, 0.46), "M_Olive_Drab", bevel=0.035))
     p.append(add_box("CounterLip", (2.36, 0.78, 0.045), (0.0, -0.03, 0.790), "M_Gunmetal", bevel=0.016))
     fc = (0.0, 0.338, 0.45)
@@ -753,12 +751,12 @@ def build_hub_console_bank():
     p.append(add_box("Deck", (2.30, 0.82, 0.085), dc, "M_Gunmetal", rot=(ang, 0.0, 0.0), bevel=0.030))
     p.append(add_box("DeckTop", (2.20, 0.70, 0.020), pn(dc, ang, 0.0, 0.046, 0.0), "M_Steel_Dark", rot=(ang, 0.0, 0.0), bevel=0.012))
     p.append(add_box("DeckFrontLip", (2.34, 0.045, 0.060), pn(dc, ang, 0.0, 0.398, -0.036), "M_Steel_Light", rot=(ang, 0.0, 0.0), bevel=0.014))
-    p.append(bolts("DeckLipBolts", [pn(dc, ang, x, 0.418, -0.036) for x in spread(-1.10, 1.10, 13)], "Y", radius=0.010, height=0.013, material="M_Bare"))
+    p.append(bolts("DeckLipBolts", [pn(dc, ang, x, 0.418, -0.036) for x in spread(-1.10, 1.10, 9)], "Y", radius=0.010, height=0.013, material="M_Bare"))
     # three keyboards + side control clusters
     for si, kx in enumerate((-0.760, 0.0, 0.760)):
-        key_bank(p, f"Key{si}", (kx, dc[1], dc[2]), ang, 7, 3, 0.056, 0.050, dy=0.052, dz=0.015, keys="M_White", alt="M_Steel_Dark",
-                 alt_idx=(0, 1, 5, 6, 14, 15, 19, 20), ambers=(11, 10 + si), key_size=(0.044, 0.024, 0.034), slab=0.030,
-                 slab_mat="M_Steel_Dark", slab_pad=(0.028, 0.022), bevel=0.003)
+        key_bank(p, f"Key{si}", (kx, dc[1], dc[2]), ang, 6, 3, 0.062, 0.050, dy=0.052, dz=0.015, keys="M_White", alt="M_Steel_Dark",
+                 alt_idx=(0, 1, 4, 5, 12, 13, 16, 17), ambers=(8, 7 + si), key_size=(0.048, 0.024, 0.034), slab=0.030,
+                 slab_mat="M_Steel_Dark", slab_pad=(0.028, 0.022), bevel=0.0)
     halfw = 0.212
     # cluster 1 (x = -0.37): guarded toggles + gauge
     c1 = -0.372
@@ -785,7 +783,7 @@ def build_hub_console_bank():
     # ---- monitor rack: three boxy CRT monitors in heavy steel frames ------
     p.append(add_box("MonitorRack", (2.34, 0.16, 0.64), (0.0, -0.215, 1.205), "M_Gunmetal", bevel=0.030))
     p.append(add_box("MonitorRackCap", (2.38, 0.30, 0.050), (0.0, -0.180, 1.535), "M_Gunmetal", bevel=0.016))
-    p.append(bolts("RackCapBolts", [(x, -0.03 - 0.0, 1.540) for x in spread(-1.10, 1.10, 9)], "Z", radius=0.012, height=0.014, material="M_Bare"))
+    p.append(bolts("RackCapBolts", [(x, -0.03 - 0.0, 1.540) for x in spread(-1.10, 1.10, 5)], "Z", radius=0.012, height=0.014, material="M_Bare"))
     mlean = 0.08
     monitors = ((-0.790, 1.165, 0.60, 0.40, "M_Gunmetal"), (0.0, 1.225, 0.68, 0.47, "M_Gunmetal"), (0.790, 1.165, 0.60, 0.40, "M_Gunmetal"))
     for si, (mx, mz, mw, mh, hmat) in enumerate(monitors):
@@ -801,7 +799,7 @@ def build_hub_console_bank():
             p.append(add_box(f"MonCheek{si}_{s}", (0.030, 0.34, mh * 0.86), pn(hc, mlean, s * (mw * 0.5 + 0.008), 0.012, 0.0), "M_Olive_Drab", rot=(mlean, 0.0, 0.0), bevel=0.010))
         c_scr = pn(hc, mlean, 0.0, 0.0, 0.010)
         crt(p, f"MonCrt{si}", c_scr, mlean, mw - 0.045, mh - 0.040, bar=0.052, depth=0.056, dy=0.198, bezel="M_Steel_Light",
-            inner="M_Steel_Dark", glass="M_DarkGlass", screen="Screen", screen_inset=0.030, ui_rows=3, rivets=True, corner=True)
+            inner="M_Steel_Dark", glass="M_DarkGlass", screen="Screen", screen_inset=0.030, ui_rows=3, rivets=(si == 1), corner=True)
         # channel knobs + pilot lamp on the lower right of the monitor housing face
         kb_x = mw * 0.5 - 0.075
         knob(p, f"MonChanA{si}", pn(hc, mlean, kb_x - 0.035, 0.205, -mh * 0.5 + 0.020), mlean, r=0.013, depth=0.018, body="M_Black", cap="M_Steel_Light", pointer=False, segs=8)
@@ -1018,8 +1016,6 @@ def build_server_rack():
     gauge(p, "MeterGaugeA", (-0.235, fy, 1.335), 0.0, r=0.058, roll=0.55)
     gauge(p, "MeterGaugeB", (0.0, fy, 1.335), 0.0, r=0.058, roll=-0.35)
     gauge(p, "MeterGaugeC", (0.235, fy, 1.335), 0.0, r=0.058, roll=0.40)
-    for k, (sx, dz) in enumerate(((-0.12, 0.0), (0.0, 0.0), (0.12, 0.0))):
-        pass
     _label_bar(p, "MeterTagA", (-0.235, fy, 1.205), 0.0, 0.0, 0.0, w=0.11, h=0.016, dy=0.002)
     _label_bar(p, "MeterTagB", (0.0, fy, 1.205), 0.0, 0.0, 0.0, w=0.11, h=0.016, dy=0.002)
     _label_bar(p, "MeterTagC", (0.235, fy, 1.205), 0.0, 0.0, 0.0, w=0.11, h=0.016, dy=0.002)

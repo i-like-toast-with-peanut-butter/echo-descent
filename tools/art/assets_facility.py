@@ -52,401 +52,16 @@ def _hazard(parts, name, x0, x1, y, z, n=8, w=0.055, h=0.16, tilt=0.6, mat="M_Am
         parts.append(add_box(f"{name}{i}", (w, thick, h), (x, y, z), mat, rot=(0.0, tilt, 0.0), bevel=0.008))
 
 
-# ---------------------------------------------------------------------------
-# terminal_hub
-# ---------------------------------------------------------------------------
-
-def _terminal_hub():
-    reset("terminal_hub", meta={
-        "category": "facility_kit",
-        "description": "Bunker terminal kiosk: chunky worn steel pedestal, angled CRT screen (material "
-                       "'Screen'), analog keypad deck, radio antenna + caged amber beacon, rust/moss. "
-                       "~1.08 x 0.72 x 1.71 m, front -Z, origin floor centre.",
-        "notes": "Tint/replace material 'Screen' for terminal state; dim E_Amber kick strip = power lamp.",
-    })
-    p = []
-    # base + kick plinth
-    p.append(add_box("BasePlate", (1.08, 0.72, 0.075), (0, 0, 0.0375), "M_Steel_Dark", bevel=0.022))
-    p.append(add_box("Kick", (0.94, 0.60, 0.10), (0, -0.02, 0.125), "M_Black", bevel=0.02))
-    p.append(add_box("KickStrip", (0.72, 0.03, 0.028), (0, 0.292, 0.118), "E_Amber", bevel=0.008))
-    # pedestal
-    p.append(add_box("Pedestal", (0.88, 0.52, 0.70), (0, -0.03, 0.52), "M_Steel_Dark", bevel=0.04))
-    p.append(add_box("ServiceDoor", (0.68, 0.045, 0.48), (0, 0.225, 0.50), "M_Teal_Paint", bevel=0.025))
-    p.append(add_box("ServiceKickRust", (0.68, 0.035, 0.055), (0, 0.235, 0.275), "M_Rust", bevel=0.012))
-    for i in range(3):
-        p.append(add_box(f"ServiceVent{i}", (0.44, 0.02, 0.022), (-0.04, 0.252, 0.40 + i * 0.045), "M_Black", bevel=0.006))
-    p.append(add_box("ServiceHandle", (0.05, 0.035, 0.14), (0.26, 0.255, 0.56), "M_Steel_Light", bevel=0.012))
-    p.append(add_sphere("ServiceLed", 0.016, (0.26, 0.258, 0.66), "E_Amber", subdiv=1))
-    # side fins, vents and hazard panels
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"SideFin{s}", (0.095, 0.44, 0.50), (s * 0.465, -0.05, 0.55), "M_Steel", bevel=0.028))
-        p.append(add_box(f"SideFinStripe{s}", (0.03, 0.32, 0.045), (s * 0.517, -0.05, 0.70), "M_Amber", bevel=0.008))
-        for i in range(4):
-            p.append(add_box(f"SideVent{s}_{i}", (0.02, 0.30, 0.024), (s * 0.516, -0.05, 0.40 + i * 0.045), "M_Black", bevel=0.006))
-    _hazard(p, "BaseHazard", -0.44, 0.44, 0.352, 0.037, n=8, w=0.05, h=0.05, tilt=0.6, thick=0.018)
-    # deck (front edge tilted down: ang negative)
-    ang = -0.40
-    p.append(add_box("Deck", (0.98, 0.42, 0.075), (0, 0.13, 0.955), "M_Steel_Dark", rot=(ang, 0, 0), bevel=0.025))
-    oy, oz = _rx(0.0, 0.045, ang)[1], _rx(0.0, 0.045, ang)[2]
-    p.append(add_box("DeckPlate", (0.88, 0.32, 0.022), (0, 0.13 + oy, 0.955 + oz), "M_Rubber", rot=(ang, 0, 0), bevel=0.012))
-    _keys(p, "Key", -0.22, 0.13, 0.955, 5, 3, 0.07, 0.062, "M_White", "M_Amber", alt_idx=(0, 14), ang=ang,
-          size=(0.048, 0.02, 0.036))
-    p.append(add_box("KeyCyan", (0.13, 0.03, 0.038), (-0.22 + 2 * 0.07, 0.13 + _rx(0, -0.062, ang)[1] + 0.02, 0.955 + _rx(0, -0.062, ang)[2]),
-                     "E_Cyan", rot=(ang, 0, 0), bevel=0.008))
-    # trackball + knobs on the right of the deck
-    base_off = _rx(0.0, 0.05, ang)
-    p.append(add_sphere("Trackball", 0.042, (0.33, 0.13 + base_off[1] + 0.01, 0.955 + base_off[2] + 0.02), "M_Steel_Light", subdiv=2))
-    p.append(add_cyl("DeckKnobA", 0.028, 0.035, (0.24, 0.13 + base_off[1], 0.955 + base_off[2] + 0.01), "M_Steel_Dark",
-                     rot=(ang + PI * 0.5, 0, 0), segs=10, bevel=0.006))
-    p.append(add_cyl("DeckKnobB", 0.028, 0.035, (0.165, 0.13 + base_off[1] + 0.055, 0.955 + base_off[2] + 0.022), "M_Amber",
-                     rot=(ang + PI * 0.5, 0, 0), segs=10, bevel=0.006))
-    # speaker grille bars under deck
-    for i in range(4):
-        p.append(add_box(f"DeckGrille{i}", (0.62, 0.02, 0.018), (0, 0.30, 0.80 + i * 0.035), "M_Black", bevel=0.005))
-    # CRT screen housing (leans back: ang positive)
-    lean = 0.20
-    hc = (0.0, -0.055, 1.305)
-    p.append(add_box("ScreenHousing", (0.93, 0.21, 0.50), hc, "M_Steel_Dark", rot=(lean, 0, 0), bevel=0.045))
-    # local offsets from housing centre rotated by lean
-    def sc(off_y, off_z, x=0.0):
-        o = _rx(off_y, off_z, lean)
-        return (hc[0] + x, hc[1] + o[1], hc[2] + o[2])
-    p.append(add_box("ScreenBezel", (0.84, 0.05, 0.415), sc(0.105, 0.0), "M_Black", rot=(lean, 0, 0), bevel=0.022))
-    p.append(add_box("Screen", (0.74, 0.03, 0.335), sc(0.135, 0.005), "Screen", rot=(lean, 0, 0), bevel=0.012))
-    # UI blocks on the CRT
-    p.append(add_box("UiBarTop", (0.58, 0.012, 0.03), sc(0.153, 0.11, -0.05), "M_Black", rot=(lean, 0, 0), bevel=0.004))
-    p.append(add_box("UiBarMid", (0.40, 0.012, 0.028), sc(0.153, 0.05, -0.14), "M_Black", rot=(lean, 0, 0), bevel=0.004))
-    p.append(add_box("UiBarLow", (0.52, 0.012, 0.03), sc(0.153, -0.04, -0.08), "M_Black", rot=(lean, 0, 0), bevel=0.004))
-    p.append(add_box("UiBarLow2", (0.24, 0.012, 0.028), sc(0.153, -0.115, 0.03), "M_Black", rot=(lean, 0, 0), bevel=0.004))
-    p.append(add_box("UiCursor", (0.05, 0.014, 0.034), sc(0.155, -0.115, 0.20), "E_Cyan", rot=(lean, 0, 0), bevel=0.004))
-    # hood / sun visor
-    p.append(add_box("ScreenHood", (0.97, 0.15, 0.045), sc(0.14, 0.265), "M_Steel_Dark", rot=(lean, 0, 0), bevel=0.018))
-    p.append(add_box("HoodAmber", (0.42, 0.03, 0.02), sc(0.212, 0.27), "M_Amber", rot=(lean, 0, 0), bevel=0.006))
-    # painted screen side trims (worn ochre paint instead of neon bars)
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"ScreenSideTrim{s}", (0.032, 0.035, 0.36), sc(0.06, 0.0, s * 0.482), "M_Amber", rot=(lean, 0, 0), bevel=0.01))
-        p.append(add_box(f"HoodBracket{s}", (0.04, 0.12, 0.07), sc(0.10, 0.265, s * 0.44), "M_Steel", rot=(lean, 0, 0), bevel=0.012))
-    # top radio gear: transmitter pod, whip antenna and caged failing amber beacon
-    p.append(add_box("RadioPod", (0.42, 0.20, 0.075), (0.0, -0.16, 1.585), "M_Steel_Dark", rot=(0.15, 0, 0), bevel=0.025))
-    p.append(add_box("RadioPodInset", (0.26, 0.03, 0.045), (0.0, -0.065, 1.585), "M_Olive", rot=(0.15, 0, 0), bevel=0.012))
-    p.append(add_cyl("BeaconHousing", 0.068, 0.06, (0.14, -0.16, 1.632), "M_Steel_Dark", segs=12, bevel=0.012))
-    p.append(add_sphere("BeaconDome", 0.055, (0.14, -0.16, 1.672), "E_Amber", scale=(1.0, 1.0, 0.92), subdiv=2))
-    p.append(add_torus("BeaconCageA", 0.06, 0.008, (0.14, -0.16, 1.67), "M_Steel_Dark", major_segs=14, minor_segs=5))
-    p.append(add_torus("BeaconCageB", 0.06, 0.008, (0.14, -0.16, 1.67), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), major_segs=14, minor_segs=5))
-    p.append(add_cyl("RadioAntennaBase", 0.028, 0.07, (-0.16, -0.22, 1.655), "M_Steel_Light", segs=8))
-    p.append(add_tube("RadioAntenna", [(-0.16, -0.22, 1.68), (-0.175, -0.235, 1.76), (-0.185, -0.24, 1.83)],
-                      [0.011, 0.007, 0.004], "M_Steel_Light", sides=6, samples=3))
-    p.append(add_tube("RadioAntCable", [(0.02, -0.19, 1.63), (0.06, -0.25, 1.58), (0.10, -0.24, 1.52), (0.16, -0.19, 1.49)],
-                      0.014, "M_Rubber", sides=6, samples=3))
-    p.append(add_clump("BeaconRust", (0.14, -0.10, 1.60), (0.10, 0.07, 0.03), "M_Rust", seed=45, blobs=2))
-    # back cable bundle + vent
-    p.append(add_tube("BackCableA", [(0.20, 0.14, 0.72), (0.26, -0.02, 0.82), (0.30, -0.2, 1.02), (0.24, -0.2, 1.13)],
-                      0.03, "M_Rubber", sides=8, samples=4))
-    p.append(add_tube("BackCableB", [(-0.18, 0.14, 0.72), (-0.25, -0.04, 0.80), (-0.31, -0.2, 1.0), (-0.25, -0.2, 1.12)],
-                      0.026, "M_Rubber", sides=8, samples=4))
-    for i in range(4):
-        p.append(add_box(f"BackVent{i}", (0.56, 0.02, 0.026), (0.0, -0.295, 0.42 + i * 0.048), "M_Black", bevel=0.006))
-    p.append(add_box("BackPanel", (0.74, 0.035, 0.50), (0.0, -0.285, 0.56), "M_Steel", bevel=0.022))
-    p.append(add_box("BackPanelTeal", (0.46, 0.03, 0.12), (0.0, -0.305, 0.78), "M_Teal_Paint", bevel=0.016))
-    p.append(bolts("BaseBolt", [(-0.49, 0.33, 0.07), (0.49, 0.33, 0.07), (-0.49, -0.33, 0.07), (0.49, -0.33, 0.07)], "Z", radius=0.022, height=0.02))
-    # --- bunker weathering: moss creeping over the base, rust drips, grime patches --------
-    p.append(add_clump("BaseMossL", (-0.40, 0.27, 0.085), (0.24, 0.18, 0.075), "M_Moss_Dark", seed=41, blobs=4))
-    p.append(add_clump("BaseMossR", (0.44, -0.24, 0.085), (0.18, 0.22, 0.06), "M_Moss", seed=42, blobs=3))
-    p.append(add_clump("SideLichen", (0.50, -0.22, 1.02), (0.045, 0.16, 0.09), "M_Lichen", seed=46, blobs=3))
-    p.append(add_streak("ServiceRust", (0.245, 0.253, 0.74), 0.22, width=0.05, thick=0.02, mat="M_Rust", seed=43))
-    p.append(add_streak("PedRustR", (-0.30, 0.243, 0.86), 0.16, width=0.04, thick=0.018, mat="M_Rust_Dark", seed=44))
-    p.append(add_box("HoodTape", (0.22, 0.025, 0.05), (-0.22, 0.30, 1.585), "M_Khaki", rot=(lean, 0.1, 0.0), bevel=0.008))
-    join(p, "Terminal_Hub", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
 
 
-# ---------------------------------------------------------------------------
-# terminal_vending
-# ---------------------------------------------------------------------------
-
-def _terminal_vending():
-    reset("terminal_vending", meta={
-        "category": "facility_kit",
-        "description": "Old military/industrial supply dispenser: olive-drab cabinet, murky glass front "
-                       "with dusty shelves and cans/vials, card reader + analog keypad, chipped hazard "
-                       "band, failing amber header sign. ~1.0 x 0.86 x 1.95 m, front -Z, origin floor centre.",
-        "notes": "Glass uses alpha-blended M_Glass; dim interior strips E_White; header sign E_Amber.",
-    })
-    p = []
-    # skid + cabinet
-    p.append(add_box("BaseSkid", (1.0, 0.78, 0.08), (0, 0.0, 0.04), "M_Steel_Dark", bevel=0.022))
-    p.append(add_box("Cabinet", (0.96, 0.72, 1.78), (0, -0.02, 0.97), "M_Olive", bevel=0.05))
-    p.append(add_box("TopCap", (1.0, 0.76, 0.085), (0, -0.02, 1.905), "M_Steel_Dark", bevel=0.03))
-    # front pillar frame
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"FrontPillar{s}", (0.075, 0.06, 1.46), (s * 0.443, 0.345, 1.09), "M_Steel_Dark", bevel=0.02))
-    p.append(add_box("FrontHeader", (0.92, 0.06, 0.20), (0, 0.345, 1.76), "M_Steel_Dark", bevel=0.022))
-    p.append(add_box("FrontBottomPanel", (0.92, 0.06, 0.50), (0, 0.345, 0.44), "M_Steel_Dark", bevel=0.022))
-    # header sign + price display
-    p.append(add_box("HeaderSign", (0.60, 0.03, 0.085), (-0.05, 0.382, 1.79), "E_Amber", bevel=0.012))
-    p.append(add_box("HeaderPriceDisplay", (0.17, 0.03, 0.10), (0.33, 0.382, 1.78), "Screen", bevel=0.01))
-    p.append(add_box("HeaderTrim", (0.76, 0.03, 0.022), (0, 0.385, 1.705), "M_Steel_Light", bevel=0.006))
-    # display interior
-    p.append(add_box("InteriorBack", (0.70, 0.04, 1.12), (-0.055, 0.19, 1.06), "M_Black", bevel=0.01))
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"InteriorGlowBar{s}", (0.028, 0.035, 1.08), (-0.055 + s * 0.325, 0.23, 1.06), "E_White", bevel=0.008))
-    shelf_z = [0.58, 0.82, 1.06, 1.30]
-    for z in shelf_z:
-        p.append(add_box("Shelf", (0.68, 0.20, 0.026), (-0.055, 0.255, z), "M_Steel_Light", bevel=0.008))
-        p.append(add_box("ShelfTrim", (0.67, 0.02, 0.03), (-0.055, 0.355, z + 0.004), "M_Amber", bevel=0.006))
-    # products on shelves (med canisters + boxes + glowing vials)
-    prod_mats = ["M_White", "M_Amber", "M_Rust", "M_Teal_Paint", "M_Steel_Light", "E_Green"]
-    for si, z in enumerate(shelf_z):
-        for k in range(6):
-            x = -0.32 + k * 0.107
-            m = prod_mats[(si * 2 + k * 3) % len(prod_mats)]
-            if (si + k) % 3 == 0:
-                p.append(add_cyl(f"Canister{si}_{k}", 0.032, 0.13, (x, 0.24, z + 0.085), "M_White" if m == "E_Green" else m,
-                                 segs=8, bevel=0.008))
-                p.append(add_cyl(f"CanCap{si}_{k}", 0.026, 0.03, (x, 0.24, z + 0.16), "M_Steel_Light" if m == "E_Green" else "M_Steel_Dark",
-                                 segs=8))
-                if m == "E_Green":
-                    p.append(add_cyl(f"CanGlow{si}_{k}", 0.034, 0.03, (x, 0.24, z + 0.10), "E_Green", segs=8))
-            else:
-                h = 0.13 + 0.03 * ((k + si) % 3) * 0.5
-                p.append(add_box(f"Product{si}_{k}", (0.078, 0.10, h), (x, 0.24, z + 0.016 + h * 0.5), m, bevel=0.012))
-                p.append(add_box(f"ProductLabel{si}_{k}", (0.05, 0.015, h * 0.5), (x, 0.295, z + 0.016 + h * 0.55),
-                                 "M_Black" if m != "M_White" else "M_Amber", bevel=0.004))
-    # glass pane + frame
-    p.append(add_box("Glass", (0.70, 0.022, 1.16), (-0.055, 0.362, 1.07), "M_Glass", bevel=0.006))
-    p.append(add_box("GlassFrameTop", (0.76, 0.05, 0.05), (-0.055, 0.372, 1.665), "M_Steel_Dark", bevel=0.015))
-    p.append(add_box("GlassFrameBottom", (0.76, 0.05, 0.05), (-0.055, 0.372, 0.505), "M_Steel_Dark", bevel=0.015))
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"GlassFrameSide{s}", (0.045, 0.05, 1.16), (-0.055 + s * 0.385, 0.372, 1.085), "M_Steel_Dark", bevel=0.014))
-    # consumption flap below the window
-    p.append(add_box("FlapRecess", (0.56, 0.05, 0.17), (-0.055, 0.365, 0.42), "M_Black", bevel=0.018))
-    p.append(add_box("Flap", (0.48, 0.04, 0.12), (-0.055, 0.40, 0.415), "M_Steel", rot=(0.22, 0, 0), bevel=0.015))
-    p.append(add_box("FlapLip", (0.60, 0.035, 0.026), (-0.055, 0.385, 0.505), "M_Steel_Light", bevel=0.008))
-    # hazard band bottom
-    _hazard(p, "Hazard", -0.40, 0.40, 0.397, 0.19, n=9, w=0.055, h=0.17, tilt=0.6)
-    p.append(add_box("HazardBacking", (0.86, 0.02, 0.19), (0, 0.377, 0.19), "M_Black", bevel=0.01))
-    # control column (right pillar): reader, keypad, LEDs
-    p.append(add_box("ControlPlate", (0.098, 0.03, 0.62), (0.40, 0.39, 1.27), "M_Steel", bevel=0.014))
-    p.append(add_box("ReaderSlot", (0.07, 0.02, 0.016), (0.40, 0.41, 1.50), "E_Amber", bevel=0.004))
-    p.append(add_box("ReaderGlow", (0.07, 0.02, 0.06), (0.40, 0.41, 1.42), "Screen", bevel=0.008))
-    _keys(p, "PadKey", 0.40, 0.408, 1.28, 3, 3, 0.032, 0.048, "M_Steel_Light", "M_Amber", alt_idx=(4,), plane="XY",
-          size=(0.026, 0.02, 0.038))
-    p.append(add_sphere("ColLedA", 0.012, (0.40, 0.412, 1.09), "E_Green", subdiv=1))
-    p.append(add_sphere("ColLedB", 0.012, (0.40, 0.412, 1.06), "E_Red", subdiv=1))
-    p.append(add_cyl("Handle", 0.018, 0.52, (0.465, 0.40, 1.08), "M_Steel_Light", segs=8, bevel=0.006))
-    for z in (0.84, 1.32):
-        p.append(add_box("HandleBracket", (0.05, 0.06, 0.05), (0.445, 0.385, z), "M_Steel_Dark", bevel=0.01))
-    # side armor ribs + bolts
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"SideArmor{s}", (0.04, 0.56, 0.74), (s * 0.487, -0.02, 0.56), "M_Steel_Dark", bevel=0.02))
-        p.append(add_box(f"SideStripe{s}", (0.03, 0.44, 0.055), (s * 0.51, -0.02, 0.87), "M_Amber", bevel=0.01))
-        p.append(add_box(f"SideVentPanel{s}", (0.03, 0.40, 0.42), (s * 0.493, -0.02, 1.32), "M_Steel_Dark", bevel=0.02))
-        for i in range(4):
-            p.append(add_box(f"SideVentSlat{s}_{i}", (0.02, 0.34, 0.03), (s * 0.512, -0.02, 1.18 + i * 0.09), "M_Black", bevel=0.006))
-    # rear compressor bulge + vents
-    p.append(add_box("RearBulge", (0.66, 0.10, 0.82), (0, -0.40, 0.60), "M_Steel_Dark", bevel=0.035))
-    for i in range(5):
-        p.append(add_box(f"RearVent{i}", (0.50, 0.02, 0.03), (0, -0.452, 0.30 + i * 0.06), "M_Black", rot=(0.35, 0, 0), bevel=0.008))
-    p.append(add_tube("PowerCable", [(-0.22, -0.40, 0.25), (-0.30, -0.46, 0.12), (-0.42, -0.48, 0.04), (-0.55, -0.50, 0.02)],
-                      0.026, "M_Rubber", sides=8, samples=4))
-    # --- bunker weathering: moss at base, rust drips, fading stencil plate, grime -------------
-    p.append(add_clump("BaseMossL", (-0.40, 0.33, 0.085), (0.21, 0.14, 0.075), "M_Moss_Dark", seed=51, blobs=4))
-    p.append(add_clump("BaseMossR", (0.42, -0.20, 0.085), (0.15, 0.22, 0.06), "M_Moss", seed=52, blobs=3))
-    p.append(add_streak("FlapRust", (-0.20, 0.392, 0.505), 0.20, width=0.055, thick=0.02, mat="M_Rust", seed=53))
-    p.append(add_streak("PillarRust", (0.462, 0.378, 1.52), 0.30, width=0.045, thick=0.02, mat="M_Rust_Dark", seed=54))
-    p.append(add_streak("HazardRust", (0.20, 0.395, 0.20), 0.11, width=0.05, thick=0.02, mat="M_Rust", seed=55))
-    p.append(add_box("StencilPlate", (0.32, 0.02, 0.10), (0.14, 0.382, 0.63), "M_White", bevel=0.01))
-    p.append(add_box("StencilBarA", (0.22, 0.012, 0.02), (0.14, 0.394, 0.65), "M_Black", bevel=0.004))
-    p.append(add_box("StencilBarB", (0.15, 0.012, 0.02), (0.105, 0.394, 0.615), "M_Black", bevel=0.004))
-    p.append(add_box("TopTape", (0.26, 0.03, 0.03), (-0.25, 0.30, 1.705), "M_Khaki", rot=(0.0, 0.06, 0.0), bevel=0.006))
-    join(p, "Terminal_Vending", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
 
 
-# ---------------------------------------------------------------------------
-# console_coop
-# ---------------------------------------------------------------------------
-
-def _console_coop():
-    reset("console_coop", meta={
-        "category": "facility_kit",
-        "description": "Dual-handle co-op sync console pedestal: A (E_Cyan) and B (E_Amber) glowing "
-                       "pads, twin grip levers per station, central sync orb (E_Teal), status screens "
-                       "(material 'Screen'). ~1.1 x 0.72 x 1.42 m, front -Z, origin floor centre.",
-        "notes": "Materials E_Cyan = station A glow, E_Amber = station B glow, E_Teal = sync core.",
-    })
-    p = []
-    # base + hazard chevrons
-    p.append(add_box("BasePlate", (1.1, 0.70, 0.10), (0, 0, 0.05), "M_Steel_Dark", bevel=0.028))
-    _hazard(p, "BaseHazardL", -0.50, -0.08, 0.352, 0.05, n=2, w=0.075, h=0.07, tilt=0.62, thick=0.018)
-    _hazard(p, "BaseHazardR", 0.08, 0.50, 0.352, 0.05, n=2, w=0.075, h=0.07, tilt=0.62, thick=0.018)
-    p.append(add_box("BaseHazardBack", (0.14, 0.02, 0.06), (0.0, 0.352, 0.05), "M_Black", bevel=0.006))
-    # pedestal column
-    p.append(add_box("PedestalCore", (0.72, 0.50, 0.70), (0, -0.02, 0.47), "M_Steel_Dark", bevel=0.04))
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"PedestalWing{s}", (0.10, 0.42, 0.58), (s * 0.385, -0.02, 0.45), "M_Teal_Paint", bevel=0.026))
-        p.append(add_box(f"PedestalWingTrim{s}", (0.035, 0.30, 0.30), (s * 0.44, -0.02, 0.46), "M_Steel", bevel=0.016))
-        p.append(add_box(f"StationStrip{s}", (0.042, 0.03, 0.52), (s * 0.10, 0.255, 0.50), "M_Teal_Paint" if s < 0 else "M_Amber",
-                         bevel=0.01))
-    p.append(add_box("PedestalSpine", (0.10, 0.05, 0.56), (0, 0.25, 0.48), "M_Steel", bevel=0.016))
-    for i in range(4):
-        p.append(add_box(f"PedVent{i}", (0.44, 0.02, 0.024), (0, 0.26, 0.20 + i * 0.042), "M_Black", bevel=0.006))
-    # slanted control deck
-    ang = -0.30
-    deck_c = (0.0, 0.03, 0.925)
-    p.append(add_box("Deck", (1.06, 0.58, 0.085), deck_c, "M_Steel_Dark", rot=(ang, 0, 0), bevel=0.03))
-    po = _rx(0.0, 0.05, ang)
-    p.append(add_box("DeckSurface", (0.99, 0.46, 0.022), (0, deck_c[1] + po[1], deck_c[2] + po[2]), "M_Rubber",
-                     rot=(ang, 0, 0), bevel=0.014))
-    lip_o = _rx(0.275, 0.0, ang)
-    p.append(add_box("DeckFrontLip", (1.02, 0.05, 0.05), (0.0, deck_c[1] + lip_o[1], deck_c[2] + lip_o[2]), "M_Steel_Light",
-                     rot=(ang, 0, 0), bevel=0.014))
-    # A/B stations: glow pad (front), dual levers (behind)
-    for s, glow, tag in ((-1.0, "E_Cyan", "A"), (1.0, "E_Amber", "B")):
-        xc = s * 0.29
-        # pad local offset on the deck: y_local = +0.12
-        po_pad = _rx(0.13, 0.068, ang)
-        pc = (xc, deck_c[1] + po_pad[1], deck_c[2] + po_pad[2])
-        p.append(add_torus(f"PadBezel{tag}", 0.112, 0.022, pc, "M_Steel_Light", rot=(ang + PI * 0.5, 0, 0), major_segs=22, minor_segs=6))
-        p.append(add_cyl(f"PadGlow{tag}", 0.098, 0.028, pc, glow, rot=(ang + PI * 0.5, 0, 0), segs=18, bevel=0.008))
-        p.append(add_cyl(f"PadCenter{tag}", 0.042, 0.036, (pc[0], pc[1] + 0.004, pc[2] + 0.004), "M_Steel_Dark",
-                         rot=(ang + PI * 0.5, 0, 0), segs=12, bevel=0.008))
-        for k in range(4):
-            a = k * PI * 0.5 + PI * 0.25
-            p.append(add_box(f"PadTick{tag}{k}", (0.03, 0.015, 0.012),
-                             (pc[0] + math.cos(a) * 0.146, pc[1] + math.sin(a) * 0.146 * math.cos(ang) + 0.006,
-                              pc[2] + math.sin(a) * 0.146 * math.sin(ang) + 0.02),
-                             "M_Steel_Light", rot=(ang, 0, a), bevel=0.004))
-        # dual grip levers
-        for li, lx in enumerate((-0.075, 0.075)):
-            po_l = _rx(-0.10, 0.06, ang)
-            base = Vector((xc + lx, deck_c[1] + po_l[1], deck_c[2] + po_l[2]))
-            top = base + Vector((0.0, 0.075, 0.235))
-            p.append(add_cyl(f"LeverBoot{tag}{li}", 0.042, 0.055, base + Vector((0, 0.0, 0.02)), "M_Steel_Dark",
-                             rot=(0.30, 0, 0), segs=10, bevel=0.008))
-            p.append(add_tube(f"LeverShaft{tag}{li}", [base + Vector((0, 0.02, 0.02)), base + Vector((0, 0.045, 0.13)), top],
-                              [0.023, 0.022, 0.026], "M_Steel_Light", sides=8, samples=3))
-            p.append(add_cyl(f"LeverGrip{tag}{li}", 0.034, 0.17, top, "M_Rubber", rot=(0.0, PI * 0.5, 0.0), segs=12, bevel=0.012))
-            p.append(add_cyl(f"LeverCapIn{tag}{li}", 0.036, 0.03, top + Vector((-0.095, 0, 0)), "M_Steel_Dark",
-                             rot=(0.0, PI * 0.5, 0.0), segs=10, bevel=0.006))
-            p.append(add_cyl(f"LeverCapOut{tag}{li}", 0.036, 0.03, top + Vector((0.095, 0, 0)), "M_Steel_Dark",
-                             rot=(0.0, PI * 0.5, 0.0), segs=10, bevel=0.006))
-            p.append(add_sphere(f"LeverLed{tag}{li}", 0.014, top + Vector((0.0, 0.0, 0.04)), glow, subdiv=1))
-    # rear riser with status displays
-    p.append(add_box("Riser", (0.98, 0.16, 0.30), (0, -0.20, 1.075), "M_Steel_Dark", rot=(0.16, 0, 0), bevel=0.03))
-    for s, glow, tag in ((-1.0, "E_Cyan", "A"), (1.0, "E_Amber", "B")):
-        p.append(add_box(f"StatusBezel{tag}", (0.27, 0.04, 0.135), (s * 0.32, -0.128, 1.14), "M_Black", rot=(0.16, 0, 0), bevel=0.014))
-        p.append(add_box(f"StatusScreen{tag}", (0.225, 0.025, 0.095), (s * 0.32, -0.108, 1.143), "Screen", rot=(0.16, 0, 0), bevel=0.008))
-        p.append(add_box(f"StatusLed{tag}", (0.16, 0.025, 0.022), (s * 0.32, -0.115, 1.035), glow, rot=(0.16, 0, 0), bevel=0.006))
-        p.append(add_box(f"RiserStripe{tag}", (0.05, 0.03, 0.22), (s * 0.46, -0.17, 1.07), "M_Amber", rot=(0.16, 0, 0), bevel=0.008))
-    # central sync orb on a rising post
-    p.append(add_box("SyncPost", (0.11, 0.12, 0.34), (0, -0.14, 1.17), "M_Steel_Dark", rot=(0.16, 0, 0), bevel=0.025))
-    p.append(add_cyl("SyncCradle", 0.07, 0.07, (0, -0.10, 1.345), "M_Steel_Light", rot=(PI * 0.5, 0, 0), segs=12, bevel=0.01))
-    p.append(add_sphere("SyncCore", 0.072, (0, -0.05, 1.36), "E_Teal", subdiv=3))
-    p.append(add_torus("SyncHaloA", 0.105, 0.014, (0, -0.05, 1.36), "M_Steel_Light", rot=(0.35, 0.0, 0.0), major_segs=22, minor_segs=6))
-    p.append(add_torus("SyncHaloB", 0.118, 0.012, (0, -0.05, 1.36), "E_White", rot=(PI * 0.5 + 0.2, 0.0, 0.4), major_segs=22, minor_segs=6))
-    for k in range(3):
-        a = k * TAU / 3.0
-        p.append(add_box(f"SyncProng{k}", (0.02, 0.02, 0.085),
-                         (math.cos(a) * 0.115, -0.05 + math.sin(a) * 0.115 * math.sin(0.35), 1.36 + math.sin(a) * 0.115 * math.cos(0.35)),
-                         "M_Steel_Light", rot=(0.35, 0, a), bevel=0.005))
-    # back cables + vents
-    p.append(add_tube("CableA", [(-0.26, 0.18, 0.70), (-0.35, 0.02, 0.74), (-0.38, -0.24, 0.86), (-0.3, -0.3, 0.96)],
-                      0.032, "M_Rubber", sides=8, samples=4))
-    p.append(add_tube("CableB", [(0.26, 0.18, 0.68), (0.36, 0.0, 0.72), (0.4, -0.24, 0.84), (0.32, -0.3, 0.95)],
-                      0.032, "M_Rubber", sides=8, samples=4))
-    p.append(add_box("RearPanel", (0.66, 0.04, 0.42), (0, -0.275, 0.46), "M_Steel", bevel=0.022))
-    for i in range(4):
-        p.append(add_box(f"RearVent{i}", (0.5, 0.02, 0.028), (0, -0.30, 0.36 + i * 0.055), "M_Black", bevel=0.008))
-    # --- bunker weathering: moss over the base, rust drips down the pedestal, slime puddle -----
-    p.append(add_clump("BaseMossL", (-0.46, 0.25, 0.09), (0.20, 0.15, 0.07), "M_Moss_Dark", seed=61, blobs=4))
-    p.append(add_clump("BaseMossR", (0.40, 0.24, 0.09), (0.18, 0.14, 0.06), "M_Moss", seed=62, blobs=3))
-    p.append(add_streak("PedRustA", (0.31, 0.256, 0.78), 0.26, width=0.05, thick=0.02, mat="M_Rust", seed=63))
-    p.append(add_streak("PedRustB", (-0.33, 0.235, 0.74), 0.20, width=0.04, thick=0.018, mat="M_Rust_Dark", seed=64))
-    p.append(add_box("DeckTape", (0.18, 0.03, 0.05), (-0.36, 0.30, 0.845), "M_Khaki", rot=(0.0, 0.12, 0.1), bevel=0.008))
-    p.append(add_puddle("CoopPuddle", (0.05, 0.40, 0.004), 0.24, 0.11, "M_Slime", seed=65))
-    join(p, "Console_Coop", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
 
 
-# ---------------------------------------------------------------------------
-# supply_cache (two nodes: Cache_Body + hinged Cache_Lid)
-# ---------------------------------------------------------------------------
 
-def _supply_cache():
-    reset("supply_cache", meta={
-        "category": "facility_kit",
-        "description": "Olive-drab armoured keycard supply cache crate ~1.0 x 0.83 x 0.85 m with rusted "
-                       "steel corners, hazard band and grime. Nodes: Cache_Body (origin floor centre) and "
-                       "Cache_Lid (pivot at rear hinge, Godot (0, 0.665, 0.415)).",
-        "notes": "Rotate Cache_Lid.rotation.x to -1.25 rad to open. Beacon E_Amber, reader E_Cyan, "
-                 "inner E_Green plate revealed when opened.",
-    })
-    body, lid = [], []
-    # body
-    body.append(add_box("Skid", (1.0, 0.80, 0.07), (0, 0, 0.035), "M_Steel_Dark", bevel=0.02))
-    for s in (-1.0, 1.0):
-        body.append(add_box(f"SkidRail{s}", (0.12, 0.82, 0.035), (s * 0.36, 0, 0.0175), "M_Rubber", bevel=0.008))
-    body.append(add_box("Shell", (0.94, 0.74, 0.56), (0, 0, 0.36), "M_Olive", bevel=0.045))
-    for s in (-1.0, 1.0):
-        body.append(add_box(f"SidePanel{s}", (0.045, 0.60, 0.44), (s * 0.475, 0, 0.36), "M_Teal_Paint", bevel=0.022))
-        body.append(add_box(f"SideRib{s}", (0.03, 0.08, 0.46), (s * 0.497, 0, 0.36), "M_Steel", bevel=0.012))
-        for sy in (-1.0, 1.0):
-            body.append(add_box(f"CornerPost{s}_{sy}", (0.085, 0.085, 0.58), (s * 0.435, sy * 0.335, 0.36), "M_Steel", bevel=0.022))
-    body.append(add_box("BandLow", (0.97, 0.77, 0.045), (0, 0, 0.15), "M_Steel", bevel=0.014))
-    body.append(add_box("BandHigh", (0.97, 0.77, 0.045), (0, 0, 0.585), "M_Steel", bevel=0.014))
-    # front lock panel
-    body.append(add_box("LockPanel", (0.36, 0.055, 0.27), (0, 0.378, 0.40), "M_Steel_Dark", bevel=0.022))
-    body.append(add_box("ReaderFace", (0.16, 0.03, 0.20), (-0.075, 0.408, 0.41), "M_Black", bevel=0.018))
-    body.append(add_box("ReaderSlot", (0.108, 0.022, 0.022), (-0.075, 0.427, 0.462), "E_Cyan", bevel=0.006))
-    body.append(add_box("ReaderScreen", (0.10, 0.02, 0.055), (-0.075, 0.427, 0.375), "Screen", bevel=0.008))
-    _keys(body, "LockKey", 0.095, 0.436, 0.40, 3, 3, 0.038, 0.058, "M_Steel_Light", "M_Amber", alt_idx=(1, 5, 7), plane="XY",
-          size=(0.03, 0.02, 0.042))
-    for k, (x, z, m) in enumerate(((-0.17, 0.49, "E_Amber"), (-0.14, 0.49, "E_Cyan"), (0.17, 0.49, "E_Green"))):
-        body.append(add_sphere(f"LockLed{k}", 0.013, (x, 0.415, z), m, subdiv=1))
-    # front latches + hazard band
-    for s in (-1.0, 1.0):
-        body.append(add_box(f"Latch{s}", (0.07, 0.06, 0.13), (s * 0.31, 0.385, 0.605), "M_Steel_Light", bevel=0.016))
-        body.append(add_box(f"LatchBase{s}", (0.11, 0.05, 0.05), (s * 0.31, 0.378, 0.555), "M_Steel_Dark", bevel=0.012))
-    body.append(add_box("HazardBacking", (0.86, 0.02, 0.15), (0, 0.376, 0.275), "M_Black", bevel=0.008))
-    _hazard(body, "Hazard", -0.39, 0.39, 0.392, 0.275, n=8, w=0.055, h=0.13, tilt=0.6, thick=0.02)
-    # side handles
-    for s in (-1.0, 1.0):
-        body.append(add_cyl(f"SideHandle{s}", 0.02, 0.26, (s * 0.515, 0.0, 0.36), "M_Steel_Light", segs=8))
-        for sy in (-0.11, 0.11):
-            body.append(add_box(f"HandleBracket{s}_{sy}", (0.05, 0.045, 0.06), (s * 0.497, sy, 0.36), "M_Steel_Dark", bevel=0.01))
-    # inner glow plate (visible when lid opens)
-    body.append(add_box("InnerGlow", (0.76, 0.56, 0.02), (0, 0, 0.636), "E_Green", bevel=0.008))
-    body.append(add_box("InnerRim", (0.88, 0.68, 0.03), (0, 0, 0.632), "M_Steel", bevel=0.01))
-    # bunker weathering on the body: moss at the base, rust drip on the lock panel, mud on the skid
-    body.append(add_clump("BaseMossL", (-0.42, 0.33, 0.08), (0.20, 0.14, 0.07), "M_Moss_Dark", seed=71, blobs=4))
-    body.append(add_clump("BaseMossR", (0.43, -0.25, 0.08), (0.15, 0.22, 0.06), "M_Moss", seed=72, blobs=3))
-    body.append(add_streak("LockRust", (-0.163, 0.408, 0.52), 0.13, width=0.035, thick=0.016, mat="M_Rust", seed=73))
-    body.append(add_clump("SkidMud", (0.34, 0.40, 0.055), (0.15, 0.06, 0.06), "M_Rust_Dark", seed=74, blobs=2))
-    body.append(add_box("CacheTape", (0.20, 0.03, 0.045), (0.30, 0.386, 0.36), "M_Khaki", rot=(0.0, -0.15, 0.0), bevel=0.006))
-    # lid
-    lid.append(add_box("LidRim", (1.0, 0.82, 0.04), (0, 0, 0.665), "M_Steel", bevel=0.014))
-    lid.append(add_box("LidTop", (0.98, 0.80, 0.10), (0, 0, 0.725), "M_Olive", bevel=0.035))
-    for x in (-0.29, 0.0, 0.29):
-        lid.append(add_box(f"LidRib{x}", (0.075, 0.72, 0.036), (x, -0.02, 0.787), "M_Steel", bevel=0.012))
-    lid.append(add_box("LidPlate", (0.84, 0.16, 0.03), (0, 0.27, 0.785), "M_Teal_Paint", bevel=0.012))
-    lid.append(add_box("BeaconHousing", (0.30, 0.15, 0.05), (0, 0.10, 0.805), "M_Steel_Dark", bevel=0.014))
-    lid.append(add_box("Beacon", (0.23, 0.085, 0.028), (0, 0.10, 0.84), "E_Amber", bevel=0.008))
-    for x in (-0.30, 0.30):
-        lid.append(add_cyl(f"Hinge{x}", 0.038, 0.13, (x, -0.405, 0.665), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=10, bevel=0.008))
-    lid.append(add_cyl("LidHandle", 0.019, 0.26, (0, 0.425, 0.705), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=8))
-    for x in (-0.12, 0.12):
-        lid.append(add_box(f"LidHandleBracket{x}", (0.045, 0.05, 0.05), (x, 0.405, 0.70), "M_Steel_Dark", bevel=0.01))
-    # hazard amber chevrons on lid front edge
-    _hazard(lid, "LidHazard", -0.36, 0.36, 0.43, 0.655, n=8, w=0.05, h=0.035, tilt=0.6, thickness=0.02) if False else None
-    for i in range(7):
-        lid.append(add_box(f"LidHazard{i}", (0.05, 0.022, 0.032), (-0.33 + i * 0.11, 0.432, 0.655), "M_Amber",
-                           rot=(0.0, 0.6, 0.0), bevel=0.006))
-    lid.append(add_clump("LidMoss", (-0.28, 0.22, 0.778), (0.20, 0.16, 0.035), "M_Moss_Dark", seed=75, blobs=3))
-    lid.append(add_streak("LidRust", (0.17, 0.402, 0.79), 0.11, width=0.045, thick=0.02, mat="M_Rust", seed=76))
-    join(body, "Cache_Body", pivot=(0.0, 0.0, 0.0))
-    join(lid, "Cache_Lid", pivot=(0.0, -0.405, 0.665))
-    return finish_asset()
+
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -710,64 +325,7 @@ def _blast_door_frame():
     return finish_asset()
 
 
-# ---------------------------------------------------------------------------
-# override_panel (wall mounted; origin on mounting plane centre; front +Y Blender)
-# ---------------------------------------------------------------------------
 
-def _override_panel():
-    reset("override_panel", meta={
-        "category": "facility_kit",
-        "description": "Wall/post-mounted emergency hack panel 0.45 x 0.70 m, 0.26 m deep. Origin on "
-                       "the mounting plane centre (back at Godot z=0, front faces -Z, extends to "
-                       "z=-0.26; height -0.35..+0.35).",
-        "notes": "MTG: place at wall surface + 0.02 m out. 'Screen' hack display, E_Amber beacon + strips.",
-    })
-    p = []
-    # backplate + mounting ears
-    p.append(add_box("BackPlate", (0.45, 0.06, 0.70), (0, 0.03, 0.0), "M_Steel_Dark", bevel=0.025))
-    for sx in (-1.0, 1.0):
-        for sz in (-1.0, 1.0):
-            p.append(add_box(f"MountEar{sx}_{sz}", (0.09, 0.045, 0.09), (sx * 0.175, 0.024, sz * 0.29), "M_Steel", bevel=0.014))
-            p.append(add_cyl(f"MountBolt{sx}_{sz}", 0.022, 0.022, (sx * 0.175, 0.05, sz * 0.29), "M_Steel_Light",
-                             rot=(PI * 0.5, 0, 0), segs=6))
-    # housing
-    p.append(add_box("Housing", (0.36, 0.11, 0.56), (0, 0.105, 0.01), "M_Teal_Paint", bevel=0.03))
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"SideRail{s}", (0.035, 0.05, 0.50), (s * 0.178, 0.145, 0.0), "M_Steel_Dark", bevel=0.014))
-        p.append(add_box(f"SideGlow{s}", (0.028, 0.035, 0.34), (s * 0.197, 0.152, 0.06), "E_Amber", bevel=0.01))
-    # screen
-    p.append(add_box("ScreenBezel", (0.28, 0.035, 0.165), (0, 0.172, 0.175), "M_Black", bevel=0.016))
-    p.append(add_box("Screen", (0.235, 0.025, 0.12), (0, 0.19, 0.175), "Screen", bevel=0.008))
-    p.append(add_box("ScreenBar", (0.16, 0.012, 0.018), (-0.025, 0.203, 0.20), "M_Black", bevel=0.004))
-    p.append(add_box("ScreenBar2", (0.11, 0.012, 0.018), (-0.05, 0.203, 0.16), "M_Black", bevel=0.004))
-    # keypad
-    p.append(add_box("PadPlate", (0.26, 0.03, 0.17), (0, 0.172, -0.005), "M_Steel", bevel=0.014))
-    _keys(p, "PadKey", 0.0, 0.196, -0.005, 3, 4, 0.068, 0.036, "M_Steel_Light", "M_Amber", alt_idx=(0, 11), plane="XY",
-          size=(0.05, 0.022, 0.026))
-    # beacon on top
-    p.append(add_cyl("BeaconBase", 0.06, 0.06, (0, 0.12, 0.325), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=12, bevel=0.01))
-    p.append(add_sphere("BeaconDome", 0.052, (0, 0.16, 0.325), "E_Amber", scale=(1.0, 0.9, 1.0), subdiv=2))
-    p.append(add_torus("BeaconCage", 0.058, 0.008, (0, 0.155, 0.325), "M_Steel_Dark", rot=(0.0, 0.0, 0.0), major_segs=14, minor_segs=5))
-    p.append(add_torus("BeaconCage2", 0.058, 0.008, (0, 0.155, 0.325), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), major_segs=14, minor_segs=5))
-    # pull handle / emergency lever
-    p.append(add_cyl("LeverBoot", 0.032, 0.05, (0, 0.185, -0.23), "M_Steel_Dark", rot=(PI * 0.5, 0, 0), segs=10, bevel=0.008))
-    p.append(add_cyl("LeverShaft", 0.02, 0.09, (0, 0.225, -0.23), "M_Steel_Light", rot=(PI * 0.5, 0, 0), segs=8))
-    p.append(add_cyl("LeverGrip", 0.023, 0.19, (0, 0.275, -0.23), "M_RedPaint", rot=(0, PI * 0.5, 0), segs=10, bevel=0.008))
-    for s in (-1.0, 1.0):
-        p.append(add_cyl(f"LeverCap{s}", 0.026, 0.028, (s * 0.10, 0.275, -0.23), "M_Amber", rot=(0, PI * 0.5, 0), segs=10, bevel=0.006))
-    # junction box + cable below
-    p.append(add_box("JunctionBox", (0.11, 0.09, 0.13), (0.20, 0.065, -0.21), "M_Steel_Dark", bevel=0.02))
-    p.append(add_tube("PanelCable", [(0.20, 0.07, -0.275), (0.24, 0.09, -0.34), (0.29, 0.07, -0.41), (0.30, 0.04, -0.5)],
-                      0.02, "M_Rubber", sides=6, samples=4))
-    p.append(add_tube("PanelCableB", [(-0.13, 0.06, -0.335), (-0.16, 0.08, -0.40), (-0.23, 0.06, -0.45)], 0.016,
-                      "M_Rubber", sides=6, samples=3))
-    # weathered field panel: rust drips under the beacon, moss in the lower corner, tape patch
-    p.append(add_streak("PanelRustA", (0.152, 0.158, -0.04), 0.19, width=0.035, thick=0.018, mat="M_Rust", seed=111))
-    p.append(add_streak("PanelRustB", (-0.162, 0.166, -0.10), 0.13, width=0.03, thick=0.016, mat="M_Rust_Dark", seed=112))
-    p.append(add_clump("PanelMoss", (-0.15, 0.09, -0.305), (0.09, 0.07, 0.055), "M_Moss_Dark", seed=113, blobs=3))
-    p.append(add_box("PanelTape", (0.08, 0.02, 0.035), (0.105, 0.172, -0.115), "M_Khaki", rot=(0.0, 0.0, -0.3), bevel=0.006))
-    join(p, "Override_Panel", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
 
 
 # ---------------------------------------------------------------------------
@@ -1065,75 +623,7 @@ def _lab_tank():
     return finish_asset()
 
 
-# ---------------------------------------------------------------------------
-# server_rack
-# ---------------------------------------------------------------------------
 
-def _server_rack():
-    reset("server_rack", meta={
-        "category": "facility_kit",
-        "description": "Server rack cabinet 1.0 x 0.82 x 1.98 m: dark vented front with 8 blade bays, "
-                       "cyan/green/amber LED clusters, door handle, cable bundle. Origin floor centre.",
-        "notes": "LED meshes use E_Cyan / E_Green / E_Amber / E_Red materials.",
-    })
-    p = []
-    p.append(add_box("Plinth", (1.0, 0.80, 0.08), (0, 0, 0.04), "M_Steel_Dark", bevel=0.022))
-    p.append(add_box("Cabinet", (0.96, 0.72, 1.82), (0, -0.02, 0.99), "M_Olive", bevel=0.03))
-    p.append(add_box("TopCap", (1.0, 0.76, 0.08), (0, -0.02, 1.93), "M_Steel", bevel=0.024))
-    # front door frame + bays
-    p.append(add_box("DoorBack", (0.86, 0.05, 1.70), (0, 0.345, 0.99), "M_Black", bevel=0.02))
-    for s in (-1.0, 1.0):
-        p.append(add_box(f"DoorRail{s}", (0.05, 0.06, 1.74), (s * 0.435, 0.352, 0.99), "M_Steel", bevel=0.016))
-        p.append(add_box(f"SidePlate{s}", (0.025, 0.58, 1.40), (s * 0.489, -0.02, 1.0), "M_Steel", bevel=0.012))
-        p.append(add_box(f"SideStripe{s}", (0.02, 0.46, 0.05), (s * 0.505, -0.02, 1.74), "M_Amber", bevel=0.008))
-    p.append(add_box("DoorTopRail", (0.92, 0.06, 0.05), (0, 0.352, 1.845), "M_Steel", bevel=0.016))
-    p.append(add_box("DoorBottomRail", (0.92, 0.06, 0.06), (0, 0.352, 0.135), "M_Steel", bevel=0.016))
-    # Many indicator lamps are dead/dark; only a few dim LEDs still flicker on the old racks
-    led_mats = ["E_Cyan", "M_Black", "E_Green", "M_Bare", "E_Green", "M_Black", "E_Amber", "E_Red", "M_Black", "E_Green", "M_Bare"]
-    for i in range(8):
-        z = 0.325 + i * 0.19
-        bay = "M_Steel_Dark" if i % 2 == 0 else "M_Steel"
-        p.append(add_box(f"Bay{i}", (0.80, 0.035, 0.15), (0, 0.372, z), bay, bevel=0.012))
-        p.append(add_box(f"BaySlatA{i}", (0.42, 0.02, 0.016), (-0.16, 0.392, z + 0.035), "M_Black", bevel=0.004))
-        p.append(add_box(f"BaySlatB{i}", (0.42, 0.02, 0.016), (-0.16, 0.392, z - 0.02), "M_Black", bevel=0.004))
-        for k in range(4):
-            m = led_mats[(i * 3 + k * 2) % len(led_mats)]
-            p.append(add_box(f"Led{i}_{k}", (0.026, 0.014, 0.024), (-0.375 + k * 0.03, 0.394, z + 0.03),
-                             m, bevel=0.005))
-        # long activity strip (dead on odd bays)
-        strip_m = led_mats[(i * 2) % len(led_mats)] if i % 2 == 0 else "M_Steel_Light"
-        p.append(add_box(f"ActStrip{i}", (0.14, 0.014, 0.02), (0.28, 0.394, z + 0.035), strip_m, bevel=0.004))
-        p.append(add_box(f"BayHandleA{i}", (0.022, 0.03, 0.11), (-0.405, 0.398, z), "M_Steel_Light", bevel=0.006))
-        p.append(add_box(f"BayHandleB{i}", (0.022, 0.03, 0.11), (0.405, 0.398, z), "M_Steel_Light", bevel=0.006))
-        p.append(add_box(f"BayLedDot{i}", (0.018, 0.014, 0.018), (0.17, 0.394, z - 0.035),
-                         "E_Green" if i % 3 == 0 else "M_Steel_Light", bevel=0.004))
-    # door handle + lock
-    p.append(add_cyl("DoorHandle", 0.02, 0.34, (0.415, 0.415, 1.0), "M_Steel_Light", segs=8, bevel=0.006))
-    for z in (0.86, 1.14):
-        p.append(add_box(f"DoorHandleBracket{z}", (0.045, 0.055, 0.045), (0.405, 0.388, z), "M_Steel_Dark", bevel=0.01))
-    p.append(add_cyl("DoorLock", 0.028, 0.03, (0.40, 0.40, 1.24), "E_Amber", rot=(PI * 0.5, 0, 0), segs=8, bevel=0.006))
-    for z in (0.28, 0.99, 1.70):
-        p.append(add_cyl(f"Hinge{z}", 0.03, 0.14, (-0.462, 0.385, z), "M_Steel_Light", segs=8, bevel=0.006))
-    # top cable bundle arcing back
-    for k, (x, r, m) in enumerate(((0.10, 0.036, "M_Rubber"), (-0.04, 0.032, "M_Rubber"), (-0.2, 0.028, "M_Copper"),
-                                   (0.25, 0.024, "M_Rubber"))):
-        p.append(add_tube(f"TopCable{k}", [(x, -0.10, 1.94), (x + 0.03, -0.3, 1.95), (x + 0.04, -0.42, 1.90),
-                                           (x + 0.04, -0.46, 1.76), (x + 0.04, -0.44, 1.55)], r, m, sides=8, samples=4))
-    p.append(add_box("TopTray", (0.72, 0.24, 0.035), (-0.02, -0.24, 1.955), "M_Steel_Dark", bevel=0.01))
-    # rear vent
-    for i in range(5):
-        p.append(add_box(f"RearVent{i}", (0.56, 0.02, 0.03), (0.0, -0.385, 0.35 + i * 0.075), "M_Black", bevel=0.008))
-    p.append(add_box("RearPanel", (0.72, 0.03, 0.60), (0.0, -0.378, 0.52), "M_Steel", bevel=0.02))
-    # bunker wear: moss at the base and across the top, rust drips down live bays, dust/grime patches
-    p.append(add_clump("RackMossL", (-0.43, 0.36, 0.13), (0.18, 0.12, 0.08), "M_Moss_Dark", seed=171, blobs=4))
-    p.append(add_clump("RackMossR", (0.42, -0.30, 0.13), (0.15, 0.17, 0.07), "M_Moss", seed=175, blobs=3))
-    p.append(add_clump("RackMossTop", (-0.20, 0.10, 1.975), (0.26, 0.20, 0.035), "M_Moss_Dark", seed=172, blobs=4))
-    p.append(add_streak("RackRustA", (0.30, 0.395, 1.80), 0.36, width=0.05, thick=0.022, mat="M_Rust", seed=173))
-    p.append(add_streak("RackRustB", (-0.24, 0.395, 0.22 + 0.0), 0.12, width=0.05, thick=0.02, mat="M_Rust_Dark", seed=174)) if False else None
-    p.append(add_streak("RackRustC", (-0.26, 0.394, 1.52), 0.30, width=0.055, thick=0.022, mat="M_Rust_Dark", seed=174))
-    p.append(add_box("RackTape", (0.24, 0.03, 0.05), (0.14, 0.392, 0.245), "M_Khaki", rot=(0.0, 0.05, 0.0), bevel=0.006))
-    join(p, "Server_Rack", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
 
 
 # ---------------------------------------------------------------------------
@@ -1275,79 +765,7 @@ def _bunk_bed():
     return finish_asset()
 
 
-# ---------------------------------------------------------------------------
-# desk_terminal
-# ---------------------------------------------------------------------------
 
-def _desk_terminal():
-    reset("desk_terminal", meta={
-        "category": "facility_kit",
-        "description": "Lab desk with CRT terminal: 1.5 x 0.78 x 1.23 m. Drawer pedestal, CRT "
-                       "(material 'Screen'), keyboard, papers, mug, desk lamp (E_Warm). Origin floor centre.",
-    })
-    p = []
-    p.append(add_box("DeskTop", (1.5, 0.75, 0.06), (0, 0, 0.76), "M_Steel_Dark", bevel=0.02))
-    p.append(add_box("DeskEdgeAmber", (1.36, 0.02, 0.025), (0, 0.378, 0.755), "M_Amber", bevel=0.006))
-    # drawer pedestal (left)
-    p.append(add_box("Pedestal", (0.42, 0.62, 0.72), (-0.50, -0.03, 0.37), "M_Olive", bevel=0.025))
-    for i, z in enumerate((0.20, 0.42, 0.64)):
-        p.append(add_box(f"Drawer{i}", (0.36, 0.035, 0.17), (-0.50, 0.285, z), "M_Steel_Dark", bevel=0.018))
-        p.append(add_cyl(f"DrawerHandle{i}", 0.016, 0.17, (-0.50, 0.32, z), "M_Steel_Light", rot=(0, PI * 0.5, 0), segs=8))
-    p.append(add_box("PedestalKick", (0.40, 0.55, 0.05), (-0.50, -0.03, 0.025), "M_Rubber", bevel=0.01))
-    # right side legs + modesty panel + cable tray
-    for sy in (-0.28, 0.28):
-        p.append(add_box(f"Leg{sy}", (0.055, 0.055, 0.73), (0.68, sy, 0.365), "M_Steel_Dark", bevel=0.012))
-    p.append(add_box("Modesty", (0.86, 0.03, 0.30), (0.14, -0.33, 0.56), "M_Steel_Dark", bevel=0.014))
-    p.append(add_box("RightApron", (0.46, 0.55, 0.06), (0.46, 0.0, 0.70), "M_Steel_Dark", bevel=0.014))
-    # CRT monitor
-    p.append(add_box("CrtFoot", (0.36, 0.28, 0.035), (-0.14, -0.08, 0.808), "M_Steel_Dark", bevel=0.014))
-    p.append(add_box("CrtNeck", (0.18, 0.16, 0.08), (-0.14, -0.08, 0.855), "M_Steel_Dark", bevel=0.02))
-    lean = 0.05
-    hc = (0.0, -0.08, 1.035)
-    p.append(add_box("CrtHousing", (0.58, 0.42, 0.38), (-0.14, hc[1], hc[2]), "M_Steel_Dark", rot=(lean, 0, 0), bevel=0.04))
-    p.append(add_box("CrtBezel", (0.50, 0.045, 0.315), (-0.14, -0.08 + 0.207, 1.045), "M_Black", rot=(lean, 0, 0), bevel=0.022))
-    p.append(add_box("Screen", (0.40, 0.03, 0.24), (-0.155, -0.08 + 0.232, 1.06), "Screen", rot=(lean, 0, 0), bevel=0.014))
-    p.append(add_box("UiBlockA", (0.28, 0.012, 0.024), (-0.20, -0.08 + 0.25, 1.10), "M_Black", rot=(lean, 0, 0), bevel=0.004))
-    p.append(add_box("UiBlockB", (0.18, 0.012, 0.024), (-0.25, -0.08 + 0.25, 1.05), "M_Black", rot=(lean, 0, 0), bevel=0.004))
-    p.append(add_box("UiBlockC", (0.24, 0.012, 0.022), (-0.22, -0.08 + 0.25, 1.005), "M_Black", rot=(lean, 0, 0), bevel=0.004))
-    for i, (x, z) in enumerate(((0.085, 0.935), (0.04, 0.935))):
-        p.append(add_cyl(f"CrtKnob{i}", 0.018, 0.025, (-0.14 + x, -0.08 + 0.235, z), "M_Steel_Light", rot=(PI * 0.5, 0, 0), segs=8))
-    p.append(add_sphere("CrtLed", 0.011, (0.10, -0.08 + 0.236, 0.965), "E_Green", subdiv=1))
-    for i in range(3):
-        p.append(add_box(f"CrtRearVent{i}", (0.36, 0.02, 0.022), (-0.14, hc[1] - 0.215, 0.95 + i * 0.045), "M_Black", bevel=0.005))
-    p.append(add_tube("CrtCable", [(-0.24, hc[1] - 0.18, 0.95), (-0.30, -0.32, 0.86), (-0.38, -0.36, 0.80), (-0.42, -0.33, 0.70)],
-                      0.022, "M_Rubber", sides=6, samples=4))
-    # keyboard + mouse
-    p.append(add_box("Keyboard", (0.46, 0.20, 0.035), (0.05, 0.23, 0.80), "M_Rubber", rot=(-0.10, 0, 0), bevel=0.012))
-    _keys(p, "Key", 0.05, 0.23, 0.80, 8, 2, 0.05, 0.062, "M_Steel_Light", "M_Amber", alt_idx=(15,), ang=-0.10,
-          size=(0.036, 0.022, 0.032))
-    p.append(add_sphere("Mouse", 0.042, (0.42, 0.22, 0.802), "M_Steel_Light", scale=(0.72, 1.15, 0.42), subdiv=2))
-    # papers + mug
-    for i, (x, y, r) in enumerate(((0.30, -0.08, 0.16), (0.33, -0.05, -0.08), (0.26, -0.12, 0.34))):
-        p.append(add_box(f"Paper{i}", (0.21, 0.29, 0.006), (x, y, 0.793 + i * 0.007), "M_White", rot=(0, 0, r), bevel=0.002))
-    p.append(add_cyl("Mug", 0.042, 0.095, (0.56, 0.12, 0.84), "M_White", segs=12, bevel=0.008))
-    p.append(add_torus("MugHandle", 0.03, 0.008, (0.61, 0.12, 0.84), "M_White", rot=(PI * 0.5, 0, 0), arc=PI * 1.2, start=-PI * 0.6,
-                       major_segs=10, minor_segs=5))
-    # desk lamp
-    p.append(add_cyl("LampBase", 0.075, 0.028, (-0.62, -0.20, 0.804), "M_Steel_Dark", segs=14, bevel=0.01))
-    p.append(add_tube("LampArmA", [(-0.62, -0.20, 0.82), (-0.62, -0.20, 0.98), (-0.56, -0.15, 1.09)], [0.022, 0.02, 0.018],
-                      "M_Steel_Dark", sides=8, samples=3))
-    p.append(add_tube("LampArmB", [(-0.56, -0.15, 1.09), (-0.50, -0.07, 1.12), (-0.43, 0.0, 1.07)], [0.018, 0.016, 0.016],
-                      "M_Steel_Dark", sides=8, samples=3))
-    p.append(add_cyl("LampHead", 0.085, 0.11, (-0.41, 0.02, 1.045), "M_Steel_Dark", rot=(-0.85, 0.0, 0.0), segs=14,
-                     radius_top=0.045, bevel=0.012))
-    p.append(add_sphere("LampBulb", 0.048, (-0.40, 0.055, 1.02), "E_Warm", subdiv=2)) if False else None
-    p.append(add_cyl("LampLens", 0.05, 0.02, (-0.40, 0.055, 1.005), "E_Warm", rot=(-0.85, 0.0, 0.0), segs=12))
-    p.append(add_sphere("LampJoint", 0.03, (-0.56, -0.15, 1.09), "M_Steel_Light", subdiv=2))
-    # bunker wear: moss over the base, rust drips down the drawers, grime on the CRT, scribbled note
-    p.append(add_clump("DeskMossL", (-0.68, 0.30, 0.075), (0.16, 0.14, 0.07), "M_Moss_Dark", seed=201, blobs=4))
-    p.append(add_clump("DeskMossR", (0.70, -0.25, 0.07), (0.10, 0.12, 0.06), "M_Moss", seed=205, blobs=2))
-    p.append(add_streak("DeskRustA", (-0.62, 0.31, 0.68), 0.28, width=0.05, thick=0.02, mat="M_Rust", seed=202))
-    p.append(add_streak("DeskRustB", (-0.32, 0.305, 0.62), 0.22, width=0.04, thick=0.018, mat="M_Rust_Dark", seed=203))
-    p.append(add_clump("CrtGrime", (-0.34, 0.13, 1.18), (0.16, 0.05, 0.12), "M_Moss_Dark", seed=206, blobs=2))
-    p.append(add_puddle("DeskPuddle", (0.22, 0.38, 0.004), 0.30, 0.14, "M_Slime", seed=207))
-    join(p, "Desk_Terminal", pivot=(0.0, 0.0, 0.0))
-    return finish_asset()
 
 
 # ---------------------------------------------------------------------------
@@ -1620,15 +1038,16 @@ def _tripwire_emitter():
 
 
 def build_part1():
+    import assets_old_hw as ohw
     return {
-        "terminal_hub": _terminal_hub(),
-        "terminal_vending": _terminal_vending(),
-        "console_coop": _console_coop(),
-        "supply_cache": _supply_cache(),
+        "terminal_hub": ohw.build_terminal_hub(),
+        "terminal_vending": ohw.build_terminal_vending(),
+        "console_coop": ohw.build_console_coop(),
+        "supply_cache": ohw.build_supply_cache(),
         "elevator_arch": _elevator_arch(),
         "blast_door": _blast_door(),
         "blast_door_frame": _blast_door_frame(),
-        "override_panel": _override_panel(),
+        "override_panel": ohw.build_override_panel(),
         "crate_lab_a": _crate_lab_a(),
         "crate_lab_b": _crate_lab_b(),
         "crate_lab_c": _crate_lab_c(),
@@ -1637,14 +1056,15 @@ def build_part1():
 
 
 def build():
+    import assets_old_hw as ohw
     stats = {}
     stats.update(build_part1())
     stats.update({
         "lab_tank": _lab_tank(),
-        "server_rack": _server_rack(),
+        "server_rack": ohw.build_server_rack(),
         "locker_bank": _locker_bank(),
         "bunk_bed": _bunk_bed(),
-        "desk_terminal": _desk_terminal(),
+        "desk_terminal": ohw.build_desk_terminal(),
         "ceiling_light": _ceiling_light(),
         "wall_pipe_set": _wall_pipe_set(),
         "pipe_elbow": _pipe_elbow(),

@@ -714,28 +714,28 @@ func from_array(data: Array) -> void
 ### Milestone 3.5 — Art & Atmosphere Overhaul (derelict bunker, darkness, corridors + hero rooms)
 **Goal:** replace programmer-art primitives with the Blender-generated art pack and re-art-direct the game as a dark, abandoned underground bunker. User direction: run-down, grey concrete/moss/rusted steel, far less light, small claustrophobic corridors, with a few bigger interesting hero rooms connected to them.
 - **ArtAndAssetsAgent**
-  - [ ] Finalize Blender low-poly `.glb` pack (operator/Mimic, Listener, Lurker, hero props `hero_reactor_turbine` / `hero_culture_tank_broken`, terminals, vending, co-op console, supply cache, elevator arch, blast door/frame, override panel, crates, barrels, lab tank, server rack, lockers, bunk, desk, lights, pipes, vent, tripwire emitter, item models), all integrated with derelict-bunker palette (grey, moss, rusted steel, sparse dying practical lights).
-  - [ ] `scripts/art/asset_library.gd`, `material_library.gd`, shaders, `ui_theme.gd`, OFL fonts, SVG icons; `tests/test_art.gd`; low-key dark previews judged by image review.
-  - [ ] `ART_DIRECTION.md` with asset inventory, interface snippets and integration/lighting/corridor guidance.
+  - [x] Finalize Blender low-poly `.glb` pack (operator/Mimic, Listener, Lurker, hero props `hero_reactor_turbine` / `hero_culture_tank_broken`, terminals, vending, co-op console, supply cache, elevator arch, blast door/frame, override panel, crates, barrels, lab tank, server rack, lockers, bunk, desk, lights, pipes, vent, tripwire emitter, item models), all integrated with derelict-bunker palette (grey, moss, rusted steel, sparse dying practical lights).
+  - [x] `scripts/art/asset_library.gd`, `material_library.gd`, shaders, `ui_theme.gd`, OFL fonts, SVG icons; `tests/test_art.gd`; low-key dark previews judged by image review.
+  - [x] `ART_DIRECTION.md` with asset inventory, interface snippets and integration/lighting/corridor guidance.
 - **GameplayAndInventoryAgent**
-  - [ ] `PlayerAvatar` rebuilt from `operator_body.glb` parts (fallback primitives kept): suit tint, four visor styles, crouch/pose, chest-mounted flashlight/lamp, nameplate, backpack/radio indicator; Mimic copies it exactly.
-  - [ ] `WorldItem` pickups render the `item_<id>.glb` models with glow/bob/label and fallback.
-  - [ ] First-person body view for the local player (torso/pelvis/legs visible, helmet/visors hidden), **F** toggles the chest-mounted flashlight, and a camera-space right-hand viewmodel (`fp_hand_r.glb`) appears only when the selected slot holds an item, with per-item hold poses and visible use animations (flashlight flick, battery inject, stun baton swing, motion-sensor press, walkie raise/PTT, present for cell/keycard) plus graceful fallbacks.
+  - [x] `PlayerAvatar` rebuilt from `operator_body.glb` parts (fallback primitives kept): suit tint, four visor styles, crouch/pose, chest-mounted flashlight/lamp, nameplate, backpack/radio indicator; Mimic copies it exactly.
+  - [x] `WorldItem` pickups render the `item_<id>.glb` models with glow/bob/label and fallback.
+  - [x] First-person body view for the local player (torso/pelvis/legs visible, helmet/visors hidden), **F** toggles the chest-mounted flashlight, and a camera-space right-hand viewmodel (`fp_hand_r.glb`) appears only when the selected slot holds an item, with per-item hold poses and visible use animations (flashlight flick, battery inject, stun baton swing, motion-sensor press, walkie raise/PTT, present for cell/keycard) plus graceful fallbacks.
 - **ArtAndAssetsAgent (FP/chest additions)**
-  - [ ] Move operator lamp to chest (`operator_chest_lamp` + lens) and generate `fp_hand_r.glb` (+ optional `fp_hand_l`), update `ArtLibrary`, manifest, previews, tests and integration notes.
+  - [x] Move operator lamp to chest (`operator_chest_lamp` + lens) and generate `fp_hand_r.glb` (+ optional `fp_hand_l`), update `ArtLibrary`, manifest, previews, tests and integration notes.
 - **EnemiesAndTrapsAgent**
-  - [ ] Listener/Lurker visuals use `enemy_listener.glb` / `enemy_lurker.glb` with animation/flags preserved; trap visuals use `blast_door`, `override_panel`, `tripwire_emitter`, `vent_grate`; fallback primitives kept.
+  - [x] Listener/Lurker visuals use `enemy_listener.glb` / `enemy_lurker.glb` with animation/flags preserved; trap visuals use `blast_door`, `override_panel`, `tripwire_emitter`, `vent_grate`; fallback primitives kept.
 - **LevelAndHubAgent**
-  - [ ] Facility: narrow corridors **~2.2–2.4 m wide** with low ~2.8 m ceilings; rooms compact by default, with **2–4 seeded bigger hero rooms per floor** (~14–18 m, some 5–6.5 m tall) featuring hero props/landmarks (reactor hall, broken culture tank chamber, collapsed storage bay, dead control room, freight elevator bay); still deterministic from seed/floor.
-  - [ ] Lighting: near-black ambient (~0.03–0.07), fog, sparse weak failing fixtures/emergency lights, flashlight-primary; hero rooms get isolated dim pools on landmarks with deep unlit space.
-  - [ ] Surface Hub / Airlock: dim derelict staging bunker / tight steel hold using bunker materials and kit props; no bright clean sci-fi look. Collision layers/paths/prompts/tests preserved.
+  - [x] Facility: narrow corridors **~2.2–2.4 m wide** with low ~2.8 m ceilings; rooms compact by default, with **2–4 seeded bigger hero rooms per floor** (~14–18 m, some 5–6.5 m tall) featuring hero props/landmarks (reactor hall, broken culture tank chamber, collapsed storage bay, dead control room, freight elevator bay); still deterministic from seed/floor.
+  - [x] Lighting: near-black ambient (~0.03–0.07), fog, sparse weak failing fixtures/emergency lights, flashlight-primary; hero rooms get isolated dim pools on landmarks with deep unlit space.
+  - [x] Surface Hub / Airlock: dim derelict staging bunker / tight steel hold using bunker materials and kit props; no bright clean sci-fi look. Collision layers/paths/prompts/tests preserved.
 - **UIAndSaveSystemAgent**
-  - [ ] Apply `ArtTheme` (bunker analog theme, fonts, icons, StyleBoxes) to MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, FieldManualPanel, PauseMenu; improved logo/title art. Keep readability/tests.
+  - [x] Apply `ArtTheme` (bunker analog theme, fonts, icons, StyleBoxes) to MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, FieldManualPanel, PauseMenu; improved logo/title art. Keep readability/tests.
 - **Lead**
-  - [ ] Environment/post-process pass (fog, tonemapping, vignette/film grain, low-key lighting), integrate and validate all domain swaps; rerun test_runner, solo probe, MP probe and headless checks.
-  - [ ] Windowed screenshot review of Main Menu, Hub, Facility corridor + hero room, Airlock, combat/mimic moment; iterate on darkness/readability.
+  - [x] Environment/post-process pass (fog, tonemapping, vignette/film grain, low-key lighting), integrate and validate all domain swaps; rerun test_runner, solo probe, MP probe and headless checks.
+  - [x] Windowed screenshot review of Main Menu, Hub, Facility corridor + hero room, Airlock, combat/mimic moment; iterate on darkness/readability.
 - **Verification**
-  - [ ] Art assets load (`tests/test_art.gd`), existing 278 runner checks + solo 102 + MP 57 stay green; preview/screenshot review; commit `Milestone 3.5: ...`.
+  - [x] Art assets load (`tests/test_art.gd`), existing 278 runner checks + solo 102 + MP 57 stay green; preview/screenshot review; commit `Milestone 3.5: ...`.
 
 ### Milestone 4 â€” Host-Only AI Director, Transcription & Hybrid Voice Engine
 **Goal:** contextual gating, Cloudflare Whisper, LLM director, splicing, TTS cloning, Mimic directives work end-to-end when configured and degrade gracefully offline.

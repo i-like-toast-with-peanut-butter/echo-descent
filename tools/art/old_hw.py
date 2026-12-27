@@ -152,11 +152,11 @@ def crt(parts, name, c, ang, w, h, bar=0.055, depth=0.055, dy=0.0, bezel="M_Stee
 def gauge(parts, name, pt, ang=0.0, r=0.05, rim="M_Steel_Light", face="M_Sheet", needle="M_RedPaint", roll=0.45):
     """Round analog moving-coil meter (rim ring, aged dial face, needle, hub, scale ticks)."""
     parts.append(add_cyl(f"{name}_Case", r * 1.02, 0.030, pn(pt, ang, 0.0, 0.004, 0.0), "M_Steel_Dark",
-                         rot=(ang + PI * 0.5, 0.0, 0.0), segs=16, bevel=0.008))
+                         rot=(ang + PI * 0.5, 0.0, 0.0), segs=12, bevel=0.008))
     parts.append(add_torus(f"{name}_Rim", r, r * 0.15, pn(pt, ang, 0.0, 0.018, 0.0), rim,
-                           rot=(ang + PI * 0.5, 0.0, 0.0), major_segs=16, minor_segs=5))
+                           rot=(ang + PI * 0.5, 0.0, 0.0), major_segs=14, minor_segs=4))
     parts.append(add_cyl(f"{name}_Face", r * 0.86, 0.012, pn(pt, ang, 0.0, 0.021, 0.0), face,
-                         rot=(ang + PI * 0.5, 0.0, 0.0), segs=16))
+                         rot=(ang + PI * 0.5, 0.0, 0.0), segs=12))
     nl = r * 0.60
     nx = math.sin(roll) * nl * 0.55
     nz = math.cos(roll) * nl * 0.55

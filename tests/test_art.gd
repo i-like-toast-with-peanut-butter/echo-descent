@@ -79,6 +79,7 @@ static func run_all() -> Dictionary:
 	test_named_enemy_and_kit_nodes()
 	test_elevator_doorway_and_pivots()
 	test_materials_and_textures()
+	test_old_analog_hardware()
 	test_icons_fonts_and_theme()
 	test_shaders()
 	test_atmosphere_helpers()
@@ -100,8 +101,8 @@ static func run_all_failures() -> Array[String]:
 static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
 		"test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
-		"test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_icons_fonts_and_theme",
-		"test_shaders", "test_atmosphere_helpers", "test_repo_hygiene_and_sizes"]
+		"test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
+		"test_icons_fonts_and_theme", "test_shaders", "test_atmosphere_helpers", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -695,6 +696,73 @@ static func test_materials_and_textures() -> void:
 	_check("replace_material swaps matching slot", n_rep == 1 and mi.get_surface_override_material(0) == repl)
 	mi.free()
 	_check("mesh_instances helper counts", ArtMaterials.mesh_instances(null).size() == 0)
+
+
+# ---------------------------------------------------------------------------
+# 7b. Old analog military/industrial hardware (1970s-80s consoles and cabinets)
+# ---------------------------------------------------------------------------
+
+const OLD_HW_PRIMARY := {
+	"terminal_hub": "Terminal_Hub",
+	"terminal_vending": "Terminal_Vending",
+	"console_coop": "Console_Coop",
+	"override_panel": "Override_Panel",
+	"hub_console_bank": "Hub_Console_Bank",
+	"desk_terminal": "Desk_Terminal",
+	"server_rack": "Server_Rack",
+}
+
+# materials game code restyles/finds at runtime or that carry the old-metal look
+const OLD_HW_MATS := {
+	"terminal_hub": ["Screen", "E_Amber", "E_Red", "E_Green", "M_Gunmetal", "M_Olive_Drab", "M_DarkGlass"],
+	"terminal_vending": ["Screen", "E_White", "E_Amber", "E_Green", "E_Red", "M_Gunmetal", "M_Olive_Drab", "M_DarkGlass"],
+	"console_coop": ["Screen", "E_Cyan", "E_Amber", "E_Teal", "E_White", "M_Gunmetal", "M_DarkGlass"],
+	"supply_cache": ["Screen", "E_Cyan", "E_Amber", "E_Green", "M_Gunmetal", "M_Olive_Drab"],
+	"override_panel": ["Screen", "E_White", "E_Amber", "E_Red", "M_Gunmetal", "M_DarkGlass"],
+	"hub_console_bank": ["Screen", "E_Amber", "E_Green", "E_Red", "M_Gunmetal", "M_Olive_Drab", "M_DarkGlass"],
+	"desk_terminal": ["Screen", "E_Warm", "E_Green", "M_Gunmetal", "M_Olive_Drab", "M_DarkGlass"],
+	"server_rack": ["E_Amber", "E_Green", "M_Gunmetal", "M_Olive_Drab", "M_Steel_Light"],
+}
+
+static func test_old_analog_hardware() -> void:
+	for id in OLD_HW_PRIMARY.keys():
+		var node := ArtLibrary.model(id)
+		_check("old-hw model loads: %s" % id, node != null)
+		if node == null:
+			continue
+		var parts := ArtLibrary.extract_parts(node, [OLD_HW_PRIMARY[id]])
+		_check("old-hw primary node %s preserved" % OLD_HW_PRIMARY[id], parts.has(OLD_HW_PRIMARY[id]))
+		var mats := _material_base_names(node)
+		# every old console uses heavy gunmetal + drab olive paint
+		_check("%s reads as heavy painted metal (M_Gunmetal + M_Olive_Drab)" % id, mats.has("M_Gunmetal") and mats.has("M_Olive_Drab"))
+		for m in OLD_HW_MATS[id]:
+			_check("%s keeps material %s" % [id, m], mats.has(m))
+		node.free()
+	# hinged cache lid node + pivot
+	var cache := ArtLibrary.model("supply_cache")
+	if cache != null:
+		var cp := ArtLibrary.extract_parts(cache, ["Cache_Body", "Cache_Lid"])
+		_check("old-hw supply_cache keeps Cache_Body + Cache_Lid", cp.has("Cache_Body") and cp.has("Cache_Lid"))
+		if cp.has("Cache_Lid"):
+			var lid := cp["Cache_Lid"] as Node3D
+			_check("old-hw Cache_Lid pivot stays at rear hinge (0, 0.665, 0.405)", lid.position.distance_to(Vector3(0.0, 0.665, 0.405)) < 0.02)
+		cache.free()
+	# CRT phosphor 'Screen' stays a dim emitter (no bright neon; runtime restyles it)
+	for sid in ["terminal_hub", "terminal_vending", "console_coop", "supply_cache", "override_panel", "hub_console_bank", "desk_terminal"]:
+		var n := ArtLibrary.model(sid)
+		if n == null:
+			continue
+		var scr := ArtMaterials.find_material(n, "Screen") as StandardMaterial3D
+		_check("%s Screen material is a dim emissive" % sid, scr != null and scr.emission_enabled and scr.emission_energy_multiplier <= 1.6)
+		n.free()
+	# old-hardware palette additions exist in the GLB colour space (muted, metallic/painted steel)
+	var m_test := ArtLibrary.model("terminal_hub")
+	if m_test != null:
+		var gm := ArtMaterials.find_material(m_test, "M_Gunmetal") as StandardMaterial3D
+		var od := ArtMaterials.find_material(m_test, "M_Olive_Drab") as StandardMaterial3D
+		_check("M_Gunmetal is dark metal paint (v<0.5, metallic>=0.4)", gm != null and gm.albedo_color.v < 0.5 and gm.metallic >= 0.4)
+		_check("M_Olive_Drab is muted olive military paint (v<0.55, s>0.12, green>blue)", od != null and od.albedo_color.v < 0.55 and od.albedo_color.s > 0.12 and od.albedo_color.g > od.albedo_color.b)
+		m_test.free()
 
 
 # ---------------------------------------------------------------------------

@@ -404,13 +404,13 @@
   "console_coop": {
    "id": "console_coop",
    "file": "assets/models/console_coop.glb",
-   "tris": 6564,
-   "verts": 3476,
+   "tris": 11160,
+   "verts": 6162,
    "objects": [
     {
      "name": "Console_Coop",
-     "tris": 6564,
-     "verts": 3476,
+     "tris": 11160,
+     "verts": 6162,
      "pivot_godot": [
       0.0,
       0.0,
@@ -419,77 +419,95 @@
      "materials": [
       "E_Amber",
       "E_Cyan",
+      "E_Green",
+      "E_Red",
       "E_Teal",
       "E_White",
       "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Khaki",
       "M_Moss",
       "M_Moss_Dark",
+      "M_Olive",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
+      "M_Sheet",
       "M_Slime",
-      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "M_Teal_Paint",
+      "M_White",
       "Screen"
      ],
      "bounds_godot_min": [
-      -0.55,
+      -0.56,
       0.0,
-      -0.513
+      -0.512
      ],
      "bounds_godot_max": [
-      0.55,
-      1.495,
-      0.35
+      0.597,
+      1.479,
+      0.362
      ]
     }
    ],
    "materials": [
     "E_Amber",
     "E_Cyan",
+    "E_Green",
+    "E_Red",
     "E_Teal",
     "E_White",
     "M_Amber",
+    "M_Bare",
     "M_Black",
+    "M_DarkGlass",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
     "M_Khaki",
     "M_Moss",
     "M_Moss_Dark",
+    "M_Olive",
+    "M_Olive_Drab",
+    "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
+    "M_Sheet",
     "M_Slime",
-    "M_Steel",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Teal_Paint",
+    "M_White",
     "Screen"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "facility_kit",
-    "description": "Dual-handle co-op sync console pedestal: A (E_Cyan) and B (E_Amber) glowing pads, twin grip levers per station, central sync orb (E_Teal), status screens (material 'Screen'). ~1.1 x 0.72 x 1.42 m, front -Z, origin floor centre.",
-    "notes": "Materials E_Cyan = station A glow, E_Amber = station B glow, E_Teal = sync core."
+    "description": "Old dual-station syncing console: riveted heavy gunmetal / olive-drab desk pedestal, two recessed thick-bezel round-corner CRT tubes ('Screen'), station A (E_Cyan) and station B (E_Amber) big mushroom sync push-buttons + ivory paddles + guarded bat toggles + bakelite knobs + analog gauges, cast central sync post with caged E_Teal orb and small E_White beacon bulb, ribbed conduit, grime/rust/moss. ~1.08 x 0.80 x 1.47 m, front -Z, origin floor centre.",
+    "notes": "Runtime restyle materials: E_Cyan = station A button/lamp, E_Amber = station B button/lamp, Screen = both CRT phosphor faces, E_Teal = central sync orb, E_White = top beacon bulb."
    },
-   "size_bytes": 233936,
+   "size_bytes": 415528,
    "bounds_godot": {
     "min": [
-     -0.55,
+     -0.56,
      0.0,
-     -0.513
+     -0.512
     ],
     "max": [
-     0.55,
-     1.495,
-     0.35
+     0.597,
+     1.479,
+     0.362
     ],
     "size": [
-     1.1,
-     1.495,
-     0.863
+     1.157,
+     1.479,
+     0.874
     ]
    }
   },
@@ -747,30 +765,39 @@
   "desk_terminal": {
    "id": "desk_terminal",
    "file": "assets/models/desk_terminal.glb",
-   "tris": 3334,
-   "verts": 1819,
+   "tris": 9704,
+   "verts": 5306,
    "objects": [
     {
      "name": "Desk_Terminal",
-     "tris": 3334,
-     "verts": 1819,
+     "tris": 9704,
+     "verts": 5306,
      "pivot_godot": [
       0.0,
       0.0,
       -0.0
      ],
      "materials": [
+      "E_Amber",
       "E_Green",
       "E_Warm",
       "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Khaki",
       "M_Moss",
       "M_Moss_Dark",
       "M_Olive",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
+      "M_Sheet",
       "M_Slime",
+      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
       "M_White",
@@ -778,28 +805,37 @@
      ],
      "bounds_godot_min": [
       -0.786,
-      0.0,
-      -0.527
+      -0.008,
+      -0.471
      ],
      "bounds_godot_max": [
-      0.75,
-      1.24,
-      0.382
+      0.76,
+      1.256,
+      0.41
      ]
     }
    ],
    "materials": [
+    "E_Amber",
     "E_Green",
     "E_Warm",
     "M_Amber",
+    "M_Bare",
     "M_Black",
+    "M_DarkGlass",
+    "M_Gunmetal",
+    "M_Khaki",
     "M_Moss",
     "M_Moss_Dark",
     "M_Olive",
+    "M_Olive_Drab",
+    "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
+    "M_Sheet",
     "M_Slime",
+    "M_Steel",
     "M_Steel_Dark",
     "M_Steel_Light",
     "M_White",
@@ -808,24 +844,25 @@
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "facility_kit",
-    "description": "Lab desk with CRT terminal: 1.5 x 0.78 x 1.23 m. Drawer pedestal, CRT (material 'Screen'), keyboard, papers, mug, desk lamp (E_Warm). Origin floor centre."
+    "description": "Worn riveted steel desk 1.53 x 0.84 x 1.26 m with an old military CRT computer terminal: thick-bezel 'Screen' tube in an olive-drab housing with sun hood, chunky ivory mechanical keyboard (raised keys + spacebar), side telephone / tape unit with handset + coiled cord, analog desk lamp (E_Warm), papers, fan-fold printout and mug. Rusted steel legs and modesty panel, bolted drawer pedestal. Origin floor centre.",
+    "notes": "Runtime replaces 'Screen' (CRT phosphor). E_Warm = desk lamp lens, E_Green = CRT pilot lamp."
    },
-   "size_bytes": 157132,
+   "size_bytes": 414656,
    "bounds_godot": {
     "min": [
      -0.786,
-     0.0,
-     -0.527
+     -0.008,
+     -0.471
     ],
     "max": [
-     0.75,
-     1.24,
-     0.382
+     0.76,
+     1.256,
+     0.41
     ],
     "size": [
-     1.536,
-     1.24,
-     0.909
+     1.546,
+     1.264,
+     0.881
     ]
    }
   },
@@ -1650,13 +1687,13 @@
   "hub_console_bank": {
    "id": "hub_console_bank",
    "file": "assets/models/hub_console_bank.glb",
-   "tris": 10784,
-   "verts": 5854,
+   "tris": 21748,
+   "verts": 12002,
    "objects": [
     {
      "name": "Hub_Console_Bank",
-     "tris": 10784,
-     "verts": 5854,
+     "tris": 21748,
+     "verts": 12002,
      "pivot_godot": [
       0.0,
       0.0,
@@ -1664,82 +1701,90 @@
      ],
      "materials": [
       "E_Amber",
-      "E_Cyan",
       "E_Green",
       "E_Red",
       "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
       "M_Khaki",
       "M_Moss",
       "M_Moss_Dark",
       "M_Olive",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
+      "M_Sheet",
       "M_Slime",
       "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "M_Teal_Paint",
       "M_White",
       "Screen"
      ],
      "bounds_godot_min": [
-      -1.275,
+      -1.3,
       0.0,
-      -0.636
+      -0.612
      ],
      "bounds_godot_max": [
-      1.275,
-      1.69,
-      0.445
+      1.313,
+      1.618,
+      0.485
      ]
     }
    ],
    "materials": [
     "E_Amber",
-    "E_Cyan",
     "E_Green",
     "E_Red",
     "M_Amber",
+    "M_Bare",
     "M_Black",
+    "M_DarkGlass",
+    "M_Gunmetal",
     "M_Khaki",
     "M_Moss",
     "M_Moss_Dark",
     "M_Olive",
+    "M_Olive_Drab",
+    "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
+    "M_Sheet",
     "M_Slime",
     "M_Steel",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Teal_Paint",
     "M_White",
     "Screen"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "hub_hero",
-    "description": "Old command console bank: 2.52 x 0.98 x 1.44 m. Three analog CRT stations with dim 'Screen' panels, chunky key decks, trackballs/knobs, peeling institutional-green bay panels, olive cabinet, side LED equipment racks (many dead lamps), cable tray, grime/rust/moss. Origin floor centre, front -Z.",
-    "notes": "Hero hub prop; 'Screen' materials are runtime tintable, LED clusters E_Cyan/E_Green/E_Amber."
+    "description": "Old 1970s mainframe / control-room bank 2.56 x 1.02 x 1.58 m: riveted gunmetal and olive-drab steel cabinet with three lower equipment bays (reel-to-reel tape drive with two reels, analogue meter/switch panel, louvred vent door), sloped control deck with three chunky ivory mechanical keyboards, guarded bat toggles, bakelite knobs, analog dial gauges and small indicator lamps, three boxy round-corner CRT monitors ('Screen') in heavy steel frames, two tall side relay racks with gauges/switches/lamps/louvres, top cable loom, grime/rust/moss. Origin floor centre, front -Z.",
+    "notes": "Hero hub prop; 'Screen' = the three CRT phosphor faces (runtime tintable). Lamps use dim E_Green/E_Amber/E_Red bulbs; dead lamps are M_Black/M_Bare."
    },
-   "size_bytes": 533364,
+   "size_bytes": 793516,
    "bounds_godot": {
     "min": [
-     -1.275,
+     -1.3,
      0.0,
-     -0.636
+     -0.612
     ],
     "max": [
-     1.275,
-     1.69,
-     0.445
+     1.313,
+     1.618,
+     0.485
     ],
     "size": [
-     2.55,
-     1.69,
-     1.08
+     2.613,
+     1.618,
+     1.097
     ]
    }
   },
@@ -3343,13 +3388,13 @@
   "override_panel": {
    "id": "override_panel",
    "file": "assets/models/override_panel.glb",
-   "tris": 2600,
-   "verts": 1402,
+   "tris": 5008,
+   "verts": 2750,
    "objects": [
     {
      "name": "Override_Panel",
-     "tris": 2600,
-     "verts": 1402,
+     "tris": 5008,
+     "verts": 2750,
      "pivot_godot": [
       0.0,
       0.0,
@@ -3357,70 +3402,82 @@
      ],
      "materials": [
       "E_Amber",
+      "E_Red",
+      "E_White",
       "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Khaki",
       "M_Moss_Dark",
+      "M_Olive_Drab",
       "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
-      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "M_Teal_Paint",
+      "M_White",
       "Screen"
      ],
      "bounds_godot_min": [
-      -0.239,
-      -0.506,
-      -0.301
+      -0.265,
+      -0.5,
+      -0.362
      ],
      "bounds_godot_max": [
-      0.319,
-      0.389,
+      0.29,
+      0.384,
       -0.0
      ]
     }
    ],
    "materials": [
     "E_Amber",
+    "E_Red",
+    "E_White",
     "M_Amber",
+    "M_Bare",
     "M_Black",
+    "M_DarkGlass",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
     "M_Khaki",
     "M_Moss_Dark",
+    "M_Olive_Drab",
     "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
-    "M_Steel",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Teal_Paint",
+    "M_White",
     "Screen"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "facility_kit",
-    "description": "Wall/post-mounted emergency hack panel 0.45 x 0.70 m, 0.26 m deep. Origin on the mounting plane centre (back at Godot z=0, front faces -Z, extends to z=-0.26; height -0.35..+0.35).",
-    "notes": "MTG: place at wall surface + 0.02 m out. 'Screen' hack display, E_Amber beacon + strips."
+    "description": "Heavy industrial wall-mounted override junction box 0.48 x 0.86 m, 0.34 m deep. Origin on the mounting plane centre (back at Godot z=0, front faces -Z). Cast gunmetal housing, thick bolted flanges, riveted backplate, thick-bezel small CRT ('Screen'), key switch, chunky red knife lever under a flip-up steel safety cover, bat toggles, caged amber warning bulb, painted hazard stripes, exposed steel conduit and rubber cables running down.",
+    "notes": "MTG: place at wall surface + 0.02 m out. 'Screen' hack display, E_Amber beacon + lamp, E_White status bulb, E_Red tiny pilot lamp."
    },
-   "size_bytes": 117756,
+   "size_bytes": 205284,
    "bounds_godot": {
     "min": [
-     -0.239,
-     -0.506,
-     -0.301
+     -0.265,
+     -0.5,
+     -0.362
     ],
     "max": [
-     0.319,
-     0.389,
+     0.29,
+     0.384,
      -0.0
     ],
     "size": [
-     0.558,
-     0.895,
-     0.301
+     0.555,
+     0.884,
+     0.362
     ]
    }
   },
@@ -3507,13 +3564,13 @@
   "server_rack": {
    "id": "server_rack",
    "file": "assets/models/server_rack.glb",
-   "tris": 6600,
-   "verts": 3572,
+   "tris": 11108,
+   "verts": 6164,
    "objects": [
     {
      "name": "Server_Rack",
-     "tris": 6600,
-     "verts": 3572,
+     "tris": 11108,
+     "verts": 6164,
      "pivot_godot": [
       0.0,
       0.0,
@@ -3521,31 +3578,34 @@
      ],
      "materials": [
       "E_Amber",
-      "E_Cyan",
       "E_Green",
-      "E_Red",
-      "M_Amber",
       "M_Bare",
       "M_Black",
       "M_Copper",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Khaki",
       "M_Moss",
       "M_Moss_Dark",
       "M_Olive",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
+      "M_Sheet",
       "M_Steel",
       "M_Steel_Dark",
-      "M_Steel_Light"
+      "M_Steel_Light",
+      "M_White"
      ],
      "bounds_godot_min": [
       -0.536,
       0.0,
-      -0.458
+      -0.462
      ],
      "bounds_godot_max": [
-      0.515,
+      0.518,
       1.993,
       0.496
      ]
@@ -3553,59 +3613,62 @@
    ],
    "materials": [
     "E_Amber",
-    "E_Cyan",
     "E_Green",
-    "E_Red",
-    "M_Amber",
     "M_Bare",
     "M_Black",
     "M_Copper",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
     "M_Khaki",
     "M_Moss",
     "M_Moss_Dark",
     "M_Olive",
+    "M_Olive_Drab",
+    "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
+    "M_Sheet",
     "M_Steel",
     "M_Steel_Dark",
-    "M_Steel_Light"
+    "M_Steel_Light",
+    "M_White"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "facility_kit",
-    "description": "Server rack cabinet 1.0 x 0.82 x 1.98 m: dark vented front with 8 blade bays, cyan/green/amber LED clusters, door handle, cable bundle. Origin floor centre.",
-    "notes": "LED meshes use E_Cyan / E_Green / E_Amber / E_Red materials."
+    "description": "Old relay / tape rack cabinet 1.0 x 0.82 x 1.99 m: open riveted gunmetal rack frame in an olive-drab cabinet holding five analog equipment units - louvred vent door, relay switch panel with gauges and lamps, reel-to-reel tape drive (two reels), analog meter panel (three dial gauges + toggles), upper louvred vent door - plus side plates, latch handle, hinges, top cable bundle, rear vent, moss/rust/grime. Origin floor centre.",
+    "notes": "Lamps use E_Green / E_Amber / E_Red tiny bulbs; dead lamps use M_Black / M_Bare."
    },
-   "size_bytes": 335416,
+   "size_bytes": 405928,
    "bounds_godot": {
     "min": [
      -0.536,
      0.0,
-     -0.458
+     -0.462
     ],
     "max": [
-     0.515,
+     0.518,
      1.993,
      0.496
     ],
     "size": [
-     1.051,
+     1.054,
      1.993,
-     0.954
+     0.958
     ]
    }
   },
   "supply_cache": {
    "id": "supply_cache",
    "file": "assets/models/supply_cache.glb",
-   "tris": 3520,
-   "verts": 1940,
+   "tris": 5884,
+   "verts": 3322,
    "objects": [
     {
      "name": "Cache_Body",
-     "tris": 2448,
-     "verts": 1352,
+     "tris": 4212,
+     "verts": 2382,
      "pivot_godot": [
       0.0,
       0.0,
@@ -3616,60 +3679,67 @@
       "E_Cyan",
       "E_Green",
       "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Khaki",
       "M_Moss",
       "M_Moss_Dark",
       "M_Olive",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
-      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "M_Teal_Paint",
+      "M_White",
       "Screen"
      ],
      "bounds_godot_min": [
-      -0.535,
+      -0.554,
       0.0,
-      -0.447
+      -0.469
      ],
      "bounds_godot_max": [
-      0.535,
-      0.67,
+      0.554,
+      0.687,
       0.41
      ]
     },
     {
      "name": "Cache_Lid",
-     "tris": 1072,
-     "verts": 588,
+     "tris": 1672,
+     "verts": 940,
      "pivot_godot": [
       0.0,
       0.665,
       0.405
      ],
      "materials": [
-      "E_Amber",
       "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Moss_Dark",
-      "M_Olive",
+      "M_Olive_Drab",
+      "M_Rubber",
       "M_Rust",
-      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "M_Teal_Paint"
+      "M_White"
      ],
      "bounds_godot_min": [
-      -0.5,
-      0.629,
-      -0.444
+      -0.51,
+      0.631,
+      -0.471
      ],
      "bounds_godot_max": [
-      0.5,
-      0.854,
-      0.443
+      0.51,
+      0.815,
+      0.441
      ]
     }
    ],
@@ -3678,55 +3748,59 @@
     "E_Cyan",
     "E_Green",
     "M_Amber",
+    "M_Bare",
     "M_Black",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
     "M_Khaki",
     "M_Moss",
     "M_Moss_Dark",
     "M_Olive",
+    "M_Olive_Drab",
+    "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
-    "M_Steel",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Teal_Paint",
+    "M_White",
     "Screen"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "facility_kit",
-    "description": "Olive-drab armoured keycard supply cache crate ~1.0 x 0.83 x 0.85 m with rusted steel corners, hazard band and grime. Nodes: Cache_Body (origin floor centre) and Cache_Lid (pivot at rear hinge, Godot (0, 0.665, 0.415)).",
-    "notes": "Rotate Cache_Lid.rotation.x to -1.25 rad to open. Beacon E_Amber, reader E_Cyan, inner E_Green plate revealed when opened."
+    "description": "Armoured old army supply crate ~1.02 x 0.84 x 0.84 m: olive-drab stamped shell with riveted steel strapping, corner guards, two over-centre latches, heavy card-reader box (amber beacon lamp, reader slot, chunky keys), painted stencil plates, faded hazard chevrons, steel banding over the hinged lid, side grab handles. Nodes: Cache_Body (origin floor centre) and Cache_Lid (pivot at rear hinge, Godot (0, 0.665, 0.405)).",
+    "notes": "Rotate Cache_Lid.rotation.x to -1.25 rad to open. Beacon E_Amber, reader E_Cyan, inner E_Green plate revealed when opened, tiny E_Green lock lamp."
    },
-   "size_bytes": 199680,
+   "size_bytes": 290552,
    "bounds_godot": {
     "min": [
-     -0.535,
+     -0.554,
      0.0,
-     -0.447
+     -0.471
     ],
     "max": [
-     0.535,
-     0.854,
-     0.443
+     0.554,
+     0.815,
+     0.441
     ],
     "size": [
-     1.07,
-     0.854,
-     0.89
+     1.109,
+     0.815,
+     0.912
     ]
    }
   },
   "terminal_hub": {
    "id": "terminal_hub",
    "file": "assets/models/terminal_hub.glb",
-   "tris": 5124,
-   "verts": 2778,
+   "tris": 13450,
+   "verts": 7383,
    "objects": [
     {
      "name": "Terminal_Hub",
-     "tris": 5124,
-     "verts": 2778,
+     "tris": 13450,
+     "verts": 7383,
      "pivot_godot": [
       0.0,
       0.0,
@@ -3734,91 +3808,105 @@
      ],
      "materials": [
       "E_Amber",
-      "E_Cyan",
+      "E_Green",
+      "E_Red",
       "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Khaki",
       "M_Lichen",
       "M_Moss",
       "M_Moss_Dark",
       "M_Olive",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
+      "M_Sheet",
       "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "M_Teal_Paint",
       "M_White",
       "Screen"
      ],
      "bounds_godot_min": [
-      -0.54,
+      -0.605,
       0.0,
-      -0.39
+      -0.401
      ],
      "bounds_godot_max": [
-      0.569,
-      1.831,
-      0.398
+      0.643,
+      1.76,
+      0.435
      ]
     }
    ],
    "materials": [
     "E_Amber",
-    "E_Cyan",
+    "E_Green",
+    "E_Red",
     "M_Amber",
+    "M_Bare",
     "M_Black",
+    "M_DarkGlass",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
     "M_Khaki",
     "M_Lichen",
     "M_Moss",
     "M_Moss_Dark",
     "M_Olive",
+    "M_Olive_Drab",
+    "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
+    "M_Sheet",
     "M_Steel",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Teal_Paint",
     "M_White",
     "Screen"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "facility_kit",
-    "description": "Bunker terminal kiosk: chunky worn steel pedestal, angled CRT screen (material 'Screen'), analog keypad deck, radio antenna + caged amber beacon, rust/moss. ~1.08 x 0.72 x 1.71 m, front -Z, origin floor centre.",
-    "notes": "Tint/replace material 'Screen' for terminal state; dim E_Amber kick strip = power lamp."
+    "description": "Old 1970s run-down bunker terminal kiosk: heavy riveted gunmetal / olive-drab steel cabinet with a bolted service door (louver vent, stencilled plate, latch, hinges, rust streaks), chunky mechanical keyboard with raised ivory keycaps, bat toggles, bakelite knobs, analog gauges, small amber/red indicator lamps, thick rounded-bezel CRT with deep dark glass and dim phosphor 'Screen', sun hood, caged amber warning lamp and a side-hung bakelite telephone handset with coiled cord. ~1.26 x 0.80 x 1.73 m, front -Z, origin floor centre.",
+    "notes": "Tint/replace material 'Screen' for terminal state; E_Amber = caged lamp + tiny lamps, E_Red/E_Green tiny panel lamps. Painted hazard band is M_Amber paint, not an emitter."
    },
-   "size_bytes": 247796,
+   "size_bytes": 554036,
    "bounds_godot": {
     "min": [
-     -0.54,
+     -0.605,
      0.0,
-     -0.39
+     -0.401
     ],
     "max": [
-     0.569,
-     1.831,
-     0.398
+     0.643,
+     1.76,
+     0.435
     ],
     "size": [
-     1.109,
-     1.831,
-     0.788
+     1.248,
+     1.76,
+     0.836
     ]
    }
   },
   "terminal_vending": {
    "id": "terminal_vending",
    "file": "assets/models/terminal_vending.glb",
-   "tris": 6224,
-   "verts": 3404,
+   "tris": 7860,
+   "verts": 4476,
    "objects": [
     {
      "name": "Terminal_Vending",
-     "tris": 6224,
-     "verts": 3404,
+     "tris": 7860,
+     "verts": 4476,
      "pivot_godot": [
       0.0,
       0.0,
@@ -3830,31 +3918,36 @@
       "E_Red",
       "E_White",
       "M_Amber",
+      "M_Bare",
       "M_Black",
-      "M_Glass",
+      "M_Copper",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Khaki",
       "M_Moss",
       "M_Moss_Dark",
       "M_Olive",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
-      "M_Steel",
+      "M_Sheet",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "M_Teal_Paint",
       "M_White",
       "Screen"
      ],
      "bounds_godot_min": [
-      -0.555,
-      -0.004,
-      -0.429
+      -0.565,
+      0.0,
+      -0.48
      ],
      "bounds_godot_max": [
-      0.525,
-      1.947,
-      0.524
+      0.536,
+      1.987,
+      0.505
      ]
     }
    ],
@@ -3864,44 +3957,49 @@
     "E_Red",
     "E_White",
     "M_Amber",
+    "M_Bare",
     "M_Black",
-    "M_Glass",
+    "M_Copper",
+    "M_DarkGlass",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
     "M_Khaki",
     "M_Moss",
     "M_Moss_Dark",
     "M_Olive",
+    "M_Olive_Drab",
+    "M_RedPaint",
     "M_Rubber",
     "M_Rust",
     "M_Rust_Dark",
-    "M_Steel",
+    "M_Sheet",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Teal_Paint",
     "M_White",
     "Screen"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "facility_kit",
-    "description": "Old military/industrial supply dispenser: olive-drab cabinet, murky glass front with dusty shelves and cans/vials, card reader + analog keypad, chipped hazard band, failing amber header sign. ~1.0 x 0.86 x 1.95 m, front -Z, origin floor centre.",
-    "notes": "Glass uses alpha-blended M_Glass; dim interior strips E_White; header sign E_Amber."
+    "description": "Old military supply dispenser: heavy riveted stamped-steel locker-style cabinet in worn drab olive paint with a hinged stamped door, thick-bezel recessed CRT ('Screen') with dim phosphor rows, amber 7-segment price read-out, ration-card reader plate, row of chunky bakelite selection buttons, louvered vents, hinged delivery hatch, painted hazard band, stencil plates, side louvres, rear compressor bulge and power cable. ~1.04 x 0.97 x 1.97 m, front -Z, origin floor centre.",
+    "notes": "Runtime replaces 'Screen' (CRT) and 'E_White' (tiny hooded back-light strip under the header). E_Amber = 7-seg digits + reader indicator + lamps, E_Green/E_Red = tiny panel lamps."
    },
-   "size_bytes": 334784,
+   "size_bytes": 385332,
    "bounds_godot": {
     "min": [
-     -0.555,
-     -0.004,
-     -0.429
+     -0.565,
+     0.0,
+     -0.48
     ],
     "max": [
-     0.525,
-     1.947,
-     0.524
+     0.536,
+     1.987,
+     0.505
     ],
     "size": [
-     1.08,
-     1.952,
-     0.953
+     1.101,
+     1.987,
+     0.985
     ]
    }
   },

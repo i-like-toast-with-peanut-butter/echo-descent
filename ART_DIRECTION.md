@@ -24,12 +24,13 @@
 **What changed after the mid-task direction update** (all rebuilt and re-rendered)
 1. Entire Blender + runtime palette rewritten: dirty grey concrete, moss/lichen, weathered/rusted steel, olive-drab/khaki, peeling institutional green, faded ochre hazard paint; bright emissives replaced with dim, sickly low-energy practicals (all palette emission strengths ≤ 2.2, most ≤ 1.5).
 2. Weathering geometry added to every model: low-poly moss/lichen clumps, rust streaks bleeding from details, slime/puddle polygons, repair tape, mud caked on boots, welded rust patches, broken/missing parts.
-3. Specific redesigns: terminal kiosk lost its sci-fi emitter ring → radio pod + whip antenna + caged failing amber beacon + painted screen trims; vending machine → old olive military supply dispenser; coop console strips became paint (only A/B pads + sync orb remain emissive); cache → olive-drab armoured crate; elevator → rusted freight-lift frame with worn painted floor chevrons, chained lift-gate rail, rivets, caged beacons; blast doors → thick riveted rusted steel with oxide-red bands; lab tank → murky green tank overgrown with algae; server rack → many dead lamps; hub props → olive/khaki institutional paint and rust; operator → worn olive-grey hazmat suit with scuffs/rust/rags (still tintable).
+3. Specific redesigns: the eight console / computer / machine models (terminal_hub, terminal_vending, console_coop, supply_cache, override_panel, hub_console_bank, desk_terminal, server_rack) are now heavy 1970s-80s riveted gunmetal / olive-drab military hardware with thick-bezel dark-glass CRTs, chunky keys/toggles/knobs/gauges/reels and dim indicators - see item 9; elevator became a rusted freight-lift frame with worn painted floor chevrons, chained lift-gate rail, rivets, caged beacons; blast doors are thick riveted rusted steel with oxide-red bands; lab tank is a murky green tank overgrown with algae; hub props use olive/khaki institutional paint and rust; operator is a worn olive-grey hazmat suit with scuffs/rust/rags (still tintable).
 4. Enemy skin: darker, grimmer, moss/lichen on backs/carapaces, rusted restraint gear/cables, muted eyes and organs.
 5. UI: analog bunker terminal palette (graphite/grey-green, bone text, muted amber, rust, moss, dim CRT teal), boxy stamped-steel styling; icons and theme palette rewritten accordingly.
 6. Previews re-rendered as low-key, high-contrast, near-black scenes with one weak light pool and dim practical rims.
 7. Added tileable generated textures (mossy concrete, rusted steel, wet floor + ORM, faded hazard stripes) and three shaders (world-space triplanar grimy surface with moss/wetness, CRT scanline/grain/vignette overlay, hallucination gas post effect).
 8. Added two large hero-room landmarks (`hero_reactor_turbine`, `hero_culture_tank_broken`) and wrote the corridor/hero-room layout + lighting rules in §5–§6 and §11.3.
+9. **Retro-metal console pass (latest):** the eight consoles / computer cabinets (`terminal_hub`, `terminal_vending`, `console_coop`, `supply_cache`, `override_panel`, `hub_console_bank`, `desk_terminal`, `server_rack`) were rebuilt in `tools/art/assets_old_hw.py` (+ reusable hardware helpers in `tools/art/old_hw.py`) as heavy 1970s–80s riveted ironmongery: gunmetal / olive-drab steel cabinets, bolted service doors and hinges, thick worn CRT bezels with deep dark glass and small dim phosphor read-outs, chunky mechanical keybanks, bakelite knobs, guarded bat toggles, round analog dial gauges, louvred vents, tape reels, stencilled plates and coiled handset cords. All clean sci-fi glow strips, pale cyan pads/rings and flat glowing rectangles are gone; only tiny dim indicator lamps, dim CRT phosphor (`Screen`) and one small amber beacon/bulb remain. Three GLB-only paint/steel materials were added (`M_Gunmetal`, `M_Gunmetal_Light`, `M_Olive_Drab`); every runtime-referenced material name (`Screen`, `E_White`, `E_Cyan`, `E_Amber`, `E_Teal`, `E_Red`, `E_Green`, `E_Warm`) and all node names/pivots are unchanged.
 
 ---
 
@@ -53,6 +54,7 @@ Values are sRGB-authored for Godot/Blender (glTF converts Blender linear values 
 | Soot / rubber / copper / verdigris | `SOOT`, `RUBBER`, `COPPER`, `VERDIGRIS` | — | gaskets, cables, pipes; verdigris on copper lines |
 | Dirty enamel / murky glass | `ENAMEL_DIRTY`, `GLASS_MURKY` | 0.52, 0.50, 0.42 / 0.16, 0.22, 0.17 (α 0.42) | labels, tanks, vending glass |
 | Cloth | `FABRIC`, `SHEET`, `BLANKET`, `BURLAP` | — | mattresses, pillows, wool blankets, bedroll burlap |
+| Retro-metal console steel & drab paint (GLB-only) | `M_Gunmetal`, `M_Gunmetal_Light`, `M_Olive_Drab` | 0.072, 0.085, 0.088 / 0.165, 0.182, 0.180 / 0.128, 0.138, 0.078 | heavy old terminal/console/rack cabinets, bolted plates, CRT bezels (`assets_old_hw.py`; raw GLB materials, not restyled at runtime) |
 
 ### 2.2 Dim, sickly emissives (sparse practicals only)
 
@@ -94,7 +96,7 @@ Rule: emissive geometry is **small and isolated**. A screen or lamp is a few cen
   - `blast_door`: origin at slab centre (Godot `(0, 1.42, 0)`).
   - `ceiling_light`: origin at the top mounting plane (fixture hangs down to y = −0.15).
   - `wall_pipe_set`: origin on the wall plane centre (extends out to z = −0.35).
-  - `override_panel`: origin on the mounting plane centre (back at z = 0, front at z ≈ −0.30, height −0.51…+0.39 incl. cable stub).
+  - `override_panel`: origin on the mounting plane centre (back at z = 0, front at z ≈ −0.36, height −0.50…+0.38 incl. cable stub).
   - `supply_cache`: `Cache_Body` at floor centre; `Cache_Lid` pivot at rear hinge `(0, 0.665, 0.415)`.
   - `vent_grate`: origin at plate centre, flat in XY (top y = +0.05, back y = −0.037).
   - `pipe_elbow`: origin at corner floor point; legs extend Godot +X and +Z.
@@ -231,23 +233,23 @@ All are self-contained `.glb` files; dimensions are Godot X × Y × Z in metres 
 | `enemy_listener` | 1.05 × 2.05 × 0.89 | 17516 | 372 KB | Listener_Body, Listener_Claws, Listener_Ears, Listener_SonarGlow |
 | `enemy_lurker` | 1.35 × 1.17 × 1.89 | 9760 | 205 KB | Lurker_Body, Lurker_EyeCluster |
 | `mimic_tell_eye` | 0.51 × 0.36 × 0.16 | 1708 | 62 KB | MimicTell_Visor, MimicTell_Eye |
-| `terminal_hub` | 1.11 × 1.83 × 0.79 | 5124 | 242 KB | Terminal_Hub |
-| `terminal_vending` | 1.08 × 1.95 × 0.95 | 6224 | 327 KB | Terminal_Vending |
-| `console_coop` | 1.10 × 1.50 × 0.86 | 6564 | 228 KB | Console_Coop |
-| `supply_cache` | 1.07 × 0.85 × 0.89 | 3520 | 195 KB | Cache_Body, Cache_Lid |
+| `terminal_hub` | 1.25 × 1.76 × 0.84 | 13450 | 541 KB | Terminal_Hub |
+| `terminal_vending` | 1.10 × 1.99 × 0.98 | 7860 | 376 KB | Terminal_Vending |
+| `console_coop` | 1.16 × 1.48 × 0.87 | 11160 | 406 KB | Console_Coop |
+| `supply_cache` | 1.11 × 0.82 × 0.91 | 5884 | 284 KB | Cache_Body, Cache_Lid |
 | `elevator_arch` | 3.35 × 2.87 × 0.98 | 6940 | 261 KB | Elevator_Arch |
 | `blast_door` | 3.02 × 2.82 × 0.46 | 4896 | 226 KB | Blast_Door |
 | `blast_door_frame` | 3.60 × 3.04 × 0.99 | 3172 | 144 KB | Blast_Door_Frame |
-| `override_panel` | 0.56 × 0.90 × 0.30 | 2600 | 115 KB | Override_Panel |
+| `override_panel` | 0.56 × 0.88 × 0.36 | 5008 | 200 KB | Override_Panel |
 | `crate_lab_a` | 0.99 × 0.81 × 0.80 | 1996 | 110 KB | Crate_Lab_A |
 | `crate_lab_b` | 1.20 × 1.12 × 0.88 | 2212 | 116 KB | Crate_Lab_B |
 | `crate_lab_c` | 0.86 × 1.13 × 0.84 | 2132 | 119 KB | Crate_Lab_C |
 | `barrel_hazard` | 0.66 × 0.95 × 0.64 | 2772 | 91 KB | Barrel_Hazard |
 | `lab_tank` | 0.91 × 2.22 × 1.16 | 6854 | 195 KB | Lab_Tank |
-| `server_rack` | 1.05 × 1.99 × 0.95 | 6600 | 328 KB | Server_Rack |
+| `server_rack` | 1.05 × 1.99 × 0.96 | 11108 | 396 KB | Server_Rack |
 | `locker_bank` | 1.27 × 2.02 × 0.72 | 4572 | 207 KB | Locker_Bank |
 | `bunk_bed` | 1.08 × 1.46 × 2.04 | 2316 | 128 KB | Bunk_Bed |
-| `desk_terminal` | 1.54 × 1.24 × 0.91 | 3334 | 153 KB | Desk_Terminal |
+| `desk_terminal` | 1.55 × 1.26 × 0.88 | 9704 | 405 KB | Desk_Terminal |
 | `ceiling_light` | 1.36 × 0.15 × 0.43 | 772 | 41 KB | Ceiling_Light |
 | `wall_pipe_set` | 1.86 × 0.69 × 0.35 | 3052 | 102 KB | Wall_Pipe_Set |
 | `pipe_elbow` | 0.96 × 0.42 × 0.96 | 2956 | 82 KB | Pipe_Elbow |
@@ -255,7 +257,7 @@ All are self-contained `.glb` files; dimensions are Godot X × Y × Z in metres 
 | `tripwire_emitter` | 0.49 × 1.30 × 0.53 | 2796 | 97 KB | Tripwire_Emitter |
 | `hub_signal_dish` | 1.96 × 2.45 × 1.77 | 7926 | 234 KB | Hub_Signal_Dish |
 | `hub_generator` | 2.08 × 1.66 × 1.25 | 9576 | 324 KB | Hub_Generator |
-| `hub_console_bank` | 2.55 × 1.69 × 1.08 | 10784 | 521 KB | Hub_Console_Bank |
+| `hub_console_bank` | 2.61 × 1.62 × 1.10 | 21748 | 775 KB | Hub_Console_Bank |
 | `hero_reactor_turbine` | 5.29 × 5.36 × 5.74 | 13664 | 385 KB | Hero_Reactor_Turbine |
 | `hero_culture_tank_broken` | 3.73 × 4.97 × 4.75 | 10788 | 286 KB | Hero_Culture_Tank_Broken |
 | `fp_hand_r` | 0.26 × 0.39 × 0.57 | 3778 | 105 KB | FP_HandR, FP_Cuff, FP_Sleeve |
@@ -297,12 +299,18 @@ All are self-contained `.glb` files; dimensions are Godot X × Y × Z in metres 
 
 ### 6.2 Kit node details
 
-- `supply_cache`: `Cache_Body` (origin floor centre) + `Cache_Lid` (hinge pivot `(0, 0.665, 0.415)`). Rotate `Cache_Lid.rotation.x` toward **−1.25 rad** to swing it open; inner `E_Green` plate is then revealed.
+- `supply_cache`: `Cache_Body` (origin floor centre) + `Cache_Lid` (hinge pivot `(0, 0.665, 0.415)`). Rotate `Cache_Lid.rotation.x` toward **-1.25 rad** to swing it open; inner `E_Green` plate is then revealed. Retro-metal: riveted olive-drab shell, gunmetal strapping/corner guards, two over-centre latches, heavy card-reader box with amber beacon lamp (`E_Amber`), cyan reader slot (`E_Cyan`), small `Screen` read-out, 3 chunky keys, `E_Green` lock LED.
 - `elevator_arch`: single node; doorway clear opening **2.0 m wide × 2.25 m high**; status ring uses `E_Cyan` (tint to green when unlocked); caged amber beacons `E_Amber`; inner red lamps `E_Red`; worn floor chevrons are paint (`M_Amber`), not lights; floor pad 0.024 m thick.
 - `blast_door`: single slab, origin centre `(0, 1.42, 0)`, front −Z; riveted rusted steel + oxide-red bands, hazard stripes `M_Amber`, dim red strips/beacon `E_Red`; double-sided ribs.
 - `blast_door_frame`: clear opening 2.6 × 2.5 m, outer 3.6 × 3.04 m; red lamps `E_Red`.
-- `terminal_hub`: `Screen` material is the CRT pane; dim `E_Amber` kick strip + caged beacon; radio antenna (top reaches y = 1.83).
-- `hub_console_bank`: three `Screen` surfaces (one per CRT); mostly dead rack LEDs.
+- **Retro-metal consoles (rebuilt 2026-12-27, `tools/art/assets_old_hw.py`):**
+  - `terminal_hub` (single node `Terminal_Hub`): heavy riveted gunmetal / olive-drab steel cabinet, bolted service door (louver vent, stencil plate, latch, hinges, rust streaks), sun-hooded thick-bezel CRT with deep dark glass and dim `Screen` phosphor rows, 10 × 4 raised ivory keybank, bat toggles, bakelite knobs, two analog gauges, tiny `E_Amber`/`E_Red`/`E_Green` lamps, caged `E_Amber` warning lamp on top and a side-hung black handset with coiled cord and socket. `Screen` is the only large emissive; painted hazard band is `M_Amber` paint.
+  - `terminal_vending` (single node `Terminal_Vending`): stamped-steel locker-style cabinet with hinged bolted service door, thick-bezel recessed CRT (`Screen`), amber 3-digit 7-segment price display (`E_Amber`), ration-card reader plate (slot lip `E_Amber`, keys), six chunky ivory/red bakelite selection buttons, louvered vents, hinged delivery hatch, painted hazard band, stencil plates, side louvres and rear compressor bulge. `E_White` = tiny hooded lamp strip under the header (runtime-tinted); `E_Green`/`E_Red` tiny lamps.
+  - `console_coop` (single node `Console_Coop`): riveted pedestal/deck, station A (`E_Cyan`) and B (`E_Amber`) each with a big domed mushroom sync button + ivory hold paddle + two guarded bat toggles + rotary knob + analog gauge, two recessed round-corner CRT tubes (`Screen`), cast central sync post with caged `E_Teal` orb and small `E_White` beacon bulb, ribbed conduit, moss/rust. Runtime restyle names all present: `Screen`, `E_Cyan`, `E_Amber`, `E_Teal`, `E_White`.
+  - `override_panel` (single node `Override_Panel`): cast gunmetal wall junction box on a bolted backplate (origin on mounting plane, front −Z to 0.36 m), thick-bezel small CRT (`Screen`), key switch, red knife lever under a flip-up steel safety cover, two bat toggles, lamps (`E_White`, `E_Red`, `E_Amber`), caged `E_Amber` warning bulb + red pilot on the top flange, hazard stripes, exposed conduit and rubber cables below.
+  - `hub_console_bank` (single node `Hub_Console_Bank`): 2.6 m wide old control-room bank — lower bays (reel-to-reel tape drive with two reels, analog meter/switch panel, louvred vent door), sloped deck with three chunky ivory keybanks, guard toggles, bakelite knobs, gauges and lamps, three boxy round-corner CRT monitors in heavy steel frames with dark glass and dim `Screen` rows, two tall side relay racks (gauge, knobs, toggles, lamps, louvres), top cable loom, rust/grime/moss. `Screen` = 3 faces; `E_Green`/`E_Amber`/`E_Red` tiny lamps (dead lamps are dark).
+  - `desk_terminal` (single node `Desk_Terminal`): worn riveted gunmetal desk, bolted drawer pedestal with pull handles, angle-iron legs and modesty panel, olive-drab CRT terminal with thick bezel/sun hood (`Screen`), chunky ivory keybank + spacebar, side telephone/tape unit with gauge/toggles, bakelite handset + coiled cord, papers, fan-fold printout, tape reel, folder, enamel mug, anglepoise desk lamp (`E_Warm` lens). `E_Green` = CRT pilot.
+  - `server_rack` (single node `Server_Rack`): open riveted gunmetal rack frame in an olive-drab cabinet with five old analog units — louvred vent door, relay switch panel (2 gauges, guarded toggles, lamps), reel-to-reel tape bay (2 reels), 3-gauge meter panel (gauges + toggles), upper louvred door — plus latch handle, lock cylinder, hinges, top cable bundle, rear louvre. Tiny `E_Amber`/`E_Green` lamps only; dead lamps are dark metal.
 - `lab_tank`: `M_Glass` outer cylinder + translucent `TankFluid`, glowing `Specimen` rings, `E_Bio_Green` organism specks, floating fetal specimen, algae clumps, gauge, valve wheel.
 - `tripwire_emitter`: lens at local `(0, 1.02, −0.27)` facing −Z, `LaserLens` material.
 
@@ -546,30 +554,30 @@ Regenerate everything with `blender -b --factory-startup -P tools/art/render_pre
 | `preview_characters.png` | 4 worn operator suit variants & the 4 visors (field grey-blue/standard, olive/split, khaki/halo, oxide-red/veteran) with the **chest-mounted flashlight** on each torso, wet studio floor, weak warm pool |
 | `preview_fp_view.png` | first-person viewmodel mock: `fp_hand_r` gripping `item_flashlight` + optional `fp_hand_l` support hand on the barrel at camera framing (≈70° vertical FOV), suit-tinted sleeves, warm lamp bounce against a dark bunker wall |
 | `preview_enemies.png` | Listener, Lurker and the Mimic tell prop as near-silhouettes with dim teal/bile/violet rims |
-| `preview_terminals.png` | terminal_hub, console_coop, supply_cache, terminal_vending, tripwire_emitter, override_panel under a single weak torch pool |
-| `preview_airlock.png` | rusted freight-lift bay: elevator_arch + blast_door_frame/blast_door + override_panel + ceiling_light, dying pool, teal ring, red beacon |
-| `preview_props.png` | locker_bank, desk_terminal, server_rack (mostly dead LEDs), lab_tank (murky, specimen, algae), bunk_bed, crates a/b/c, barrel, pipe elbow, wall pipes, vent |
-| `preview_hub.png` | hub_console_bank, hub_signal_dish, hub_generator + operator in a dim cavernous staging bunker |
+| `preview_terminals.png` | retro-metal analogue consoles: terminal_hub, console_coop, supply_cache, terminal_vending, tripwire_emitter, override_panel under a single weak torch pool |
+| `preview_airlock.png` | rusted freight-lift bay: elevator_arch + blast_door_frame/blast_door + override_panel (cast junction box, flip-up cover, caged amber bulb) + ceiling_light, dying pool, teal ring, red beacon |
+| `preview_props.png` | locker_bank, desk_terminal (olive CRT desk + handset + lamp), server_rack (relay/tape rack), lab_tank (murky, specimen, algae), bunk_bed, crates a/b/c, barrel, pipe elbow, wall pipes, vent |
+| `preview_hub.png` | hub_console_bank (three round-corner CRT monitors, tape bay, side relay racks), hub_signal_dish, hub_generator + operator in a dim cavernous staging bunker |
 | `preview_items.png` | all 9 pickup models on a damp wall bench |
 | `preview_corridor.png` | claustrophobic 2.3 m × 2.8 m corridor mock-up: ribbed bulkheads, low pipes, moss/puddles, failing lamp, factory silhouettes, flashlight cone, Listener ahead, Lurker low |
 | `preview_hero_rooms.png` | double-height hero-room mock-up: hero_reactor_turbine + hero_culture_tank_broken with operator for scale, cold skylight shaft, red beacon |
 
-### 10.1 In-engine integration review (`integration_*.png`, 2026-12-27)
+### 10.1 In-engine integration review (`integration_*.png`, final pass 2026-12-27)
 
-Eight windowed captures (1280 × 720, OpenGL Compatibility, real game scenes driven by an isolated out-of-repo probe; all ≤ 0.54 MB) record the integrated art pack in the live game:
+Eight windowed captures (1280 × 720, OpenGL Compatibility, real game scenes driven by an isolated out-of-repo probe; all 0.33–0.45 MB) record the final integrated art pack after the retro-metal console rebuild, hub/lift-bay/airlock lighting and label pass, first-person hand/torso polish and old-TV/CRT UI pass:
 
 | File | What it shows | Verdict |
 |---|---|---|
-| `integration_main_menu.png` | Main Menu over the dark bunker backdrop | Good: analog terminal layout, amber/moss accents, legible controls, icon panels |
-| `integration_hub.png` | Surface Command Hub from the south-east: platform rings, lift arch with beacon, terminal row with world labels, HUD + hotbar | Good overall; hub is very dark and the first-person hand is prominent |
-| `integration_fp_lookdown.png` | Hub, looking down with the flashlight on: own chest pack/helmet top, body torso, chest-mounted light cone, held flashlight item + right hand, wet/mossy floor | Body/chest lamp read in first person; torso is a large pale mass at steep pitch (avatar readability) |
-| `integration_facility_corridor.png` | Floor 1, 2.3 m corridor, flashlight on: rust-streaked bulkheads, ceiling lamp, wet floor reflections, a Listener standing in the beam | Strong: narrow, dark, spooky; Listener label overlaps its chest at this distance |
-| `integration_hero_reactor.png` | Hero room `reactor_hall` (seed 8): reactor turbine landmark, ladder, red beacon, hazard floor plate, Console A prompt, scattered items | Strong landmark, readable hero room |
-| `integration_hero_lift_bay.png` | Hero room `lift_bay` elevator arch front: `AIRLOCK ELEVATOR — LOCKED · POWER CELLS 0/2`, teal ring, hazard stripes | Strong landmark; the surrounding bay stays very dark |
-| `integration_airlock.png` | Floor 1 cleared: red-lit blast door with hazard ring, host override station, Ready-Check Switch terminal (green screen), floor rings, extraction toast | Strong red/green contrast and readable stations |
-| `integration_ui_airlock_vending.png` | In-engine Vending Terminal modal (art UI theme: analog CRT frame, icon rows, level pips, amber prices) | Good: dense but legible, cohesive with the HUD |
+| `integration_main_menu.png` | Main Menu: host/join panels, callsign + suit row, field notes, CRT frame and scanline backdrop | Good: legible, analog terminal layout, amber/moss accents, header/footer status bars |
+| `integration_hub.png` | Surface Command Hub overview from the south-east: dais pedestal + beacon, teal/amber floor rings, Descent Lift arch, terminal row with old olive/gunmetal kiosks (`terminal_hub`) and readable world labels, compact dark FP hand | Good: set-piece pools and labels read without clipping; hall stays dark and cavernous |
+| `integration_fp_lookdown.png` | Hub look-down with flashlight on: chest-lamp warm lens + dark trimmed first-person torso, held flashlight and compact dark right hand, dais/lift beyond | Good: torso no longer a pale mass; chest lamp reads clearly, body is a dark silhouette |
+| `integration_facility_corridor.png` | Floor 1, 2.3 m corridor, flashlight on: rust-streaked bulkheads, wet floor, Listener with its name floating above the head (no chest overlap) | Strong: narrow, dark, genuinely creepy |
+| `integration_hero_archive.png` | Control-archive hero room (seed 3) in the flashlight beam: rebuilt `hub_console_bank` (olive/gunmetal, three dim-phosphor `Screen` CRTs, reel bay, gauges, knobs) flanked by `desk_terminal` desks and `server_rack` relay racks, Research Data pickup at right | Strong: old analog console set reads clearly as 1970s–80s hardware |
+| `integration_hero_lift_bay.png` | Hero room `lift_bay` elevator arch front, torch on: `AIRLOCK ELEVATOR — LOCKED · POWER CELLS 0/2`, teal ring, worn hazard stripes, olive/gunmetal portal | Strong landmark, prompt reads cleanly |
+| `integration_airlock.png` | Floor 1 cleared: red-lit blast door + hazard ring, Host Override station, Ready-Check Switch terminal (old cabinet, green CRT), floor rings, `Core Data extracted: +30` toast | Strong red/green contrast, labels inside the frame |
+| `integration_ui_airlock_vending.png` | Vending Terminal modal with old-TV/CRT scanline-ghost UI treatment | Good: dense but legible, cohesive analog UI |
 
-Art-owned changes made from this review: `fp_hand_r/l` cuff, sleeve and thumb slimmed (~15 % narrower forearm) and `preview_fp_view.png` re-rendered, so the viewmodel no longer crowds the lower-right corner as much. Remaining follow-ups live in domain scripts (see the Lead report): viewmodel camera offset/scale/fill energy, hub practical-light pools & wall-label placement (`RUST … SYSTEMS` label is clipped by a column), first-person torso bulk, and the hub frame being near-black without the torch.
+Remaining rough edges observed while shooting (domain-owned, not edited here): (a) with the flashlight **on** at level pitch the first-person chest lamp / body can peek into the bottom-centre edge as a small warm bright blob (`scripts/player/player_avatar.gd`: `FP_BODY_DROP` / `FP_LAMP_OFFSET`); captures here avoid it by aiming slightly higher or keeping the torch off. (b) The airlock south-wall status banner (`WAITING FOR CREW`) is very large and clips at the frame edge from west-facing angles (`scripts/level/airlock.gd`). (c) In the look-down the chest-lamp lens reads as a hot bright disc against an almost black torso, so torso detail is mostly lost (`player_avatar.gd` FP palette / lamp lens energy). Earlier art-owned tweaks (slimmer `fp_hand_r/l`, retro-metal console rebuild, preview re-renders) remain in place.
 
 ---
 
@@ -684,8 +692,10 @@ $blender = "C:\Users\maxth\AppData\Local\Temp\opencode\blender42\blender-4.2.3-w
 | `lib_art.py` | Blender helper library: bunker palette, beveled boxes / cylinders / spheres / tori / Catmull-Rom tubes / prisms, weathering helpers (`add_moss`, `add_clump`, `add_puddle`, `add_streak`), pivots, GLB export, stats & manifest merge. |
 | `assets_operator.py` | `operator_body` (13 named parts). |
 | `assets_enemies.py` | `enemy_listener`, `enemy_lurker`, `mimic_tell_eye`. |
-| `assets_facility.py` | 22 facility/hub-kit models. |
-| `assets_hub.py` | `hub_signal_dish`, `hub_generator`, `hub_console_bank`. |
+| `assets_facility.py` | 22 facility/hub-kit models (the 7 retro-metal terminal/console/cache/rack/desk builders are delegated to `assets_old_hw.py`). |
+| `assets_hub.py` | `hub_signal_dish`, `hub_generator`; `hub_console_bank` is delegated to `assets_old_hw.py`. |
+| `old_hw.py` | Reusable 1970s–80s analogue hardware helpers: thick-bezel CRT (dark glass + `Screen` + dim text rows), analog gauge, guarded bat toggle, bakelite knob, indicator lamp, 7-segment read-out, louver panel, grab/side handles, keycap bank, tape reel, telephone handset + coiled cord, rivet helpers, faux stencil lettering. |
+| `assets_old_hw.py` | Builders for the 8 retro-metal machines: `terminal_hub`, `terminal_vending`, `console_coop`, `supply_cache`, `override_panel`, `hub_console_bank`, `desk_terminal`, `server_rack`. Keeps node names, pivots and runtime material names; adds GLB-only `M_Gunmetal`, `M_Gunmetal_Light`, `M_Olive_Drab` in `lib_art.PALETTE`. |
 | `assets_heroes.py` | `hero_reactor_turbine`, `hero_culture_tank_broken`. |
 | `assets_fp_hand.py` | `fp_hand_r`, `fp_hand_l` first-person viewmodel hands (glove + armoured sleeve, origin at grip centre). |
 | `assets_items.py` | 9 `item_*` pickups. |
