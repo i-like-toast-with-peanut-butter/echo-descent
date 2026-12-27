@@ -26,8 +26,6 @@ var _gas_time: float = 0.0
 # Runtime nodes
 var _particles: CPUParticles3D = null
 var _glow_mat: StandardMaterial3D = null
-var _hiss_player: AudioStreamPlayer3D = null
-var _hiss_stream: AudioStreamWAV = null
 # Art pack (Blender GLB vent_grate) presence; false -> primitive frame/slats are built.
 var _art_vent: bool = false
 # M6.5 louver animation: Vent_Louver_0..8 rotate open on trigger with gas jitter, close after the
@@ -79,6 +77,7 @@ func _apply_config(cfg: Dictionary) -> void:
 # ===========================================================================
 
 func _build() -> void:
+	_sfx_setup("vent")
 	var mat_dark: StandardMaterial3D = _make_material(Color(0.1, 0.11, 0.12), Color(0.0, 0.0, 0.0), 0.0, 0.55, 0.65)
 	var mat_steel: StandardMaterial3D = _make_material(Color(0.28, 0.3, 0.32), Color(0.0, 0.0, 0.0), 0.0, 0.45, 0.75)
 	_glow_mat = _make_material(Color(0.14, 0.19, 0.15), Color(0.42, 0.48, 0.42), 0.22, 0.4, 0.0)
@@ -127,10 +126,6 @@ func _build() -> void:
 		_particles = _build_gas_particles()
 		if _particles != null:
 			rig.add_child(_particles)
-
-	# Procedural hiss (headless-safe).
-	_hiss_stream = _make_noise_stream(2.0, 0.3)
-	_hiss_player = _create_audio_player(_world_to_local(_vent_pos) + Vector3(0.0, 0.4, 0.0), 22.0, 4.0)
 
 
 func _build_gas_particles() -> CPUParticles3D:
@@ -205,16 +200,23 @@ func _start_gas_visual() -> void:
 	if _particles != null and is_instance_valid(_particles):
 		_particles.emitting = true
 	_update_glow_visual()
-	_play_audio(_hiss_player, _hiss_stream)
+	# M6.5 audio (ArtAudio): louver pop + gas burst + hiss loop owned for the 2 s burst.
+	_sfx_play("vent_open", -4.0, 1.0, 22.0, 0.04, 0.4)
+	_sfx_play("vent_gas_burst", -2.0, 1.0, 26.0, 0.04, 0.4)
+	_sfx_loop_start("hiss", "gas_hiss_loop", -12.0, 18.0, 2.5, 0.4)
 
 
 func _process(delta: float) -> void:
+	_sfx_tick(delta)
 	if _gas_time > 0.0:
 		_gas_time = maxf(0.0, _gas_time - delta)
 		if _gas_time <= 0.0:
 			if _particles != null and is_instance_valid(_particles):
 				_particles.emitting = false
 			_update_glow_visual()
+			# M6.5 audio: burst over -> stop/free the hiss loop and close the louvers with a clack.
+			_sfx_loop_stop("hiss")
+			_sfx_play("vent_close", -5.0, 1.0, 20.0, 0.04, 0.4)
 	_animate_louvers(delta)
 
 
@@ -313,6 +315,7 @@ func get_state_info() -> Dictionary:
 	info["art_vent"] = _art_vent
 	info["art_louvers"] = _louver_count()
 	info["louver_open"] = _louver_open
+	info["hiss_loop"] = _sfx_loop_active("hiss")
 	return info
 
 

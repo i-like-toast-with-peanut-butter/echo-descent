@@ -15,6 +15,7 @@ Conventions
 import json
 import math
 import os
+import struct
 
 import bmesh
 import bpy
@@ -113,13 +114,19 @@ PALETTE = {
     "E_Gaze_Amber": ((0.24, 0.13, 0.03), 0.0, 0.30, (1.0, 0.58, 0.16), 2.6, 1.0),
     "Eye_Dark": ((0.012, 0.014, 0.013), 0.0, 0.22, None, 0.0, 1.0),
     # --- The Gloam (Milestone 6.5 roster expansion): charcoal-black darkness stalker ---
-    # Near-black hides (#0b0d0d-#14181a territory), high roughness so almost no specular in the dark;
-    # only E_Gloam is emissive (low base 0.15; the game raises it to ~2.8 when the chest lamp reveals it).
-    "Gloam_Hide": ((0.030, 0.036, 0.040), 0.0, 0.96, None, 0.0, 1.0),
-    "Gloam_Rag": ((0.017, 0.020, 0.023), 0.0, 0.98, None, 0.0, 1.0),
-    "Gloam_Ash": ((0.052, 0.055, 0.057), 0.0, 0.99, None, 0.0, 1.0),
-    "Gloam_Bone": ((0.080, 0.095, 0.112), 0.12, 0.62, None, 0.0, 1.0),
-    "Gloam_Claw": ((0.022, 0.027, 0.032), 0.18, 0.40, None, 0.0, 1.0),
+    # Linear values are chosen so the IMPORTED Godot albedo (sRGB display value) stays < 0.12:
+    # Gloam_Hide #171a1c, Gloam_Rag #0f1113, Gloam_Ash #1b1c1c, Gloam_Bone #14191d (dark slate),
+    # Gloam_Claw #0d1012, Gloam_Rust #1c110b, Gloam_Moss #0f190e. High roughness hides specular so
+    # only the tiny eye cluster (E_Gloam) shows in the dark. E_Gloam: pale grey albedo + cold pale
+    # cyan-white emission at low 0.15 base strength (exported as KHR_materials_emissive_strength so
+    # Godot's emission_energy_multiplier starts at ~0.15 and the game can raise it to ~2.8).
+    "Gloam_Hide": ((0.0085, 0.0102, 0.0116), 0.0, 0.96, None, 0.0, 1.0),
+    "Gloam_Rag": ((0.0048, 0.0058, 0.0066), 0.0, 0.98, None, 0.0, 1.0),
+    "Gloam_Ash": ((0.0110, 0.0115, 0.0118), 0.0, 0.99, None, 0.0, 1.0),
+    "Gloam_Bone": ((0.0070, 0.0096, 0.0126), 0.10, 0.62, None, 0.0, 1.0),
+    "Gloam_Claw": ((0.0042, 0.0052, 0.0062), 0.18, 0.40, None, 0.0, 1.0),
+    "Gloam_Rust": ((0.0115, 0.0058, 0.0034), 0.05, 0.95, None, 0.0, 1.0),
+    "Gloam_Moss": ((0.0046, 0.0098, 0.0044), 0.0, 0.97, None, 0.0, 1.0),
     "E_Gloam": ((0.40, 0.43, 0.41), 0.0, 0.28, (0.80, 0.90, 0.82), 0.15, 1.0),
 }
 
@@ -831,8 +838,67 @@ def finish_asset(export=True, out_dir=None):
             export_animations=False, export_skins=False, export_morph=False,
             export_vertex_color="NONE", export_attributes=False,
         )
-        stats["size_bytes"] = os.path.getsize(fp)
+        _fix_low_emissive_strength(fp)
+    stats["size_bytes"] = os.path.getsize(fp)
     return stats
+
+
+def _fix_low_emissive_strength(glb_path):
+    """Keep sub-1 emission strengths native: Blender's glTF exporter folds an Emission Strength < 1
+    into emissiveFactor (core glTF has no strength < 1), which makes Godot import energy = 1.0 with a
+    dimmed colour. Rewrite those materials to full-colour emissiveFactor + KHR_materials_emissive_strength
+    so the runtime sees emission_energy_multiplier == the authored strength (e.g. E_Gloam 0.15) and can
+    drive it up (e.g. to ~2.8 on reveal). Rendering is identical; only the split between colour and
+    multiplier changes. Materials with strength >= 1 already export with the extension."""
+    strengths = {}
+    for m in bpy.data.materials:
+        if not m.use_nodes:
+            continue
+        bsdf = m.node_tree.nodes.get("Principled BSDF")
+        if bsdf is None:
+            continue
+        try:
+            st = float(bsdf.inputs["Emission Strength"].default_value)
+            col = bsdf.inputs["Emission Color"].default_value
+        except Exception:
+            continue
+        if 1e-4 < st < 1.0 and (col[0] + col[1] + col[2]) > 1e-6:
+            strengths[m.name] = (st, (float(col[0]), float(col[1]), float(col[2])))
+    if not strengths:
+        return
+    with open(glb_path, "rb") as fh:
+        blob = fh.read()
+    if len(blob) < 20 or blob[:4] != b"glTF":
+        return
+    version, _total = struct.unpack_from("<II", blob, 4)
+    jlen, jtype = struct.unpack_from("<II", blob, 12)
+    if jtype != 0x4E4F534A:
+        return
+    doc = json.loads(blob[20:20 + jlen].decode("utf-8"))
+    rest = blob[20 + jlen:]
+    changed = False
+    for mat in doc.get("materials", []):
+        nm = mat.get("name", "")
+        if nm not in strengths:
+            continue
+        st, col = strengths[nm]
+        scale = max(1.0, max(col))
+        mat["emissiveFactor"] = [round(c / scale, 6) for c in col]
+        exts = mat.setdefault("extensions", {})
+        exts["KHR_materials_emissive_strength"] = {"emissiveStrength": round(st * scale, 6)}
+        changed = True
+    if not changed:
+        return
+    used = doc.setdefault("extensionsUsed", [])
+    if "KHR_materials_emissive_strength" not in used:
+        used.append("KHR_materials_emissive_strength")
+    jb = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    while len(jb) % 4:
+        jb += b" "
+    total = 12 + 8 + len(jb) + len(rest)
+    out = b"glTF" + struct.pack("<II", version, total) + struct.pack("<II", len(jb), 0x4E4F534A) + jb + rest
+    with open(glb_path, "wb") as fh:
+        fh.write(out)
 
 
 def merge_manifest(stats_by_id):

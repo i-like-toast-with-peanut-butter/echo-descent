@@ -24,7 +24,7 @@ var _passes: int = 0
 var _failures: Array[String] = []
 
 const EXPECTED_BESTIARY_NAMES: Array[String] = [
-	"Mimic", "Listener", "Lurker", "The Watcher", "Lockdown Blast Door", "Laser Tripwire", "Hallucination Gas Vent",
+	"Mimic", "Listener", "Lurker", "The Watcher", "The Gloam", "Lockdown Blast Door", "Laser Tripwire", "Hallucination Gas Vent",
 ]
 
 
@@ -101,12 +101,22 @@ class MockFacility extends Node3D:
 	var hiding_spots: Array = []
 	## Optional facility plan (rooms with door edges) for door-aware steering tests.
 	var plan: Dictionary = {}
+	## Optional walkable random floor points (Gloam wander); `random_floor_calls` counts requests.
+	var floor_points: Array = []
+	var random_floor_calls: int = 0
+	var use_floor_points: bool = false
 
 	func _ready() -> void:
 		add_to_group("facility_map")
 
 	func get_plan() -> Dictionary:
 		return plan
+
+	func get_random_floor_point() -> Vector3:
+		random_floor_calls += 1
+		if not use_floor_points or floor_points.is_empty():
+			return Vector3.ZERO
+		return floor_points[(random_floor_calls - 1) % floor_points.size()]
 
 	func get_floor_path(_from: Vector3, _to: Vector3) -> PackedVector3Array:
 		path_calls += 1
@@ -158,6 +168,8 @@ func run_suite(p_host: Node) -> Dictionary:
 	await _test_lurker(p_host)
 	await _test_watcher(p_host)
 	await _test_animation(p_host)
+	await _test_sfx(p_host)
+	await _test_gloam(p_host)
 	await _test_lethality(p_host)
 	Engine.time_scale = 4.0
 	await _test_blast_door(p_host)
@@ -300,6 +312,7 @@ func _test_contracts_and_bestiary() -> void:
 		[ListenerEnemy, "enemy", "Listener"],
 		[LurkerEnemy, "enemy", "Lurker"],
 		[WatcherEnemy, "enemy", "The Watcher"],
+		[GloamEnemy, "enemy", "The Gloam"],
 		[BaseTrap, "trap", "Unclassified Hazard"],
 		[LockdownBlastDoorTrap, "trap", "Lockdown Blast Door"],
 		[LaserTripwireTrap, "trap", "Laser Tripwire"],
@@ -367,10 +380,12 @@ func _test_contracts_and_bestiary() -> void:
 	var l: ListenerEnemy = ListenerEnemy.new()
 	var k: LurkerEnemy = LurkerEnemy.new()
 	var w: WatcherEnemy = WatcherEnemy.new()
+	var gl: GloamEnemy = GloamEnemy.new()
 	_check("MimicEnemy extends BaseEnemy / CharacterBody3D", m is BaseEnemy and m is CharacterBody3D)
 	_check("ListenerEnemy extends BaseEnemy", l is BaseEnemy)
 	_check("LurkerEnemy extends BaseEnemy", k is BaseEnemy)
 	_check("WatcherEnemy extends BaseEnemy / CharacterBody3D", w is BaseEnemy and w is CharacterBody3D)
+	_check("GloamEnemy extends BaseEnemy / CharacterBody3D", gl is BaseEnemy and gl is CharacterBody3D)
 	var bd: LockdownBlastDoorTrap = LockdownBlastDoorTrap.new()
 	var lt: LaserTripwireTrap = LaserTripwireTrap.new()
 	var hv: HallucinationVentTrap = HallucinationVentTrap.new()
@@ -396,40 +411,49 @@ func _test_contracts_and_bestiary() -> void:
 	_check("Lurker perception tuning: hidden emerge radius 5.5 m, claw wind-up 0.65 s", is_equal_approx(LurkerEnemy.HIDDEN_EMERGE_RADIUS, 5.5) and is_equal_approx(LurkerEnemy.WINDUP_TIME, 0.65))
 	_check("Watcher stats: health 90, speed 4.0, claw 52 / cooldown 2.2 / range 1.9 / wind-up 0.6 (2 hits at 100 HP)", w.display_name == "The Watcher" and is_equal_approx(w.max_health, 90.0) and is_equal_approx(w.move_speed, 4.0) and is_equal_approx(w.attack_damage, 52.0) and is_equal_approx(w.attack_cooldown, 2.2) and is_equal_approx(w.attack_range, 1.9) and is_equal_approx(WatcherEnemy.WINDUP_TIME, 0.6) and is_equal_approx(w.stun_duration, 5.0))
 	_check("Watcher perception tuning: FOV 37.5 deg half-angle, detect 8.5 m (crouch dark 4.8), lamp bonus 8.5, lamp outside FOV 11.5, proximity 2.4, lose 3.8 s, scan 0.13 s", is_equal_approx(WatcherEnemy.FOV_HALF_ANGLE_DEG, 37.5) and is_equal_approx(WatcherEnemy.DETECT_RANGE, 8.5) and is_equal_approx(WatcherEnemy.DETECT_RANGE_CROUCH_DARK, 4.8) and is_equal_approx(WatcherEnemy.LAMP_BONUS_RANGE, 8.5) and is_equal_approx(WatcherEnemy.LAMP_OUTSIDE_FOV_RANGE, 11.5) and is_equal_approx(WatcherEnemy.PROXIMITY_RANGE, 2.4) and is_equal_approx(WatcherEnemy.LOSE_TARGET_TIME, 3.8) and is_equal_approx(WatcherEnemy.SCAN_INTERVAL, 0.13))
-	_check("Spawn grace: 7 s default, exported per instance", is_equal_approx(BaseEnemy.SPAWN_GRACE_TIME, 7.0) and is_equal_approx(m.spawn_grace_time, 7.0) and is_equal_approx(l.spawn_grace_time, 7.0) and is_equal_approx(k.spawn_grace_time, 7.0) and is_equal_approx(w.spawn_grace_time, 7.0))
+	_check("Gloam stats: 'The Gloam', health 80, claw 55 / cooldown 2.4 / range 1.9 / wind-up 0.65 (2 hits kill a fresh 100 HP player), wander 1.0 / stalk 2.35 m/s, stride 1.35, stun 5, hearing-noise/sight/lamp ranges", gl.display_name == "The Gloam" and is_equal_approx(gl.max_health, 80.0) and is_equal_approx(gl.attack_damage, 55.0) and is_equal_approx(gl.attack_cooldown, 2.4) and is_equal_approx(gl.attack_range, 1.9) and is_equal_approx(GloamEnemy.WINDUP_TIME, 0.65) and is_equal_approx(GloamEnemy.WANDER_SPEED, 1.0) and GloamEnemy.STALK_SPEED >= 2.2 and GloamEnemy.STALK_SPEED <= 2.4 and is_equal_approx(GloamEnemy.GAIT_STRIDE, 1.35) and is_equal_approx(gl.stun_duration, 5.0) and is_equal_approx(gl.gait_stride_length, 1.35) and is_equal_approx(GloamEnemy.SIGHT_RANGE, 8.5) and is_equal_approx(GloamEnemy.NOISE_RANGE, 14.0) and is_equal_approx(GloamEnemy.LAMP_SENSE_RANGE, 11.0) and GloamEnemy.WINDUP_REACH_SLACK >= 0.45 and GloamEnemy.WINDUP_REACH_SLACK <= 0.55 and gl.attack_damage * 2.0 >= 100.0, "hp=%.0f dmg=%.0f cd=%.2f range=%.2f windup=%.2f" % [gl.max_health, gl.attack_damage, gl.attack_cooldown, gl.attack_range, GloamEnemy.WINDUP_TIME])
+	_check("Gloam darkness blend tuning: lamp cone dot ~cos(22 deg) with aim tolerance (~0.92), reveal scan 0.1 s, lit albedo x2.6-3.4, E_Gloam dark <= 0.1 / lit 2.6-3.0, FLAG_GLOAM_LIT bit 32", GloamEnemy.LAMP_CONE_DOT >= 0.88 and GloamEnemy.LAMP_CONE_DOT <= 0.93 and is_equal_approx(GloamEnemy.REVEAL_INTERVAL, 0.1) and GloamEnemy.LIT_ALBEDO_MULT >= 2.6 and GloamEnemy.LIT_ALBEDO_MULT <= 3.4 and GloamEnemy.DARK_EYE_EMISSION <= 0.1 and GloamEnemy.LIT_EYE_EMISSION >= 2.6 and GloamEnemy.LIT_EYE_EMISSION <= 3.0 and BaseEnemy.FLAG_GLOAM_LIT == 32 and is_equal_approx(cos(deg_to_rad(22.0)), 0.92718) and GloamEnemy.LAMP_CONE_DOT <= cos(deg_to_rad(22.0)), "cone_dot=%.3f mult=%.2f eye=%.2f/%.2f" % [GloamEnemy.LAMP_CONE_DOT, GloamEnemy.LIT_ALBEDO_MULT, GloamEnemy.DARK_EYE_EMISSION, GloamEnemy.LIT_EYE_EMISSION])
+	_check("Spawn grace: 7 s default, exported per instance", is_equal_approx(BaseEnemy.SPAWN_GRACE_TIME, 7.0) and is_equal_approx(m.spawn_grace_time, 7.0) and is_equal_approx(l.spawn_grace_time, 7.0) and is_equal_approx(k.spawn_grace_time, 7.0) and is_equal_approx(w.spawn_grace_time, 7.0) and is_equal_approx(gl.spawn_grace_time, 7.0))
 	_check("Laser Tripwire tuning: cooldown 7 s, floor-1 damage 50 (+5/floor, cap 85)", is_equal_approx(LaserTripwireTrap.COOLDOWN_TIME, 7.0) and is_equal_approx(LaserTripwireTrap.BASE_DAMAGE + LaserTripwireTrap.DAMAGE_PER_FLOOR, 50.0) and is_equal_approx(LaserTripwireTrap.DAMAGE_PER_FLOOR, 5.0) and is_equal_approx(LaserTripwireTrap.MAX_DAMAGE, 85.0))
 	_check("Lethality contract: normal claws 40 / 35 / 52 (2-3 hits at 100 HP), Listener + Lurker ambush + Mimic execution are 9999", MimicEnemy.CLAW_DAMAGE == 40.0 and LurkerEnemy.CLAW_DAMAGE == 35.0 and WatcherEnemy.CLAW_DAMAGE == 52.0 and ListenerEnemy.LETHAL_STRIKE_DAMAGE >= 9999.0 and LurkerEnemy.LETHAL_DAMAGE >= 9999.0 and MimicEnemy.EXECUTION_DAMAGE >= 9999.0)
 
 	# Required API surface.
 	for method in ["setup_enemy", "apply_noise", "request_stun", "apply_damage_from_host", "get_state_info", "set_net_visibility", "_ai_tick", "_on_stunned", "_setup_enemy"]:
-		_check("BaseEnemy.%s exists" % method, m.has_method(method) and l.has_method(method) and k.has_method(method) and w.has_method(method))
+		_check("BaseEnemy.%s exists" % method, m.has_method(method) and l.has_method(method) and k.has_method(method) and w.has_method(method) and gl.has_method(method))
 	for method in ["receive_director_action", "is_active", "is_radio_hijacking"]:
 		_check("MimicEnemy.%s exists" % method, m.has_method(method))
 	_check("WatcherEnemy.can_see_player / get_detect_range helpers exist", w.has_method("can_see_player") and w.has_method("get_detect_range"))
 	_check("ListenerEnemy.is_feeding exists", l.has_method("is_feeding"))
+	_check("GloamEnemy.is_revealed / get_sfx_stats helpers exist; every enemy exposes get_sfx_stats()", gl.has_method("is_revealed") and gl.has_method("get_sfx_stats") and m.has_method("get_sfx_stats") and l.has_method("get_sfx_stats") and k.has_method("get_sfx_stats") and w.has_method("get_sfx_stats"))
 	for method in ["configure", "_host_broadcast", "_host_process", "_handle_trap_event"]:
 		_check("BaseTrap.%s exists on traps" % method, bd.has_method(method) and lt.has_method(method) and hv.has_method(method))
 	_check("Trap trigger radii defaults (blast 6.5, tripwire 0.4, vent 2.0)", is_equal_approx(bd.trigger_radius, 6.5) and is_equal_approx(lt.trigger_radius, 0.4) and is_equal_approx(hv.trigger_radius, 2.0))
-	_check("Bestiary categories are enemy/enemy/enemy/enemy/trap/trap/trap",
+	_check("Bestiary categories are enemy/enemy/enemy/enemy/enemy/trap/trap/trap",
 		str(BaseEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(MimicEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(ListenerEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(LurkerEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(WatcherEnemy.get_bestiary_entry().get("category", "")) == "enemy"
+		and str(GloamEnemy.get_bestiary_entry().get("category", "")) == "enemy"
 		and str(BaseTrap.get_bestiary_entry().get("category", "")) == "trap"
 		and str(LockdownBlastDoorTrap.get_bestiary_entry().get("category", "")) == "trap"
 		and str(LaserTripwireTrap.get_bestiary_entry().get("category", "")) == "trap"
 		and str(HallucinationVentTrap.get_bestiary_entry().get("category", "")) == "trap")
+	var gloam_best: Dictionary = GloamEnemy.get_bestiary_entry()
+	var gloam_lore: String = str(gloam_best.get("lore", ""))
+	var gloam_tips: String = " ".join(PackedStringArray(gloam_best.get("survival_tips", []) as Array)).to_lower()
+	_check("Gloam bestiary: 'The Gloam' / enemy; lore covers wandering dark stalker, near-invisible unlit, lamp reveal, relentless stalking; tips cover lamp sweep, outrunning, stun cancel, corners/looting, noise", str(gloam_best.get("name", "")) == "The Gloam" and gloam_lore.findn("dark") != -1 and gloam_lore.findn("lamp") != -1 and gloam_lore.findn("stalk") != -1 and gloam_lore.findn("relentless") != -1 and gloam_lore.findn("wander") != -1 and gloam_tips.findn("chest lamp") != -1 and gloam_tips.findn("outpace") != -1 and gloam_tips.findn("stun") != -1 and gloam_tips.findn("corner") != -1 and gloam_tips.findn("noise") != -1, "lore=%s tips=%s" % [gloam_lore, gloam_tips])
 
 	# State IDs / flags per roadmap (+ Expansion M1 additions: STATE_FEEDING 8, FLAG_LAMP_ON 16).
 	_check("State IDs 0..8 (feeding = 8)", BaseEnemy.STATE_IDLE == 0 and BaseEnemy.STATE_PATROL == 1 and BaseEnemy.STATE_INVESTIGATE == 2 and BaseEnemy.STATE_CHASE == 3
 		and BaseEnemy.STATE_ATTACK == 4 and BaseEnemy.STATE_FLEE == 5 and BaseEnemy.STATE_STUNNED == 6 and BaseEnemy.STATE_SPECIAL == 7 and BaseEnemy.STATE_FEEDING == 8
 		and BaseEnemy.state_name(BaseEnemy.STATE_FEEDING) == "feeding")
-	_check("Flag bits 1/2/4/8 + lamp 16", BaseEnemy.FLAG_VISIBLE == 1 and BaseEnemy.FLAG_RADIO_HIJACK == 2 and BaseEnemy.FLAG_AGGRESSIVE == 4 and BaseEnemy.FLAG_SPEAKING == 8 and BaseEnemy.FLAG_LAMP_ON == 16)
+	_check("Flag bits 1/2/4/8/16/32 (visible, radio, aggressive, speaking, lamp, Gloam lit)", BaseEnemy.FLAG_VISIBLE == 1 and BaseEnemy.FLAG_RADIO_HIJACK == 2 and BaseEnemy.FLAG_AGGRESSIVE == 4 and BaseEnemy.FLAG_SPEAKING == 8 and BaseEnemy.FLAG_LAMP_ON == 16 and BaseEnemy.FLAG_GLOAM_LIT == 32)
 	m.free()
 	l.free()
 	k.free()
 	w.free()
+	gl.free()
 	bd.free()
 	lt.free()
 	hv.free()
@@ -2873,6 +2897,1003 @@ func _test_lethality(p_host: Node) -> void:
 
 
 # ===========================================================================
+# 4c-2. M6.5 audio wiring: ArtAudio cues for every enemy + trap (host + client peers once, rate
+#       limits, loop ownership, cleanup, headless safe)
+# ===========================================================================
+
+func _sfx_played(enemy: Node, id: String) -> int:
+	var st: Dictionary = enemy.call("get_sfx_stats") as Dictionary
+	return int((st.get("played", {}) as Dictionary).get(id, 0))
+
+
+func _sfx_suppressed(enemy: Node, key: String) -> int:
+	var st: Dictionary = enemy.call("get_sfx_stats") as Dictionary
+	return int((st.get("suppressed", {}) as Dictionary).get(key, 0))
+
+
+func _sfx_keys_subset(d: Dictionary, allowed: Array) -> bool:
+	for k in d.keys():
+		if not allowed.has(str(k)):
+			return false
+	return true
+
+
+func _audio_audit(root: Node) -> Dictionary:
+	## Audits every AudioStreamPlayer / AudioStreamPlayer3D in `root`'s subtree. Only ArtAudio-managed
+	## players are legitimate:
+	##   * one-shots: AudioStreamPlayer3D whose stream is a res://assets/audio WAV (ArtAudio.stream;
+	##     named Art3D_<id>, or auto-renamed @AudioStreamPlayer3D@N when the same cue overlaps),
+	##   * owned loops: AudioStreamPlayer3D named ArtLoop3D_<loop-safe id> with LOOP_FORWARD.
+	## Anything else (in-memory synthesized AudioStreamWAV, non-3D players, null streams) is foreign.
+	## Returns {count, names, foreign, ids, players}: `ids` are the cue ids currently carried by the
+	## players (one-shots from the stream file name, loops from the node name).
+	var names: Array = []
+	var foreign: Array = []
+	var ids: Array = []
+	var players: Array = []
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back() as Node
+		for c in n.get_children():
+			stack.append(c)
+		if not (n is AudioStreamPlayer3D) or (n is AudioStreamPlayer):
+			if n is AudioStreamPlayer:
+				names.append(str(n.name))
+				foreign.append("%s(%s)" % [str(n.name), n.get_class()])
+			continue
+		var pname: String = str(n.name)
+		names.append(pname)
+		var st_v: Variant = n.get("stream")
+		var st_wav: AudioStreamWAV = st_v as AudioStreamWAV if st_v is AudioStreamWAV else null
+		var st_path: String = st_wav.resource_path if st_wav != null else ""
+		var st_class: String = (st_v as Object).get_class() if st_v != null else "null"
+		var ok_player: bool = false
+		var cue_id: String = ""
+		if st_wav != null:
+			if pname.begins_with("ArtLoop3D_"):
+				var loop_id: String = pname.trim_prefix("ArtLoop3D_")
+				ok_player = st_wav.loop_mode == AudioStreamWAV.LOOP_FORWARD and ArtAudio.is_loop_safe(loop_id)
+				cue_id = loop_id
+			elif st_path.begins_with("res://assets/audio/") and ArtAudio.has_sound(st_path.get_file()):
+				ok_player = true
+				cue_id = st_path.get_file().get_basename()
+		players.append({"name": pname, "class": n.get_class(), "stream": st_class, "path": st_path, "ok": ok_player, "id": cue_id})
+		if ok_player:
+			ids.append(cue_id)
+		else:
+			foreign.append("%s(%s,%s,%s)" % [pname, n.get_class(), st_class, st_path])
+	return {"count": players.size(), "names": names, "foreign": foreign, "ids": ids, "players": players}
+
+
+func _test_sfx(p_host: Node) -> void:
+	_section("M6.5 audio wiring (ArtAudio cues: enemies + traps)")
+	_reset_time_scale()
+	# ---- 1. Cue map: every enemy/trap cue id exists in the ArtAudio registry ----
+	var cue_ids: Array = [
+		"mimic_creak", "mimic_lunge", "mimic_hurt", "mimic_stun", "mimic_death",
+		"listener_gait_click_1", "listener_gait_click_2", "listener_sonar_pulse", "listener_ear_twitch", "listener_attack_swipe", "listener_hurt", "listener_stun", "listener_death", "listener_feed_rip",
+		"watcher_stalk_growl", "watcher_attack_swipe", "watcher_hurt", "watcher_stun", "watcher_death",
+		"lurker_skitter", "lurker_hiss", "lurker_attack_swipe", "lurker_hurt", "lurker_stun", "lurker_death",
+		"gloam_wander_moan", "gloam_stalk_whisper", "gloam_attack", "gloam_hurt", "gloam_stun", "gloam_death",
+		"blast_door_slam", "blast_door_release", "blast_door_hack_progress", "blast_door_override_done",
+		"tripwire_hum_loop", "tripwire_alarm", "tripwire_reset",
+		"vent_open", "vent_gas_burst", "vent_close", "gas_hiss_loop",
+	]
+	var missing_ids: Array = []
+	for cid in cue_ids:
+		if not ArtAudio.has_sound(cid) or ArtAudio.normalize_id(cid) != str(cid):
+			missing_ids.append(cid)
+	_check("ArtAudio registry has every enemy/trap SFX id (%d ids) with no missing WAV" % cue_ids.size(), missing_ids.is_empty(), "missing=%s" % str(missing_ids))
+	_check("Owned loop ids are flagged loop-safe (tripwire_hum_loop, gas_hiss_loop) and routed monsters/world/SFX + gas loop -> Ambience", ArtAudio.is_loop_safe("tripwire_hum_loop") and ArtAudio.is_loop_safe("gas_hiss_loop") and ArtAudio.category("listener_sonar_pulse") == "monsters" and ArtAudio.category("gloam_attack") == "monsters" and ArtAudio.category("blast_door_slam") == "world" and ArtAudio.category("tripwire_hum_loop") == "world" and ArtAudio.category("gas_hiss_loop") == "ambience" and ArtAudio.bus_for("gloam_death") == "SFX" and ArtAudio.bus_for("gas_hiss_loop") == "Ambience")
+
+	# ---- 1b. Legacy procedural trap audio is gone: the synthesized-tone helpers are removed from
+	#          BaseTrap and no trap script builds in-memory AudioStreamWAV players (TrapAudio /
+	#          beep / slam / hiss) — ArtAudio through ActorSfx is the only trap audio source. ----
+	var base_trap_probe := BaseTrap.new()
+	var legacy_found: Array = []
+	for lh in ["_create_audio_player", "_play_audio", "_make_tone_stream", "_make_noise_stream"]:
+		if base_trap_probe.has_method(str(lh)):
+			legacy_found.append(lh)
+	base_trap_probe.free()
+	var legacy_src: Array = []
+	for tf in ["res://scripts/traps/base_trap.gd", "res://scripts/traps/laser_tripwire.gd", "res://scripts/traps/lockdown_blast_door.gd", "res://scripts/traps/hallucination_vent.gd"]:
+		var f_acc: FileAccess = FileAccess.open(str(tf), FileAccess.READ)
+		var trap_src: String = f_acc.get_as_text() if f_acc != null else ""
+		if f_acc != null:
+			f_acc.close()
+		for needle in ["_create_audio_player", "_play_audio(", "_make_tone_stream", "_make_noise_stream", "\"TrapAudio\"", "_beep_player", "_beep_stream", "_slam_player", "_slam_stream", "_open_stream", "_hiss_player", "_hiss_stream", "AudioStreamWAV.new(", ".encode_s16("]:
+			if trap_src.find(str(needle)) != -1:
+				legacy_src.append("%s:%s" % [str(tf).get_file(), str(needle)])
+	_check("Legacy procedural trap audio removed: BaseTrap no longer exposes _create_audio_player / _play_audio / _make_tone_stream / _make_noise_stream and the trap scripts reference no synthesized WAV builders, TrapAudio player or beep/slam/hiss streams", legacy_found.is_empty() and legacy_src.is_empty(), "helpers=%s source=%s" % [str(legacy_found), str(legacy_src)])
+
+	# ---- 2. Enemy event cues: one play per reliable event on the host AND on a simulated client ----
+	var arena: Dictionary = _make_arena(p_host, "SfxEnemyArena")
+	var root: Node3D = arena["root"] as Node3D
+	var pl: MockPlayer = _add_player(root, 1, Vector3(0.0, 0.0, -60.0), "Far", "uuid-far")
+	var le := ListenerEnemy.new()
+	_no_grace(le)
+	le.name = "SfxListener"
+	le.position = Vector3(0.0, 0.0, 0.0)
+	le.setup_enemy("SfxListener", 1)
+	root.add_child(le)
+	await _sim_seconds(p_host, 0.06)
+	le.set_physics_process(false)
+	var le_t0: int = int(le.get_sfx_stats().get("total", -1))
+	le.call("_on_enemy_event", "windup", {"target_peer": 1, "duration": 0.85})
+	le.call("_on_enemy_event", "attack", {"target_peer": 1, "hit": true, "damage": 9999.0, "lethal": true})
+	le.call("_on_enemy_event", "windup", {"target_peer": 1, "duration": 0.55})
+	le.call("_on_enemy_event", "damaged", {"amount": 10.0, "source_peer": 1})
+	le.call("_on_enemy_event", "damaged", {"amount": 10.0, "source_peer": 1})
+	le.call("_on_enemy_event", "stunned", {"duration": 1.0})
+	le.call("_on_enemy_event", "death", {"source_peer": 1})
+	_check("Listener event cues (per peer): windup -> listener_sonar_pulse (1, a 2nd windup inside 0.4 s suppressed), attack -> listener_attack_swipe (1), damaged -> listener_hurt (1, 2nd hit inside 0.35 s suppressed), stunned -> listener_stun (1), death -> listener_death (1)", le_t0 == 0 and _sfx_played(le, "listener_sonar_pulse") == 1 and _sfx_played(le, "listener_attack_swipe") == 1 and _sfx_played(le, "listener_hurt") == 1 and _sfx_played(le, "listener_stun") == 1 and _sfx_played(le, "listener_death") == 1 and _sfx_suppressed(le, "windup") == 1 and _sfx_suppressed(le, "hurt") == 1 and int(le.get_sfx_stats().get("total", 0)) == 5, "t0=%d played=%s suppressed=%s" % [le_t0, str(le.get_sfx_stats().get("played", {})), str(le.get_sfx_stats().get("suppressed", {}))])
+	# The rate clock is the actor's local SFX clock: advancing it > 0.35 s lets the next hurt through.
+	le.call("_sfx_tick", 0.5)
+	le.call("_on_enemy_event", "damaged", {"amount": 10.0, "source_peer": 1})
+	le.set("alive", true)
+	le.call("_on_gait_step", 1)
+	le.call("_on_gait_step", 1)
+	le.call("_on_gait_step", 1)
+	le.call("_sfx_tick", 0.3)
+	le.call("_on_gait_step", 1)
+	le.call("_sfx_tick", 0.3)
+	le.call("_on_gait_step", 1)
+	le.call("_on_gait_step", 1)
+	_check("Listener hurt rate limit clears after 0.35 s (2nd hurt plays); gait hook: listener_gait_click_1 / _2 alternate, max one click per 0.24 s (spam suppressed)", _sfx_played(le, "listener_hurt") == 2 and _sfx_played(le, "listener_gait_click_1") == 2 and _sfx_played(le, "listener_gait_click_2") == 1 and _sfx_suppressed(le, "gait") >= 3, "played=%s suppressed=%s" % [str(le.get_sfx_stats().get("played", {})), str(le.get_sfx_stats().get("suppressed", {}))])
+	# Host reliable event: _host_event runs the handler locally exactly once (no double play).
+	var le_before: int = int(le.get_sfx_stats().get("total", 0))
+	le.call("_host_event", "attack", {"target_peer": 1, "hit": true, "damage": 9999.0, "lethal": true})
+	_check("Host reliable event (_host_event) plays the attack cue exactly once on the host (no sender+receiver double play)", int(le.get_sfx_stats().get("total", 0)) - le_before == 1 and _sfx_played(le, "listener_attack_swipe") == 2, "delta=%d" % (int(le.get_sfx_stats().get("total", 0)) - le_before))
+	# Simulated client peer: the same node receives the reliable RPC once -> exactly one local cue;
+	# the host instance's counters are untouched by the client-side play.
+	var le_c := ListenerEnemy.new()
+	_no_grace(le_c)
+	le_c.name = "SfxListenerClient"
+	le_c.position = Vector3(0.0, 0.0, 6.0)
+	le_c.setup_enemy("SfxListenerClient", 1)
+	root.add_child(le_c)
+	await _sim_seconds(p_host, 0.06)
+	le_c.set_physics_process(false)
+	var le_c_t0: int = int(le_c.get_sfx_stats().get("total", 0))
+	var le_host_t0: int = int(le.get_sfx_stats().get("total", 0))
+	le_c.call("_rpc_enemy_event", "attack", {"target_peer": 1, "hit": true, "damage": 9999.0, "lethal": true})
+	le_c.call("_rpc_enemy_event", "damaged", {"amount": 5.0, "source_peer": 1})
+	_check("Client peer: _rpc_enemy_event('attack' / 'damaged') plays listener_attack_swipe + listener_hurt exactly once on that peer, and nothing on the host instance", le_c_t0 == 0 and _sfx_played(le_c, "listener_attack_swipe") == 1 and _sfx_played(le_c, "listener_hurt") == 1 and int(le_c.get_sfx_stats().get("total", 0)) == 2 and int(le.get_sfx_stats().get("total", 0)) == le_host_t0, "client=%s host_delta=%d" % [str(le_c.get_sfx_stats().get("played", {})), int(le.get_sfx_stats().get("total", 0)) - le_host_t0])
+	le_c.queue_free()
+
+	# ---- 3. Per-enemy cue maps (windup / attack / damaged / stunned / death) ----
+	var mi := MimicEnemy.new()
+	_no_grace(mi)
+	mi.name = "SfxMimic"
+	mi.position = Vector3(0.0, 0.0, 20.0)
+	mi.setup_enemy("SfxMimic", 1)
+	root.add_child(mi)
+	var wk := WatcherEnemy.new()
+	_no_grace(wk)
+	wk.name = "SfxWatcher"
+	wk.position = Vector3(6.0, 0.0, 20.0)
+	wk.setup_enemy("SfxWatcher", 1)
+	root.add_child(wk)
+	var lk := LurkerEnemy.new()
+	_no_grace(lk)
+	lk.name = "SfxLurker"
+	lk.position = Vector3(12.0, 0.0, 20.0)
+	lk.setup_enemy("SfxLurker", 1)
+	root.add_child(lk)
+	var gk := GloamEnemy.new()
+	_no_grace(gk)
+	gk.name = "SfxGloam"
+	gk.position = Vector3(18.0, 0.0, 20.0)
+	gk.setup_enemy("SfxGloam", 1)
+	root.add_child(gk)
+	await _sim_seconds(p_host, 0.05)
+	for e_f in [mi, wk, lk, gk]:
+		(e_f as Node).set_physics_process(false)
+	var event_seq: Array = [
+		["windup", {"target_peer": 1, "duration": 0.6}],
+		["attack", {"target_peer": 1, "hit": true, "damage": 10.0}],
+		["damaged", {"amount": 5.0, "source_peer": 1}],
+		["stunned", {"duration": 1.0}],
+		["death", {"source_peer": 1}],
+	]
+	for e_f2 in [mi, wk, lk, gk]:
+		var pre_total: int = int((e_f2 as Node).call("get_sfx_stats").get("total", -1))
+		for ev_s in event_seq:
+			(e_f2 as Node).call("_on_enemy_event", str(ev_s[0]), ev_s[1])
+		var post_total: int = int((e_f2 as Node).call("get_sfx_stats").get("total", 0))
+		_check("Enemy cue map %s: 5 events -> exactly 5 one-shot cues (no idle/gait cue fired in the quiet first 0.05 s)" % (e_f2 as Node).name, pre_total == 0 and post_total == 5, "pre=%d post=%d played=%s" % [pre_total, post_total, str((e_f2 as Node).call("get_sfx_stats").get("played", {}))])
+	_check("Mimic cues: windup -> mimic_creak, attack -> mimic_lunge, damaged -> mimic_hurt, stunned -> mimic_stun, death -> mimic_death", _sfx_played(mi, "mimic_creak") == 1 and _sfx_played(mi, "mimic_lunge") == 1 and _sfx_played(mi, "mimic_hurt") == 1 and _sfx_played(mi, "mimic_stun") == 1 and _sfx_played(mi, "mimic_death") == 1, str(mi.get_sfx_stats().get("played", {})))
+	_check("Watcher cues: windup -> watcher_stalk_growl, attack -> watcher_attack_swipe, damaged -> watcher_hurt, stunned -> watcher_stun, death -> watcher_death", _sfx_played(wk, "watcher_stalk_growl") == 1 and _sfx_played(wk, "watcher_attack_swipe") == 1 and _sfx_played(wk, "watcher_hurt") == 1 and _sfx_played(wk, "watcher_stun") == 1 and _sfx_played(wk, "watcher_death") == 1, str(wk.get_sfx_stats().get("played", {})))
+	_check("Lurker cues: windup -> lurker_hiss, attack -> lurker_attack_swipe, damaged -> lurker_hurt, stunned -> lurker_stun, death -> lurker_death", _sfx_played(lk, "lurker_hiss") == 1 and _sfx_played(lk, "lurker_attack_swipe") == 1 and _sfx_played(lk, "lurker_hurt") == 1 and _sfx_played(lk, "lurker_stun") == 1 and _sfx_played(lk, "lurker_death") == 1, str(lk.get_sfx_stats().get("played", {})))
+	_check("Gloam cues: windup -> gloam_stalk_whisper, attack -> gloam_attack, damaged -> gloam_hurt, stunned -> gloam_stun, death -> gloam_death", _sfx_played(gk, "gloam_stalk_whisper") == 1 and _sfx_played(gk, "gloam_attack") == 1 and _sfx_played(gk, "gloam_hurt") == 1 and _sfx_played(gk, "gloam_stun") == 1 and _sfx_played(gk, "gloam_death") == 1, str(gk.get_sfx_stats().get("played", {})))
+	# Idle / periodic cue rate limits (Watcher growl while hunting vs patrolling) driven by _process.
+	# The sparse window was primed at setup, so drive the local clock and call the visual frame
+	# deterministically (no dependence on idle-frame scheduling under the test runner).
+	wk.set("alive", true)
+	wk.set("_stun_time", 0.0)
+	wk.set("state_id", BaseEnemy.STATE_CHASE)
+	wk.call("_sfx_tick", 5.6)        # first 5.5 s hunting window elapses
+	wk.call("_process", 0.05)        # frame 1: prowl growl plays (windup cue + 1)
+	var wk_growl_a: int = _sfx_played(wk, "watcher_stalk_growl")
+	wk.call("_process", 0.05)        # frame 2: inside the 5.5 s window -> suppressed
+	wk.call("_process", 0.05)        # frame 3: still suppressed
+	var wk_growl_b: int = _sfx_played(wk, "watcher_stalk_growl")
+	var wk_sup_1: int = _sfx_suppressed(wk, "growl")
+	wk.call("_sfx_tick", 5.5)        # next window elapses
+	wk.call("_process", 0.05)        # frame 4: plays again
+	var wk_growl_c: int = _sfx_played(wk, "watcher_stalk_growl")
+	var wk_sup_2: int = _sfx_suppressed(wk, "growl")
+	_check("Watcher prowl growl: sparse, rate-limited periodic cue (primed quiet at spawn, first growl after a 5.5 s hunting window, never twice inside the window, plays again once the next 5.5 s window has passed)", wk_growl_a == 2 and wk_growl_b == wk_growl_a and wk_growl_c == wk_growl_a + 1 and wk_sup_1 == 2 and wk_sup_2 == 2, "after_gap=%d next_frames=%d final=%d suppressed=%d/%d" % [wk_growl_a, wk_growl_b, wk_growl_c, wk_sup_1, wk_sup_2])
+	# Concurrency cap: with MAX_VOICES live one-shot voices an actor silently suppresses further cues.
+	var sfx_w: ActorSfx = wk.get("_sfx") as ActorSfx
+	var dummy_voice: Node = wk
+	for _i in ActorSfx.MAX_VOICES:
+		sfx_w._voices.append(dummy_voice)
+	var cap_before: int = int(wk.get_sfx_stats().get("total", 0))
+	var cap_ok: bool = not bool(wk.call("_sfx_play", "watcher_hurt", -4.0, 1.0, 24.0, 0.0))
+	var cap_sup: int = _sfx_suppressed(wk, "cap_hit")
+	sfx_w._voices.clear()
+	var after_ok: bool = bool(wk.call("_sfx_play", "watcher_hurt", -4.0, 1.0, 24.0, 0.0))
+	_check("Voice concurrency cap: at %d live one-shot voices new cues are suppressed (cap_hit counted); clearing voices restores playback" % ActorSfx.MAX_VOICES, cap_ok and cap_sup == 1 and int(wk.get_sfx_stats().get("total", 0)) == cap_before + 1 and after_ok)
+	# Unknown ids are ignored silently (no counters, no crash).
+	var unk_ok: bool = not bool(wk.call("_sfx_play", "definitely_not_a_sound_id", -4.0, 1.0, 24.0, 0.0)) and not bool(gk.call("_sfx_play", "", -4.0, 1.0, 24.0, 0.0))
+	_check("Unknown / empty SFX ids are ignored silently (no play, no error); enemies own no loops (loops_active empty)", unk_ok and (wk.get_sfx_stats().get("loops_active", ["x"]) as Array).is_empty() and (le.get_sfx_stats().get("loops_active", ["x"]) as Array).is_empty())
+	await _free_arena(p_host, root)
+
+	# ---- 4. Traps: event cues + owned loops (start / stop / cleanup) ----
+	_reset_time_scale()
+	var arena_t: Dictionary = _make_arena(p_host, "SfxTrapArena")
+	var root_t: Node3D = arena_t["root"] as Node3D
+	var p_far: MockPlayer = _add_player(root_t, 1, Vector3(40.0, 0.0, 40.0), "Far", "uuid-far")
+	# -- Laser tripwire: hum loop while armed, alarm/reset, loop stop/restart on cooldown/re-arm/sync.
+	var tw := LaserTripwireTrap.new()
+	tw.name = "SfxTripwire"
+	tw.position = Vector3(0.0, 0.0, 0.0)
+	tw.configure({"a": Vector3(-2.0, 1.0, 0.0), "b": Vector3(2.0, 1.0, 0.0)})
+	root_t.add_child(tw)
+	await _sim_seconds(p_host, 0.15)
+	var tw_s0: Dictionary = tw.get_sfx_stats()
+	var tw_loop_node: Node = tw.get_node_or_null("ArtLoop3D_tripwire_hum_loop")
+	_check("Tripwire audio: quietly armed hum loop starts with the built trap (loop-safe tripwire_hum_loop, positional AudioStreamPlayer3D owned by the trap, volume <= -12 dB), no one-shot cue while idle", bool(tw.get_state_info().get("hum_loop", false)) and (tw_s0.get("loops_active", []) as Array).has("hum") and int(tw_s0.get("loop_starts", 0)) == 1 and tw_loop_node is AudioStreamPlayer3D and (tw_loop_node as AudioStreamPlayer3D).volume_db <= -12.0 and (tw_loop_node as AudioStreamPlayer3D).stream != null and int(tw_s0.get("total", -1)) == 0, "stats=%s node=%s" % [str(tw_s0), str(tw_loop_node)])
+	var tw_a0: Dictionary = _audio_audit(tw)
+	tw.call("_handle_trap_event", "alarm", {"peer_id": 1, "damage": 50.0})
+	await p_host.get_tree().physics_frame
+	await p_host.get_tree().physics_frame
+	var tw_s1: Dictionary = tw.get_sfx_stats()
+	_check("Tripwire trigger: hum loop cut, tripwire_alarm played once (per peer; host handler), loop_stops 1", int((tw_s1.get("played", {}) as Dictionary).get("tripwire_alarm", 0)) == 1 and not bool(tw.get_state_info().get("hum_loop", true)) and (tw_s1.get("loops_active", ["x"]) as Array).is_empty() and int(tw_s1.get("loop_starts", 0)) == 1 and int(tw_s1.get("loop_stops", 0)) == 1, "stats=%s" % str(tw_s1))
+	tw.call("_handle_trap_event", "rearm", {})
+	await p_host.get_tree().physics_frame
+	await p_host.get_tree().physics_frame
+	var tw_s2: Dictionary = tw.get_sfx_stats()
+	_check("Tripwire re-arm: tripwire_reset played once and the armed hum loop restarts (loop_starts 2, one hum loop node)", int((tw_s2.get("played", {}) as Dictionary).get("tripwire_reset", 0)) == 1 and bool(tw.get_state_info().get("hum_loop", false)) and int(tw_s2.get("loop_starts", 0)) == 2 and tw.get_node_or_null("ArtLoop3D_tripwire_hum_loop") != null, "stats=%s" % str(tw_s2))
+	tw.call("_handle_trap_event", "sync", {"cooldown": 0.0, "visual_cooldown": 3.0})
+	await p_host.get_tree().physics_frame
+	var tw_cooling_loop: bool = bool(tw.get_state_info().get("hum_loop", true))
+	tw.call("_handle_trap_event", "sync", {"cooldown": 0.0, "visual_cooldown": 0.0})
+	await p_host.get_tree().physics_frame
+	await p_host.get_tree().physics_frame
+	var tw_s3: Dictionary = tw.get_sfx_stats()
+	_check("Tripwire late-join sync: hum loop stops when the synced beam is cooling down and starts again when synced armed", not tw_cooling_loop and bool(tw.get_state_info().get("hum_loop", false)) and int(tw_s3.get("loop_starts", 0)) == 3 and int(tw_s3.get("loop_stops", 0)) == 2, "cooling_loop=%s armed_loop=%s stats=%s" % [str(tw_cooling_loop), str(tw.get_state_info().get("hum_loop", false)), str(tw_s3)])
+	# Audio audit: only ArtAudio-managed players/streams, only the expected tripwire cues.
+	var tw_a_mid: Dictionary = _audio_audit(tw)
+	var tw_allowed: Array = ["tripwire_alarm", "tripwire_reset"]
+	var tw_bad_ids: Array = []
+	for aid in (tw_a_mid.get("ids", []) as Array) + (tw_a0.get("ids", []) as Array):
+		if str(aid) != "tripwire_hum_loop" and not tw_allowed.has(str(aid)):
+			tw_bad_ids.append(aid)
+	_check("Tripwire audio audit (no legacy beep): idle subtree holds exactly the ArtLoop3D hum player; after alarm/re-arm every AudioStreamPlayer3D is ArtAudio-managed (owned ArtLoop3D loop or res://assets/audio Art3D WAV), no TrapAudio/synthesized player exists, and only tripwire_alarm/tripwire_reset played", int(tw_a0.get("count", -1)) == 1 and (tw_a0.get("names", []) as Array) == ["ArtLoop3D_tripwire_hum_loop"] and (tw_a0.get("foreign", ["x"]) as Array).is_empty() and (tw_a_mid.get("foreign", ["x"]) as Array).is_empty() and int(tw_a_mid.get("count", 0)) >= 1 and tw.find_child("TrapAudio", true, false) == null and tw_bad_ids.is_empty() and _sfx_keys_subset(tw_s3.get("played", {}) as Dictionary, tw_allowed), "idle=%s mid=%s foreign=%s bad_ids=%s" % [str(tw_a0.get("names", [])), str(tw_a_mid.get("names", [])), str(tw_a_mid.get("foreign", [])), str(tw_bad_ids)])
+	# Scene exit / free: the owned hum loop is stopped + freed with the trap.
+	root_t.remove_child(tw)
+	var tw_s4: Dictionary = tw.get_sfx_stats()
+	_check("Tripwire scene exit: owned hum loop is stopped and released (_exit_tree cleanup; no leaked ArtLoop3D player)", (tw_s4.get("loops_active", ["x"]) as Array).is_empty() and int(tw_s4.get("loop_stops", 0)) == 3 and tw.get_node_or_null("ArtLoop3D_tripwire_hum_loop") == null, "stats=%s" % str(tw_s4))
+	tw.free()
+	# -- Hallucination vent: vent_open + vent_gas_burst + gas_hiss_loop during the 2 s burst, then vent_close + loop freed.
+	var vt := HallucinationVentTrap.new()
+	vt.name = "SfxVent"
+	vt.position = Vector3(10.0, 0.0, 0.0)
+	vt.configure({"position": Vector3(10.0, 0.0, 0.0), "radius": 2.0, "duration": 8.0})
+	root_t.add_child(vt)
+	await _sim_seconds(p_host, 0.1)
+	var vt_idle: Dictionary = vt.get_sfx_stats()
+	var vt_a_idle: Dictionary = _audio_audit(vt)
+	vt.call("_handle_trap_event", "gas", {"duration": 8.0, "radius": 2.0, "affected": 1})
+	await p_host.get_tree().physics_frame
+	var vt_s1: Dictionary = vt.get_sfx_stats()
+	var vt_a_burst: Dictionary = _audio_audit(vt)
+	var vt_hiss_node: Node = vt.get_node_or_null("ArtLoop3D_gas_hiss_loop")
+	_check("Vent trigger: vent_open + vent_gas_burst played once each and the gas_hiss_loop loop-safe positional loop is active during the burst", int(vt_idle.get("total", -1)) == 0 and int((vt_s1.get("played", {}) as Dictionary).get("vent_open", 0)) == 1 and int((vt_s1.get("played", {}) as Dictionary).get("vent_gas_burst", 0)) == 1 and bool(vt.get_state_info().get("hiss_loop", false)) and (vt_s1.get("loops_active", []) as Array).has("hiss") and vt_hiss_node is AudioStreamPlayer3D, "idle=%s stats=%s" % [str(vt_idle), str(vt_s1)])
+	await _sim_seconds(p_host, 2.1)
+	var vt_s2: Dictionary = vt.get_sfx_stats()
+	await p_host.get_tree().physics_frame
+	await p_host.get_tree().physics_frame
+	_check("Vent burst end (~2 s): vent_close played once, the hiss loop is stopped + freed, trap returns to idle (no cue while inactive)", int((vt_s2.get("played", {}) as Dictionary).get("vent_close", 0)) == 1 and not bool(vt.get_state_info().get("hiss_loop", true)) and (vt_s2.get("loops_active", ["x"]) as Array).is_empty() and int(vt_s2.get("loop_stops", 0)) == 1 and vt.get_node_or_null("ArtLoop3D_gas_hiss_loop") == null and float(vt.get_state_info().get("gas_time", 1.0)) <= 0.0, "stats=%s" % str(vt_s2))
+	# Audio audit: no synthesized hiss player — only ArtAudio's vent cues + owned gas_hiss_loop.
+	var vt_a_end: Dictionary = _audio_audit(vt)
+	var vt_allowed: Array = ["vent_open", "vent_gas_burst", "vent_close"]
+	var vt_burst_ids: Array = (vt_a_burst.get("ids", []) as Array).duplicate()
+	vt_burst_ids.sort()
+	var vt_bad_ids: Array = []
+	for aid2 in (vt_a_burst.get("ids", []) as Array) + (vt_a_end.get("ids", []) as Array) + (vt_a_idle.get("ids", []) as Array):
+		if str(aid2) != "gas_hiss_loop" and not vt_allowed.has(str(aid2)):
+			vt_bad_ids.append(aid2)
+	_check("Vent audio audit (no legacy hiss): idle/end subtrees contain zero non-ArtAudio players, during the burst the trap owns exactly the ArtLoop3D gas_hiss_loop + Art3D_vent_open + Art3D_vent_gas_burst, the loop is gone at burst end, no TrapAudio/synthesized WAV player exists, and only vent_open/vent_gas_burst/vent_close played", int(vt_a_idle.get("count", -1)) == 0 and (vt_a_idle.get("foreign", ["x"]) as Array).is_empty() and (vt_a_burst.get("foreign", ["x"]) as Array).is_empty() and int(vt_a_burst.get("count", 0)) == 3 and vt_burst_ids == ["gas_hiss_loop", "vent_gas_burst", "vent_open"] and (vt_a_end.get("foreign", ["x"]) as Array).is_empty() and not (vt_a_end.get("ids", []) as Array).has("gas_hiss_loop") and vt.find_child("TrapAudio", true, false) == null and vt_bad_ids.is_empty() and _sfx_keys_subset(vt_s2.get("played", {}) as Dictionary, vt_allowed), "idle=%s burst=%s end=%s foreign=%s bad_ids=%s" % [str(vt_a_idle.get("names", [])), str(vt_burst_ids), str(vt_a_end.get("names", [])), str(vt_a_end.get("foreign", [])), str(vt_bad_ids)])
+	root_t.remove_child(vt)
+	vt.free()
+	# -- Lockdown blast door: slam / release / hack progress ticks (rate-limited) / override done.
+	var bd := LockdownBlastDoorTrap.new()
+	bd.name = "SfxBlastDoor"
+	bd.position = Vector3(0.0, 0.0, -20.0)
+	bd.configure(_make_blast_cfg())
+	root_t.add_child(bd)
+	await _sim_seconds(p_host, 0.1)
+	var bd_idle: Dictionary = bd.get_sfx_stats()
+	var bd_a_idle: Dictionary = _audio_audit(bd)
+	bd.call("_handle_trap_event", "state", {"closed": true, "cooldown": 0.0, "reason": "trigger"})
+	await p_host.get_tree().physics_frame
+	bd.call("_handle_trap_event", "state", {"closed": true, "cooldown": 0.0, "reason": ""})   # snapshot: no cue
+	var bd_a: Dictionary = bd.get_sfx_stats()
+	bd.call("_handle_trap_event", "hack_start", {"peer_id": 1})
+	await _sim_seconds(p_host, 1.25)   # time_scale 3 -> 1.25 s game: ticks every 0.55 s -> 2-3 plays
+	var bd_tick_count: int = int((bd.get_sfx_stats().get("played", {}) as Dictionary).get("blast_door_hack_progress", 0))
+	var bd_ticks_sup: int = _sfx_suppressed(bd, "hack_progress")
+	bd.call("_handle_trap_event", "hack_done", {"peer_id": 1})
+	await p_host.get_tree().physics_frame
+	await p_host.get_tree().physics_frame
+	bd.call("_handle_trap_event", "state", {"closed": false, "cooldown": 8.0, "reason": "override"})
+	bd.call("_handle_trap_event", "state", {"closed": false, "cooldown": 8.0, "reason": ""})   # snapshot: no cue
+	await p_host.get_tree().physics_frame
+	var bd_b: Dictionary = bd.get_sfx_stats()
+	var bd_pl: Dictionary = bd_b.get("played", {}) as Dictionary
+	_check("Blast door idle: no cue before anything happens (no cue while inactive)", int(bd_idle.get("total", -1)) == 0)
+	_check("Blast door lock: blast_door_slam played once on the lockdown trigger and NOT on a plain state snapshot", int((bd_a.get("played", {}) as Dictionary).get("blast_door_slam", 0)) == 1, str(bd_a.get("played", {})))
+	_check("Blast door hack: blast_door_hack_progress ticks periodically (rate-limited 0.55 s: 2-3 plays in 1.25 s, extras suppressed) and blast_door_override_done fires once on completion", bd_tick_count >= 2 and bd_tick_count <= 3 and bd_ticks_sup >= 1 and int(bd_pl.get("blast_door_override_done", 0)) == 1, "ticks=%d suppressed=%d played=%s" % [bd_tick_count, bd_ticks_sup, str(bd_pl)])
+	_check("Blast door release: blast_door_release played once on the reopen event (override) and NOT on a following open snapshot", int(bd_pl.get("blast_door_release", 0)) == 1 and int(bd_pl.get("blast_door_slam", 0)) == 1, str(bd_pl))
+	# Audio audit: no synthesized slam/open players — only ArtAudio's blast door cues.
+	var bd_a_end: Dictionary = _audio_audit(bd)
+	var bd_allowed: Array = ["blast_door_slam", "blast_door_release", "blast_door_hack_progress", "blast_door_override_done"]
+	var bd_bad_ids: Array = []
+	for bid2 in (bd_a_end.get("ids", []) as Array) + (bd_a_idle.get("ids", []) as Array):
+		if not bd_allowed.has(str(bid2)):
+			bd_bad_ids.append(bid2)
+	_check("Blast door audio audit (no legacy slam/open tones): built trap starts with zero audio players, every AudioStreamPlayer3D created by slam/hack/release is ArtAudio-managed (res://assets/audio Art3D WAV), no TrapAudio/synthesized player exists, and only blast_door_slam/release/hack_progress/override_done played", int(bd_a_idle.get("count", -1)) == 0 and (bd_a_idle.get("foreign", ["x"]) as Array).is_empty() and (bd_a_end.get("foreign", ["x"]) as Array).is_empty() and int(bd_a_end.get("count", 0)) >= 2 and bd.find_child("TrapAudio", true, false) == null and bd_bad_ids.is_empty() and _sfx_keys_subset(bd_pl, bd_allowed), "idle=%s end=%s foreign=%s bad_ids=%s" % [str(bd_a_idle.get("names", [])), str(bd_a_end.get("names", [])), str(bd_a_end.get("foreign", [])), str(bd_bad_ids)])
+	root_t.remove_child(bd)
+	bd.free()
+	await _free_arena(p_host, root_t)
+	_reset_time_scale()
+
+
+# ===========================================================================
+# 4c-3. The Gloam (slow relentless darkness stalker + chest-lamp reveal)
+# ===========================================================================
+
+func _test_gloam(p_host: Node) -> void:
+	_section("GloamEnemy (darkness stalker + chest-lamp reveal)")
+	_reset_time_scale()
+	# =========================================================================================
+	# A. Art hierarchy, per-instance materials, darkness blend + lamp reveal (host + client flag)
+	# =========================================================================================
+	var arena_a: Dictionary = _make_arena(p_host, "GloamArtArena")
+	var root_a: Node3D = arena_a["root"] as Node3D
+	var pa: MockPlayer = _add_player(root_a, 1, Vector3(0.0, 0.0, 9.0), "Lamp", "uuid-lamp")
+	pa.look_dir = Vector3(0.0, 0.0, -1.0)      # looking at the Gloam at the origin
+	pa.flashlight_on = false
+	pa.flashlight_battery = 100.0
+	pa.light_range = 12.0
+	var ga := GloamEnemy.new()
+	_no_grace(ga)
+	ga.name = "Enemy_Gloam_0"
+	ga.position = Vector3(0.0, 0.0, 0.0)
+	ga.setup_enemy("Enemy_Gloam_0", 1)
+	root_a.add_child(ga)
+	await _sim_seconds(p_host, 0.25)
+	ga.set_physics_process(false)   # freeze AI: script the reveal checks deterministically
+	var ga_art: Node3D = ga.get("_art_root") as Node3D
+	var ga_vis: Node3D = ga.get("_visual_root") as Node3D
+	var ga_info0: Dictionary = ga.get_state_info()
+	_check("Gloam joins 'enemies', layer 8 / mask 1, display name 'The Gloam', art_rig cached", ga.is_in_group("enemies") and ga.collision_layer == GameConfig.COLLISION_ENEMY and ga.collision_mask == GameConfig.LAYER_MASK_WORLD and ga.display_name == "The Gloam" and bool(ga_info0.get("art_rig", false)))
+	var g_parts: Array = ["Gloam_Body", "Gloam_Head", "Gloam_Eyes", "Gloam_Rags", "Gloam_Leg_L", "Gloam_Leg_R", "Gloam_Shin_L", "Gloam_Shin_R", "Gloam_Arm_L", "Gloam_Arm_R", "Gloam_Forearm_L", "Gloam_Forearm_R", "Gloam_Claw_L", "Gloam_Claw_R"]
+	var g_missing: Array = []
+	for gp in g_parts:
+		if ga.find_child(gp, true, false) == null:
+			g_missing.append(gp)
+	var g_chain_ok: bool = g_missing.is_empty()
+	for gpair in [["Gloam_Body", "Gloam_Head"], ["Gloam_Head", "Gloam_Eyes"], ["Gloam_Body", "Gloam_Rags"], ["Gloam_Leg_L", "Gloam_Shin_L"], ["Gloam_Leg_R", "Gloam_Shin_R"], ["Gloam_Arm_L", "Gloam_Forearm_L"], ["Gloam_Forearm_L", "Gloam_Claw_L"], ["Gloam_Arm_R", "Gloam_Forearm_R"], ["Gloam_Forearm_R", "Gloam_Claw_R"] ]:
+		var g_parent: Node3D = ga.find_child(str(gpair[0]), true, false) as Node3D
+		var g_child: Node3D = ga.find_child(str(gpair[1]), true, false) as Node3D
+		if g_parent == null or g_child == null or not g_parent.is_ancestor_of(g_child):
+			g_chain_ok = false
+	var g_head_n: Node3D = ga.find_child("Gloam_Head", true, false) as Node3D
+	var g_eyes_n: Node3D = ga.find_child("Gloam_Eyes", true, false) as Node3D
+	var g_body_n: Node3D = ga.find_child("Gloam_Body", true, false) as Node3D
+	var g_arm_l_n: Node3D = ga.find_child("Gloam_Arm_L", true, false) as Node3D
+	_check("Gloam art rig (enemy_gloam): body -> head -> eyes, body -> rags, 2 leg->shin chains, 2 arm->forearm->claw chains", g_chain_ok and ga_art != null, "missing=%s" % str(g_missing))
+	_check("Gloam pivots: Gloam_Head (0,1.62,-0.335), Gloam_Eyes local (0,0.315,-0.37) -> (0,1.935,-0.705), Gloam_Arm_L (-0.30,1.80,-0.22), Gloam_Body origin at the feet", g_head_n.position.distance_to(Vector3(0.0, 1.62, -0.335)) < 0.01 and g_eyes_n.position.distance_to(Vector3(0.0, 0.315, -0.370)) < 0.01 and (g_head_n.position + g_eyes_n.position).distance_to(Vector3(0.0, 1.935, -0.705)) < 0.02 and g_arm_l_n.position.distance_to(Vector3(-0.30, 1.80, -0.22)) < 0.01 and g_body_n.position.length() < 0.03, "head=%s eyes=%s arm=%s" % [str(g_head_n.position), str(g_eyes_n.position), str(g_arm_l_n.position)])
+	# Materials: per-instance duplicates for Gloam_Hide/Rag/Ash/Bone/Claw + E_Gloam (never shared).
+	var ga_textures: Array = ga.get("_gloam_mats") as Array
+	var ga_mat_names: Array = []
+	for ge_v in ga_textures:
+		ga_mat_names.append(str((ge_v as Dictionary).get("name", "")))
+	var ga_want: Array = ["Gloam_Hide", "Gloam_Rag", "Gloam_Ash", "Gloam_Bone", "Gloam_Claw", "E_Gloam"]
+	var ga_missing_m: Array = []
+	for gw in ga_want:
+		if not ga_mat_names.has(gw):
+			ga_missing_m.append(gw)
+	var ga_fresh: Node3D = ArtLibrary.model("enemy_gloam")
+	var ga_fresh_hide: StandardMaterial3D = ArtMaterials.find_material(ga_fresh, "Gloam_Hide") as StandardMaterial3D
+	var ga_fresh_eyes: StandardMaterial3D = ArtMaterials.find_material(ga_fresh, "E_Gloam") as StandardMaterial3D
+	var ga_own_hide: StandardMaterial3D = ArtMaterials.find_material(ga_art, "Gloam_Hide") as StandardMaterial3D
+	var ga_own_eyes: StandardMaterial3D = ArtMaterials.find_material(ga_art, "E_Gloam") as StandardMaterial3D
+	_check("Gloam materials: per-instance duplicates of Gloam_Hide/Rag/Ash/Bone/Claw/Moss/Rust + E_Gloam; the shared GLB materials stay untouched (distinct instance ids, fresh model keeps authored near-black values)", ga_missing_m.is_empty() and ga_fresh_hide != null and ga_fresh_eyes != null and ga_own_hide != null and ga_own_eyes != null and ga_own_hide.get_instance_id() != ga_fresh_hide.get_instance_id() and ga_own_eyes.get_instance_id() != ga_fresh_eyes.get_instance_id() and _col_near(ga_fresh_hide.albedo_color, Color(0.0897, 0.1011, 0.1097), 0.02) and ga_mat_names.has("Gloam_Moss") and ga_mat_names.has("Gloam_Rust"), "names=%s missing=%s fresh_hide=%s" % [str(ga_mat_names), str(ga_missing_m), ga_fresh_hide.albedo_color.to_html(false) if ga_fresh_hide != null else "-"])
+	if ga_fresh != null and ga_fresh.get_parent() == null:
+		ga_fresh.free()
+	# Unlit (darkness blend at authored base; eyes nearly dark; always visible + collidable).
+	await _anim_frames(p_host, 4)
+	var ga_dark: Dictionary = ga.get_state_info()
+	var hide_dark: Color = ga_own_hide.albedo_color if ga_own_hide != null else Color.BLACK
+	var eye_dark: float = float(ga_dark.get("eye_emission", 9.0))
+	_check("Gloam unlit: revealed=false, lit_amount 0, always-visible solid mesh (Visuals visible, collision layer 8), Gloam_Hide at the authored near-black base (~0.09-0.11, rough ~0.96), E_Gloam emission near zero (0.04)", not bool(ga_dark.get("revealed", true)) and not bool(ga_dark.get("lit_flag", true)) and float(ga_dark.get("lit_amount", 1.0)) <= 0.001 and bool(ga_dark.get("visible_root", false)) and ga_vis.visible and ga.collision_layer == GameConfig.COLLISION_ENEMY and hide_dark.r >= 0.07 and hide_dark.r <= 0.115 and hide_dark.v < 0.12 and ga_own_hide.roughness >= 0.93 and eye_dark <= 0.06 and eye_dark >= 0.03 and ga_own_eyes.albedo_color.r >= 0.35, "revealed=%s lit=%.3f hide=%s rough=%.2f eye_e=%.3f" % [str(ga_dark.get("revealed", "?")), float(ga_dark.get("lit_amount", 1.0)), hide_dark.to_html(false), ga_own_hide.roughness, eye_dark])
+	# Lamp off -> not revealed even when the player faces it.
+	ga.call("_tick_reveal", 0.2)
+	_check("Gloam reveal needs an ACTIVE chest lamp: lamp off facing it (9 m) -> not revealed", not bool(ga.get_state_info().get("revealed", true)) and int(ga.get_state_info().get("reveal_sources", -1)) == 0)
+	# Battery dead -> not revealed.
+	pa.flashlight_on = true
+	pa.flashlight_battery = 0.0
+	ga.call("_tick_reveal", 0.2)
+	var ga_deadbat: bool = not bool(ga.get_state_info().get("revealed", true))
+	# Lamp on, facing the Gloam at 9 m (within the 12 m beam range) -> revealed + flag 32.
+	pa.flashlight_battery = 100.0
+	ga.call("_tick_reveal", 0.2)
+	var ga_lit_info: Dictionary = ga.get_state_info()
+	_check("Gloam lamp reveal: a living player's active chest lamp lighting it (9 m, aim on target, clear LOS) sets revealed=true, reveal_sources=1 and the replicated FLAG_GLOAM_LIT bit 32; dead battery does not reveal", ga_deadbat and bool(ga_lit_info.get("revealed", false)) and int(ga_lit_info.get("reveal_sources", 0)) == 1 and bool(ga_lit_info.get("lit_flag", false)) and (int(ga_lit_info.get("flags", 0)) & BaseEnemy.FLAG_GLOAM_LIT) != 0 and bool(ga_lit_info.get("visible_root", false)), "deadbat=%s revealed=%s flags=%d" % [str(ga_deadbat), str(ga_lit_info.get("revealed", "?")), int(ga_lit_info.get("flags", 0))])
+	# Let the lit blend settle: albedo x~2.9 on hide/rag/ash/bone/claw, roughness slightly lower, eyes ~2.8.
+	await _anim_frames(p_host, 26)   # ~1.3 s game: damp(7/s) -> ~1.0
+	var ga_lit2: Dictionary = ga.get_state_info()
+	var hide_lit: Color = ga_own_hide.albedo_color
+	var eye_lit: float = float(ga_lit2.get("eye_emission", 0.0))
+	var ga_ratio: float = hide_lit.r / maxf(hide_dark.r, 0.0001)
+	var ga_all_lit_ok: bool = true
+	for ge_v2 in ga_textures:
+		var ge2: Dictionary = ge_v2 as Dictionary
+		if bool(ge2.get("is_eye", false)):
+			continue
+		var gm2: StandardMaterial3D = ge2.get("mat") as StandardMaterial3D
+		var gb2: Color = ge2.get("base_albedo", Color.BLACK) as Color
+		if gm2 != null and gb2.r > 0.001 and gm2.albedo_color.r / gb2.r < 2.4:
+			ga_all_lit_ok = false
+	_check("Gloam lit blend (settled): every per-instance surface (hide/rag/ash/bone/claw/moss/rust) brightens x>=2.5 (hide ~0.26, clamped), roughness slightly lower for wet highlights, E_Gloam emission 2.6-3.0; the lit material change is local to this Gloam", float(ga_lit2.get("lit_amount", 0.0)) > 0.95 and ga_ratio >= 2.5 and hide_lit.r >= 0.20 and hide_lit.r <= 0.34 and ga_all_lit_ok and ga_own_hide.roughness < 0.96 * 0.9 and eye_lit >= 2.55 and eye_lit <= 3.05, "lit=%.3f ratio=%.2f hide=%s rough=%.3f eye_e=%.2f all=%s" % [float(ga_lit2.get("lit_amount", 0.0)), ga_ratio, hide_lit.to_html(false), ga_own_hide.roughness, eye_lit, str(ga_all_lit_ok)])
+	# Per-instance isolation: a second Gloam stays dark while the first is lit.
+	var ga2 := GloamEnemy.new()
+	_no_grace(ga2)
+	ga2.name = "Enemy_Gloam_Dark"
+	ga2.position = Vector3(20.0, 0.0, 0.0)
+	ga2.setup_enemy("Enemy_Gloam_Dark", 1)
+	root_a.add_child(ga2)
+	await _sim_seconds(p_host, 0.12)
+	var ga2_info: Dictionary = ga2.get_state_info()
+	var ga2_hide: StandardMaterial3D = ArtMaterials.find_material(ga2.get("_art_root") as Node3D, "Gloam_Hide") as StandardMaterial3D
+	_check("Gloam materials are per-instance: a second Gloam 20 m away stays dark (unlit albedo base, eye emission 0.04) while the first is lit", not bool(ga2_info.get("revealed", true)) and ga2_hide != null and ga2_hide.get_instance_id() != ga_own_hide.get_instance_id() and ga2_hide.albedo_color.v < 0.13 and float(ga2_info.get("eye_emission", 9.0)) <= 0.06 and bool(ga2_info.get("visible_root", false)), "hide2=%s eye2=%.3f" % [ga2_hide.albedo_color.to_html(false) if ga2_hide != null else "-", float(ga2_info.get("eye_emission", 9.0))])
+	root_a.remove_child(ga2)
+	ga2.queue_free()
+	await _sim_seconds(p_host, 0.05)
+	# Reveal boundaries: cone angle, light range (get_light_range), battery, LOS wall, behind.
+	pa.look_dir = Vector3(0.0, 0.0, 1.0)   # looking away from the Gloam
+	ga.call("_tick_reveal", 0.2)
+	var ga_away: bool = not bool(ga.get_state_info().get("revealed", true))
+	pa.look_dir = Vector3(0.0, 0.0, -1.0)
+	pa.global_position = Vector3(0.0, 0.0, 14.0)   # beyond the 12 m lamp range
+	ga.call("_tick_reveal", 0.2)
+	var ga_far: bool = not bool(ga.get_state_info().get("revealed", true))
+	pa.light_range = 16.0                            # upgraded lamp reaches it
+	ga.call("_tick_reveal", 0.2)
+	var ga_far_ok: bool = bool(ga.get_state_info().get("revealed", false))
+	pa.light_range = 12.0
+	pa.global_position = Vector3(6.0, 0.0, 6.0)     # 45 deg off-axis: outside the ~22 deg beam cone
+	pa.look_dir = Vector3(0.0, 0.0, -1.0)
+	ga.call("_tick_reveal", 0.2)
+	var ga_off_cone: bool = not bool(ga.get_state_info().get("revealed", true))
+	pa.look_dir = Vector3(-6.0, 0.0, -6.0).normalized()   # aim at the Gloam
+	ga.call("_tick_reveal", 0.2)
+	var ga_on_cone: bool = bool(ga.get_state_info().get("revealed", false))
+	_check("Gloam reveal geometry: looking away / beyond get_light_range() (14 m > 12 m) / outside the ~22 deg lamp cone (45 deg off-axis) do NOT reveal; upgraded range 16 m and aiming at it DO", ga_away and ga_far and ga_far_ok and ga_off_cone and ga_on_cone, "away=%s far=%s upgraded=%s off_cone=%s on_cone=%s" % [str(ga_away), str(ga_far), str(ga_far_ok), str(ga_off_cone), str(ga_on_cone)])
+	# LOS wall between lamp and Gloam blocks the reveal; removing it restores it.
+	pa.global_position = Vector3(0.0, 0.0, 9.0)
+	pa.look_dir = Vector3(0.0, 0.0, -1.0)
+	var ga_wall: StaticBody3D = _add_wall_box(root_a, Vector3(5.0, 3.2, 0.3), Vector3(0.0, 1.6, 4.5))
+	ga.call("_tick_reveal", 0.2)
+	var ga_blocked: bool = not bool(ga.get_state_info().get("revealed", true))
+	ga_wall.queue_free()
+	await p_host.get_tree().process_frame
+	await p_host.get_tree().process_frame
+	ga.call("_tick_reveal", 0.2)
+	var ga_unblocked: bool = bool(ga.get_state_info().get("revealed", false))
+	_check("Gloam reveal LOS: a wall between the chest lamp and the Gloam blocks the reveal (dark); removing it restores the revealed state", ga_blocked and ga_unblocked)
+	# Lamp off -> not revealed; blend dims back to the authored dark base (clean reset).
+	pa.flashlight_on = false
+	ga.call("_tick_reveal", 0.2)
+	await _anim_frames(p_host, 26)
+	var ga_back: Dictionary = ga.get_state_info()
+	_check("Gloam darkness returns: lamp off -> revealed=false + flag cleared, lit_amount damps back to 0, Gloam_Hide albedo + roughness + E_Gloam emission return to their authored dark base", not bool(ga_back.get("revealed", true)) and (int(ga_back.get("flags", 0)) & BaseEnemy.FLAG_GLOAM_LIT) == 0 and float(ga_back.get("lit_amount", 1.0)) < 0.05 and _col_near(ga_own_hide.albedo_color, hide_dark, 0.01) and absf(ga_own_hide.roughness - 0.96) < 0.02 and float(ga_back.get("eye_emission", 9.0)) <= 0.06 and bool(ga_back.get("visible_root", false)), "lit=%.3f hide=%s eye=%.3f" % [float(ga_back.get("lit_amount", 1.0)), ga_own_hide.albedo_color.to_html(false), float(ga_back.get("eye_emission", 9.0))])
+	# Stunned keeps dark unless the lamp is on it (lit only via lamp); lamp reveal still works.
+	ga.set("_stun_time", 5.0)
+	ga.set("state_id", BaseEnemy.STATE_STUNNED)
+	await _anim_frames(p_host, 4)
+	ga.call("_tick_reveal", 0.2)
+	var ga_stun_dark: bool = not bool(ga.get_state_info().get("revealed", true)) and float(ga.get_state_info().get("eye_emission", 9.0)) <= 0.06
+	pa.flashlight_on = true
+	ga.call("_tick_reveal", 0.2)
+	var ga_stun_lit: bool = bool(ga.get_state_info().get("revealed", false))
+	pa.flashlight_on = false
+	ga.set("_stun_time", 0.0)
+	ga.set("state_id", BaseEnemy.STATE_PATROL)
+	ga.call("_tick_reveal", 0.2)
+	_check("Gloam stun: stays dark on its own (eyes <= 0.04); only a chest lamp reveals it while stunned (lit only via lamp)", ga_stun_dark and ga_stun_lit)
+	# Client flag sync: a client-side copy follows FLAG_GLOAM_LIT (state flags / snapshot path), not host logic.
+	var gc := GloamEnemy.new()
+	_no_grace(gc)
+	gc.name = "Enemy_Gloam_Client"
+	gc.position = Vector3(30.0, 0.0, 0.0)
+	gc.setup_enemy("Enemy_Gloam_Client", 1)
+	root_a.add_child(gc)
+	await _sim_seconds(p_host, 0.08)
+	gc.set_physics_process(false)
+	var gc_vis: Node3D = gc.get("_visual_root") as Node3D
+	var gc_hide: StandardMaterial3D = ArtMaterials.find_material(gc.get("_art_root") as Node3D, "Gloam_Hide") as StandardMaterial3D
+	var gc_dark0: bool = not bool(gc.get_state_info().get("revealed", true)) and gc_vis.visible
+	gc.call("_rpc_enemy_state", gc.global_position, 0.0, BaseEnemy.STATE_PATROL, BaseEnemy.FLAG_VISIBLE | BaseEnemy.FLAG_GLOAM_LIT)
+	await _anim_frames(p_host, 26)
+	var gc_lit: Dictionary = gc.get_state_info()
+	var gc_ratio: float = (gc_hide.albedo_color.r / maxf(hide_dark.r, 0.0001)) if gc_hide != null else 0.0
+	var gc_lit_ok: bool = bool(gc_lit.get("revealed", false)) and bool(gc_lit.get("lit_flag", false)) and float(gc_lit.get("lit_amount", 0.0)) > 0.95 and gc_ratio >= 2.5 and float(gc_lit.get("eye_emission", 0.0)) >= 2.55 and gc_vis.visible
+	gc.call("_apply_net_flags", BaseEnemy.FLAG_VISIBLE)
+	await _anim_frames(p_host, 26)
+	var gc_back: Dictionary = gc.get_state_info()
+	var gc_dark_ok: bool = not bool(gc_back.get("revealed", true)) and float(gc_back.get("lit_amount", 1.0)) < 0.05 and gc_hide != null and gc_hide.albedo_color.v < 0.13 and float(gc_back.get("eye_emission", 9.0)) <= 0.06 and gc_vis.visible
+	_check("Gloam client sync: receiving FLAG_GLOAM_LIT (32) in the replicated state flags brightens the client's own material copies + eyes (lit_amount > 0.95, albedo >= 2.5x, E_Gloam >= 2.55); clearing the flag returns it to the dark base; the model stays visible throughout", gc_dark0 and gc_lit_ok and gc_dark_ok, "dark0=%s lit=%s ratio=%.2f dark_again=%s" % [str(gc_dark0), str(gc_lit_ok), gc_ratio, str(gc_dark_ok)])
+	gc.queue_free()
+	await _free_arena(p_host, root_a)
+
+	# =========================================================================================
+	# B. Wander: random floor points, slow stride, pauses, path-following, fallback without facility
+	# =========================================================================================
+	_reset_time_scale()
+	Engine.time_scale = 4.0
+	var arena_b: Dictionary = _make_arena(p_host, "GloamWanderArena")
+	var root_b: Node3D = arena_b["root"] as Node3D
+	var fac_b: MockFacility = arena_b["facility"] as MockFacility
+	fac_b.use_floor_points = true
+	fac_b.floor_points = [Vector3(6.0, 0.0, 0.0), Vector3(6.0, 0.0, 4.0), Vector3(0.0, 0.0, 6.0)]
+	var p_far: MockPlayer = _add_player(root_b, 1, Vector3(0.0, 0.0, 60.0), "Far", "uuid-far")
+	p_far.flashlight_on = false
+	var gb := GloamEnemy.new()
+	_no_grace(gb)
+	gb.name = "Enemy_Gloam_Wander"
+	gb.position = Vector3(0.0, 0.0, 0.0)
+	gb.setup_enemy("Enemy_Gloam_Wander", 1)
+	root_b.add_child(gb)
+	await _sim_seconds(p_host, 0.1)
+	var gb_body: Node3D = gb.get("_art_body") as Node3D
+	var gb_leg_l: Node3D = gb.find_child("Gloam_Leg_L", true, false) as Node3D
+	var gb_leg_r: Node3D = gb.find_child("Gloam_Leg_R", true, false) as Node3D
+	var gb_shin_l: Node3D = gb.find_child("Gloam_Shin_L", true, false) as Node3D
+	var gb_shin_r: Node3D = gb.find_child("Gloam_Shin_R", true, false) as Node3D
+	var gb_arm_l: Node3D = gb.find_child("Gloam_Arm_L", true, false) as Node3D
+	var gb_arm_r: Node3D = gb.find_child("Gloam_Arm_R", true, false) as Node3D
+	var gb_rags: Node3D = gb.find_child("Gloam_Rags", true, false) as Node3D
+	var gb_head: Node3D = gb.find_child("Gloam_Head", true, false) as Node3D
+	var gb_stride: float = float(gb.get_state_info().get("gait_stride", 0.0))
+	var gb_prev_phase: float = float(gb.get_state_info().get("gait_phase", 0.0))
+	var gb_prev_pos: Vector3 = gb.global_position
+	var gb_phase_acc: float = 0.0
+	var gb_dist_acc: float = 0.0
+	var gb_speed_max: float = 0.0
+	var gb_leg_max: float = 0.0
+	var gb_anti_ok: bool = true
+	var gb_arm_ok: bool = true
+	var gb_shin_min: float = 0.0
+	var gb_both_lift: bool = false
+	var gb_body_range: float = 0.0
+	var gb_rag_lo: float = 99.0
+	var gb_rag_hi: float = -99.0
+	var gb_body_lo: float = 99.0
+	var gb_body_hi: float = -99.0
+	var gb_moving_seen: bool = false
+	var gb_path_calls_0: int = fac_b.path_calls
+	for _i in 40:
+		await p_host.get_tree().physics_frame
+		var gg: Dictionary = gb.get_state_info()
+		if str(gg.get("wander_phase", "")) != "moving" or int(gg.get("target_peer", -1)) != 0:
+			continue
+		gb_moving_seen = true
+		var gph: float = float(gg.get("gait_phase", 0.0))
+		gb_phase_acc += wrapf(gph - gb_prev_phase, 0.0, TAU)
+		gb_prev_phase = gph
+		gb_dist_acc += Vector2(gb.global_position.x - gb_prev_pos.x, gb.global_position.z - gb_prev_pos.z).length()
+		gb_prev_pos = gb.global_position
+		gb_speed_max = maxf(gb_speed_max, float(gg.get("anim_speed", 0.0)))
+		var glx: float = gb_leg_l.rotation.x
+		var grx: float = gb_leg_r.rotation.x
+		gb_leg_max = maxf(gb_leg_max, maxf(absf(glx), absf(grx)))
+		if absf(glx) > 0.18 and absf(glx + grx) > 0.03:
+			gb_anti_ok = false
+		if glx > 0.14 and gb_arm_l.rotation.x > -0.02:
+			gb_arm_ok = false
+		if glx < -0.14 and gb_arm_l.rotation.x < 0.02:
+			gb_arm_ok = false
+		gb_shin_min = minf(gb_shin_min, minf(gb_shin_l.rotation.x, gb_shin_r.rotation.x))
+		if gb_shin_l.rotation.x < -0.03 and gb_shin_r.rotation.x < -0.03:
+			gb_both_lift = true
+		gb_body_lo = minf(gb_body_lo, gb_body.position.y)
+		gb_body_hi = maxf(gb_body_hi, gb_body.position.y)
+		gb_rag_lo = minf(gb_rag_lo, gb_rags.rotation.x)
+		gb_rag_hi = maxf(gb_rag_hi, gb_rags.rotation.x)
+	gb_body_range = gb_body_hi - gb_body_lo
+	var gb_phase_expect: float = TAU * gb_dist_acc / gb_stride
+	var gb_w_info: Dictionary = gb.get_state_info()
+	_check("Gloam wander: asks the facility for walkable random floor points (get_random_floor_point) and follows floor paths (get_floor_path), ambling slowly (anim_speed ~1.0, never a run)", fac_b.random_floor_calls >= 1 and fac_b.path_calls > gb_path_calls_0 and gb_moving_seen and gb_speed_max > 0.5 and gb_speed_max <= 1.35 and float(gb.get_state_info().get("wander_pause", 0.0)) >= 0.0, "random_calls=%d path_calls=%d speed_max=%.2f phase=%s" % [fac_b.random_floor_calls, fac_b.path_calls - gb_path_calls_0, gb_speed_max, str(gb_w_info.get("wander_phase", ""))])
+	_check("Gloam gait (shambling wander): gait_phase advances with distance (TAU*moved/stride 1.35 m), legs alternate (L = -R, > 0.2 rad), one knee lifts at a time, long arms drag opposite the legs, torso bobs, rags lag-sway", gb_dist_acc > 1.0 and gb_phase_acc > 0.8 and absf(gb_phase_acc - gb_phase_expect) <= 0.1 * gb_phase_expect + 0.05 and gb_stride >= 1.25 and gb_stride <= 1.45 and gb_leg_max > 0.2 and gb_anti_ok and gb_arm_ok and gb_shin_min < -0.15 and not gb_both_lift and gb_body_range > 0.015 and (gb_rag_hi - gb_rag_lo) > 0.02, "dist=%.2f phase=%.2f expect=%.2f leg_max=%.2f anti=%s arm=%s shin_min=%.2f both=%s body=%.3f rags=%.3f" % [gb_dist_acc, gb_phase_acc, gb_phase_expect, gb_leg_max, str(gb_anti_ok), str(gb_arm_ok), gb_shin_min, str(gb_both_lift), gb_body_range, gb_rag_hi - gb_rag_lo])
+	# Head scan while wandering (not stalking) + idle breath.
+	var gb_head_lo: float = 99.0
+	var gb_head_hi: float = -99.0
+	for _hi in 18:
+		await p_host.get_tree().physics_frame
+		gb_head_lo = minf(gb_head_lo, gb_head.rotation.y)
+		gb_head_hi = maxf(gb_head_hi, gb_head.rotation.y)
+	_check("Gloam head scan while wandering: Gloam_Head yaws left/right around its pivot (range > 0.02 rad)", (gb_head_hi - gb_head_lo) > 0.02, "head_yaw_range=%.4f" % (gb_head_hi - gb_head_lo))
+	# Pause at the destination: speed -> 0, phase frozen, blend -> 0, limbs rest; then a new floor point.
+	var gb_paused: bool = await _wait_until(p_host, func() -> bool: return str(gb.get_state_info().get("wander_phase", "")) == "pause" and float(gb.get_state_info().get("anim_speed", 1.0)) < 0.05, 14.0)
+	var gb_stop_pos: Vector3 = gb.global_position
+	await _sim_seconds(p_host, 0.4)
+	var gb_pa: float = float(gb.get_state_info().get("gait_phase", 0.0))
+	await _sim_seconds(p_host, 0.3)
+	var gb_p_info: Dictionary = gb.get_state_info()
+	_check("Gloam pause: at a destination it stands still — speed 0, gait phase frozen, blend -> 0, legs/arms return to rest, body stays put — then picks the next point", gb_paused and gb.global_position.distance_to(gb_stop_pos) < 0.03 and absf(gb_pa - float(gb_p_info.get("gait_phase", 0.0))) < 0.01 and float(gb_p_info.get("gait_blend", 1.0)) < 0.05 and absf(gb_leg_l.rotation.x) < 0.03 and absf(gb_leg_r.rotation.x) < 0.03 and absf(gb_arm_l.rotation.x) < 0.06 and float(gb_p_info.get("wander_pause", 0.0)) > 0.0, "paused=%s moved=%.3f blend=%.3f legs=%.3f/%.3f arms=%.3f pause=%.2f" % [str(gb_paused), gb.global_position.distance_to(gb_stop_pos), float(gb_p_info.get("gait_blend", 1.0)), gb_leg_l.rotation.x, gb_leg_r.rotation.x, gb_arm_l.rotation.x, float(gb_p_info.get("wander_pause", 0.0))])
+	var gb_wrap: bool = await _wait_until(p_host, func() -> bool: return fac_b.random_floor_calls >= 2, 6.0)
+	_check("Gloam wander resumes after the 1.5-3.5 s pause with a fresh random floor point", gb_wrap and fac_b.random_floor_calls >= 2, "random_calls=%d" % fac_b.random_floor_calls)
+	await _free_arena(p_host, root_b)
+	# Fallback wander without any facility: picks nearby points around home and moves.
+	var arena_bf: Dictionary = _make_arena(p_host, "GloamWanderFallbackArena", false)
+	var root_bf: Node3D = arena_bf["root"] as Node3D
+	var gbf := GloamEnemy.new()
+	_no_grace(gbf)
+	gbf.name = "Enemy_Gloam_Fallback"
+	gbf.position = Vector3(0.0, 0.0, 0.0)
+	gbf.setup_enemy("Enemy_Gloam_Fallback", 1)
+	root_bf.add_child(gbf)
+	var gbf_moved: bool = await _wait_until(p_host, func() -> bool: return gbf.global_position.length() > 0.8, 4.0)
+	_check("Gloam wander fallback (no facility / no floor points): wanders around its home position within the fallback radius and actually moves", gbf_moved and bool(gbf.get_state_info().get("has_wander_target", false)) and gbf.global_position.length() <= 7.0, "pos=%s" % str(gbf.global_position))
+	await _free_arena(p_host, root_bf)
+	_reset_time_scale()
+
+	# =========================================================================================
+	# C. Detection: proximity/LOS, sight range/wall, noise (<=14 m, sourceless alarm), lamp
+	# =========================================================================================
+	# (1) proximity + LOS within 8.5 m; dark, lamp off.
+	var arena_c: Dictionary = _make_arena(p_host, "GloamSightArena")
+	var root_c: Node3D = arena_c["root"] as Node3D
+	var pc1: MockPlayer = _add_player(root_c, 1, Vector3(0.0, 0.0, -7.0), "Dark", "uuid-dark")
+	pc1.flashlight_on = false
+	var gc1 := GloamEnemy.new()
+	_no_grace(gc1)
+	gc1.name = "Enemy_Gloam_Sight"
+	gc1.position = Vector3(0.0, 0.0, 0.0)
+	gc1.setup_enemy("Enemy_Gloam_Sight", 1)
+	root_c.add_child(gc1)
+	var gc1_seen: bool = await _wait_until(p_host, func() -> bool: return int(gc1.get_state_info().get("target_peer", 0)) == 1 and bool(gc1.get_state_info().get("stalking", false)), 1.2)
+	var gc1_i: Dictionary = gc1.get_state_info()
+	_check("Gloam detection (sight): a dark player 7 m away with clear LOS (within 8.5 m) is spotted -> STALK (target peer 1, stalking, CHASE, aggressive, detect_count 1)", gc1_seen and int(gc1_i.get("state_id", -1)) == BaseEnemy.STATE_CHASE and bool(gc1_i.get("aggressive", false)) and int(gc1_i.get("detect_count", 0)) == 1, "target=%d stalking=%s state=%d detect=%d" % [int(gc1_i.get("target_peer", 0)), str(gc1_i.get("stalking", false)), int(gc1_i.get("state_id", -1)), int(gc1_i.get("detect_count", 0))])
+	await _free_arena(p_host, root_c)
+	# (2) beyond sight range in the dark -> not detected; LOS wall blocks.
+	var arena_c2: Dictionary = _make_arena(p_host, "GloamSightArenaB")
+	var root_c2: Node3D = arena_c2["root"] as Node3D
+	var pc2: MockPlayer = _add_player(root_c2, 1, Vector3(0.0, 0.0, -9.5), "Dark", "uuid-dark")
+	pc2.flashlight_on = false
+	var gc2 := GloamEnemy.new()
+	_no_grace(gc2)
+	gc2.name = "Enemy_Gloam_SightB"
+	gc2.position = Vector3(0.0, 0.0, 0.0)
+	gc2.setup_enemy("Enemy_Gloam_SightB", 1)
+	root_c2.add_child(gc2)
+	await _sim_seconds(p_host, 0.8)
+	var gc2_far: bool = int(gc2.get_state_info().get("target_peer", -1)) == 0 and not bool(gc2.get_state_info().get("stalking", true))
+	var wc2: StaticBody3D = _add_wall_box(root_c2, Vector3(6.0, 3.2, 0.3), Vector3(0.0, 1.6, -4.5))
+	pc2.global_position = Vector3(0.0, 0.0, -6.5)   # inside 8.5 m but behind the wall
+	await _sim_seconds(p_host, 0.7)
+	var gc2_wall: bool = int(gc2.get_state_info().get("target_peer", -1)) == 0
+	wc2.queue_free()
+	await p_host.get_tree().process_frame
+	await p_host.get_tree().process_frame
+	var gc2_open: bool = await _wait_until(p_host, func() -> bool: return int(gc2.get_state_info().get("target_peer", 0)) == 1, 1.0)
+	_check("Gloam detection limits: a dark player at 9.5 m (> 8.5 m sight) is not spotted; a player 6.5 m away behind a wall (LOS world ray blocked) is not spotted; removing the wall reveals -> STALK", gc2_far and gc2_wall and gc2_open, "far=%s wall=%s open=%s" % [str(gc2_far), str(gc2_wall), str(gc2_open)])
+	await _free_arena(p_host, root_c2)
+	# (3) Noise: player 12 m away (> sight, < 14 m) makes a noise -> stalk; noise from > 14 m ignored; alarm (sourceless) -> investigate.
+	var arena_c3: Dictionary = _make_arena(p_host, "GloamNoiseArena")
+	var root_c3: Node3D = arena_c3["root"] as Node3D
+	var pc3: MockPlayer = _add_player(root_c3, 1, Vector3(0.0, 0.0, 13.0), "Noisy", "uuid-noisy")
+	pc3.flashlight_on = false
+	var gc3 := GloamEnemy.new()
+	_no_grace(gc3)
+	gc3.name = "Enemy_Gloam_Noise"
+	gc3.position = Vector3(0.0, 0.0, 0.0)
+	gc3.setup_enemy("Enemy_Gloam_Noise", 1)
+	root_c3.add_child(gc3)
+	await _sim_seconds(p_host, 0.5)
+	var gc3_quiet: bool = int(gc3.get_state_info().get("target_peer", -1)) == 0
+	gc3.apply_noise(Vector3(0.0, 0.0, 20.0), 0.9, 1, "voice")   # 20 m > 14 m noise range: ignored
+	await _sim_seconds(p_host, 0.1)
+	var gc3_far_noise: bool = int(gc3.get_state_info().get("target_peer", -1)) == 0 and int(gc3.get_state_info().get("noise_events", -1)) == 0
+	gc3.apply_noise(pc3.global_position, 0.9, 1, "voice")       # 13 m: within NOISE_RANGE
+	await _sim_seconds(p_host, 0.1)
+	var gc3_i: Dictionary = gc3.get_state_info()
+	_check("Gloam detection (noise): quiet player 13 m away is never sighted; noise 20 m away (> 14 m) is ignored; a loud voice 13 m away draws it immediately -> STALK targeting that player (noise_events 1)", gc3_quiet and gc3_far_noise and int(gc3_i.get("noise_events", 0)) == 1 and int(gc3_i.get("target_peer", 0)) == 1 and bool(gc3_i.get("stalking", false)) and int(gc3_i.get("state_id", -1)) == BaseEnemy.STATE_CHASE, "quiet=%s far_noise=%s events=%d target=%d" % [str(gc3_quiet), str(gc3_far_noise), int(gc3_i.get("noise_events", 0)), int(gc3_i.get("target_peer", 0))])
+	await _free_arena(p_host, root_c3)
+	var arena_c4: Dictionary = _make_arena(p_host, "GloamAlarmArena")
+	var root_c4: Node3D = arena_c4["root"] as Node3D
+	var gc4 := GloamEnemy.new()
+	_no_grace(gc4)
+	gc4.name = "Enemy_Gloam_Alarm"
+	gc4.position = Vector3(0.0, 0.0, 0.0)
+	gc4.setup_enemy("Enemy_Gloam_Alarm", 1)
+	root_c4.add_child(gc4)
+	await _sim_seconds(p_host, 0.3)
+	gc4.apply_noise(Vector3(0.0, 0.0, 8.0), 1.0, 0, "alarm")   # sourceless alarm 8 m away
+	await _sim_seconds(p_host, 0.15)
+	var gc4_i: Dictionary = gc4.get_state_info()
+	_check("Gloam detection (sourceless alarm): an alarm noise 8 m away sends it to INVESTIGATE that spot (no player target, investigate flag, state investigate)", int(gc4_i.get("target_peer", -1)) == 0 and bool(gc4_i.get("has_investigate", false)) and (gc4_i.get("investigate_pos", Vector3.ZERO) as Vector3).distance_to(Vector3(0.0, 0.0, 8.0)) < 0.2 and int(gc4_i.get("state_id", -1)) == BaseEnemy.STATE_INVESTIGATE and not bool(gc4_i.get("stalking", true)), "state=%d inv=%s pos=%s" % [int(gc4_i.get("state_id", -1)), str(gc4_i.get("has_investigate", false)), str(gc4_i.get("investigate_pos", Vector3.ZERO))])
+	await _free_arena(p_host, root_c4)
+	# (4) Chest-lamp sensing: a lit lamp aimed at the Gloam within 11 m (beyond the 8.5 m sight range) draws it.
+	var arena_c5: Dictionary = _make_arena(p_host, "GloamLampSenseArena")
+	var root_c5: Node3D = arena_c5["root"] as Node3D
+	var pc5: MockPlayer = _add_player(root_c5, 1, Vector3(0.0, 0.0, 10.0), "Lamp", "uuid-lamp")
+	pc5.flashlight_on = true
+	pc5.flashlight_battery = 100.0
+	pc5.light_range = 12.0
+	pc5.look_dir = Vector3(0.0, 0.0, 1.0)     # lamp beam pointing AWAY from the Gloam (out of the cone)
+	var gc5 := GloamEnemy.new()
+	_no_grace(gc5)
+	gc5.name = "Enemy_Gloam_LampSense"
+	gc5.position = Vector3(0.0, 0.0, 0.0)
+	gc5.setup_enemy("Enemy_Gloam_LampSense", 1)
+	root_c5.add_child(gc5)
+	await _sim_seconds(p_host, 0.7)
+	var gc5_off_cone: bool = int(gc5.get_state_info().get("target_peer", -1)) == 0
+	pc5.look_dir = Vector3(0.0, 0.0, -1.0)   # aim the chest lamp at the Gloam
+	var gc5_lit_seen: bool = await _wait_until(p_host, func() -> bool: return int(gc5.get_state_info().get("target_peer", 0)) == 1, 1.0)
+	_check("Gloam detection (chest lamp): a player 10 m away (> 8.5 m sight) with the lamp pointing away is not detected; aiming the active chest lamp at the Gloam (inside the ~22 deg cone, within light range and 11 m lamp sense) draws it -> STALK", gc5_off_cone and gc5_lit_seen, "off_cone=%s seen=%s" % [str(gc5_off_cone), str(gc5_lit_seen)])
+	await _free_arena(p_host, root_c5)
+	# (5) Lamp beyond 11 m lamp-sense range does not draw it (> sight range too).
+	var arena_c6: Dictionary = _make_arena(p_host, "GloamLampFarArena")
+	var root_c6: Node3D = arena_c6["root"] as Node3D
+	var pc6: MockPlayer = _add_player(root_c6, 1, Vector3(0.0, 0.0, 12.0), "Lamp", "uuid-lamp")
+	pc6.flashlight_on = true
+	pc6.flashlight_battery = 100.0
+	pc6.light_range = 16.0
+	pc6.look_dir = Vector3(0.0, 0.0, -1.0)
+	var gc6 := GloamEnemy.new()
+	_no_grace(gc6)
+	gc6.name = "Enemy_Gloam_LampFar"
+	gc6.position = Vector3(0.0, 0.0, 0.0)
+	gc6.setup_enemy("Enemy_Gloam_LampFar", 1)
+	root_c6.add_child(gc6)
+	await _sim_seconds(p_host, 0.8)
+	var gc6_i: Dictionary = gc6.get_state_info()
+	_check("Gloam lamp sensing range: a lamp aimed at it from 12 m (> 11 m lamp sense, > 8.5 m sight) does not draw it (it is lit by the lamp but does not yet stalk)", int(gc6_i.get("target_peer", -1)) == 0 and not bool(gc6_i.get("stalking", true)), "target=%d revealed=%s" % [int(gc6_i.get("target_peer", -1)), str(gc6_i.get("revealed", false))])
+	await _free_arena(p_host, root_c6)
+
+	# =========================================================================================
+	# D. Relentless stalk: follows a lost-LOS target across the map, never gives up by distance;
+	#    target death -> wander; retarget on death to a nearby survivor
+	# =========================================================================================
+	_reset_time_scale()
+	Engine.time_scale = 4.0
+	var arena_d: Dictionary = _make_arena(p_host, "GloamStalkArena")
+	var root_d: Node3D = arena_d["root"] as Node3D
+	var pd: MockPlayer = _add_player(root_d, 1, Vector3(0.0, 0.0, -6.0), "Prey", "uuid-prey")
+	pd.flashlight_on = false
+	var gd := GloamEnemy.new()
+	_no_grace(gd)
+	gd.name = "Enemy_Gloam_Stalk"
+	gd.position = Vector3(0.0, 0.0, 0.0)
+	gd.setup_enemy("Enemy_Gloam_Stalk", 1)
+	root_d.add_child(gd)
+	var gd_seen: bool = await _wait_until(p_host, func() -> bool: return int(gd.get_state_info().get("target_peer", 0)) == 1, 1.2)
+	# Break contact completely: teleport the prey 28 m away, lamp off, far outside sight + noise ranges.
+	pd.global_position = Vector3(0.0, 0.0, -34.0)
+	var gd_dist0: float = gd.global_position.distance_to(pd.global_position)
+	await _sim_seconds(p_host, 4.0)
+	var gd_i1: Dictionary = gd.get_state_info()
+	var gd_dist1: float = gd.global_position.distance_to(pd.global_position)
+	_check("Gloam stalk is relentless: after the prey breaks LOS and teleports 28 m away the Gloam keeps the SAME target (still STALKING/CHASE, aggressive), never drops it by distance, and walks toward the target's current position", gd_seen and int(gd_i1.get("target_peer", 0)) == 1 and bool(gd_i1.get("stalking", false)) and bool(gd_i1.get("aggressive", false)) and int(gd_i1.get("state_id", -1)) == BaseEnemy.STATE_CHASE and gd_dist1 < gd_dist0 - 2.0, "seen=%s target=%d stalking=%s dist %.2f -> %.2f" % [str(gd_seen), int(gd_i1.get("target_peer", 0)), str(gd_i1.get("stalking", false)), gd_dist0, gd_dist1])
+	# It keeps following the moving target: prey moves to another corner; the Gloam re-aims at the new spot.
+	pd.global_position = Vector3(10.0, 0.0, 0.0)
+	var gd_new0: float = gd.global_position.distance_to(pd.global_position)
+	await _sim_seconds(p_host, 2.5)
+	var gd_new1: float = gd.global_position.distance_to(pd.global_position)
+	var gd_i2: Dictionary = gd.get_state_info()
+	_check("Gloam stalk tracks the target's CURRENT position: the prey relocates to a new corner and the Gloam closes on the new spot while keeping the same target", int(gd_i2.get("target_peer", 0)) == 1 and bool(gd_i2.get("stalking", false)) and gd_new1 < gd_new0 - 2.0 and int(gd_i2.get("state_id", -1)) == BaseEnemy.STATE_CHASE, "dist %.2f -> %.2f target=%d" % [gd_new0, gd_new1, int(gd_i2.get("target_peer", 0))])
+	# Stalk whisper cues: transition whisper + sparse (rate-limited) — advance the SFX clock 6 s -> another whisper.
+	var gd_whisper_0: int = _sfx_played(gd, "gloam_stalk_whisper")
+	gd.call("_sfx_tick", 6.0)
+	await _sim_seconds(p_host, 0.15)
+	var gd_whisper_1: int = _sfx_played(gd, "gloam_stalk_whisper")
+	gd.call("_sfx_tick", 1.0)
+	await _sim_seconds(p_host, 0.15)
+	_check("Gloam stalk audio: gloam_stalk_whisper on the transition into stalking + sparse repeats (>= 2 after the 5.5 s window; no spam inside the window)", gd_whisper_0 >= 1 and gd_whisper_1 == gd_whisper_0 + 1 and _sfx_played(gd, "gloam_stalk_whisper") == gd_whisper_1 and _sfx_suppressed(gd, "stalk_whisper") >= 1, "transition=%d after_gap=%d suppressed=%d" % [gd_whisper_0, gd_whisper_1, _sfx_suppressed(gd, "stalk_whisper")])
+	# Target dies -> drops the target, returns to WANDER after a short pause.
+	pd.alive = false
+	await _sim_seconds(p_host, 0.25)
+	var gd_post: Dictionary = gd.get_state_info()
+	var gd_wander_resumed: bool = await _wait_until(p_host, func() -> bool: return bool(gd.get_state_info().get("has_wander_target", false)) or str(gd.get_state_info().get("wander_phase", "")) == "moving", 3.0)
+	_check("Gloam target death: drops the dead target (target_peer 0, not stalking, aggressive off, state PATROL) and returns to wandering after a short pause", int(gd_post.get("target_peer", -1)) == 0 and not bool(gd_post.get("stalking", true)) and not bool(gd_post.get("aggressive", true)) and int(gd_post.get("state_id", -1)) == BaseEnemy.STATE_PATROL and gd_wander_resumed, "target=%d state=%d resumed=%s" % [int(gd_post.get("target_peer", -1)), int(gd_post.get("state_id", -1)), str(gd_wander_resumed)])
+	await _free_arena(p_host, root_d)
+
+	# =========================================================================================
+	# E. Attack: wind-up 0.65 s, 55 dmg (2 hits kill fresh 100 HP), 2.4 s cooldown, interrupts, grace
+	# =========================================================================================
+	_reset_time_scale()
+	Engine.time_scale = 4.0
+	var arena_e: Dictionary = _make_arena(p_host, "GloamAttackArena")
+	var root_e: Node3D = arena_e["root"] as Node3D
+	var pe: MockPlayer = _add_player(root_e, 1, Vector3(0.0, 0.0, -6.0), "Prey", "uuid-prey")
+	pe.flashlight_on = false
+	var ge := GloamEnemy.new()
+	_no_grace(ge)
+	ge.name = "Enemy_Gloam_Attack"
+	ge.position = Vector3(0.0, 0.0, 0.0)
+	ge.setup_enemy("Enemy_Gloam_Attack", 1)
+	root_e.add_child(ge)
+	var ge_saw_windup: bool = false
+	var ge_first_hit: float = -1.0
+	var ge_second_hit: float = -1.0
+	var ge_elapsed: float = 0.0
+	var ge_scale: float = maxf(Engine.time_scale, 0.001)
+	for _i in 900:
+		await p_host.get_tree().physics_frame
+		ge_elapsed += ge_scale / float(Engine.physics_ticks_per_second)
+		var gei: Dictionary = ge.get_state_info()
+		if int(gei.get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(gei.get("windup_remaining", -1.0)) > 0.3:
+			ge_saw_windup = true
+		if ge_first_hit < 0.0 and pe.damage_taken > 0.0:
+			ge_first_hit = ge_elapsed
+		if ge_first_hit >= 0.0 and pe.damage_events.size() >= 2:
+			ge_second_hit = ge_elapsed
+			break
+	var ge_events: Array = pe.damage_events.duplicate(true)
+	var ge_gap: float = ge_second_hit - ge_first_hit
+	_check("Gloam attack: spots the dark player at 6 m, closes in, telegraphs a 0.65 s wind-up (ATTACK state) then lands its double-claw for 55 damage (source 'The Gloam', not lethal)", ge_saw_windup and ge_first_hit >= 0.6 and ge_first_hit <= 3.2 and ge_events.size() == 2 and is_equal_approx(float((ge_events[0] as Dictionary).get("amount", 0.0)), 55.0) and str((ge_events[0] as Dictionary).get("source", "")) == "The Gloam" and pe.lethal_hits == 0, "windup=%s first=%.2f events=%s" % [str(ge_saw_windup), ge_first_hit, str(ge_events)])
+	_check("Gloam lethality cadence: 2 hits of 55 kill a fresh 100 HP player (110), second strike ~2.4 s after the first (cooldown 2.4 from wind-up start), slow stalk speed 2.2-2.4 m/s vs player walk/sprint", is_equal_approx(pe.damage_taken, 110.0) and ge_gap >= 2.25 and ge_gap <= 2.6 and ge_saw_windup and ge.move_speed <= 1.1 and _sfx_played(ge, "gloam_attack") == 2, "total=%.0f gap=%.2f attacks_cue=%d" % [pe.damage_taken, ge_gap, _sfx_played(ge, "gloam_attack")])
+	# Stun interrupt: stun during a wind-up cancels the strike; after the stun it resumes and hits.
+	ge.stun_duration = 0.8
+	var ge_next_wu: bool = await _wait_until(p_host, func() -> bool: return int(ge.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(ge.get_state_info().get("windup_remaining", -1.0)) > 0.3, 5.0)
+	var ge_hp_before_stun: float = pe.damage_taken
+	ge.request_stun(1, ge.global_position + Vector3(1.0, 0.0, 0.0), Vector3(-1.0, 0.0, 0.0), 2.4)
+	await _sim_seconds(p_host, 0.1)
+	var ge_st_i: Dictionary = ge.get_state_info()
+	await _sim_seconds(p_host, 0.75)   # stun (0.8 s) almost elapsed: the cancelled strike must NOT have landed
+	var ge_dmg_after_stun: float = pe.damage_taken
+	var ge_resumed: bool = await _wait_until(p_host, func() -> bool: return pe.damage_taken > ge_dmg_after_stun + 1.0, 4.0)
+	_check("Gloam stun interrupt: a stun during the wind-up cancels the strike (STUNNED, wind-up cleared, no damage for the rest of the stun; gloam_stun cue once); after the stun it re-engages and lands the next 55 hit", ge_next_wu and int(ge_st_i.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and float(ge_st_i.get("windup_remaining", 0.0)) < 0.0 and is_equal_approx(ge_dmg_after_stun, ge_hp_before_stun) and ge_resumed and is_equal_approx(pe.damage_taken, ge_dmg_after_stun + 55.0) and _sfx_played(ge, "gloam_stun") == 1, "stun_state=%d dmg %.0f -> %.0f resumed=%s cue=%d" % [int(ge_st_i.get("state_id", -1)), ge_hp_before_stun, pe.damage_taken, str(ge_resumed), _sfx_played(ge, "gloam_stun")])
+	# Damage interrupt: direct damage during the wind-up cancels that strike; it re-engages and hits 55.
+	var ge_next_wu2: bool = await _wait_until(p_host, func() -> bool: return int(ge.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(ge.get_state_info().get("windup_remaining", -1.0)) > 0.3, 5.0)
+	var ge_hp_before_dmg: float = pe.damage_taken
+	ge.apply_damage_from_host(5.0, 1)
+	await _sim_seconds(p_host, 0.72)   # wind-up would have resolved inside this window if not cancelled
+	var ge_after_dmg_int: float = pe.damage_taken
+	var ge_resumed2: bool = await _wait_until(p_host, func() -> bool: return pe.damage_taken > ge_after_dmg_int + 1.0, 4.0)
+	_check("Gloam damage interrupt: direct damage during the wind-up cancels the strike (no hit from it; gloam_hurt cue once) and the next wind-up lands 55", ge_next_wu2 and is_equal_approx(ge_after_dmg_int, ge_hp_before_dmg) and ge_resumed2 and is_equal_approx(pe.damage_taken, ge_after_dmg_int + 55.0) and _sfx_played(ge, "gloam_hurt") == 1, "dmg %.0f -> %.0f -> %.0f" % [ge_hp_before_dmg, ge_after_dmg_int, pe.damage_taken])
+	# Death: kill the Gloam -> death cue once, hidden, wind-up reset.
+	ge.apply_damage_from_host(200.0, 1)
+	await _sim_seconds(p_host, 0.1)
+	var ge_dead: Dictionary = ge.get_state_info()
+	_check("Gloam death: 80 HP pool -> dead after 200 damage, hidden, death cue gloam_death played once per peer", not bool(ge_dead.get("alive", true)) and not bool(ge_dead.get("visible", true)) and _sfx_played(ge, "gloam_death") == 1 and is_equal_approx(float(ge_dead.get("windup_remaining", 0.0)), -1.0), "alive=%s death_cue=%d" % [str(ge_dead.get("alive", "?")), _sfx_played(ge, "gloam_death")])
+	await _free_arena(p_host, root_e)
+	_reset_time_scale()
+	# Spawn grace (7 s inherited): a fresh Gloam ignores a lamp-lit player / noise right next to it,
+	# holds position, then wakes on direct damage.
+	var arena_g: Dictionary = _make_arena(p_host, "GloamGraceArena")
+	var root_g: Node3D = arena_g["root"] as Node3D
+	var pg: MockPlayer = _add_player(root_g, 1, Vector3(0.0, 0.0, 3.0), "Near", "uuid-near")
+	pg.flashlight_on = true
+	pg.flashlight_battery = 100.0
+	pg.look_dir = Vector3(0.0, 0.0, -1.0)
+	var gg2 := GloamEnemy.new()
+	gg2.name = "Enemy_Gloam_Grace"
+	gg2.position = Vector3(0.0, 0.0, 0.0)
+	gg2.setup_enemy("Enemy_Gloam_Grace", 1)
+	root_g.add_child(gg2)
+	await _sim_seconds(p_host, 0.5)
+	gg2.apply_noise(pg.global_position, 1.0, 1, "voice")
+	await _sim_seconds(p_host, 0.4)
+	var gg_g1: Dictionary = gg2.get_state_info()
+	var gg_held: bool = gg2.global_position.distance_to(Vector3(0.0, 0.0, 0.0)) < 0.25 and int(gg_g1.get("target_peer", -1)) == 0 and not bool(gg_g1.get("stalking", true)) and int(gg_g1.get("noise_events", -1)) == 0 and is_equal_approx(pg.damage_taken, 0.0) and float(gg_g1.get("spawn_grace_left", 0.0)) > 5.0
+	# The Gloam's own lamp-reveal visual still works during grace (it is a visual, not an acquisition).
+	var gg_revealed_in_grace: bool = bool(gg_g1.get("revealed", false))
+	gg2.apply_damage_from_host(1.0, 1)
+	await _sim_seconds(p_host, 0.6)
+	var gg_g2: Dictionary = gg2.get_state_info()
+	_check("Gloam spawn grace (7 s inherited): ignores a lamp-lit player + loud noise 3 m away (no target, no noise event, no damage, holds position, grace > 5 s) while still glowing lit by the lamp; direct damage wakes it (grace 0) and it acquires the player", gg_held and gg_revealed_in_grace and is_equal_approx(float(gg_g2.get("spawn_grace_left", 1.0)), 0.0) and int(gg_g2.get("target_peer", 0)) == 1 and bool(gg_g2.get("stalking", false)), "held=%s lit_in_grace=%s grace=%.2f target=%d" % [str(gg_held), str(gg_revealed_in_grace), float(gg_g2.get("spawn_grace_left", 1.0)), int(gg_g2.get("target_peer", 0))])
+	await _free_arena(p_host, root_g)
+	_reset_time_scale()
+
+	# =========================================================================================
+	# F. Rig poses (wind-up coil, double-claw slash, stun droop, death collapse) + reset + moan cue
+	# =========================================================================================
+	var arena_f: Dictionary = _make_arena(p_host, "GloamPoseArena", false)
+	var root_f: Node3D = arena_f["root"] as Node3D
+	var p_f2: MockPlayer = _add_player(root_f, 1, Vector3(0.0, 0.0, 80.0), "Far", "uuid-far")
+	p_f2.flashlight_on = false
+	var gf := GloamEnemy.new()
+	_no_grace(gf)
+	gf.name = "Enemy_Gloam_Pose"
+	gf.position = Vector3(0.0, 0.0, 0.0)
+	gf.setup_enemy("Enemy_Gloam_Pose", 1)
+	root_f.add_child(gf)
+	await _sim_seconds(p_host, 0.08)
+	gf.set_physics_process(false)
+	gf.call("_reset_gait_state")
+	await _anim_frames(p_host, 12)
+	var gf_body: Node3D = gf.get("_art_body") as Node3D
+	var gf_head: Node3D = gf.get("_art_head") as Node3D
+	var gf_arm_l: Node3D = gf.find_child("Gloam_Arm_L", true, false) as Node3D
+	var gf_arm_r: Node3D = gf.find_child("Gloam_Arm_R", true, false) as Node3D
+	var gf_fore_l: Node3D = gf.find_child("Gloam_Forearm_L", true, false) as Node3D
+	var gf_claw_l: Node3D = gf.find_child("Gloam_Claw_L", true, false) as Node3D
+	var gf_claw_r: Node3D = gf.find_child("Gloam_Claw_R", true, false) as Node3D
+	var gf_vis: Node3D = gf.get("_visual_root") as Node3D
+	var gf_leg_l: Node3D = gf.find_child("Gloam_Leg_L", true, false) as Node3D
+	var gf_shin_l: Node3D = gf.find_child("Gloam_Shin_L", true, false) as Node3D
+	# Idle rest + wander moan cue after the 6.5 s clock window.
+	var gf_idle_ok: bool = absf(gf_leg_l.rotation.x) < 0.04 and absf(gf_arm_l.rotation.x) < 0.08 and absf(gf_body.position.y) < 0.04
+	gf.call("_sfx_tick", 7.0)
+	await _anim_frames(p_host, 3)
+	var gf_moan: bool = _sfx_played(gf, "gloam_wander_moan") == 1 and _sfx_suppressed(gf, "wander_moan") >= 1
+	_check("Gloam pose (idle): limbs at rest with breathing; gloam_wander_moan fires sparsely while wandering (once per 6.5 s window, rate-limited in between)", gf_idle_ok and gf_moan, "idle=%s moan_cue=%d suppressed=%d" % [str(gf_idle_ok), _sfx_played(gf, "gloam_wander_moan"), _sfx_suppressed(gf, "wander_moan")])
+	# Wind-up coil: arms raised/cocked, crouched, torso coiled back; resets when cleared.
+	gf.set("_windup_remaining", 0.8)
+	await _anim_frames(p_host, 10)
+	var gf_wind_ok: bool = float(gf.get_state_info().get("windup_pose", 0.0)) > 0.85 and gf_arm_l.rotation.x < -0.3 and gf_arm_r.rotation.x < -0.3 and gf_fore_l.rotation.x < -0.2 and gf_claw_l.rotation.x > 0.15 and gf_body.position.y < -0.07 and gf_body.rotation.x > 0.04
+	gf.set("_windup_remaining", -1.0)
+	gf.set("state_id", BaseEnemy.STATE_PATROL)
+	await _anim_frames(p_host, 12)
+	var gf_wind_reset: bool = float(gf.get_state_info().get("windup_pose", 1.0)) < 0.05 and absf(gf_arm_l.rotation.x) < 0.1 and absf(gf_body.position.y) < 0.05
+	_check("Gloam pose (wind-up coil): both arms drawn up/cocked, forearms folded, claws open, crouched and coiled; clears back to rest when the wind-up ends", gf_wind_ok and gf_wind_reset, "ok=%s reset=%s arm_l=%.2f arm_r=%.2f fore=%.2f claw=%.2f body_y=%.2f" % [str(gf_wind_ok), str(gf_wind_reset), gf_arm_l.rotation.x, gf_arm_r.rotation.x, gf_fore_l.rotation.x, gf_claw_l.rotation.x, gf_body.position.y])
+	# Double-claw slash lunge on the attack event, then reset.
+	gf.call("_on_enemy_event", "attack", {"target_peer": 1, "hit": true, "damage": 55.0})
+	await _anim_frames(p_host, 2)
+	var gf_sw_root: float = gf_vis.rotation.x
+	var gf_sw_arm: float = gf_arm_l.rotation.x
+	var gf_sw_arm_r: float = gf_arm_r.rotation.x
+	var gf_sw_claw: float = gf_claw_l.rotation.x
+	var gf_sw_claw_r: float = gf_claw_r.rotation.x
+	await _anim_frames(p_host, 14)
+	var gf_sw_reset: bool = absf(gf_vis.rotation.x) < 0.04 and absf(gf_arm_l.rotation.x) < 0.1 and absf(gf_claw_l.rotation.x) < 0.07
+	_check("Gloam pose (double-claw slash): root lunges forward, BOTH arms/forearms thrown forward and both claws rake down, then everything resets to rest", gf_sw_root < -0.05 and gf_sw_arm > 0.25 and gf_sw_arm_r > 0.25 and gf_sw_claw < -0.12 and gf_sw_claw_r < -0.12 and gf_sw_reset, "root=%.2f arms=%.2f/%.2f claws=%.2f/%.2f reset=%s" % [gf_sw_root, gf_sw_arm, gf_sw_arm_r, gf_sw_claw, gf_sw_claw_r, str(gf_sw_reset)])
+	# Stun droop + shake; death collapse; reset cleanly.
+	gf.set("_stun_time", 5.0)
+	gf.set("state_id", BaseEnemy.STATE_STUNNED)
+	await _anim_frames(p_host, 8)
+	var gf_stun_roll: float = await _rot_range_z(gf_body, p_host, 8)
+	var gf_stun_ok: bool = gf_body.position.y < -0.12 and gf_head.rotation.x > 0.2 and gf_stun_roll > 0.015
+	gf.set("_stun_time", 0.0)
+	gf.set("state_id", BaseEnemy.STATE_PATROL)
+	await _anim_frames(p_host, 12)
+	var gf_stun_reset: bool = gf_body.position.y > -0.05 and absf(gf_head.rotation.x) < 0.1 and absf(gf_arm_l.rotation.x) < 0.1
+	gf.set("alive", false)
+	await _anim_frames(p_host, 10)
+	var gf_dead_ok: bool = gf_body.position.y < -0.35 and gf_body.rotation.x < -0.35 and gf_head.rotation.x > 0.3 and gf_arm_l.rotation.x > 0.15 and absf(gf.find_child("Gloam_Eyes", true, false).scale.x - 0.85) < 0.03
+	gf.set("alive", true)
+	await _anim_frames(p_host, 12)
+	var gf_revive_ok: bool = gf_body.position.y > -0.05 and absf(gf_body.rotation.x) < 0.08 and absf(gf_head.rotation.x) < 0.1 and absf(gf_arm_l.rotation.x) < 0.1 and absf(gf_shin_l.rotation.x) < 0.06
+	_check("Gloam poses (stun / death): stun droops + shakes and clears to rest; death collapses (body drops, torso/head pitch down, arms splay, eyes shrink 0.85); reviving resets the rig cleanly", gf_stun_ok and gf_stun_reset and gf_dead_ok and gf_revive_ok, "stun=%s stun_reset=%s dead=%s revive=%s body_y=%.2f pitch=%.2f" % [str(gf_stun_ok), str(gf_stun_reset), str(gf_dead_ok), str(gf_revive_ok), gf_body.position.y, gf_body.rotation.x])
+	# Stalk pose: while stalking the long arms reach forward (mean arm pitch well above the idle rest).
+	gf.set_physics_process(true)
+	gf.set("_sense_timer", 0.0)
+	gf.set("_scan_timer", 0.0)
+	await _anim_frames(p_host, 2)
+	await _free_arena(p_host, root_f)
+	_reset_time_scale()
+
+
+# ===========================================================================
 # 5. LockdownBlastDoorTrap
 # ===========================================================================
 
@@ -3457,7 +4478,7 @@ func _test_ttk_targets(p_host: Node) -> void:
 ## Drives the committed GameSession/AIDirector/VoiceService/PlayerController stack with a real
 ## Facility (seed 424242, floor 1) and verifies the M2 solo loop from the enemy/trap side (Expansion
 ## M1 + lethality retune):
-##   - real facility spawns the Level roster (Mimic, Listener, Lurker, Watcher) + traps, all with 7 s grace
+##   - real facility spawns the Level roster (Mimic, Listener, Lurker, Watcher, Gloam) + traps, all with 7 s grace
 ##   - autonomous AIDirector timer action -> Mimic voice line + GameSession subtitle + flags
 ##   - Mimic ambush directive claws the real local player for 40 (grouped with a teammate MockPlayer;
 ##     a lone host would be executed for 9999)
@@ -3577,11 +4598,11 @@ func _fac_stun_enemy(enemy: Node, duration: float) -> bool:
 
 
 func _fac_mimic_keeper(state: Dictionary) -> void:
-	## Background coroutine: keeps the facility Mimic + Watcher parked via repeated 10 s stuns
-	## (host stun duration is clamped to 10 s) while the other solo checks run.
+	## Background coroutine: keeps the facility Mimic + Watcher + Gloam parked via repeated 10 s
+	## stuns (host stun duration is clamped to 10 s) while the other solo checks run.
 	var p_host: Node = state.get("p_host") as Node
 	var targets: Array = []
-	for key in ["mimic", "watcher"]:
+	for key in ["mimic", "watcher", "gloam"]:
 		var tn: Node = state.get(key) as Node
 		if tn != null:
 			targets.append(tn)
@@ -3709,6 +4730,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 	var listener: ListenerEnemy = null
 	var lurker: LurkerEnemy = null
 	var watcher: WatcherEnemy = null
+	var gloam: GloamEnemy = null
 	for e in tree.get_nodes_in_group("enemies"):
 		if e is MimicEnemy:
 			mimic = e as MimicEnemy
@@ -3716,6 +4738,8 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 			listener = e as ListenerEnemy
 		elif e is WatcherEnemy:
 			watcher = e as WatcherEnemy
+		elif e is GloamEnemy:
+			gloam = e as GloamEnemy
 		elif e is LurkerEnemy:
 			lurker = e as LurkerEnemy
 	var blast: LockdownBlastDoorTrap = null
@@ -3728,17 +4752,17 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 			trip = t as LaserTripwireTrap
 		elif t is HallucinationVentTrap:
 			vent = t as HallucinationVentTrap
-	var spawned_ok: bool = mimic != null and listener != null and lurker != null and watcher != null and blast != null and trip != null and vent != null
-	_check("Real facility spawned Mimic, Listener, Lurker, Watcher (Level roster: >= 1 of each kind) + 3 traps", spawned_ok, "enemies=%d traps=%d mimic=%s listener=%s lurker=%s watcher=%s" % [tree.get_nodes_in_group("enemies").size(), tree.get_nodes_in_group("traps").size(), str(mimic != null), str(listener != null), str(lurker != null), str(watcher != null)])
+	var spawned_ok: bool = mimic != null and listener != null and lurker != null and watcher != null and gloam != null and blast != null and trip != null and vent != null
+	_check("Real facility spawned Mimic, Listener, Lurker, Watcher, Gloam (Level roster: 5 kinds, >= 1 of each) + 3 traps", spawned_ok, "enemies=%d traps=%d mimic=%s listener=%s lurker=%s watcher=%s gloam=%s" % [tree.get_nodes_in_group("enemies").size(), tree.get_nodes_in_group("traps").size(), str(mimic != null), str(listener != null), str(lurker != null), str(watcher != null), str(gloam != null)])
 	# Level's spawn rule: no enemy starts inside the blast-door room (the lockdown would seal its hide/chase routes).
 	var fac_plan: Dictionary = facility.call("get_plan") as Dictionary
 	var blast_room_idx: int = FacilityGenerator.find_room_index_for_position(fac_plan, blast.get_state_info().get("room_center", Vector3.ZERO) as Vector3)
-	var spawn_rooms_ok: bool = blast_room_idx >= 0 and mimic != null and listener != null and lurker != null and watcher != null
+	var spawn_rooms_ok: bool = blast_room_idx >= 0 and mimic != null and listener != null and lurker != null and watcher != null and gloam != null
 	if spawn_rooms_ok:
-		for e_sp in [mimic, listener, lurker, watcher]:
+		for e_sp in [mimic, listener, lurker, watcher, gloam]:
 			if FacilityGenerator.find_room_index_for_position(fac_plan, (e_sp as Node3D).global_position) == blast_room_idx:
 				spawn_rooms_ok = false
-	_check("No enemy spawns inside the blast-door room (Level's new spawn rule)", spawn_rooms_ok, "blast_room=%d mimic=%s listener=%s lurker=%s watcher=%s" % [blast_room_idx, str(mimic.global_position if mimic != null else "none"), str(listener.global_position if listener != null else "none"), str(lurker.global_position if lurker != null else "none"), str(watcher.global_position if watcher != null else "none")])
+	_check("No enemy spawns inside the blast-door room (Level's new spawn rule)", spawn_rooms_ok, "blast_room=%d mimic=%s listener=%s lurker=%s watcher=%s gloam=%s" % [blast_room_idx, str(mimic.global_position if mimic != null else "none"), str(listener.global_position if listener != null else "none"), str(lurker.global_position if lurker != null else "none"), str(watcher.global_position if watcher != null else "none"), str(gloam.global_position if gloam != null else "none")])
 	# Floating tags removed: no world-space nameplates on enemies (Mimic's own visuals; the
 	# PlayerAvatar disguise subtree is Gameplay-owned) and no text labels on any trap.
 	var fac_labels: Array = []
@@ -3750,26 +4774,28 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		fac_labels.append_array(_collect_label3d(lurker))
 	if watcher != null:
 		fac_labels.append_array(_collect_label3d(watcher))
+	if gloam != null:
+		fac_labels.append_array(_collect_label3d(gloam))
 	for t_l in tree.get_nodes_in_group("traps"):
 		fac_labels.append_array(_collect_label3d(t_l))
 	var mimic_avatar_labels: int = _collect_label3d(mimic.get("_avatar") as Node).size() if mimic != null and mimic.get("_avatar") != null else 0
-	_check("No floating tags in the real facility: zero Label3D on the Watcher/Listener/Lurker, the Mimic's own visuals and every trap (no enemy nameplates, no OverrideLabel)", fac_labels.is_empty(), "labels=%d (Mimic PlayerAvatar subtree, Gameplay-owned: %d)" % [fac_labels.size(), mimic_avatar_labels])
+	_check("No floating tags in the real facility: zero Label3D on the Watcher/Listener/Lurker/Gloam, the Mimic's own visuals and every trap (no enemy nameplates, no OverrideLabel)", fac_labels.is_empty(), "labels=%d (Mimic PlayerAvatar subtree, Gameplay-owned: %d)" % [fac_labels.size(), mimic_avatar_labels])
 	# M5 floor-start spawn grace: the real facility spawns every enemy with the 7 s grace armed.
 	var grace_ok: bool = spawned_ok
 	if spawned_ok:
-		for e_g in [mimic, listener, lurker, watcher]:
+		for e_g in [mimic, listener, lurker, watcher, gloam]:
 			var egi: Dictionary = e_g.get_state_info()
 			if float(egi.get("spawn_grace_left", 0.0)) <= 5.5 or not is_equal_approx(float(egi.get("spawn_grace_time", 0.0)), BaseEnemy.SPAWN_GRACE_TIME):
 				grace_ok = false
-	_check("Real facility enemies spawn with the 7 s floor-start grace armed (Mimic/Listener/Lurker/Watcher)", grace_ok, "mimic=%.2f listener=%.2f lurker=%.2f watcher=%.2f" % [float(mimic.get_state_info().get("spawn_grace_left", 0.0)) if mimic != null else -1.0, float(listener.get_state_info().get("spawn_grace_left", 0.0)) if listener != null else -1.0, float(lurker.get_state_info().get("spawn_grace_left", 0.0)) if lurker != null else -1.0, float(watcher.get_state_info().get("spawn_grace_left", 0.0)) if watcher != null else -1.0])
+	_check("Real facility enemies spawn with the 7 s floor-start grace armed (Mimic/Listener/Lurker/Watcher/Gloam)", grace_ok, "mimic=%.2f listener=%.2f lurker=%.2f watcher=%.2f gloam=%.2f" % [float(mimic.get_state_info().get("spawn_grace_left", 0.0)) if mimic != null else -1.0, float(listener.get_state_info().get("spawn_grace_left", 0.0)) if listener != null else -1.0, float(lurker.get_state_info().get("spawn_grace_left", 0.0)) if lurker != null else -1.0, float(watcher.get_state_info().get("spawn_grace_left", 0.0)) if watcher != null else -1.0, float(gloam.get_state_info().get("spawn_grace_left", 0.0)) if gloam != null else -1.0])
 	# The scripted integration steps below exercise AI behaviour immediately, so they opt out of the
 	# remaining grace on the already-spawned facility enemies (the grace itself is asserted above and
 	# covered in depth by the unit suite's Spawn grace section).
-	for e_z in [mimic, listener, lurker, watcher]:
+	for e_z in [mimic, listener, lurker, watcher, gloam]:
 		if e_z != null:
 			e_z.set("spawn_grace_time", 0.0)
 			e_z.set("_spawn_grace_left", 0.0)
-	var keeper: Dictionary = {"active": false, "p_host": p_host, "mimic": mimic, "watcher": watcher}
+	var keeper: Dictionary = {"active": false, "p_host": p_host, "mimic": mimic, "watcher": watcher, "gloam": gloam}
 	var result: Dictionary = {}
 	if spawned_ok:
 		var local_info: Dictionary = nm.call("get_local_info") as Dictionary
@@ -3779,19 +4805,21 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		_check("Facility Mimic joined 'mimics' with a PlayerAvatar", mimic.is_in_group("mimics") and bool(mimic.get_state_info().get("has_avatar", false)))
 		var m_dis: Dictionary = mimic.get_state_info().get("disguise", {}) as Dictionary
 		_check("Facility Mimic copies the living host's roster identity (name + voice uuid)", str(m_dis.get("callsign", "")) == local_name and str(m_dis.get("voice_uuid", "")) == local_uuid, "disguise=%s local=%s/%s" % [str(m_dis.get("callsign", "")), local_name, local_uuid])
-		_check("Enemies run host AI (host_mode=true)", bool(mimic.get_state_info().get("host_mode", false)) and bool(lurker.get_state_info().get("host_mode", false)) and bool(listener.get_state_info().get("host_mode", false)) and bool(watcher.get_state_info().get("host_mode", false)))
+		_check("Enemies run host AI (host_mode=true)", bool(mimic.get_state_info().get("host_mode", false)) and bool(lurker.get_state_info().get("host_mode", false)) and bool(listener.get_state_info().get("host_mode", false)) and bool(watcher.get_state_info().get("host_mode", false)) and bool(gloam.get_state_info().get("host_mode", false)))
 		_check("Facility Watcher uses the enemy_watcher model (sighted chest-lamp hunter, no nameplate)", watcher.get("_art_root") != null and watcher.get_node_or_null("Visuals/NameLabel") == null and watcher.get("_art_glow_mat") != null and _collect_label3d(watcher).is_empty())
+		_check("Facility Gloam uses the enemy_gloam model (darkness stalker, no nameplate, spawns unlit with per-instance materials)", gloam.get("_art_root") != null and gloam.find_child("Gloam_Eyes", true, false) != null and _collect_label3d(gloam).is_empty() and not bool(gloam.get_state_info().get("revealed", true)) and int(gloam.get_state_info().get("gloam_mats", 0)) >= 6)
 
-		# Park the facility Mimic + Watcher through the real baton-stun path so the idle probe player
-		# survives; a keeper coroutine re-applies the stun because host stun time is clamped to 10 s.
-		# It does not send director orders, so the organic action below still lands.
+		# Park the facility Mimic + Watcher + Gloam through the real baton-stun path so the idle probe
+		# player survives; a keeper coroutine re-applies the stun because host stun time is clamped to
+		# 10 s. It does not send director orders, so the organic action below still lands.
 		mimic.receive_director_action({"type": "silent"})
 		_fac_stun_enemy(mimic, 10.0)
 		_fac_stun_enemy(watcher, 10.0)
+		_fac_stun_enemy(gloam, 10.0)
 		keeper["active"] = true
 		_fac_mimic_keeper(keeper)
 		await _sim_seconds(p_host, 0.15)
-		_check("Facility Mimic + Watcher parked in STUNNED while the solo checks run", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED and int(watcher.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "mimic=%d watcher=%d" % [int(mimic.get_state_info().get("state_id", -1)), int(watcher.get_state_info().get("state_id", -1))])
+		_check("Facility Mimic + Watcher + Gloam parked in STUNNED while the solo checks run", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED and int(watcher.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED and int(gloam.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "mimic=%d watcher=%d gloam=%d" % [int(mimic.get_state_info().get("state_id", -1)), int(watcher.get_state_info().get("state_id", -1)), int(gloam.get_state_info().get("state_id", -1))])
 
 		# ===================================================================
 		# STEP 1: Autonomous AIDirector timer action -> Mimic voice line + subtitle

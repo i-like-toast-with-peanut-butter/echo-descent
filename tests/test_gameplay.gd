@@ -4796,6 +4796,7 @@ func _test_gameplay_audio() -> void:
 	helper.tick(1.0)
 	_check("stun baton hit: stun_swing at swing start, stun_zap ~0.14 s later exactly once (not at 0.1 s, fired at 0.15 s), target stunned once", swing_now == 1 and zap_now == 0 and pending_zap and zap_early == 0 and zap_late == 1 and helper.count_cues("stun_zap") == 1 and target.stun_calls.size() == 1 and not helper.has_pending_zap(), "%s calls=%d" % [str(helper.get_cue_ids()), target.stun_calls.size()])
 	p._stun_cooldown = 0.0
+	p._stun_lockout.clear()   # clear the per-enemy stun lockout so the same target can be hit again
 	helper.clear_history()
 	p.request_stun_attack()
 	var pending2: bool = helper.has_pending_zap()
@@ -4881,6 +4882,7 @@ func _test_gameplay_audio() -> void:
 	_check("robot_stun plays again after the stun rate-limit window", helper.count_cues("robot_stun") == 2, str(helper.get_cue_ids()))
 	p.hallucination_time = 0.0
 	p._reset_camera_effects()
+	helper.tick(float(PLAYER_AUDIO_LIB.STUN_RATE_LIMIT) + 0.05)   # clear the stun rate-limit window
 	helper.clear_history()
 	p._rpc_dismembered("Listener", 8.0)
 	p._rpc_dismembered("Listener", 8.0)   # duplicate ignored
@@ -4913,6 +4915,7 @@ func _test_gameplay_audio() -> void:
 	# --- 12) Servo loop lifecycle + scene-exit cleanup + voice cap ---
 	p.avatar.reset_locomotion(false)
 	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	p.avatar.advance_locomotion(0.05)   # feeds the measured speed to the gait state
 	helper.clear_history()
 	p._update_local_audio(0.016)
 	var servo_node: AudioStreamPlayer = helper.get_servo_node()
@@ -4920,6 +4923,7 @@ func _test_gameplay_audio() -> void:
 	p._update_local_audio(0.016)
 	var servo_same: bool = helper.get_servo_node() == servo_node
 	p.avatar.set_locomotion_override(6.4, true, false, 0.0)
+	p.avatar.advance_locomotion(0.05)
 	p._update_local_audio(0.016)
 	var servo_ratio_sprint: float = float(helper.get_state().get("servo_ratio", 0.0))
 	_check("servo loop: created once while moving (no duplicate node on repeated updates), ratio 0.625 walk -> 1.0 sprint, same node updated", helper.is_servo_active() and servo_node != null and servo_same and is_equal_approx(servo_ratio_walk, 0.625) and is_equal_approx(servo_ratio_sprint, 1.0) and helper.get_servo_node() == servo_node, "ratio %.3f -> %.3f" % [servo_ratio_walk, servo_ratio_sprint])
@@ -4930,13 +4934,17 @@ func _test_gameplay_audio() -> void:
 	var voices_ok := true
 	var voice_count := 0
 	for c in helper.get_children():
-		if str(c.name).begins_with("ArtSfx_"):
-			voice_count += 1
-		elif str(c.name).begins_with("ArtLoop_"):
-			pass
+		if c is AudioStreamPlayer:
+			# One-shot players: named ArtSfx_* (Godot may auto-rename same-id duplicates with @).
+			if str(c.name).begins_with("ArtLoop_"):
+				pass
+			elif str(c.name).begins_with("ArtSfx_") or str(c.name).begins_with("@"):
+				voice_count += 1
+			else:
+				voices_ok = false
 		else:
 			voices_ok = false
-	_check("one-shot voices are ArtSfx_* children under the helper (<= MAX_VOICES cap)", voices_ok and voice_count <= int(PLAYER_AUDIO_LIB.MAX_VOICES), "voices=%d" % voice_count)
+	_check("one-shot voices are ArtSfx_* AudioStreamPlayers under the helper (<= MAX_VOICES cap, no other child kinds)", voices_ok and voice_count <= int(PLAYER_AUDIO_LIB.MAX_VOICES), "voices=%d" % voice_count)
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(0.016)
@@ -4945,6 +4953,7 @@ func _test_gameplay_audio() -> void:
 	await get_tree().process_frame
 	var h2: Node = p2.get_audio_helper()
 	p2.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	p2.avatar.advance_locomotion(0.05)
 	p2._update_local_audio(0.016)
 	_check("second local player: helper + servo loop active before teardown", h2 != null and is_instance_valid(h2) and h2.is_servo_active())
 	p2.queue_free()
@@ -4954,6 +4963,82 @@ func _test_gameplay_audio() -> void:
 	for n in get_tree().root.find_children("ArtLoop_player_servo_loop", "", true, false):
 		leftovers += 1
 	_check("scene exit: PlayerAudio + servo loop stop and are freed with the player (no ArtLoop leftovers, helper freed)", not is_instance_valid(p2) and not is_instance_valid(h2) and leftovers == 0, "leftovers=%d" % leftovers)
+
+	# --- 13) Hallucination audio bed (ghost_whisper_bed loop for the local player only) ---
+	_check("hallucination bed id ghost_whisper_bed exists via ArtAudio.has_sound and is loop-safe", bool(AUDIO_LIB.has_sound("ghost_whisper_bed")) and bool(AUDIO_LIB.is_loop_safe("ghost_whisper_bed")))
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
+	helper.clear_history()
+	p.hallucination_time = 0.0
+	p._reset_camera_effects()
+	var starts0: int = int(helper.get_state().get("whisper_starts", 0))
+	var refresh0: int = int(helper.get_state().get("whisper_refreshes", 0))
+	_check("whisper bed idle before hallucination (no loop, no node)", not helper.is_whisper_active() and helper.get_whisper_node() == null and helper.find_child("ArtLoop_ghost_whisper_bed", true, false) == null)
+	p.apply_hallucination_local(2.0)
+	var wnode: AudioStreamPlayer = helper.get_whisper_node()
+	var wstate: Dictionary = helper.get_state()
+	_check("local hallucination starts the whisper bed once (ArtLoop_ghost_whisper_bed under PlayerAudio, loop playing, trim -12 dB in -14..-10, 0.25 s fade-in)", helper.is_whisper_active() and wnode != null and wnode.name == "ArtLoop_ghost_whisper_bed" and wnode.get_parent() == helper and wnode.is_playing() and float(PLAYER_AUDIO_LIB.WHISPER_VOLUME_DB) >= -14.0 and float(PLAYER_AUDIO_LIB.WHISPER_VOLUME_DB) <= -10.0 and is_equal_approx(float(PLAYER_AUDIO_LIB.WHISPER_FADE_IN), 0.25) and helper.count_cues("ghost_whisper_bed") == 1 and int(wstate.get("whisper_starts", 0)) == starts0 + 1 and is_equal_approx(p.hallucination_time, 2.0), str(wstate))
+	p.apply_hallucination_local(3.5)
+	var wnode2: AudioStreamPlayer = helper.get_whisper_node()
+	_check("hallucination refresh while active: timer extends (max), same loop keeps playing, no duplicate player or second start (refresh counted)", is_equal_approx(p.hallucination_time, 3.5) and helper.is_whisper_active() and wnode2 == wnode and helper.count_cues("ghost_whisper_bed") == 1 and int(helper.get_state().get("whisper_starts", 0)) == starts0 + 1 and int(helper.get_state().get("whisper_refreshes", 0)) == refresh0 + 1 and helper.find_children("ArtLoop_ghost_whisper_bed", "", false, false).size() == 1, str(helper.get_state()))
+	p.apply_hallucination_local(1.0)
+	_check("shorter refresh keeps the longer timer and still no duplicate loop", is_equal_approx(p.hallucination_time, 3.5) and helper.count_cues("ghost_whisper_bed") == 1 and int(helper.get_state().get("whisper_refreshes", 0)) == refresh0 + 2 and helper.get_whisper_node() == wnode, str(helper.get_state()))
+	p.hallucination_time = 0.2
+	p._update_hallucination(0.3)
+	_check("hallucination expiry: whisper bed stops and is removed/freed (no loop child, camera fx reset)", is_equal_approx(p.hallucination_time, 0.0) and not helper.is_whisper_active() and helper.get_whisper_node() == null and helper.find_child("ArtLoop_ghost_whisper_bed", true, false) == null and not p._camera_fx_active, str(helper.get_state()))
+	# Local death during hallucination stops/frees the bed (robot_death_powerdown once).
+	helper.clear_history()
+	p.apply_hallucination_local(5.0)
+	var w_death: AudioStreamPlayer = helper.get_whisper_node()
+	p._apply_damage_local(9999.0, "Whisper Death")
+	_check("local death during hallucination: whisper bed stops/frees immediately (no loop child), robot_death_powerdown plays once", w_death != null and not helper.is_whisper_active() and helper.get_whisper_node() == null and helper.find_child("ArtLoop_ghost_whisper_bed", true, false) == null and helper.count_cues("robot_death_powerdown") == 1, str(helper.get_state()))
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
+	p.hallucination_time = 0.0
+	p._reset_camera_effects()
+	# Local dismemberment (Listener grab) cuts the bed too.
+	helper.clear_history()
+	p.apply_hallucination_local(6.0)
+	var w_grab: bool = helper.is_whisper_active()
+	p._rpc_dismembered("Listener", 8.0)
+	_check("local dismemberment (Listener grab): whisper bed stops/frees immediately (no loop child)", w_grab and not helper.is_whisper_active() and helper.get_whisper_node() == null and helper.find_child("ArtLoop_ghost_whisper_bed", true, false) == null, str(helper.get_state()))
+	p._clear_dismember()
+	p.hallucination_time = 0.0
+	p._reset_camera_effects()
+	# Restore stops the bed.
+	helper.clear_history()
+	p.apply_hallucination_local(4.0)
+	var w_restore: bool = helper.is_whisper_active()
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
+	_check("apply_restore_state during hallucination: whisper bed stops/frees (hallucination timer cleared)", w_restore and not helper.is_whisper_active() and helper.get_whisper_node() == null and is_equal_approx(p.hallucination_time, 0.0), str(helper.get_state()))
+	# Scene exit with the loop active: no leftovers.
+	helper.clear_history()
+	var p3: PlayerController = _make_local_player(6, Vector3(-8.0, 0.0, 4.0))
+	await get_tree().process_frame
+	var h3: Node = p3.get_audio_helper()
+	p3.apply_hallucination_local(5.0)
+	var w3: Node = h3.get_whisper_node()
+	var w3_present: bool = w3 != null and is_instance_valid(w3)
+	var w3_active: bool = h3.is_whisper_active()
+	p3.queue_free()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var whisper_leftovers := 0
+	for n in get_tree().root.find_children("ArtLoop_ghost_whisper_bed", "", true, false):
+		whisper_leftovers += 1
+	_check("scene exit with active hallucination bed: whisper loop stops/frees with the player (no ArtLoop_ghost_whisper_bed leftovers)", w3_present and w3_active and not is_instance_valid(p3) and not is_instance_valid(h3) and not is_instance_valid(w3) and whisper_leftovers == 0, "leftovers=%d present=%s active=%s p3_valid=%s h3_valid=%s w3_valid=%s" % [whisper_leftovers, str(w3_present), str(w3_active), str(is_instance_valid(p3)), str(is_instance_valid(h3)), str(is_instance_valid(w3))])
+	# Remote proxies never start a whisper bed.
+	var remote_hall: PlayerController = _make_remote_proxy(4)
+	host_add(remote_hall)
+	await get_tree().process_frame
+	remote_hall.apply_hallucination_local(5.0)
+	remote_hall.apply_hallucination_from_host(5.0)
+	var remote_whisper_nodes := 0
+	for c in remote_hall.get_children():
+		if str(c.name).find("whisper") >= 0 or str(c.name).begins_with("ArtLoop_"):
+			remote_whisper_nodes += 1
+	_check("remote proxy: hallucination calls never start a local whisper bed (no helper, no ArtLoop nodes, none in tree)", remote_hall.get_audio_helper() == null and remote_whisper_nodes == 0 and get_tree().root.find_children("ArtLoop_ghost_whisper_bed", "", true, false).is_empty())
+	remote_hall.queue_free()
+	await get_tree().process_frame
+
 	_check("every cue played during the audio tests resolved to a real sound id (no missed ids)", (helper.get_missed() as Array).is_empty(), str(helper.get_missed()))
 	p.queue_free()
 	await get_tree().process_frame

@@ -101,9 +101,6 @@ var _progress_mat: StandardMaterial3D = null
 var _progress_bg: MeshInstance3D = null
 var _progress_fill: MeshInstance3D = null
 var _panel: OverridePanel = null
-var _slam_player: AudioStreamPlayer3D = null
-var _slam_stream: AudioStreamWAV = null
-var _open_stream: AudioStreamWAV = null
 # Art pack visuals (null when the GLB models are unavailable -> primitive fallback).
 var _door_art_root: Node3D = null
 var _door_art_holder: Node3D = null
@@ -215,10 +212,8 @@ func _build() -> void:
 	# ---- Outside override console (art override_panel + hack progress gauge / interact Area3D) ----
 	_build_console_art(mat_dark, mat_steel)
 
-	# Procedural audio (headless-safe: streams are null when headless).
-	_slam_stream = _make_tone_stream(0.72, 96.0, 30.0, 0.95, 0.38)
-	_open_stream = _make_tone_stream(0.42, 190.0, 85.0, 0.42, 0.22)
-	_slam_player = _create_audio_player(_world_to_local(_door_center) + Vector3(0.0, 1.4, 0.0), 36.0, 6.0)
+	# M6.5 audio: all cues go through ArtAudio / ActorSfx (_sfx_play inside _handle_trap_event).
+	_sfx_setup("blast_door")
 
 
 func _localize_art_material(root: Node, mat_name: String) -> StandardMaterial3D:
@@ -493,6 +488,10 @@ func _process(delta: float) -> void:
 	# Subtle emissive pulsing + art door slide (visual only, all peers).
 	if not _built:
 		return
+	_sfx_tick(delta)
+	# M6.5 audio: periodic hack progress ticks while an outside player holds the console (rate-limited).
+	if _closed and _hack_visual_active:
+		_sfx_rate("hack_progress", "blast_door_hack_progress", 0.55, -6.0, 1.0, 22.0, 0.0, 1.0)
 	if _door_art_root != null and is_instance_valid(_door_art_root) and _door_art_holder != null and is_instance_valid(_door_art_holder):
 		if not is_equal_approx(_door_slide, _door_slide_target):
 			_door_slide = move_toward(_door_slide, _door_slide_target, delta / DOOR_SLIDE_TIME)
@@ -548,9 +547,11 @@ func _handle_trap_event(kind: String, data: Dictionary) -> void:
 			_apply_door_state()
 			_update_panel_visuals()
 			if reason == "trigger":
-				_play_audio(_slam_player, _slam_stream)
+				# M6.5 audio (ArtAudio): heavy slam on lockdown.
+				_sfx_play("blast_door_slam", -1.0, 1.0, 32.0, 0.03, 1.4)
 			elif reason != "" and not _closed:
-				_play_audio(_slam_player, _open_stream)
+				# M6.5 audio (ArtAudio): release hiss/servo on override, failsafe or tester reopen.
+				_sfx_play("blast_door_release", -3.0, 1.0, 28.0, 0.03, 1.4)
 		"cooldown":
 			_cooldown = maxf(0.0, _as_float(data.get("cooldown", 0.0), 0.0))
 			_update_strip_material()
@@ -569,6 +570,9 @@ func _handle_trap_event(kind: String, data: Dictionary) -> void:
 			_hack_visual_progress = 0.0
 			_hack_visual_peer = -1
 			_update_panel_visuals()
+			if kind == "hack_done":
+				# M6.5 audio: override complete confirmation chime.
+				_sfx_play("blast_door_override_done", -3.0, 1.0, 24.0, 0.0, 1.2)
 		_:
 			pass
 	super._handle_trap_event(kind, data)

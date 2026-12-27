@@ -113,6 +113,8 @@ var _rig_forearms: Array = []
 var _windup_pose: float = 0.0
 ## Client-side wind-up timer fed by the reliable "windup" event (host uses `_windup_remaining`).
 var _fx_windup: float = 0.0
+## Alternates listener_gait_click_1 / _2 on foot plants.
+var _sfx_step_parity: int = 0
 
 
 func _init() -> void:
@@ -131,6 +133,10 @@ func _init() -> void:
 # ===========================================================================
 
 func _setup_enemy() -> void:
+	_sfx_setup("listener")
+	_sfx_prime("sonar_pulse")
+	_sfx_prime("ear_twitch")
+	_sfx_step_parity = 0
 	_rng.seed = hash(enemy_id + "_listener") + spawn_floor * 7919
 	_target_pos = home_position
 	_has_target = false
@@ -269,6 +275,14 @@ func _process(delta: float) -> void:
 	if _fx_windup > 0.0:
 		_fx_windup = maxf(0.0, _fx_windup - delta)
 	var blend: float = _tick_anim_clock(delta)
+	# M6.5 audio (local, rate-limited on every peer): sparse sonar pulse + ear twitch while
+	# active, and tearing rips while feeding on a carcass (never per-frame spam).
+	if alive and _stun_time <= 0.0 and _has_flag(FLAG_VISIBLE):
+		if _is_feeding_visual():
+			_sfx_rate("feed_rip", "listener_feed_rip", 0.72, -4.5, 1.0, 22.0, 0.10)
+		else:
+			_sfx_rate("sonar_pulse", "listener_sonar_pulse", 4.5, -9.0, 1.0, 22.0, 0.05)
+			_sfx_rate("ear_twitch", "listener_ear_twitch", 8.0, -10.0, 1.0, 16.0, 0.08)
 	var windup_target: float = 1.0 if ((_windup_remaining >= 0.0 or _fx_windup > 0.0) and alive and _stun_time <= 0.0 and not _is_feeding_visual()) else 0.0
 	_windup_pose = RigAnimator.damp(_windup_pose, windup_target, 16.0, delta)
 	if _is_feeding_visual():
@@ -934,16 +948,31 @@ func _on_net_state_changed(new_state: int) -> void:
 		_reset_feed_pose()
 
 
+func _on_gait_step(count: int) -> void:
+	# Footstep clicks: one per placed foot, alternating click 1/2, rate-limited to a sparse cadence
+	# (runs on the host AND on clients from the deterministic gait hook: once per peer).
+	if not alive or _stun_time > 0.0 or _is_feeding_visual() or not _has_flag(FLAG_VISIBLE):
+		return
+	for _ci in count:
+		if _sfx_rate("gait", "listener_gait_click_%d" % (1 + _sfx_step_parity), 0.24, -7.0, 1.0, 20.0, 0.08, 0.4):
+			_sfx_step_parity = 1 - _sfx_step_parity
+
+
 func _on_enemy_event(kind: String, data: Dictionary) -> void:
 	match kind:
 		"windup":
 			_fx_windup = maxf(0.05, _as_float(data.get("duration", ENGAGE_WINDUP_TIME), ENGAGE_WINDUP_TIME))
+			_sfx_rate("windup", "listener_sonar_pulse", 0.4, -4.0, 1.28, 26.0, 0.03)
 		"attack":
 			_fx_windup = 0.0
 			_fx_swing = 0.28
+			_sfx_play("listener_attack_swipe", -3.0, 1.0, 26.0, 0.06)
+		"damaged":
+			_sfx_rate("hurt", "listener_hurt", 0.35, -4.0, 1.0, 24.0, 0.05)
 		"stunned":
 			_fx_windup = 0.0
 			_fx_swing = 0.0
+			_sfx_play("listener_stun", -4.0, 1.0, 24.0, 0.0)
 		"listener_feed":
 			# Reliable feed start (runs on clients; the host's local handler runs too and keeps the
 			# same timers in step). Clients orient + animate from this event.
@@ -968,6 +997,7 @@ func _on_enemy_event(kind: String, data: Dictionary) -> void:
 			_feed_left = 0.0
 			_feed_target_peer = 0
 			_reset_feed_pose()
+			_sfx_play("listener_death", -3.5, 1.0, 28.0, 0.0)
 		_:
 			pass
 

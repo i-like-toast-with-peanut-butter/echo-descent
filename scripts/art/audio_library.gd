@@ -6,7 +6,7 @@ extends RefCounted
 ## synthesized WAV (16 kHz mono 16-bit PCM, stdlib Python generators in `tools/art/audio_*.py`,
 ## driven by `python tools/art/build_audio.py`). 129 ids: 10 boot + 16 footsteps + 6 player +
 ## 12 items + 7 radio + 23 world + 31 monsters (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6)
-## + 8 UI + 14 ambience/music. 15 are loop-safe.
+## + 8 UI + 14 ambience + 2 music. 15 are loop-safe.
 ##
 ## Categories (`category(id)`): "boot" | "footsteps" | "player" | "items" | "radio" | "world" |
 ## "monsters" | "ui" | "ambience" | "music".

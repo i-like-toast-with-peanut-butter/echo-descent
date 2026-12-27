@@ -274,7 +274,7 @@ class CueFakeMimic extends Node3D:
 
 func _initialize() -> void:
 	_reset_counts()
-	_suite_expected = 8
+	_suite_expected = 10
 	_test_audio_splicer()
 	await _test_voice_clients_async()
 	_test_director_logic_pure()
@@ -282,6 +282,7 @@ func _initialize() -> void:
 	_test_voice_pool()
 	_test_storage_retention()
 	await _test_voice_cues_async()
+	_test_radio_bus_coloration()
 	await _test_director_mock_async()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
@@ -300,7 +301,7 @@ func _initialize() -> void:
 ## mock-HTTP director section run only in the standalone _initialize() pass.
 func run_all() -> bool:
 	_reset_counts()
-	_suite_expected = 7
+	_suite_expected = 9
 	_test_audio_splicer()
 	_test_voice_clients_sync()
 	_test_director_logic_pure()
@@ -308,6 +309,8 @@ func run_all() -> bool:
 	_test_voice_pool()
 	_test_storage_retention()
 	_test_voice_cues()
+	_test_audio_layering()
+	_test_radio_bus_coloration()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
 		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, _suite_expected])
@@ -319,7 +322,7 @@ func _reset_counts() -> void:
 	_failed = 0
 	_failures.clear()
 	_suite_markers = 0
-	_suite_expected = 7
+	_suite_expected = 8
 
 
 func get_failures() -> Array[String]:
@@ -2523,6 +2526,7 @@ func _test_director_mock_async() -> void:
 	_check(not bool((vp.call("get_clip_meta", local_id) as Dictionary).get("transcribed", true)), "non-host: local clip stays untranscribed (queue_transcription ignored)")
 	_check((ai.get("_transcribe_enqueued") as Dictionary).is_empty() and (ai.get("_transcribe_inflight") as Dictionary).is_empty() and (ai.get("_transcribe_queue") as Array).is_empty() and (ai.get("_live_pending") as Dictionary).is_empty() and not bool(ai.get("_director_busy")), "non-host: AIDirector queues / pending / busy untouched")
 	_check((FileAccess.get_file_as_string(SETTINGS_PATH) if FileAccess.file_exists(SETTINGS_PATH) else "") == cfg_h, "non-host: settings reads never rewrite host_settings.cfg")
+	_check(ai.find_children("*", "AudioStreamPlayer", true, false).is_empty() and ai.find_children("*", "AudioStreamPlayer3D", true, false).is_empty(), "layering: AIDirector still owns no audio players after producing/delivering clips")
 
 	await _mock_teardown(ctx)
 	_suite_markers += 1
@@ -2537,6 +2541,7 @@ func _test_director_mock_async() -> void:
 ## `finished` and the ArtAudio players free themselves (no leaked cue players).
 func _test_voice_cues_async() -> void:
 	_test_voice_cues()
+	_test_audio_layering()
 	await _mock_wait(1.6)
 	var vs: Node = root.get_node_or_null("VoiceService")
 	if vs == null or not vs.has_method("get_audio_cue_stats"):
@@ -2702,6 +2707,297 @@ func _test_voice_cues() -> void:
 	if holder.get_parent() != null:
 		holder.get_parent().remove_child(holder)
 	holder.free()
+	vs.call("set_walkie_state", false, false)
+	vs.call("request_radio_transmit", false)
+	vs.call("reset_voip_stats")
+	vs.call("reset_audio_cue_stats")
+	vs.call("set_local_player_context", int(old_ctx.get("peer_id", 1)), old_ctx.get("position", Vector3.ZERO), bool(old_ctx.get("alive", true)), bool(old_ctx.get("has_walkie", true)))
+	vs.call("set_walkie_state", bool(old_walkie.get("walkie_on", true)), bool(old_walkie.get("walkie_equipped", true)))
+	_suite_markers += 1
+
+
+# ===========================================================================
+# M6.5 layering audit: Director/VoicePool speech vs SFX/ambience/music/radio
+# ===========================================================================
+
+## Verifies speech playback layering through public autoload hooks only (no private
+## fields of other owners): bus topology + Master limiter, AIDirector/VoicePool own no
+## audio players, Director-style generated clips keep manifest/transcript semantics,
+## radio hijack speech opens one cue burst + one surge with the walkie ON, proximity
+## speech never touches radio cues, and walkie-OFF gating is unchanged.
+func _test_audio_layering() -> void:
+	_section("M6.5 layering audit — Director/VoicePool speech vs SFX/radio buses")
+	var vs: Node = _get_or_make_autoload("VoiceService", "res://scripts/autoload/voice_service.gd")
+	var vp: Node = _get_or_make_autoload("VoicePool", "res://scripts/autoload/voice_pool_manager.gd")
+	var ai: Node = _get_or_make_autoload("AIDirector", "res://scripts/autoload/ai_director.gd")
+	_check(vs != null and vp != null and ai != null, "VoiceService + VoicePool + AIDirector available for layering audit")
+	if vs == null or vp == null or ai == null:
+		_suite_markers += 1
+		return
+
+	# --- 1. Bus topology: speech (VOIP/Radio) -> Voice -> Master limiter ----------------
+	var i_master: int = AudioServer.get_bus_index("Master")
+	var i_voice: int = AudioServer.get_bus_index("Voice")
+	var i_voip: int = AudioServer.get_bus_index("VOIP")
+	var i_radio: int = AudioServer.get_bus_index("Radio")
+	_check(i_master >= 0 and i_voice >= 0 and i_voip >= 0 and i_radio >= 0, "bus layout exposes Master/Voice/VOIP/Radio", "%d/%d/%d/%d" % [i_master, i_voice, i_voip, i_radio])
+	if i_master >= 0 and i_voice >= 0 and i_voip >= 0 and i_radio >= 0:
+		_check(str(AudioServer.get_bus_send(i_voip)) == "Voice" and str(AudioServer.get_bus_send(i_radio)) == "Voice" and str(AudioServer.get_bus_send(i_voice)) == "Master", "VOIP/Radio speech routes through Voice into Master (never bypasses the limiter)")
+		var limiter_ok: bool = false
+		for ei in range(AudioServer.get_bus_effect_count(i_master)):
+			var eff: AudioEffect = AudioServer.get_bus_effect(i_master, ei)
+			if eff is AudioEffectLimiter and AudioServer.is_bus_effect_enabled(i_master, ei):
+				var lim: AudioEffectLimiter = eff as AudioEffectLimiter
+				limiter_ok = lim.ceiling_db <= -0.1 and lim.threshold_db <= -0.5
+		_check(limiter_ok, "Master limiter (AudioEffectLimiter, ceiling below 0 dB) is present and enabled")
+		_check(AudioServer.get_bus_volume_db(i_voice) <= 0.01 and AudioServer.get_bus_volume_db(i_voip) <= 0.01 and AudioServer.get_bus_volume_db(i_radio) <= 0.01, "Voice/VOIP/Radio bus gains are not boosted above 0 dB")
+	var beds_to_master: bool = true
+	for bus_name in ["Music", "Ambience", "SFX", "UI"]:
+		var bi: int = AudioServer.get_bus_index(str(bus_name))
+		if bi < 0 or str(AudioServer.get_bus_send(bi)) != "Master":
+			beds_to_master = false
+	_check(beds_to_master, "Music/Ambience/SFX/UI beds send to the same Master limiter")
+	_check(str(ArtAudio.resolve_bus("radio_static_loop")) == "Radio" and str(ArtAudio.resolve_bus("radio_squelch")) == "Radio" and str(ArtAudio.resolve_bus("radio_hijack_surge")) == "Radio", "radio cue ids resolve to the Radio bus")
+
+	# --- 2. Ownership: Director and VoicePool never own audio players --------------------
+	_check(ai.find_children("*", "AudioStreamPlayer", true, false).is_empty() and ai.find_children("*", "AudioStreamPlayer3D", true, false).is_empty(), "AIDirector owns no AudioStreamPlayer/3D (playback stays in Mimic -> VoiceService)")
+	_check(vp.find_children("*", "AudioStreamPlayer", true, false).is_empty() and vp.find_children("*", "AudioStreamPlayer3D", true, false).is_empty(), "VoicePool owns no audio players (clips are data only)")
+
+	# --- 3. Director-style generated clip: data + manifest/transcript retry semantics ---
+	# Isolate in-memory manifests while adding the probe clip (teardown reloads from disk,
+	# same pattern as the retention section; avoids touching real stored manifests).
+	(vp.get("_manifests") as Dictionary).clear()
+	(vp.get("_clip_index") as Dictionary).clear()
+	var dc_v: Variant = vp.get("_decoded_cache")
+	if dc_v is Dictionary:
+		(dc_v as Dictionary).clear()
+	var ticks: int = int(Time.get_ticks_usec()) & 0xffffff
+	var audit_uuid: String = "tvaudit_%d" % ticks
+	var gen: Dictionary = vp.call("host_add_generated_clip", _make_samples(0.15, 300.0), {"uuid": audit_uuid, "text": "stay on the line", "source": "generated", "purpose": "generated", "transcribed": true}) as Dictionary
+	var cid: String = str(gen.get("clip_id", ""))
+	var bytes: PackedByteArray = vp.call("get_clip_bytes", cid) as PackedByteArray
+	_check(not cid.is_empty() and bytes.size() > 44 and bytes.slice(0, 4).get_string_from_ascii() == "RIFF", "generated clip stored as canonical RIFF WAV (data only)", "id=%s bytes=%d" % [cid, bytes.size()])
+	_check((vp.call("get_decoded_clips_for_uuid", audit_uuid) as Array).size() == 1 and not (vp.call("get_clip_meta", cid) as Dictionary).is_empty(), "generated clip decodes and is indexed for its voice uuid")
+	var tr1: bool = bool(vp.call("_apply_transcript_local", cid, "stay on the line", [{"start": 0.0, "end": 0.15, "text": "stay on the line"}], false))
+	var tr2: bool = bool(vp.call("_apply_transcript_local", cid, "stay on the line", [{"start": 0.0, "end": 0.15, "text": "stay on the line"}], false))
+	var man_u: Dictionary = (vp.call("get_manifests") as Dictionary).get(audit_uuid, {}) as Dictionary
+	var mclips: Array = man_u.get("clips", []) as Array
+	var m0: Dictionary = vp.call("get_clip_meta", cid) as Dictionary
+	_check(tr1 and tr2 and mclips.size() == 1 and str(m0.get("text", "")) == "stay on the line" and (m0.get("segments", []) as Array).size() == 1 and bool(m0.get("transcribed", false)), "transcript retry is idempotent (one manifest entry, transcript + segments kept)")
+
+	# --- 4. Radio hijack speech: one surge, one squelch/static burst, walkie ON ---------
+	var old_ctx: Dictionary = vs.call("get_local_player_context") as Dictionary
+	var old_walkie: Dictionary = vs.call("get_walkie_state") as Dictionary
+	vs.call("request_radio_transmit", false)
+	vs.call("set_walkie_state", true, true)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	vs.call("_update_scene_state")
+	vs.call("reset_voip_stats")
+	vs.call("reset_audio_cue_stats")
+	var main_loop: MainLoop = Engine.get_main_loop()
+	var host_root: Window = root
+	if main_loop is SceneTree and (main_loop as SceneTree).root != null:
+		host_root = (main_loop as SceneTree).root
+	var holder := Node3D.new()
+	holder.name = "AuditHolder"
+	host_root.add_child(holder)
+	var mimic := CueFakeMimic.new()
+	mimic.name = "AuditHijackMimic"
+	holder.add_child(mimic)
+	mimic.add_to_group("mimics")
+	var c0: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	var vs0: Dictionary = vs.call("get_voip_stats") as Dictionary
+	mimic.hijacking = true
+	vs.call("_update_audio_cues", 0.0)
+	vs.call("_update_audio_cues", 0.0)
+	var h1: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	_check(int(h1.get("hijack_surge", 0)) == int(c0.get("hijack_surge", 0)) + 1 and bool(h1.get("hijack_active", false)), "hijack flag drives radio_hijack_surge once on the rising edge")
+	# Same call Mimic._play_voice_bytes makes for a radio-director action: one clip, walkie ON.
+	vs.call("play_radio_clip", bytes, 900)
+	var st: Dictionary = vs.call("get_voip_stats") as Dictionary
+	var h2: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	_check(int(st.get("radio_clips_gated", -1)) == int(vs0.get("radio_clips_gated", -2)), "walkie ON: radio speech clip plays un-gated (radio_clips_gated unchanged)")
+	_check(int(st.get("chunks_played_radio", -1)) == int(vs0.get("chunks_played_radio", -2)), "clip playback is not duplicated as a VOIP radio chunk")
+	_check(int(h2.get("squelch_start", 0)) == int(c0.get("squelch_start", 0)) + 1 and bool(h2.get("static_active", false)) and int(h2.get("static_players_alive", -1)) == 1 and int(h2.get("hijack_surge", 0)) == int(c0.get("hijack_surge", 0)) + 1, "hijack speech opens exactly one burst (1 squelch, 1 static bed, 1 surge)")
+	_check(is_equal_approx(float(h2.get("static_volume_db", 0.0)), -12.0), "static bed sits at the -12 dB hijack swell during radio speech", str(h2.get("static_volume_db", null)))
+	var bed_v: Variant = vs.get_node_or_null("RadioStaticBed")
+	_check(bed_v is AudioStreamPlayer and str((bed_v as AudioStreamPlayer).bus) == "Radio", "owned static bed is parented to VoiceService on the Radio bus (-> Voice -> Master)")
+	_check(vs.get_node_or_null("RadioClip") == null and vs.get_node_or_null("SpatialClip") == null, "headless: playback hooks create no clip players (no duplicate/leaked AudioStreamPlayer)")
+	mimic.hijacking = false
+	vs.call("_update_audio_cues", 0.0)
+	var h3: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	_check(not bool(h3.get("hijack_active", true)) and is_equal_approx(float(h3.get("static_volume_db", 0.0)), -20.0) and int(h3.get("hijack_surge", 0)) == int(c0.get("hijack_surge", 0)) + 1, "hijack end restores the -20 dB bed without replaying the surge")
+
+	# --- 5. Proximity speech (VOIP) never touches radio cues or creates players --------
+	var anchor := Node3D.new()
+	anchor.name = "AuditAnchor"
+	host_root.add_child(anchor)
+	var h_before_prox: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	vs.call("play_spatial_clip_from_node", anchor, bytes)
+	var h_after_prox: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	_check(int(h_after_prox.get("squelch_start", -1)) == int(h_before_prox.get("squelch_start", -2)) and int(h_after_prox.get("hijack_surge", -1)) == int(h_before_prox.get("hijack_surge", -2)) and str(h_after_prox.get("last_cue", "")) == str(h_before_prox.get("last_cue", "")) and vs.get_node_or_null("SpatialClip") == null and anchor.get_child_count() == 0, "proximity speech hook adds no radio cue and creates no player in headless")
+
+	# --- 6. Walkie OFF: radio speech gated, no cue, no surge --------------------------
+	vs.call("set_walkie_state", false, true)
+	var h_before_gate: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	var g_before: int = int((vs.call("get_voip_stats") as Dictionary).get("radio_clips_gated", 0))
+	vs.call("play_radio_clip", bytes, 900)
+	var h_after_gate: Dictionary = vs.call("get_audio_cue_stats") as Dictionary
+	_check(int((vs.call("get_voip_stats") as Dictionary).get("radio_clips_gated", 0)) == g_before + 1 and int(h_after_gate.get("squelch_start", -1)) == int(h_before_gate.get("squelch_start", -2)) and str(h_after_gate.get("last_cue", "")) == str(h_before_gate.get("last_cue", "")), "walkie OFF gates radio speech (radio_clips_gated +1) with no new cue")
+
+	# --- cleanup: restore VoiceService + VoicePool state --------------------------------
+	mimic.remove_from_group("mimics")
+	holder.remove_child(mimic)
+	mimic.free()
+	if holder.get_parent() != null:
+		holder.get_parent().remove_child(holder)
+	holder.free()
+	if anchor.get_parent() != null:
+		anchor.get_parent().remove_child(anchor)
+	anchor.free()
+	vs.call("set_walkie_state", false, false)
+	vs.call("request_radio_transmit", false)
+	vs.call("reset_voip_stats")
+	vs.call("reset_audio_cue_stats")
+	vs.call("set_local_player_context", int(old_ctx.get("peer_id", 1)), old_ctx.get("position", Vector3.ZERO), bool(old_ctx.get("alive", true)), bool(old_ctx.get("has_walkie", true)))
+	vs.call("set_walkie_state", bool(old_walkie.get("walkie_on", true)), bool(old_walkie.get("walkie_equipped", true)))
+	_delete_dir_abs(ProjectSettings.globalize_path("user://voice_pool/%s" % audit_uuid))
+	vp.call("_load_manifests_from_disk")
+	var cache_v: Variant = vp.get("_decoded_cache")
+	if cache_v is Dictionary:
+		(cache_v as Dictionary).erase(cid)
+	_suite_markers += 1
+
+
+# ===========================================================================
+# M6.5 Radio bus coloration - pre-defined layout bus (0 effects) -> 3 effects
+# ===========================================================================
+
+## True when the Radio bus at `idx` carries, in order: HighPass (420 Hz / res 0.5),
+## Distortion (MODE_CLIP, drive 0.22, pre -2 dB, post -4 dB, keep_hf 2200 Hz) and
+## LowPass (3000 Hz / res 0.5).
+func _radio_effects_match(idx: int) -> bool:
+	if idx < 0 or AudioServer.get_bus_effect_count(idx) != 3:
+		return false
+	var e0: AudioEffect = AudioServer.get_bus_effect(idx, 0)
+	var e1: AudioEffect = AudioServer.get_bus_effect(idx, 1)
+	var e2: AudioEffect = AudioServer.get_bus_effect(idx, 2)
+	if not (e0 is AudioEffectHighPassFilter) or not (e1 is AudioEffectDistortion) or not (e2 is AudioEffectLowPassFilter):
+		return false
+	var hp: AudioEffectHighPassFilter = e0 as AudioEffectHighPassFilter
+	var dist: AudioEffectDistortion = e1 as AudioEffectDistortion
+	var lp: AudioEffectLowPassFilter = e2 as AudioEffectLowPassFilter
+	return is_equal_approx(hp.cutoff_hz, 420.0) and is_equal_approx(hp.resonance, 0.5) \
+		and dist.mode == AudioEffectDistortion.MODE_CLIP and is_equal_approx(dist.drive, 0.22) \
+		and is_equal_approx(dist.pre_gain, -2.0) and is_equal_approx(dist.post_gain, -4.0) \
+		and is_equal_approx(dist.keep_hf_hz, 2200.0) \
+		and is_equal_approx(lp.cutoff_hz, 3000.0) and is_equal_approx(lp.resonance, 0.5)
+
+
+func _radio_effects_desc(idx: int) -> String:
+	if idx < 0:
+		return "bus missing"
+	var parts: Array[String] = []
+	for e in range(AudioServer.get_bus_effect_count(idx)):
+		var eff: AudioEffect = AudioServer.get_bus_effect(idx, e)
+		if eff is AudioEffectHighPassFilter:
+			var hp: AudioEffectHighPassFilter = eff as AudioEffectHighPassFilter
+			parts.append("HP(%.1f/%.2f)" % [hp.cutoff_hz, hp.resonance])
+		elif eff is AudioEffectDistortion:
+			var d: AudioEffectDistortion = eff as AudioEffectDistortion
+			parts.append("Dist(mode=%d,drive=%.2f,pre=%.1f,post=%.1f,keep_hf=%.1f)" % [d.mode, d.drive, d.pre_gain, d.post_gain, d.keep_hf_hz])
+		elif eff is AudioEffectLowPassFilter:
+			var lp: AudioEffectLowPassFilter = eff as AudioEffectLowPassFilter
+			parts.append("LP(%.1f/%.2f)" % [lp.cutoff_hz, lp.resonance])
+		else:
+			parts.append(eff.get_class())
+	return "count=%d [%s]" % [AudioServer.get_bus_effect_count(idx), ", ".join(parts)]
+
+
+## Verifies _setup_audio_buses()/_ensure_radio_bus() apply the walkie-talkie
+## coloration to the pre-defined "Radio" bus (0 effects in default_bus_layout.tres),
+## are idempotent when effects already exist, keep VOIP dry and routing intact, and
+## that the radio playback/cue path resolves to the Radio bus with drains restored.
+func _test_radio_bus_coloration() -> void:
+	_section("M6.5 Radio bus coloration (pre-defined layout bus 0 -> 3 effects)")
+	var vs: Node = _get_or_make_autoload("VoiceService", "res://scripts/autoload/voice_service.gd")
+	_check(vs != null and vs.has_method("_ensure_radio_bus") and vs.has_method("_setup_audio_buses") and vs.has_method("_get_playback_bus"), "VoiceService exposes _ensure_radio_bus/_setup_audio_buses/_get_playback_bus")
+	if vs == null:
+		_suite_markers += 1
+		return
+	var old_ctx: Dictionary = vs.call("get_local_player_context")
+	var old_walkie: Dictionary = vs.call("get_walkie_state")
+	var idx: int = AudioServer.get_bus_index("Radio")
+	_check(idx >= 0, "default bus layout predefines the Radio bus", "idx=%d" % idx)
+	if idx < 0:
+		_suite_markers += 1
+		return
+
+	# 1) After service start-up the Radio bus is no longer an effects-less pass-through.
+	_check(AudioServer.get_bus_effect_count(idx) == 3, "Radio bus has exactly 3 effects after VoiceService start-up", _radio_effects_desc(idx))
+	_check(_radio_effects_match(idx), "Radio effects are HighPass(420/.5) -> Distortion(MODE_CLIP .22/-2/-4/2200) -> LowPass(3000/.5)", _radio_effects_desc(idx))
+	var fx_before: Array = []
+	for e in range(AudioServer.get_bus_effect_count(idx)):
+		fx_before.append(AudioServer.get_bus_effect(idx, e))
+
+	# 2) Idempotent: repeated calls keep the same effect instances, no duplicates.
+	var r1: int = int(vs.call("_ensure_radio_bus"))
+	var r2: int = int(vs.call("_ensure_radio_bus"))
+	vs.call("_setup_audio_buses")
+	var same_instances: bool = AudioServer.get_bus_effect_count(idx) == fx_before.size()
+	if same_instances:
+		for e in range(fx_before.size()):
+			if not is_same(fx_before[e], AudioServer.get_bus_effect(idx, e)):
+				same_instances = false
+	_check(r1 == idx and r2 == idx and AudioServer.get_bus_effect_count(idx) == 3 and same_instances, "_ensure_radio_bus()/_setup_audio_buses() are idempotent (same 3 effects, no duplicates)", "idx=%d/%d %s" % [r1, r2, _radio_effects_desc(idx)])
+
+	# 3) Simulate the pre-defined layout state (existing bus, 0 effects): the fix adds 3.
+	for e in range(AudioServer.get_bus_effect_count(idx) - 1, -1, -1):
+		AudioServer.remove_bus_effect(idx, e)
+	_check(AudioServer.get_bus_effect_count(idx) == 0, "fixture: pre-defined Radio bus starts with 0 effects")
+	var added_idx: int = int(vs.call("_ensure_radio_bus"))
+	_check(added_idx == idx and AudioServer.get_bus_effect_count(idx) == 3, "_ensure_radio_bus() adds 3 effects to the existing 0-effect Radio bus", "idx=%d %s" % [added_idx, _radio_effects_desc(idx)])
+	_check(_radio_effects_match(idx), "effects added to the pre-defined bus match the walkie coloration spec", _radio_effects_desc(idx))
+	var fx_after: Array = []
+	for e in range(AudioServer.get_bus_effect_count(idx)):
+		fx_after.append(AudioServer.get_bus_effect(idx, e))
+	vs.call("_ensure_radio_bus")
+	vs.call("_setup_audio_buses")
+	var same_after: bool = AudioServer.get_bus_effect_count(idx) == 3
+	if same_after:
+		for e in range(fx_after.size()):
+			if not is_same(fx_after[e], AudioServer.get_bus_effect(idx, e)):
+				same_after = false
+	_check(same_after, "further _ensure_radio_bus()/_setup_audio_buses() calls keep the same 3 effect instances", _radio_effects_desc(idx))
+
+	# 4) Playback-bus resolution restores missing effects (radio playback/cue path).
+	_check(str(vs.call("_get_playback_bus", "Radio")) == "Radio" and str(vs.call("_get_playback_bus", "VOIP")) == "VOIP", "_get_playback_bus() resolves Radio/VOIP to the layout buses")
+	for e in range(AudioServer.get_bus_effect_count(idx) - 1, -1, -1):
+		AudioServer.remove_bus_effect(idx, e)
+	var resolved: String = str(vs.call("_get_playback_bus", "Radio"))
+	_check(resolved == "Radio" and AudioServer.get_bus_effect_count(idx) == 3 and _radio_effects_match(idx), "_get_playback_bus('Radio') re-applies the 3 effects when they are missing", "resolved=%s %s" % [resolved, _radio_effects_desc(idx)])
+
+	# 5) Radio cue/clip playback lands on the Radio bus while the effects are active.
+	vs.call("request_radio_transmit", false)
+	vs.call("set_walkie_state", true, true)
+	vs.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	vs.call("_update_scene_state")
+	vs.call("reset_voip_stats")
+	var clip: PackedByteArray = WavUtils.encode_wav_16k_mono(_make_samples(0.015, 440.0, 0.3), 16000)
+	vs.call("play_radio_clip", clip, 900)
+	var bed: Node = vs.get_node_or_null("RadioStaticBed")
+	var bed_on_radio: bool = bed is AudioStreamPlayer and str((bed as AudioStreamPlayer).bus) == "Radio" and (bed as AudioStreamPlayer).stream != null
+	_check(bed_on_radio, "radio cue static bed player routes to the Radio bus (with effects applied)", str(bed))
+	_check(str(ArtAudio.resolve_bus("radio_squelch")) == "Radio" and str(ArtAudio.resolve_bus("radio_hijack_surge")) == "Radio" and str(ArtAudio.resolve_bus("radio_static_loop")) == "Radio", "radio one-shot cue ids resolve to the Radio bus")
+	_check(AudioServer.get_bus_effect_count(idx) == 3 and _radio_effects_match(idx), "Radio bus still carries its 3 effects after cue playback", _radio_effects_desc(idx))
+
+	# 6) VOIP stays dry and the Radio -> Voice -> Master routing is unchanged.
+	var voip_idx: int = AudioServer.get_bus_index("VOIP")
+	var voice_idx: int = AudioServer.get_bus_index("Voice")
+	_check(voip_idx >= 0 and AudioServer.get_bus_effect_count(voip_idx) == 0, "VOIP bus stays dry (0 effects)", "count=%d" % (AudioServer.get_bus_effect_count(voip_idx) if voip_idx >= 0 else -1))
+	_check(voice_idx >= 0 and str(AudioServer.get_bus_send(idx)) == "Voice" and str(AudioServer.get_bus_send(voice_idx)) == "Master", "Radio -> Voice -> Master routing is unchanged")
+
+	# Cleanup: stop the cue bed and restore the autoload's prior walkie/context state.
 	vs.call("set_walkie_state", false, false)
 	vs.call("request_radio_transmit", false)
 	vs.call("reset_voip_stats")

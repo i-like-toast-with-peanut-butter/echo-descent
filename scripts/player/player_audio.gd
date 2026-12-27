@@ -86,6 +86,11 @@ const SERVO_PITCH_WALK := 0.92
 const SERVO_PITCH_SPRINT := 1.12
 const SERVO_FADE_IN := 0.18
 
+# ---- Hallucination whisper bed (local player, loop-safe) ----------------------------------
+const WHISPER_ID := "ghost_whisper_bed"
+const WHISPER_VOLUME_DB := -12.0          # -14..-10 range, sits under SFX and HUD cues
+const WHISPER_FADE_IN := 0.25
+
 const MAX_VOICES := 24                    # cap concurrent one-shot players under this helper
 const HISTORY_LIMIT := 128                # retained cue history entries for diagnostics
 
@@ -107,6 +112,11 @@ var _servo: AudioStreamPlayer = null
 var _servo_on: bool = false
 var _servo_ratio: float = 0.0
 
+var _whisper: AudioStreamPlayer = null
+var _whisper_on: bool = false
+var _whisper_starts: int = 0
+var _whisper_refreshes: int = 0
+
 var _voices: Array = []
 
 
@@ -122,6 +132,7 @@ func _process(delta: float) -> void:
 func _exit_tree() -> void:
 	cancel_pending()
 	_stop_servo()
+	_stop_whisper()
 
 
 # ===========================================================================
@@ -181,7 +192,11 @@ func _prune_voices() -> void:
 	while _voices.size() >= MAX_VOICES:
 		var oldest: Variant = _voices.pop_front()
 		if oldest != null and is_instance_valid(oldest):
-			(oldest as Node).queue_free()
+			# Detach immediately (stops the voice and drops the child count now), free deferred.
+			var old_node: Node = oldest as Node
+			if old_node.get_parent() == self:
+				remove_child(old_node)
+			old_node.queue_free()
 
 
 func _record(id: String, vol: float, pitch: float, player: AudioStreamPlayer) -> void:
@@ -325,17 +340,63 @@ func get_servo_node() -> AudioStreamPlayer:
 	return _servo if _servo != null and is_instance_valid(_servo) else null
 
 
-## Local death: cancels delayed cues, stops the servo loop and plays the power-down once.
+## Local death: cancels delayed cues, stops the servo + whisper loops and plays the power-down once.
 func on_death() -> void:
 	cancel_pending()
 	_stop_servo()
+	_stop_whisper()
 	play_cue("robot_death_powerdown")
 
 
-## Scene exit / player teardown: cancels delayed cues and stops the servo loop.
+## Scene exit / player teardown: cancels delayed cues and stops all loops.
 func on_exit() -> void:
 	cancel_pending()
 	_stop_servo()
+	_stop_whisper()
+
+
+# ===========================================================================
+# Hallucination whisper bed (local player only; loop-safe, fades in)
+# ===========================================================================
+
+## Starts / refreshes / stops the local hallucination audio bed (`ghost_whisper_bed`).
+## `active=true`: starts the loop once with a ~0.25 s fade-in; repeated calls while it is already
+## playing only refresh the envelope (no duplicate player, count in `whisper_refreshes`).
+## `active=false`: stops and frees the loop immediately. Returns true when a new loop was started.
+func set_whisper_bed(active: bool) -> bool:
+	if not active:
+		_stop_whisper()
+		return false
+	if _whisper != null and is_instance_valid(_whisper):
+		_whisper_refreshes += 1
+		_whisper_on = true
+		_whisper.volume_db = WHISPER_VOLUME_DB   # refresh envelope target (fade tween lands here too)
+		return false
+	_whisper = AUDIO_LIB.play_loop(self, WHISPER_ID, WHISPER_VOLUME_DB, WHISPER_FADE_IN)
+	_whisper_on = _whisper != null
+	if _whisper != null:
+		_whisper_starts += 1
+		_record(WHISPER_ID, WHISPER_VOLUME_DB, 1.0, _whisper)
+	return _whisper != null
+
+
+func _stop_whisper() -> void:
+	_whisper_on = false
+	if _whisper != null:
+		if is_instance_valid(_whisper):
+			_whisper.stop()
+			if _whisper.get_parent() == self:
+				remove_child(_whisper)
+			_whisper.queue_free()
+		_whisper = null
+
+
+func is_whisper_active() -> bool:
+	return _whisper_on and _whisper != null and is_instance_valid(_whisper)
+
+
+func get_whisper_node() -> AudioStreamPlayer:
+	return _whisper if _whisper != null and is_instance_valid(_whisper) else null
 
 
 # ===========================================================================
@@ -414,6 +475,11 @@ func get_state() -> Dictionary:
 		"servo_on": _servo_on,
 		"servo_active": is_servo_active(),
 		"servo_ratio": _servo_ratio,
+		"whisper_on": _whisper_on,
+		"whisper_active": is_whisper_active(),
+		"whisper_starts": _whisper_starts,
+		"whisper_refreshes": _whisper_refreshes,
+		"whisper_volume_db": WHISPER_VOLUME_DB,
 		"last_id": get_last_id(),
 		"history_size": _history.size(),
 		"counts": _counts.duplicate(),

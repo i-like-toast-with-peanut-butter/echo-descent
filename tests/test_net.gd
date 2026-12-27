@@ -1752,6 +1752,7 @@ static func run_voice_pipeline_tests() -> Array[String]:
 	_test_resampler_streaming(root, errors)
 	_test_walkie_gating(root, errors)
 	_test_radio_audio_cues(root, errors)
+	_test_radio_bus_effects(real_vs, root, errors)
 	return errors
 
 
@@ -2801,6 +2802,68 @@ static func _test_radio_audio_cues(root: Window, errors: Array[String]) -> void:
 	_free_test_node(gs)
 	_free_test_node(vp)
 	_free_test_node(nm)
+
+
+## Radio bus coloration: default_bus_layout.tres predefines "Radio" with 0 effects;
+## _ensure_radio_bus() must add HighPass(420/.5) -> Distortion(MODE_CLIP .22/-2/-4/2200)
+## -> LowPass(3000/.5) to that existing bus, stay idempotent when effects already
+## exist, keep VOIP dry and Radio routing intact, and the radio playback path
+## (_get_playback_bus) must re-apply missing effects.
+static func _test_radio_bus_effects(real_vs: Node, _root: Window, errors: Array[String]) -> void:
+	if real_vs == null or not real_vs.has_method("_ensure_radio_bus"):
+		errors.append("radio_bus: VoiceService missing _ensure_radio_bus")
+		return
+	var idx: int = AudioServer.get_bus_index("Radio")
+	_check(idx >= 0, "radio_bus: default bus layout predefines the Radio bus", errors)
+	if idx < 0:
+		return
+	var before_fx: int = AudioServer.get_bus_effect_count(idx)
+	_check(before_fx == 3, "radio_bus: Radio bus has 3 effects after VoiceService start-up (got %d)" % before_fx, errors)
+	# Fixture: the pre-defined layout state is an existing Radio bus with 0 effects.
+	for e in range(AudioServer.get_bus_effect_count(idx) - 1, -1, -1):
+		AudioServer.remove_bus_effect(idx, e)
+	_check(AudioServer.get_bus_effect_count(idx) == 0, "radio_bus: fixture Radio bus starts with 0 effects", errors)
+	var added: int = int(real_vs.call("_ensure_radio_bus"))
+	_check(added == idx and AudioServer.get_bus_effect_count(idx) == 3, "radio_bus: _ensure_radio_bus() adds 3 effects to the existing 0-effect Radio bus (idx %d, count %d)" % [added, AudioServer.get_bus_effect_count(idx)], errors)
+	var hp_ok := false
+	var dist_ok := false
+	var lp_ok := false
+	if AudioServer.get_bus_effect_count(idx) == 3:
+		var e0: AudioEffect = AudioServer.get_bus_effect(idx, 0)
+		var e1: AudioEffect = AudioServer.get_bus_effect(idx, 1)
+		var e2: AudioEffect = AudioServer.get_bus_effect(idx, 2)
+		if e0 is AudioEffectHighPassFilter:
+			var hp: AudioEffectHighPassFilter = e0 as AudioEffectHighPassFilter
+			hp_ok = is_equal_approx(hp.cutoff_hz, 420.0) and is_equal_approx(hp.resonance, 0.5)
+		if e1 is AudioEffectDistortion:
+			var d: AudioEffectDistortion = e1 as AudioEffectDistortion
+			dist_ok = d.mode == AudioEffectDistortion.MODE_CLIP and is_equal_approx(d.drive, 0.22) and is_equal_approx(d.pre_gain, -2.0) and is_equal_approx(d.post_gain, -4.0) and is_equal_approx(d.keep_hf_hz, 2200.0)
+		if e2 is AudioEffectLowPassFilter:
+			var lp: AudioEffectLowPassFilter = e2 as AudioEffectLowPassFilter
+			lp_ok = is_equal_approx(lp.cutoff_hz, 3000.0) and is_equal_approx(lp.resonance, 0.5)
+	_check(hp_ok and dist_ok and lp_ok, "radio_bus: effects are HighPass(420/0.5)->Distortion(MODE_CLIP .22/-2/-4/2200)->LowPass(3000/0.5) (hp=%s dist=%s lp=%s)" % [str(hp_ok), str(dist_ok), str(lp_ok)], errors)
+	# Idempotent: same 3 instances, no duplicates on repeated calls.
+	var inst0: AudioEffect = AudioServer.get_bus_effect(idx, 0) if AudioServer.get_bus_effect_count(idx) > 0 else null
+	var idx2: int = int(real_vs.call("_ensure_radio_bus"))
+	real_vs.call("_setup_audio_buses")
+	real_vs.call("_ensure_radio_bus")
+	var same_first: bool = inst0 != null and AudioServer.get_bus_effect_count(idx) > 0 and is_same(inst0, AudioServer.get_bus_effect(idx, 0))
+	_check(idx2 == idx and AudioServer.get_bus_effect_count(idx) == 3 and same_first, "radio_bus: repeated _ensure_radio_bus()/_setup_audio_buses() keep the same 3 effects (count %d, same_first %s)" % [AudioServer.get_bus_effect_count(idx), str(same_first)], errors)
+	# Playback-bus resolution for radio players re-applies missing effects.
+	for e in range(AudioServer.get_bus_effect_count(idx) - 1, -1, -1):
+		AudioServer.remove_bus_effect(idx, e)
+	var resolved: String = str(real_vs.call("_get_playback_bus", "Radio"))
+	_check(resolved == "Radio" and AudioServer.get_bus_effect_count(idx) == 3, "radio_bus: _get_playback_bus('Radio') restores the 3 effects when missing (resolved '%s', count %d)" % [resolved, AudioServer.get_bus_effect_count(idx)], errors)
+	# VOIP stays dry and bus routing is untouched.
+	var voip_idx: int = AudioServer.get_bus_index("VOIP")
+	var voice_idx: int = AudioServer.get_bus_index("Voice")
+	_check(voip_idx >= 0 and AudioServer.get_bus_effect_count(voip_idx) == 0, "radio_bus: VOIP bus stays dry (0 effects)", errors)
+	_check(str(AudioServer.get_bus_send(idx)) == "Voice" and voice_idx >= 0 and str(AudioServer.get_bus_send(voice_idx)) == "Master", "radio_bus: Radio -> Voice -> Master routing unchanged", errors)
+	_check(str(ArtAudio.resolve_bus("radio_squelch")) == "Radio" and str(ArtAudio.resolve_bus("radio_static_loop")) == "Radio", "radio_bus: radio cue ids resolve to the Radio bus", errors)
+	# Leave the bus fully configured (3 effects) for any later checks.
+	real_vs.call("_ensure_radio_bus")
+	_check(AudioServer.get_bus_effect_count(idx) == 3, "radio_bus: Radio bus left with 3 effects after the check (got %d)" % AudioServer.get_bus_effect_count(idx), errors)
+
 
 # --- Fake nodes injected through VoiceService's override hooks (unit tests only) ---
 

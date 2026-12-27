@@ -188,10 +188,10 @@ def _body(body):
                                                  (s * 0.170, 0.105, 1.020)], [(0, 1, 2)], "Gloam_Rag", recalc=False))
 
     # ---- very dark rust / moss crust accents + soot drips ----
-    body.append(add_clump("HumpCrustMoss", (0.100, 0.095, 1.978), (0.130, 0.100, 0.034), "M_Moss_Dark", seed=9321, blobs=2))
-    body.append(add_clump("HumpCrustRust", (-0.120, 0.060, 1.930), (0.110, 0.090, 0.030), "M_Rust_Dark", seed=9322, blobs=2))
-    body.append(add_clump("HipCrustRust", (0.140, -0.090, 1.100), (0.080, 0.080, 0.034), "M_Rust_Dark", seed=9323, blobs=2))
-    body.append(add_clump("FlankCrustMoss", (-0.168, 0.100, 1.340), (0.060, 0.100, 0.040), "M_Moss_Dark", seed=9324, blobs=2))
+    body.append(add_clump("HumpCrustMoss", (0.100, 0.095, 1.978), (0.130, 0.100, 0.034), "Gloam_Moss", seed=9321, blobs=2))
+    body.append(add_clump("HumpCrustRust", (-0.120, 0.060, 1.930), (0.110, 0.090, 0.030), "Gloam_Rust", seed=9322, blobs=2))
+    body.append(add_clump("HipCrustRust", (0.140, -0.090, 1.100), (0.080, 0.080, 0.034), "Gloam_Rust", seed=9323, blobs=2))
+    body.append(add_clump("FlankCrustMoss", (-0.168, 0.100, 1.340), (0.060, 0.100, 0.040), "Gloam_Moss", seed=9324, blobs=2))
     body.append(add_streak("ChestSoot", (0.050, 0.272, 1.500), 0.22, width=0.050, thick=0.016, mat="Gloam_Ash", seed=9331))
     body.append(add_streak("HumpSoot", (-0.070, 0.060, 1.955), 0.16, width=0.040, thick=0.016, mat="Gloam_Ash", seed=9332))
 
@@ -269,7 +269,7 @@ def _leg(s, tag):
     thigh.append(add_sphere(f"HipCuff{s}", 1.0, hip + Vector((-s * 0.004, -0.006, 0.012)), "Gloam_Rag",
                             scale=(0.088, 0.096, 0.040), subdiv=2))
     thigh.append(add_clump(f"ThighCrust{s}", hip.lerp(knee, 0.62) + Vector((s * 0.030, 0.030, 0.0)),
-                           (0.060, 0.070, 0.028), "M_Moss_Dark" if s < 0 else "M_Rust_Dark", seed=9400 + int(s), blobs=2))
+                           (0.060, 0.070, 0.028), "Gloam_Moss" if s < 0 else "Gloam_Rust", seed=9400 + int(s), blobs=2))
 
     # ---- knee + lower leg + foot (Gloam_Shin_L/R) ----
     shin.append(add_sphere(f"KneeKnob{s}", 1.0, knee, "Gloam_Hide", scale=(0.058, 0.060, 0.066), subdiv=2))
@@ -321,7 +321,7 @@ def _leg(s, tag):
                                          sb + dvd * 0.095 + Vector((0.0, 0.0, 0.010)),
                                          sb + dvd * 0.128 + Vector((0.0, 0.0, -0.016))],
                          [0.024, 0.020, 0.013, 0.004], "Gloam_Claw", sides=6, samples=1))
-    shin.append(add_clump(f"FootSoot{s}", (s * 0.245, 0.128, 0.030), (0.128, 0.140, 0.034), "M_Rust_Dark",
+    shin.append(add_clump(f"FootSoot{s}", (s * 0.245, 0.128, 0.030), (0.128, 0.140, 0.034), "Gloam_Rust",
                           seed=9410 + int(s), blobs=2))
     return thigh, shin
 
@@ -376,7 +376,7 @@ def _arm(s):
     fore.append(add_sphere(f"WristBone{s}", 0.024, wr + Vector((s * 0.014, 0.018, 0.004)), "Gloam_Bone",
                            scale=(0.9, 1.1, 0.9), subdiv=1))
     fore.append(add_clump(f"ForearmCrust{s}", el.lerp(wr, 0.42) + Vector((s * 0.020, 0.020, 0.0)),
-                          (0.052, 0.060, 0.024), "M_Rust_Dark" if s < 0 else "M_Moss_Dark", seed=9420 + int(s), blobs=2))
+                          (0.052, 0.060, 0.024), "Gloam_Rust" if s < 0 else "Gloam_Moss", seed=9420 + int(s), blobs=2))
 
     # ---- hand: palm + 4 long hooked fingers + thumb (Gloam_Claw_L/R) ----
     claw.append(add_sphere(f"Palm{s}", 1.0, palm, "Gloam_Hide", scale=(0.052, 0.074, 0.056), subdiv=2))
@@ -494,9 +494,9 @@ def _head(head, eyes):
         _spike(head, f"CrestHorn{s}C", (s * 0.078, 0.600, 1.996), (s * 0.128, 0.560, 2.086), 0.018, "Gloam_Bone",
                sides=5)
     # skull soot / moss
-    head.append(add_clump("SkullMoss", (0.050, 0.452, 2.028), (0.090, 0.090, 0.026), "M_Moss_Dark", seed=9511, blobs=2))
+    head.append(add_clump("SkullMoss", (0.050, 0.452, 2.028), (0.090, 0.090, 0.026), "Gloam_Moss", seed=9511, blobs=2))
     head.append(add_streak("BrowSoot", (-0.036, 0.700, 1.986), 0.11, width=0.030, thick=0.012, mat="Gloam_Ash", seed=9512))
-    head.append(add_clump("CrownRust", (-0.070, 0.470, 2.006), (0.060, 0.060, 0.024), "M_Rust_Dark", seed=9513, blobs=2))
+    head.append(add_clump("CrownRust", (-0.070, 0.470, 2.006), (0.060, 0.060, 0.024), "Gloam_Rust", seed=9513, blobs=2))
 
     # ---- eyes (Gloam_Eyes node, E_Gloam only; dim 0.15 base -> game raises on reveal) ----
     for ename, (ex, ey, ez, er) in EYE_SPECS:
@@ -512,29 +512,30 @@ def _gloam():
     reset("enemy_gloam", meta={
         "category": "enemy",
         "description": "The Gloam: an original tall, gaunt, hunched darkness stalker (~2.19 m at the skull crest, "
-                       "~2.05 m at the shoulder hump). Charcoal-black high-roughness hide (Gloam_Hide) with "
-                       "layered belly/flank/trap folds, an exposed dark-slate rib and spine-nub ridge over a "
-                       "hunched hump, swept-back shoulder-blade fins, tattered hanging Gloam_Rag/Gloam_Ash strips "
-                       "from the back and waist, a forward-bowed eyeless-ish skull with heavy brow, hanging jaw, "
-                       "chin/cheek barbels and swept-back crown spines, and a cluster of 7 small pale cold eyes "
-                       "(E_Gloam, dim 0.15 base emission). Long dangling arms end in hooked dark Gloam_Claw "
-                       "fingers reaching toward the floor; reverse-bent knock-kneed legs end in splayed clawed "
-                       "toes. Dark rust/moss crust accents and soot drips only - no bright bones, no glowing "
-                       "veins; reads as a barely-there silhouette in unlit corridors and resolves only under "
-                       "the warm chest lamp.",
+                       "~2.05 m at the shoulder hump). Charcoal-black high-roughness hide (Gloam_Hide, imported "
+                       "albedo ~#171a1c, roughness 0.96) with layered belly/flank/trap folds, an exposed dark-slate "
+                       "rib and spine-nub ridge over the hunched hump (Gloam_Bone ~#14191d), swept-back "
+                       "shoulder-blade fins, tattered hanging Gloam_Rag/Gloam_Ash strips from the back and waist, "
+                       "a forward-bowed near-eyeless skull with heavy brow, hanging jaw, chin/cheek barbels and "
+                       "swept-back crown spines, and a cluster of 7 small pale cold eyes (E_Gloam, dim 0.15 base "
+                       "emission). Long dangling arms end in hooked dark Gloam_Claw fingers reaching toward the "
+                       "floor; reverse-bent knock-kneed legs end in splayed clawed toes. Very dark Gloam_Rust / "
+                       "Gloam_Moss crust accents and Gloam_Ash soot drips only - no bright bones, no glowing veins; "
+                       "reads as a barely-there silhouette in unlit corridors and resolves only under the warm "
+                       "chest lamp.",
         "height_m": 2.19,
-        "notes": "Articulated hierarchy (world pivots, Godot): Gloam_Body (0,0,0) -> Gloam_Head (neck pivot "
-                 "(0, 1.620, -0.335)) -> Gloam_Eyes (pivot (0, 1.935, -0.705); E_Gloam material ONLY); "
-                 "Gloam_Rags (pivot (0, 1.860, -0.060)); Gloam_Leg_L/R (hip pivots (-/+0.140, 1.045, 0.000)) "
-                 "-> Gloam_Shin_L/R (knee pivots (-/+0.070, 0.590, -0.210)); Gloam_Arm_L/R (shoulder pivots "
+        "notes": "Articulated 14-node hierarchy (world pivots, Godot): Gloam_Body (0,0,0) -> Gloam_Head (neck pivot "
+                 "(0, 1.620, -0.335)) -> Gloam_Eyes (pivot (0, 1.935, -0.705); E_Gloam material ONLY, 7 small eyes); "
+                 "Gloam_Rags (pivot (0, 1.860, -0.060)); Gloam_Leg_L/R (hip pivots (-/+0.140, 1.045, 0.000)) -> "
+                 "Gloam_Shin_L/R (knee pivots (-/+0.070, 0.590, -0.210)); Gloam_Arm_L/R (shoulder pivots "
                  "(-/+0.300, 1.800, -0.220)) -> Gloam_Forearm_L/R (elbow pivots (-/+0.455, 1.310, -0.290)) -> "
-                 "Gloam_Claw_L/R (wrist pivots (-/+0.470, 0.800, -0.470)). Materials: Gloam_Hide (v 0.040, "
-                 "roughness 0.96), Gloam_Rag (v 0.023, 0.98), Gloam_Ash (v 0.057, 0.99), Gloam_Bone (0.080, "
-                 "0.095, 0.112; roughness 0.62), Gloam_Claw (0.022, 0.027, 0.032; roughness 0.40), plus tiny "
-                 "M_Rust_Dark / M_Moss_Dark crust and Gloam_Ash soot. E_Gloam = pale grey albedo (0.40, 0.43, "
-                 "0.41) with cold pale cyan-white emission (0.80, 0.90, 0.82) at 0.15 base - raise its "
-                 "emission_energy_multiplier to ~2.8 (and optionally tint amber) when the chest lamp reveals "
-                 "the creature. No Eye_*/Gaze materials.",
+                 "Gloam_Claw_L/R (wrist pivots (-/+0.470, 0.800, -0.470)). Imported Godot albedos all < 0.12 "
+                 "(display sRGB): Gloam_Hide #171a1c (roughness 0.96), Gloam_Rag #0f1113 (0.98), Gloam_Ash #1b1c1c "
+                 "(0.99), Gloam_Bone #14191d (roughness 0.62), Gloam_Claw #0d1012 (0.40), Gloam_Rust #1c110b "
+                 "(0.95), Gloam_Moss #0f190e (0.97). E_Gloam = pale grey albedo (~#aaafac) with cold pale cyan-white "
+                 "emission (linear 0.80, 0.90, 0.82 -> ~#e7f3ea) at 0.15 base energy (KHR_materials_emissive_strength) "
+                 "- raise emission_energy_multiplier to ~2.8 (and optionally tint amber) when the chest lamp "
+                 "reveals it. Only E_Gloam is emissive; no Eye_*/Gaze materials.",
     })
     body, rags, head, eyes = [], [], [], []
     legs = {-1.0: [[], []], 1.0: [[], []]}

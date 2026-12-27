@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Echo Descent - waveform contact sheet for the 123-sound pack (stdlib only PNG writer).
+"""Echo Descent - waveform contact sheet for the 129-sound pack (stdlib only PNG writer).
 
 Renders every WAV in the registry as a small oscilloscope tile (row-major in registry order),
 colour-coded by category, with a white corner tick on loop-safe ids. Written to
-`assets/previews/preview_sound_pack.png` (1600 x 1000) by `build_audio.py`.
+`assets/previews/preview_sound_pack.png` (1600 x 1000, 12 x 11 tile grid) by `build_audio.py`.
 """
 import array
 import os

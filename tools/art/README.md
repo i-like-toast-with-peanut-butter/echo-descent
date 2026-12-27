@@ -2,7 +2,7 @@
 
 Reproducible, headless, CPU-only generation of the **Derelict Bunker** art pack. The Blender
 geometry pipeline needs no Blender GUI and no third-party Python packages (numpy ships with
-Blender for textures only); the complete 123-sound audio pack uses the **Python standard library only**
+Blender for textures only); the complete 129-sound audio pack uses the **Python standard library only**
 and runs with system Python 3.8+ as well as Blender's bundled Python.
 
 ```
@@ -12,6 +12,7 @@ tools/art/
   assets_operator.py          operator_body recon robot (13 legacy root parts: torso, pelvis, legs, arms, sensor head, recorder backpack, 4 optics, flush chest lamp + child bones operator_shin_l/r, operator_forearm_l/r)
   assets_operator_variants.py operator_body_bulwark (Bulwark Mk II heavy frame) + operator_body_searcher (Searcher Mk III scout frame)
   assets_enemies.py           enemy_lurker (Lurker_Body, 4x Lurker_Leg_* -> Lurker_Shin_*, Lurker_Mandible_L/R, Lurker_Pedipalp_L/R, Lurker_EyeCluster), mimic_tell_eye
+  assets_gloam.py             enemy_gloam - The Gloam, original darkness stalker (gaunt near-black hide stalker: Gloam_Body -> Gloam_Head -> Gloam_Eyes [E_Gloam only], Gloam_Rags, Gloam_Leg_L/R -> Gloam_Shin_L/R, Gloam_Arm_L/R -> Gloam_Forearm_L/R -> Gloam_Claw_L/R; own near-black palette + dim E_Gloam emission)
   assets_listener.py          enemy_listener - The Tympanum, original non-humanoid blind acoustic predator (blooming ear-drum dish + tuning forks, keeled chitin carapace, throat sonar sac, digitigrade talons, whip tail, folded mantis forelimbs; no eyes). 17-node rig: Listener_Body -> Listener_Tail, Listener_Hind_L/R -> Listener_Shin_L/R, Listener_Claws group -> Listener_Forelimb_UL/UR/LL/LR -> Listener_Forearm_*; root Listener_Ears, Listener_SonarGlow
   assets_watcher.py           enemy_watcher (sighted hunter reused from the old eyed/ear-fan Listener geometry; Watcher_Body -> Watcher_Head -> Watcher_Eyes, Watcher_Ear_L/R; Watcher_Leg_L/R -> Watcher_Shin_L/R; Watcher_Claws group -> Watcher_Arm_L/R -> Watcher_Forearm_L/R -> Watcher_Claw_L/R)
   assets_old_hw.py            retro-metal console/terminal/cache/rack builders (terminal_hub, terminal_vending, console_coop, supply_cache, override_panel, hub_console_bank, desk_terminal, server_rack)
@@ -26,10 +27,10 @@ tools/art/
   build_icons.py              22 SVG UI icons -> assets/icons/icon_*.svg
   audio_dsp.py                stdlib-only DSP helpers for the sound pack (finish / finish_loop, tone/noise/click/thud/ring/sweep/whoosh/buzz/growl/chitter/wet-rip layers, WAV writer)
   audio_boot.py               the 10 boot/intro sound generators (unchanged ids, 16 kHz, crossfaded 4 s loops for boot_psu_hum / boot_static_bed)
-  audio_sfx.py                gameplay sound generators: footsteps x16, player/robot x6, items/lamp x12, radio x7, world/traps x23, monsters x25, UI x8
+  audio_sfx.py                gameplay sound generators: footsteps x16, player/robot x6, items/lamp x12, radio x7, world/traps x23, monsters x31 (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6), UI x8
   audio_ambience.py           ambience beds x7, music loops x2 (amb_chase_tension_loop, amb_airlock_relief_loop), beacon tick / drips / metal groans
-  audio_sheet.py              stdlib-only PNG waveform contact sheet of the pack -> assets/previews/preview_sound_pack.png (1600x1000, colour-coded by category, white tick = loop-safe)
-  build_audio.py              orchestrator for the complete 123-WAV pack -> assets/audio/*.wav (registry, orphan pruning, level/loop report; stdlib Python only)
+  audio_sheet.py              stdlib-only PNG waveform contact sheet of the pack -> assets/previews/preview_sound_pack.png (1600x1000, 12x11 grid, colour-coded by category, white tick = loop-safe)
+  build_audio.py              orchestrator for the complete 129-WAV pack -> assets/audio/*.wav (registry, orphan pruning, level/loop report + waveform sheet; stdlib Python only)
   render_previews.py          low-key Cycles preview scenes -> assets/previews/*.png
   asset_manifest.json         machine-readable inventory (tris, verts, per-node pivots/bounds/materials, sizes)
 ```
@@ -40,11 +41,11 @@ tools/art/
 $blender = "C:\Users\maxth\AppData\Local\Temp\opencode\blender42\blender-4.2.3-windows-x64\blender.exe"
 $godot   = "C:\Users\maxth\AppData\Local\Temp\opencode\godot43\Godot_v4.3-stable_win64_console.exe"
 
-& $blender -b --factory-startup -P tools/art/build_all.py                       # all 45 GLBs + manifest (~12 s)
+& $blender -b --factory-startup -P tools/art/build_all.py                       # all 46 GLBs + manifest (~12 s)
 & $blender -b --factory-startup -P tools/art/build_all.py -- operator_variants  # only selected modules
 & $blender -b --factory-startup -P tools/art/build_textures.py                  # 5 tileable PNGs (~1.6 MB)
 & $blender -b --factory-startup -P tools/art/build_icons.py                     # 22 SVG icons
-python tools/art/build_audio.py                                                 # 123 WAVs -> assets/audio/ (~5.6 MB, stdlib Python, 16 kHz mono PCM16)
+python tools/art/build_audio.py                                                 # 129 WAVs -> assets/audio/ (~5.8 MB, stdlib Python, 16 kHz mono PCM16) + waveform sheet
 & $blender -b --factory-startup -P tools/art/render_previews.py                 # all 12 Blender preview scenes (~7 min CPU)
 & $blender -b --factory-startup -P tools/art/render_previews.py -- chassis_variants fp_view
 
@@ -53,7 +54,7 @@ python tools/art/build_audio.py                                                 
 & $godot --headless --path . res://tests/test_runner.tscn
 ```
 
-Modules: `operator`, `operator_variants`, `enemies`, `listener`, `watcher`, `facility`, `hub`, `hub_round`, `heroes`, `fp_hand`, `items` (`build_all.py -- --list`). After deleting an asset id, also prune its key from `asset_manifest.json` (`merge_manifest()` only adds/updates entries; e.g. `item_flashlight` in Expansion M1).
+Modules: `operator`, `operator_variants`, `enemies`, `listener`, `watcher`, `gloam`, `facility`, `hub`, `hub_round`, `heroes`, `fp_hand`, `items` (`build_all.py -- --list`). After deleting an asset id, also prune its key from `asset_manifest.json` (`merge_manifest()` only adds/updates entries; e.g. `item_flashlight` in Expansion M1).
 
 ## Conventions
 
@@ -75,7 +76,7 @@ Modules: `operator`, `operator_variants`, `enemies`, `listener`, `watcher`, `fac
   `Screen`, `LampLens`, `PowerCore*`, `Specimen`, creature names). Runtime tinting/restyles use these names.
 - Weathering helpers: `add_moss`/`add_clump`, `add_streak`, `add_puddle` (low-poly clumps, rust
   drips, slime/water polygons). Bounds include their overhang.
-- Audio pack (`assets/audio/`, 123 WAVs, ~5.6 MB, 16 kHz mono PCM16): **original stdlib-Python synthesis only** (no samples/downloads),
+- Audio pack (`assets/audio/`, 129 WAVs, ~5.8 MB, 16 kHz mono PCM16): **original stdlib-Python synthesis only** (no samples/downloads),
   DC-free, faded one-shots, crossfaded click-free loops (`finish_loop`), peak -6.0..-2.3 dBFS, RMS -24..-7.5 dBFS, no clipping.
   Categories/buses (`scripts/art/audio_library.gd`, `class_name ArtAudio`): `ui_*` -> `UI` (-8 dB);
   `amb_chase_tension_loop`, `amb_airlock_relief_loop` -> `Music` (-10 dB); other `amb_*`, `ghost_whisper_bed`, `gas_hiss_loop` ->
@@ -114,6 +115,17 @@ Modules: `operator`, `operator_variants`, `enemies`, `listener`, `watcher`, `fac
   (0..3 under `Core_TapeBay`, 4..11 under `Core_Spire`; pivot at hub centre, local Z = reel spin axis, reel face along −Z, spin `rotation.z`). Origin floor
   centre; no collision; dim emissives only (`Screen`, `E_Amber`, `E_Green`, `E_Red`, `E_Teal`, `E_Warm`). Preview:
   `preview_hub_round_computer.png`.
+- The Gloam (`enemy_gloam.glb`, `assets_gloam.py`, model 46): original darkness stalker, 15,610 tris / 322 KB / 1.13 x 2.19 x 0.96 m, 14 articulated nodes
+  (`Gloam_Body` root (0,0,0) -> `Gloam_Head` (0,1.62,-0.335) -> `Gloam_Eyes` (0,1.935,-0.705), `Gloam_Rags` (0,1.86,-0.06),
+  `Gloam_Leg_L/R` (hip -/+0.14,1.045,0) -> `Gloam_Shin_L/R` (knee -/+0.07,0.59,-0.21), `Gloam_Arm_L/R` (-/+0.30,1.80,-0.22) ->
+  `Gloam_Forearm_L/R` (-/+0.455,1.31,-0.29) -> `Gloam_Claw_L/R` (-/+0.47,0.80,-0.47)). Palette `Gloam_Hide/Rag/Ash/Bone/Claw/Rust/Moss`
+  is deliberately near-black (imported Godot albedo values 0.07-0.12, hides roughness 0.96-0.99); the ONLY emissive material is
+  `E_Gloam` (pale grey albedo #aaafac, cold pale cyan-white emission #e7f3ea at 0.15 base energy via
+  `KHR_materials_emissive_strength`, emitted by the E_Gloam-only `Gloam_Eyes` node). Enemies raise `emission_energy_multiplier` to
+  ~2.8 (optionally tint amber) when the chest lamp reveals it, and override materials per instance only (never the shared GLB).
+  No `Eye_*`/`Gaze` materials. Previews: `preview_gloam.png` (1440x810 hero under the warm beam) + 4-monster `preview_enemies.png`.
+  Added to `build_all.MODULES` as `gloam`; `lib_art.finish_asset` now re-exports sub-1 emission strengths as
+  `KHR_materials_emissive_strength` so Godot imports them as `emission_energy_multiplier`.
 - Movable mechanism nodes (Milestone 6.5 Phase A): `blast_door` -> `BlastDoor_Bolt_L/R` (slide local X); `tripwire_emitter` ->
   `Emitter_Rotor` (yaw, pivot 0, 0.94, 0) -> `Emitter_Lens` (pitch/spin, pivot 0, 1.025, -0.275); `vent_grate` -> `Vent_Louvers`
   group -> `Vent_Louver_0..8` (rotate local X); `elevator_arch` -> `Elevator_Ring` (spin local Z, pivot 0, 2.55, -0.43),

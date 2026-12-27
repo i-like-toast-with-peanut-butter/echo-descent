@@ -1363,9 +1363,9 @@
       "Gloam_Ash",
       "Gloam_Bone",
       "Gloam_Hide",
+      "Gloam_Moss",
       "Gloam_Rag",
-      "M_Moss_Dark",
-      "M_Rust_Dark"
+      "Gloam_Rust"
      ],
      "bounds_godot_min": [
       -0.378,
@@ -1408,9 +1408,9 @@
       "Gloam_Ash",
       "Gloam_Bone",
       "Gloam_Hide",
+      "Gloam_Moss",
       "Gloam_Rag",
-      "M_Moss_Dark",
-      "M_Rust_Dark"
+      "Gloam_Rust"
      ],
      "bounds_godot_min": [
       -0.193,
@@ -1530,8 +1530,8 @@
       "Gloam_Ash",
       "Gloam_Bone",
       "Gloam_Hide",
-      "Gloam_Rag",
-      "M_Moss_Dark"
+      "Gloam_Moss",
+      "Gloam_Rag"
      ],
      "bounds_godot_min": [
       -0.248,
@@ -1574,7 +1574,7 @@
       "Gloam_Claw",
       "Gloam_Hide",
       "Gloam_Rag",
-      "M_Rust_Dark"
+      "Gloam_Rust"
      ],
      "bounds_godot_min": [
       -0.38,
@@ -1661,7 +1661,7 @@
       "Gloam_Bone",
       "Gloam_Hide",
       "Gloam_Rag",
-      "M_Rust_Dark"
+      "Gloam_Rust"
      ],
      "bounds_godot_min": [
       -0.566,
@@ -1745,7 +1745,7 @@
       "Gloam_Bone",
       "Gloam_Hide",
       "Gloam_Rag",
-      "M_Rust_Dark"
+      "Gloam_Rust"
      ],
      "bounds_godot_min": [
       0.018,
@@ -1788,7 +1788,7 @@
       "Gloam_Claw",
       "Gloam_Hide",
       "Gloam_Rag",
-      "M_Rust_Dark"
+      "Gloam_Rust"
      ],
      "bounds_godot_min": [
       0.015,
@@ -1874,8 +1874,8 @@
       "Gloam_Ash",
       "Gloam_Bone",
       "Gloam_Hide",
-      "Gloam_Rag",
-      "M_Moss_Dark"
+      "Gloam_Moss",
+      "Gloam_Rag"
      ],
      "bounds_godot_min": [
       0.41,
@@ -1943,9 +1943,9 @@
     "Gloam_Ash",
     "Gloam_Bone",
     "Gloam_Hide",
+    "Gloam_Moss",
     "Gloam_Rag",
-    "M_Moss_Dark",
-    "M_Rust_Dark",
+    "Gloam_Rust",
     "E_Gloam",
     "Gloam_Claw"
    ],
@@ -1953,11 +1953,11 @@
    "hierarchy": "objects[].parent gives the glTF parent node (None = root child); objects[].pivot_godot is the WORLD pivot",
    "meta": {
     "category": "enemy",
-    "description": "The Gloam: an original tall, gaunt, hunched darkness stalker (~2.19 m at the skull crest, ~2.05 m at the shoulder hump). Charcoal-black high-roughness hide (Gloam_Hide) with layered belly/flank/trap folds, an exposed dark-slate rib and spine-nub ridge over a hunched hump, swept-back shoulder-blade fins, tattered hanging Gloam_Rag/Gloam_Ash strips from the back and waist, a forward-bowed eyeless-ish skull with heavy brow, hanging jaw, chin/cheek barbels and swept-back crown spines, and a cluster of 7 small pale cold eyes (E_Gloam, dim 0.15 base emission). Long dangling arms end in hooked dark Gloam_Claw fingers reaching toward the floor; reverse-bent knock-kneed legs end in splayed clawed toes. Dark rust/moss crust accents and soot drips only - no bright bones, no glowing veins; reads as a barely-there silhouette in unlit corridors and resolves only under the warm chest lamp.",
+    "description": "The Gloam: an original tall, gaunt, hunched darkness stalker (~2.19 m at the skull crest, ~2.05 m at the shoulder hump). Charcoal-black high-roughness hide (Gloam_Hide, imported albedo ~#171a1c, roughness 0.96) with layered belly/flank/trap folds, an exposed dark-slate rib and spine-nub ridge over the hunched hump (Gloam_Bone ~#14191d), swept-back shoulder-blade fins, tattered hanging Gloam_Rag/Gloam_Ash strips from the back and waist, a forward-bowed near-eyeless skull with heavy brow, hanging jaw, chin/cheek barbels and swept-back crown spines, and a cluster of 7 small pale cold eyes (E_Gloam, dim 0.15 base emission). Long dangling arms end in hooked dark Gloam_Claw fingers reaching toward the floor; reverse-bent knock-kneed legs end in splayed clawed toes. Very dark Gloam_Rust / Gloam_Moss crust accents and Gloam_Ash soot drips only - no bright bones, no glowing veins; reads as a barely-there silhouette in unlit corridors and resolves only under the warm chest lamp.",
     "height_m": 2.19,
-    "notes": "Articulated hierarchy (world pivots, Godot): Gloam_Body (0,0,0) -> Gloam_Head (neck pivot (0, 1.620, -0.335)) -> Gloam_Eyes (pivot (0, 1.935, -0.705); E_Gloam material ONLY); Gloam_Rags (pivot (0, 1.860, -0.060)); Gloam_Leg_L/R (hip pivots (-/+0.140, 1.045, 0.000)) -> Gloam_Shin_L/R (knee pivots (-/+0.070, 0.590, -0.210)); Gloam_Arm_L/R (shoulder pivots (-/+0.300, 1.800, -0.220)) -> Gloam_Forearm_L/R (elbow pivots (-/+0.455, 1.310, -0.290)) -> Gloam_Claw_L/R (wrist pivots (-/+0.470, 0.800, -0.470)). Materials: Gloam_Hide (v 0.040, roughness 0.96), Gloam_Rag (v 0.023, 0.98), Gloam_Ash (v 0.057, 0.99), Gloam_Bone (0.080, 0.095, 0.112; roughness 0.62), Gloam_Claw (0.022, 0.027, 0.032; roughness 0.40), plus tiny M_Rust_Dark / M_Moss_Dark crust and Gloam_Ash soot. E_Gloam = pale grey albedo (0.40, 0.43, 0.41) with cold pale cyan-white emission (0.80, 0.90, 0.82) at 0.15 base - raise its emission_energy_multiplier to ~2.8 (and optionally tint amber) when the chest lamp reveals the creature. No Eye_*/Gaze materials."
+    "notes": "Articulated 14-node hierarchy (world pivots, Godot): Gloam_Body (0,0,0) -> Gloam_Head (neck pivot (0, 1.620, -0.335)) -> Gloam_Eyes (pivot (0, 1.935, -0.705); E_Gloam material ONLY, 7 small eyes); Gloam_Rags (pivot (0, 1.860, -0.060)); Gloam_Leg_L/R (hip pivots (-/+0.140, 1.045, 0.000)) -> Gloam_Shin_L/R (knee pivots (-/+0.070, 0.590, -0.210)); Gloam_Arm_L/R (shoulder pivots (-/+0.300, 1.800, -0.220)) -> Gloam_Forearm_L/R (elbow pivots (-/+0.455, 1.310, -0.290)) -> Gloam_Claw_L/R (wrist pivots (-/+0.470, 0.800, -0.470)). Imported Godot albedos all < 0.12 (display sRGB): Gloam_Hide #171a1c (roughness 0.96), Gloam_Rag #0f1113 (0.98), Gloam_Ash #1b1c1c (0.99), Gloam_Bone #14191d (roughness 0.62), Gloam_Claw #0d1012 (0.40), Gloam_Rust #1c110b (0.95), Gloam_Moss #0f190e (0.97). E_Gloam = pale grey albedo (~#aaafac) with cold pale cyan-white emission (linear 0.80, 0.90, 0.82 -> ~#e7f3ea) at 0.15 base energy (KHR_materials_emissive_strength) - raise emission_energy_multiplier to ~2.8 (and optionally tint amber) when the chest lamp reveals it. Only E_Gloam is emissive; no Eye_*/Gaze materials."
    },
-   "size_bytes": 329408,
+   "size_bytes": 329504,
    "bounds_godot": {
     "min": [
      -0.566,

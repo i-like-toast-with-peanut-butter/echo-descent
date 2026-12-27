@@ -179,6 +179,8 @@ func _on_audio_tuning_changed(max_distance: float) -> void:
 # ===========================================================================
 
 func _setup_enemy() -> void:
+	_sfx_setup("mimic")
+	_sfx_prime("creak")
 	_rng.seed = hash(enemy_id + "_mimic") + spawn_floor * 3571
 	_windup_remaining = -1.0
 	_windup_peer = 0
@@ -1147,12 +1149,20 @@ func _windup_reset_on_death() -> void:
 
 
 func _on_enemy_event(kind: String, data: Dictionary) -> void:
+	# Runs exactly once per peer (host local event handler + reliable RPC clients): SFX cues here
+	# are heard once on every peer (no host/client double plays).
 	match kind:
 		"windup":
 			_fx_windup = maxf(0.05, _as_float(data.get("duration", WINDUP_TIME), WINDUP_TIME))
+			_sfx_rate("windup", "mimic_creak", 0.5, -4.5, 1.18, 26.0, 0.04)
 		"attack":
 			_fx_windup = 0.0
 			_fx_lunge = FX_LUNGE_TIME
+			_sfx_play("mimic_lunge", -3.5, 1.0, 26.0, 0.05)
+		"damaged":
+			_sfx_rate("hurt", "mimic_hurt", 0.35, -4.0, 1.0, 24.0, 0.05)
+		"stunned":
+			_sfx_play("mimic_stun", -4.0, 1.0, 24.0, 0.0)
 		"lamp":
 			# Reliable chest-lamp parity update (host local + clients): on/off + beam range.
 			_lamp_on = _as_bool(data.get("on", false), false) and alive
@@ -1165,6 +1175,7 @@ func _on_enemy_event(kind: String, data: Dictionary) -> void:
 			_speaking_remaining = 0.0
 			_lamp_on = false
 			_apply_lamp_visual()
+			_sfx_play("mimic_death", -3.5, 1.0, 28.0, 0.0)
 		_:
 			pass
 
@@ -1182,6 +1193,9 @@ func _process(delta: float) -> void:
 		_fx_lunge = maxf(0.0, _fx_lunge - delta)
 	# Gait clock (base): distance-driven phase + speed measured from the Mimic's real movement.
 	var blend: float = _tick_anim_clock(delta)
+	# M6.5 audio: sparse idle/stalk creaks, rate-limited on every peer.
+	if alive and _stun_time <= 0.0 and _has_flag(FLAG_VISIBLE):
+		_sfx_rate("creak", "mimic_creak", 7.5, -9.5, 0.95, 20.0, 0.06)
 	if _avatar_anchor == null or not is_instance_valid(_avatar_anchor):
 		return
 	var target_rot_x: float = 0.0

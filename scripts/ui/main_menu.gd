@@ -265,6 +265,9 @@ func _on_host_pressed() -> void:
 	_last_signal_error = ""
 	_set_busy("host")
 	_set_status("Opening UDP port %d and preparing the Surface Hub…" % port, COL_ACCENT)
+	# Lobby opens straight into the Hub (scene swap can free this menu inside the call):
+	# capture the persistent root first so the confirm cue survives the transition.
+	var audio_root: Node = get_tree().root
 	var ok_v: Variant = false
 	if GameSession.has_method("host_fresh_lobby"):
 		ok_v = GameSession.host_fresh_lobby(port)
@@ -275,10 +278,9 @@ func _on_host_pressed() -> void:
 			_set_status("Host failed: %s" % _last_signal_error, COL_DANGER)
 		else:
 			_set_status("Host failed — port %d may already be in use. Try another port." % port, COL_DANGER)
-		UIArt.play_ui_sfx(self, "ui_error")
+		UIArt.play_ui_sfx(self if is_inside_tree() else audio_root, "ui_error")
 	else:
-		# Lobby opens straight into the Hub (scene swap): cue confirm on the persistent root.
-		UIArt.play_ui_sfx(get_tree().root if is_inside_tree() else self, "ui_confirm")
+		UIArt.play_ui_sfx(audio_root, "ui_confirm")
 
 
 func _on_join_pressed() -> void:
@@ -301,6 +303,7 @@ func _on_join_pressed() -> void:
 	_last_signal_error = ""
 	_set_busy("join")
 	_set_status("Connecting to %s:%d…" % [ip, port], COL_ACCENT)
+	var audio_root: Node = get_tree().root
 	var ok_v: Variant = false
 	if NetworkManager.has_method("join_game"):
 		ok_v = NetworkManager.join_game(ip, port)
@@ -311,9 +314,9 @@ func _on_join_pressed() -> void:
 			_set_status("Join failed: %s" % _last_signal_error, COL_DANGER)
 		else:
 			_set_status("Could not connect to %s:%d — check the address and that the host is running." % [ip, port], COL_DANGER)
-		UIArt.play_ui_sfx(self, "ui_error")
+		UIArt.play_ui_sfx(self if is_inside_tree() else audio_root, "ui_error")
 	else:
-		UIArt.play_ui_sfx(self, "ui_confirm")
+		UIArt.play_ui_sfx(audio_root, "ui_confirm")
 
 
 func _cancel_join() -> void:

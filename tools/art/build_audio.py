@@ -19,8 +19,8 @@ Sources (all in tools/art/):
     build_audio.py      this orchestrator: registry, WAV writer, orphan pruning, level report
 
 Pack contract (mirrored by scripts/art/audio_library.gd::SOUND_IDS / LOOP_SAFE_IDS):
-    123 ids = 10 boot + 16 footsteps + 6 player + 12 items + 7 radio + 25 world + 25 monsters
-              + 8 UI + 14 ambience/music.
+    129 ids = 10 boot + 16 footsteps + 6 player + 12 items + 7 radio + 23 world + 31 monsters
+              (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6) + 8 UI + 14 ambience + 2 music.
     15 loop-safe ids: boot_psu_hum, boot_static_bed, player_servo_loop, radio_static_loop,
     elevator_motor_loop, tripwire_hum_loop, gas_hiss_loop, ghost_whisper_bed and 7 amb_*_loop ids.
 
@@ -119,7 +119,7 @@ def main():
     if not filt:
         sheet_path = os.path.join(REPO, "assets", "previews", "preview_sound_pack.png")
         miss = audio_sheet.build_sheet(OUT_DIR, SOUND_IDS, LOOP_SAFE_IDS, sheet_path)
-        print(f"[build_audio] waveform sheet -> assets/previews/preview_sound_pack.png ({'all 123 ids' if miss == 0 else '%d missing' % miss})")
+        print(f"[build_audio] waveform sheet -> assets/previews/preview_sound_pack.png ({'all %d ids' % len(SOUND_IDS) if miss == 0 else '%d missing' % miss})")
     print(f"[build_audio] DONE {built} files, {len(SOUND_IDS)} ids, {len(LOOP_SAFE_IDS)} loop-safe, "
           f"{total/1024:.1f} KB, {total_dur:.1f}s audio, hottest peak {peak_max:.2f} dBFS")
 

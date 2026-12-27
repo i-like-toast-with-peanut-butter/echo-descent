@@ -914,6 +914,28 @@ static func test_enemies_and_traps() -> Dictionary:
 			if int(tcount["vent"]) != _expected_tripwires(fl):
 				failures.append("%s vents %d != %d" % [tag, int(tcount["vent"]), _expected_tripwires(fl)])
 			passed += 1
+	# Gloam spawn integration: dynamic GloamEnemy load/instantiate when the Enemies script is a
+	# loadable BaseEnemy subclass, else LurkerEnemy fallback so the spawn is never lost.
+	var fac_gloam_src: String = _source_text("res://scripts/level/facility.gd")
+	var gloam_wiring_ok: bool = fac_gloam_src.find("GLOAM_ENEMY_PATH := \"res://scripts/enemies/gloam_enemy.gd\"") != -1 \
+		and fac_gloam_src.find("elif kind == \"gloam\"") != -1 \
+		and fac_gloam_src.find("_new_gloam_enemy()") != -1 \
+		and fac_gloam_src.find("func _new_dynamic_enemy(") != -1 \
+		and fac_gloam_src.find("enemy = LurkerEnemy.new()") != -1
+	var gloam_note := "gloam_enemy.gd not on disk yet -> LurkerEnemy fallback path verified"
+	var gloam_class_ok := true
+	if ResourceLoader.exists("res://scripts/enemies/gloam_enemy.gd"):
+		var gr: Resource = load("res://scripts/enemies/gloam_enemy.gd")
+		if gr is Script and (gr as Script).can_instantiate():
+			var gi: Variant = (gr as Script).new()
+			gloam_class_ok = gi is BaseEnemy
+			if gi is Node:
+				(gi as Node).free()
+			gloam_note = "gloam_enemy.gd loads as BaseEnemy" if gloam_class_ok else "gloam_enemy.gd is not a BaseEnemy -> LurkerEnemy fallback"
+		else:
+			gloam_note = "gloam_enemy.gd present but not compilable -> LurkerEnemy fallback"
+	if _expect(failures, gloam_wiring_ok and gloam_class_ok, "Gloam spawn wiring/fallback invalid (%s)" % gloam_note):
+		passed += 1
 	return _result(failures, passed)
 
 
@@ -1642,6 +1664,10 @@ static func test_geometry_builder() -> Dictionary:
 		var corridor_lens_overrides := 0
 		var corridor_lens_max_emission := 0.0
 		var corridor_glow_lights := 0
+		var door_lamps := 0
+		var door_paint_marks := 0
+		var door_paint_emissive := 0
+		var corridor_mesh_max_emission := 0.0
 		var visible_static := 0
 		var landmark_nodes := 0
 		while not stack.is_empty():
@@ -1662,7 +1688,24 @@ static func test_geometry_builder() -> Dictionary:
 				var mi := n as MeshInstance3D
 				if mi.mesh == null:
 					failures.append("%s mesh instance without mesh (%s)" % [tag, str(mi.name)])
-				# Corridor ceiling fixtures: dead lenses only (emissive override <= 0.18, never a light).
+				# Corridor ceiling fixtures: dead lenses only (emissive override <= 0.035, never a
+				# light). Audit every mesh under the Corridors container for stray emissive trims.
+				var in_corridors := false
+				var anc_c: Node = mi.get_parent()
+				for _dc in 8:
+					if anc_c == null:
+						break
+					if str(anc_c.name) == "Corridors":
+						in_corridors = true
+						break
+					anc_c = anc_c.get_parent()
+				if in_corridors:
+					for s_c in mi.mesh.get_surface_count():
+						var cm: Material = mi.get_active_material(s_c)
+						if cm is BaseMaterial3D:
+							var cbm := cm as BaseMaterial3D
+							if cbm.emission_enabled:
+								corridor_mesh_max_emission = maxf(corridor_mesh_max_emission, cbm.emission_energy_multiplier)
 				var anc: Node = mi.get_parent()
 				var under_corr_fixture := false
 				for _d in 4:
@@ -1686,11 +1729,10 @@ static func test_geometry_builder() -> Dictionary:
 					failures.append("%s collision shape without resource (%s)" % [tag, str(n.name)])
 			elif n is OmniLight3D or n is SpotLight3D:
 				var any_l := n as Light3D
-				if str(n.name).begins_with("CorrDyingLight"):
-					# Allowed exception: tiny dying corridor glimmer (<= 0.08 energy, <= 1.5 m range).
+				if str(n.name).begins_with("CorrDyingLight") or str(n.name).begins_with("Corr"):
+					# True darkness: corridors have ZERO live lights (no dying glimmer / CorrLamp).
 					corridor_glow_lights += 1
-					if any_l.light_energy > 0.08 or not (any_l is OmniLight3D) or (any_l as OmniLight3D).omni_range > 1.5:
-						failures.append("%s corridor glimmer %s too strong (energy %.2f range %.1f)" % [tag, str(n.name), any_l.light_energy, (any_l as OmniLight3D).omni_range if any_l is OmniLight3D else 99.0])
+					failures.append("%s corridor live light not allowed: %s" % [tag, str(n.name)])
 				else:
 					lights += 1
 					if not any_l.has_meta("bunker_base_energy"):
@@ -1708,6 +1750,15 @@ static func test_geometry_builder() -> Dictionary:
 				landmark_nodes += 1
 			if str(n.name).begins_with("CorrFixture"):
 				corridor_fixtures += 1
+			if str(n.name).begins_with("DoorLamp"):
+				door_lamps += 1
+			if str(n.name).begins_with("DoorPaintMark"):
+				door_paint_marks += 1
+				for dc in n.get_children():
+					if dc is MeshInstance3D:
+						var dpm := (dc as MeshInstance3D).material_override
+						if dpm is BaseMaterial3D and (dpm as BaseMaterial3D).emission_enabled and (dpm as BaseMaterial3D).emission_energy_multiplier > 0.02:
+							door_paint_emissive += 1
 			if str(n.get_class()).begins_with("CSG"):
 				csg_nodes += 1
 			for c in n.get_children():
@@ -1718,35 +1769,49 @@ static func test_geometry_builder() -> Dictionary:
 			passed += 1
 		if _expect(failures, meshes > static_bodies, "%s expected decorative meshes beyond colliders" % tag):
 			passed += 1
-		# Live practicals: exactly the plan's room lights, plus at most one tiny dying glimmer on
-		# every 3rd corridor (<= 0.08 energy / 1.5 m). Corridor ceiling fixtures are dead meshes.
+		# True darkness: the live lights are EXACTLY the plan's room lights; corridors have zero
+		# live lights and only barely-visible dead fixture lenses (<= 0.035); doorway trims are
+		# non-emissive paint marks.
 		var expected_plan: int = (plan["lights"] as Array).size()
-		var max_corr_glow: int = int((plan["edges"] as Array).size() / 3) + 1
 		if _expect(failures, lights == expected_plan and lights >= 1, "%s room live lights %d != plan lights %d" % [tag, lights, expected_plan]):
 			passed += 1
-		if _expect(failures, corridor_glow_lights <= max_corr_glow and corridor_glow_lights * 3 <= int((plan["edges"] as Array).size()) + 3,
-				"%s corridor glimmer lights %d exceed one per 3 corridors (edges %d)" % [tag, corridor_glow_lights, (plan["edges"] as Array).size()]):
+		if _expect(failures, corridor_glow_lights == 0, "%s corridors must have ZERO live lights (found %d)" % [tag, corridor_glow_lights]):
 			passed += 1
 		if _expect(failures, corridor_fixtures > 0, "%s expected dead corridor ceiling fixtures" % tag):
 			passed += 1
-		if _expect(failures, corridor_lens_overrides > 0 and corridor_lens_max_emission <= 0.22,
-				"%s corridor fixture lens overrides %d max emission %.2f (must be dead <= 0.22)" % [tag, corridor_lens_overrides, corridor_lens_max_emission]):
+		if _expect(failures, corridor_lens_overrides > 0 and corridor_lens_max_emission <= 0.035 and corridor_lens_max_emission >= 0.01,
+				"%s corridor fixture lens overrides %d max emission %.3f (must be barely-visible 0.01..0.035)" % [tag, corridor_lens_overrides, corridor_lens_max_emission]):
+			passed += 1
+		if _expect(failures, corridor_mesh_max_emission <= 0.035,
+				"%s corridor mesh emission %.3f exceeds dead-lens cap 0.035 (glowing trim?)" % [tag, corridor_mesh_max_emission]):
+			passed += 1
+		if _expect(failures, door_lamps == 0 and door_paint_marks > 0 and door_paint_emissive == 0,
+				"%s doorway trims: glowing DoorLamp=%d paintMarks=%d emissivePaint=%d" % [tag, door_lamps, door_paint_marks, door_paint_emissive]):
 			passed += 1
 		if _expect(failures, world_env == 1, "%s expected exactly one WorldEnvironment" % tag):
 			passed += 1
 		if env_node != null and env_node.environment != null:
 			var env := env_node.environment
-			if _expect(failures, env.ambient_light_energy >= 0.012 and env.ambient_light_energy <= 0.022,
-					"%s ambient energy %.3f outside dark band 0.012..0.022" % [tag, env.ambient_light_energy]):
+			if _expect(failures, env.ambient_light_energy >= 0.002 and env.ambient_light_energy <= 0.004,
+					"%s ambient energy %.4f outside true-dark band 0.002..0.004" % [tag, env.ambient_light_energy]):
 				passed += 1
-			if _expect(failures, env.fog_enabled and env.fog_density >= 0.045 and env.fog_density <= 0.065,
-					"%s fog density %.3f outside dark band 0.045..0.065" % [tag, env.fog_density]):
+			if _expect(failures, env.ambient_light_color.r <= 0.42 and env.ambient_light_color.g <= 0.42 and env.ambient_light_color.b <= 0.42,
+					"%s ambient colour not neutral/dim (%s)" % [tag, str(env.ambient_light_color)]):
 				passed += 1
-			if _expect(failures, env.fog_light_energy >= 0.08 and env.fog_light_energy <= 0.24,
-					"%s fog light energy %.2f outside dark band 0.08..0.24" % [tag, env.fog_light_energy]):
+			if _expect(failures, env.fog_enabled and env.fog_density >= 0.065 and env.fog_density <= 0.08,
+					"%s fog density %.3f outside true-dark band 0.065..0.08" % [tag, env.fog_density]):
 				passed += 1
-			if _expect(failures, env.background_color.r <= 0.02 and env.background_color.g <= 0.02 and env.background_color.b <= 0.02,
-					"%s background colour not near-black (%s)" % [tag, str(env.background_color)]):
+			if _expect(failures, env.fog_light_energy >= 0.004 and env.fog_light_energy <= 0.02,
+					"%s fog light energy %.3f outside true-dark band 0.004..0.02" % [tag, env.fog_light_energy]):
+				passed += 1
+			if _expect(failures, env.fog_light_color.r <= 0.06 and env.fog_light_color.g <= 0.06 and env.fog_light_color.b <= 0.06,
+					"%s fog colour not dark (%s)" % [tag, str(env.fog_light_color)]):
+				passed += 1
+			if _expect(failures, env.background_color.r <= 0.0012 and env.background_color.g <= 0.0012 and env.background_color.b <= 0.0012,
+					"%s background colour not true-black (%s)" % [tag, str(env.background_color)]):
+				passed += 1
+			if _expect(failures, env.glow_intensity <= 0.22 and env.glow_strength <= 0.5 and env.glow_bloom <= 0.03 and env.glow_hdr_threshold >= 1.1,
+					"%s glow not reduced (%f/%f/%f/%f)" % [tag, env.glow_intensity, env.glow_strength, env.glow_bloom, env.glow_hdr_threshold]):
 				passed += 1
 			if _expect(failures, env.tonemap_exposure >= 0.95 and env.tonemap_exposure <= 1.05,
 					"%s tonemap exposure %.3f outside 0.95..1.05" % [tag, env.tonemap_exposure]):
@@ -2039,15 +2104,28 @@ static func _fn_block(src: String, start_marker: String, end_marker: String) -> 
 static func test_dark_lighting_contract() -> Dictionary:
 	var failures: Array[String] = []
 	var passed := 0
-	# Facility environment: near-black ambient / thick dark fog / exposure ~1.0 constants.
-	if _expect(failures, FacilityGenerator.FACILITY_AMBIENT_ENERGY >= 0.012 and FacilityGenerator.FACILITY_AMBIENT_ENERGY <= 0.022,
-			"FACILITY_AMBIENT_ENERGY %.3f outside dark band 0.012..0.022" % FacilityGenerator.FACILITY_AMBIENT_ENERGY):
+	# Facility environment: true-darkness constants (ambient ~black, dark thick fog, muted glow).
+	if _expect(failures, FacilityGenerator.FACILITY_AMBIENT_ENERGY >= 0.002 and FacilityGenerator.FACILITY_AMBIENT_ENERGY <= 0.004,
+			"FACILITY_AMBIENT_ENERGY %.4f outside true-dark band 0.002..0.004" % FacilityGenerator.FACILITY_AMBIENT_ENERGY):
 		passed += 1
-	if _expect(failures, FacilityGenerator.FACILITY_FOG_DENSITY >= 0.045 and FacilityGenerator.FACILITY_FOG_DENSITY <= 0.065,
-			"FACILITY_FOG_DENSITY %.3f outside dark band 0.045..0.065" % FacilityGenerator.FACILITY_FOG_DENSITY):
+	if _expect(failures, FacilityGenerator.FACILITY_AMBIENT_COLOR.r <= 0.42 and FacilityGenerator.FACILITY_AMBIENT_COLOR.g <= 0.42 and FacilityGenerator.FACILITY_AMBIENT_COLOR.b <= 0.42,
+			"FACILITY_AMBIENT_COLOR not neutral/dim (%s)" % str(FacilityGenerator.FACILITY_AMBIENT_COLOR)):
 		passed += 1
-	if _expect(failures, FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY >= 0.08 and FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY <= 0.24,
-			"FACILITY_FOG_LIGHT_ENERGY %.2f outside dark band 0.08..0.24" % FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY):
+	if _expect(failures, FacilityGenerator.FACILITY_FOG_DENSITY >= 0.065 and FacilityGenerator.FACILITY_FOG_DENSITY <= 0.08,
+			"FACILITY_FOG_DENSITY %.3f outside true-dark band 0.065..0.08" % FacilityGenerator.FACILITY_FOG_DENSITY):
+		passed += 1
+	if _expect(failures, FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY >= 0.004 and FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY <= 0.02,
+			"FACILITY_FOG_LIGHT_ENERGY %.3f outside true-dark band 0.004..0.02" % FacilityGenerator.FACILITY_FOG_LIGHT_ENERGY):
+		passed += 1
+	if _expect(failures, FacilityGenerator.FACILITY_FOG_COLOR.r <= 0.06 and FacilityGenerator.FACILITY_FOG_COLOR.g <= 0.06 and FacilityGenerator.FACILITY_FOG_COLOR.b <= 0.06,
+			"FACILITY_FOG_COLOR not dark (%s)" % str(FacilityGenerator.FACILITY_FOG_COLOR)):
+		passed += 1
+	if _expect(failures, FacilityGenerator.FACILITY_BG_COLOR.r <= 0.0012 and FacilityGenerator.FACILITY_BG_COLOR.g <= 0.0012 and FacilityGenerator.FACILITY_BG_COLOR.b <= 0.0012,
+			"FACILITY_BG_COLOR not true-black (%s)" % str(FacilityGenerator.FACILITY_BG_COLOR)):
+		passed += 1
+	if _expect(failures, FacilityGenerator.FACILITY_GLOW_INTENSITY <= 0.22 and FacilityGenerator.FACILITY_GLOW_STRENGTH <= 0.5
+			and FacilityGenerator.FACILITY_GLOW_BLOOM <= 0.03 and FacilityGenerator.FACILITY_GLOW_HDR_THRESHOLD >= 1.1,
+			"facility glow settings not reduced (%.2f/%.2f/%.2f/%.2f)" % [FacilityGenerator.FACILITY_GLOW_INTENSITY, FacilityGenerator.FACILITY_GLOW_STRENGTH, FacilityGenerator.FACILITY_GLOW_BLOOM, FacilityGenerator.FACILITY_GLOW_HDR_THRESHOLD]):
 		passed += 1
 	var gen_src: String = _source_text("res://scripts/level/facility_generator.gd")
 	var env_blk: String = _fn_block(gen_src, "func _make_environment()", "\n# ---")
@@ -2062,18 +2140,23 @@ static func test_dark_lighting_contract() -> Dictionary:
 				and env_blk.find("env.background_mode = Environment.BG_COLOR") != -1,
 				"generator _make_environment() does not apply the dark facility overrides"):
 			passed += 1
-	# Corridors: zero live lights, dead ceiling fixtures only, no live-corridor selector left.
+	# Corridors: ZERO live lights (no CorrDyingLight / CorrLamp), dead ceiling fixtures only.
 	var corr_blk: String = _fn_block(gen_src, "func _build_corridor(", "\nfunc ")
 	if _expect(failures, corr_blk != "", "generator _build_corridor() not found"):
 		passed += 1
 		if _expect(failures, corr_blk.find("SpotLight3D.new") == -1
-				and corr_blk.count("OmniLight3D.new") == 1
-				and corr_blk.find("CorrDyingLight") != -1 and corr_blk.find("gl.light_energy = 0.07") != -1
-				and corr_blk.find("gl.omni_range = 1.4") != -1 and corr_blk.find("idx % 3 == 0") != -1
-				and corr_blk.find("CorrLamp") == -1 and corr_blk.find("dead_lens") != -1
+				and corr_blk.find("OmniLight3D.new") == -1
+				and corr_blk.find("CorrDyingLight") == -1 and corr_blk.find("CorrLamp") == -1
+				and corr_blk.find("dead_lens") != -1 and corr_blk.find("dim_lens") != -1
+				and gen_src.find("CorrDyingLight") == -1
 				and gen_src.find("_corridor_is_live") == -1,
-				"corridor builder must create only the tiny every-3rd dying glimmer (0.07 / 1.4 m), no live lights"):
+				"corridor builder must create zero live lights (dead lenses only, no CorrDyingLight)"):
 			passed += 1
+	# Doorway glow strips converted to non-emissive worn paint marks.
+	if _expect(failures, gen_src.find("DoorLamp") == -1 and gen_src.find("DoorPaintMark") != -1
+			and gen_src.find("Vector3(0.34, 0.05, 0.025), gmat") != -1,
+			"doorway frames still contain glowing DoorLamp strips"):
+		passed += 1
 	# Interactables keep small local glows (modest energy / range, not whole-room fill).
 	var fac_src: String = _source_text("res://scripts/level/facility.gd")
 	if _expect(failures, fac_src.find("_light.light_energy = 0.42") != -1 and fac_src.find("_light.omni_range = 3.4") != -1
@@ -2486,8 +2569,10 @@ static func test_world_animation() -> Dictionary:
 		passed += 1
 	var gen_src2: String = _source_text("res://scripts/level/facility_generator.gd")
 	if _expect(failures, gen_src2.find("bunker_pulse_speed") != -1 and gen_src2.find("0.06") != -1
-			and gen_src2.find("CorrDyingLight") != -1 and gen_src2.find("Label3D") == -1,
-			"generator gentle pool pulse / corridor policy wiring missing"):
+			and gen_src2.find("CorrDyingLight") == -1 and gen_src2.find("Label3D") == -1
+			and gen_src2.find("FACILITY_AMBIENT_ENERGY := 0.0035") != -1
+			and gen_src2.find("DoorPaintMark") != -1,
+			"generator gentle pool pulse / true-dark corridor policy wiring missing"):
 		passed += 1
 	# --- 7. Animation never alters deterministic floor plans ----------------------------------
 	var gen := FacilityGenerator.new()

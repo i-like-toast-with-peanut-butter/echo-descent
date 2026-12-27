@@ -2135,6 +2135,9 @@ func _on_elevator_start_pressed() -> void:
 		_refresh_elevator_ui()
 		UIArt.play_ui_sfx(self, "ui_error")
 		return
+	# Descending swaps the scene immediately (HubUI can leave the tree inside the call):
+	# capture the persistent root first so the confirm cue survives the scene change.
+	var audio_root: Node = get_tree().root
 	var slot: int = clampi(_selected_slot, 1, 3)
 	_busy = true
 	GameSession.active_slot = slot
@@ -2153,8 +2156,7 @@ func _on_elevator_start_pressed() -> void:
 		_refresh_elevator_ui()
 		UIArt.play_ui_sfx(self, "ui_error")
 	else:
-		# Descending swaps the scene immediately: play the confirm on the persistent root.
-		UIArt.play_ui_sfx(get_tree().root if is_inside_tree() else self, "ui_confirm")
+		UIArt.play_ui_sfx(audio_root, "ui_confirm")
 
 
 func _on_elevator_load_pressed() -> void:
@@ -2175,6 +2177,8 @@ func _on_elevator_load_pressed() -> void:
 		_refresh_elevator_ui()
 		UIArt.play_ui_sfx(self, "ui_error")
 		return
+	# Loading swaps the scene immediately: play the confirm on the persistent root.
+	var audio_root: Node = get_tree().root
 	_busy = true
 	GameSession.active_slot = slot
 	_elevator_feedback_text = "Resuming slot %d from the Airlock…" % slot
@@ -2192,7 +2196,7 @@ func _on_elevator_load_pressed() -> void:
 		_refresh_elevator_ui()
 		UIArt.play_ui_sfx(self, "ui_error")
 	else:
-		UIArt.play_ui_sfx(get_tree().root if is_inside_tree() else self, "ui_confirm")
+		UIArt.play_ui_sfx(audio_root, "ui_confirm")
 
 
 # ===========================================================================

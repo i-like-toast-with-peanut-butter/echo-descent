@@ -50,8 +50,6 @@ var _beam_mesh: MeshInstance3D = null
 var _beam_mat: StandardMaterial3D = null
 var _lens_mat: StandardMaterial3D = null
 var _beam_light: OmniLight3D = null
-var _beep_player: AudioStreamPlayer3D = null
-var _beep_stream: AudioStreamWAV = null
 # Art pack (Blender GLB tripwire_emitter) state; 0 -> primitive posts are used.
 var _art_emitters: int = 0
 var _lens_energy_armed: float = 3.5
@@ -182,9 +180,9 @@ func _build() -> void:
 			_beam_light.shadow_enabled = false
 			_beam_root.add_child(_beam_light)
 
-	# Procedural alarm beep (headless-safe streams / player).
-	_beep_stream = _make_tone_stream(0.42, 920.0, 620.0, 0.42, 0.12)
-	_beep_player = _create_audio_player(_world_to_local(mid_world), 28.0, 4.0)
+	# M6.5 audio: ArtAudio cues + the quiet armed hum loop (loop-safe, owned by this trap).
+	_sfx_setup("tripwire")
+	_sfx_loop_start("hum", "tripwire_hum_loop", -16.0, 14.0, 2.0, 0.9)
 
 
 func _build_emitter_art(top_world: Vector3, other_world: Vector3) -> void:
@@ -293,6 +291,7 @@ func _update_beam_visual() -> void:
 
 
 func _process(delta: float) -> void:
+	_sfx_tick(delta)
 	# Replicated cooldown -> dimmed / recharging beam (all peers, visual only).
 	if _visual_cooldown > 0.0:
 		_visual_cooldown = maxf(0.0, _visual_cooldown - delta)
@@ -365,17 +364,27 @@ func _handle_trap_event(kind: String, data: Dictionary) -> void:
 			_trigger_kick = TRIGGER_KICK_TIME
 			_rotor_spin_speed = TRIGGER_SPIN_SPEED
 			_update_beam_visual()
-			_play_audio(_beep_player, _beep_stream)
+			# M6.5 audio: the armed hum cuts out and the alarm shrieks (one-shot, every peer once).
+			_sfx_loop_stop("hum")
+			_sfx_play("tripwire_alarm", -1.5, 1.0, 32.0, 0.03, 0.9)
 		"rearm":
 			_visual_cooldown = 0.0
 			_trigger_kick = 0.0
 			if _is_host():
 				_cooldown = 0.0
 			_update_beam_visual()
+			# M6.5 audio: reset chirp + armed hum loop back on.
+			_sfx_play("tripwire_reset", -5.0, 1.0, 20.0, 0.03, 0.9)
+			_sfx_loop_start("hum", "tripwire_hum_loop", -16.0, 14.0, 2.0, 0.9)
 		"sync":
 			_cooldown = clampf(_as_float(data.get("cooldown", 0.0), 0.0), 0.0, COOLDOWN_TIME)
 			_visual_cooldown = clampf(_as_float(data.get("visual_cooldown", _cooldown), _cooldown), 0.0, COOLDOWN_TIME)
 			_update_beam_visual()
+			# Late-join / resync: the hum only loops while the beam is armed.
+			if _visual_cooldown > 0.0:
+				_sfx_loop_stop("hum")
+			else:
+				_sfx_loop_start("hum", "tripwire_hum_loop", -16.0, 14.0, 2.0, 0.9)
 		_:
 			pass
 	super._handle_trap_event(kind, data)
@@ -490,6 +499,7 @@ func get_state_info() -> Dictionary:
 	info["rotor_sag"] = _rotor_sag
 	info["trigger_kick"] = _trigger_kick
 	info["lens_pulse"] = _lens_pulse
+	info["hum_loop"] = _sfx_loop_active("hum")
 	return info
 
 

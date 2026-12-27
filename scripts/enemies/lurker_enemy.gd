@@ -129,6 +129,8 @@ func _init() -> void:
 # ===========================================================================
 
 func _setup_enemy() -> void:
+	_sfx_setup("lurker")
+	_sfx_prime("hiss")
 	_rng.seed = hash(enemy_id + "_lurker") + spawn_floor * 6151
 	_hidden = false
 	_observed = false
@@ -242,6 +244,10 @@ func _process(delta: float) -> void:
 	if _fx_windup > 0.0:
 		_fx_windup = maxf(0.0, _fx_windup - delta)
 	var blend: float = _tick_anim_clock(delta)
+	# M6.5 audio (local, rate-limited): sparse hiss while visible/hunting.
+	if alive and not _hidden and _stun_time <= 0.0 and _has_flag(FLAG_VISIBLE) and state_id != STATE_SPECIAL:
+		var hiss_gap: float = 4.5 if (state_id == STATE_CHASE or state_id == STATE_FLEE or _has_flag(FLAG_AGGRESSIVE)) else 6.5
+		_sfx_rate("hiss", "lurker_hiss", hiss_gap, -8.5, 1.0, 20.0, 0.08, 0.6)
 	var windup_target: float = 1.0 if ((_windup_remaining >= 0.0 or _fx_windup > 0.0) and alive and _stun_time <= 0.0) else 0.0
 	_windup_pose = RigAnimator.damp(_windup_pose, windup_target, 18.0, delta)
 	var tucked_now: bool = _hidden or (state_id == STATE_SPECIAL and alive)
@@ -999,23 +1005,39 @@ func _on_stun_ended() -> void:
 	_lose_timer = 0.0
 
 
+func _on_gait_step(_count: int) -> void:
+	# Sparse skittering cue while scuttling (host + clients via the deterministic gait hook;
+	# rate-limited so a 4-leg fast cadence never spams every frame).
+	if not alive or _hidden or _stun_time > 0.0 or not _has_flag(FLAG_VISIBLE) or state_id == STATE_SPECIAL:
+		return
+	var gap: float = 0.30 if state_id == STATE_FLEE else 0.38
+	_sfx_rate("skitter", "lurker_skitter", gap, -8.0, 1.0, 16.0, 0.10, 0.35)
+
+
 func _on_enemy_event(kind: String, data: Dictionary) -> void:
 	match kind:
 		"windup":
 			_fx_windup = maxf(0.05, _as_float(data.get("duration", WINDUP_TIME), WINDUP_TIME))
+			_sfx_rate("windup", "lurker_hiss", 0.5, -3.5, 1.22, 26.0, 0.04, 0.6)
 		"attack":
 			_fx_windup = 0.0
 			_fx_swing = 0.22
+			_sfx_play("lurker_attack_swipe", -3.0, 1.0, 24.0, 0.06, 0.6)
+		"damaged":
+			_sfx_rate("hurt", "lurker_hurt", 0.35, -4.0, 1.0, 24.0, 0.05, 0.6)
 		"stunned":
 			_fx_windup = 0.0
 			_fx_swing = 0.0
+			_sfx_play("lurker_stun", -4.0, 1.0, 24.0, 0.0, 0.6)
 		"death":
 			_fx_windup = 0.0
 			_fx_swing = 0.0
+			_sfx_play("lurker_death", -3.5, 1.0, 28.0, 0.0, 0.6)
 		"hidden":
 			_net_target_pos = _as_vec3(data.get("pos", _net_target_pos), _net_target_pos)
 		"emerge":
 			_net_target_pos = _as_vec3(data.get("pos", _net_target_pos), _net_target_pos)
+			_sfx_rate("emerge", "lurker_hiss", 0.25, -3.0, 1.12, 24.0, 0.04, 0.6)
 		_:
 			pass
 

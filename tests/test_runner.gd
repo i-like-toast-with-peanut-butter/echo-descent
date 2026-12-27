@@ -234,8 +234,8 @@ func _test_facility_generator() -> void:
 		for e in enemies:
 			var ed: Dictionary = e
 			kinds[str(ed.get("kind", ""))] = true
-		_check("Floor %d has Mimic/Listener/Lurker/Watcher" % floor_num, kinds.has("mimic") and kinds.has("listener") and kinds.has("lurker") and kinds.has("watcher"))
-		var expected_enemies: int = clampi(4 + floor_num / 2, 4, 10)
+		_check("Floor %d has Mimic/Listener/Lurker/Watcher/Gloam" % floor_num, kinds.has("mimic") and kinds.has("listener") and kinds.has("lurker") and kinds.has("watcher") and kinds.has("gloam"))
+		var expected_enemies: int = clampi(5 + floor_num / 2, 5, 10)
 		_check("Floor %d enemy count = %d" % [floor_num, expected_enemies], enemies.size() == expected_enemies, "got %d" % enemies.size())
 		var traps: Array = plan.get("traps", [])
 		var trap_kinds := {}
@@ -254,7 +254,7 @@ func _test_bestiary() -> void:
 		_check("Bestiary exists", false)
 		return
 	var entries: Array = Bestiary.scan_entries()
-	_check("Bestiary finds >= 7 entries", entries.size() >= 7, "found %d" % entries.size())
+	_check("Bestiary finds >= 8 entries", entries.size() >= 8, "found %d" % entries.size())
 	var names: Array[String] = []
 	var enemy_count := 0
 	var trap_count := 0
@@ -266,10 +266,10 @@ func _test_bestiary() -> void:
 		elif str(ed.get("category", "")) == "trap":
 			trap_count += 1
 		_check("Entry '%s' has lore + tips" % str(ed.get("name", "?")), str(ed.get("lore", "")).length() > 20 and (ed.get("survival_tips", []) as Array).size() >= 1)
-	_check("Bestiary covers 4 enemies", enemy_count >= 4, "count=%d" % enemy_count)
+	_check("Bestiary covers 5 enemies", enemy_count >= 5, "count=%d" % enemy_count)
 	_check("Bestiary covers 3 traps", trap_count >= 3, "count=%d" % trap_count)
 	var joined := ", ".join(names)
-	_check("Bestiary contains Mimic/Listener/Lurker/Watcher/Tripwire/Vent/Blast", joined.find("Mimic") != -1 and joined.find("Listener") != -1 and joined.find("Lurker") != -1 and joined.find("Watcher") != -1 and joined.find("Laser") != -1 and joined.find("Gas") != -1 and joined.find("Blast") != -1, joined)
+	_check("Bestiary contains Mimic/Listener/Lurker/Watcher/Gloam/Tripwire/Vent/Blast", joined.find("Mimic") != -1 and joined.find("Listener") != -1 and joined.find("Lurker") != -1 and joined.find("Watcher") != -1 and joined.find("Gloam") != -1 and joined.find("Laser") != -1 and joined.find("Gas") != -1 and joined.find("Blast") != -1, joined)
 
 
 func _test_art_pack() -> void:

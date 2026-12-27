@@ -878,6 +878,21 @@ func _count_plates(node: Node) -> int:
 	return n
 
 
+## Moves the pointer off any hovered control, then hides leftover tooltip windows, so a
+## stale hover tooltip from an earlier probe cannot swallow the next keyboard event.
+func _clear_stray_tooltips() -> void:
+	var mm := InputEventMouseMotion.new()
+	mm.position = Vector2(-64, -64)
+	mm.global_position = Vector2(-64, -64)
+	root.push_input(mm)
+	await _frames(2)
+	root.gui_release_focus()
+	for tip in root.find_children("*", "PopupPanel", true, false):
+		if tip is Window and (tip as Window).visible:
+			(tip as Window).hide()
+	await _frames(1)
+
+
 ## Pushes a real Escape key press through the viewport (matches both ui_cancel and pause).
 func _push_escape() -> void:
 	var ev := InputEventKey.new()
@@ -1225,9 +1240,11 @@ func _run_m2_probes() -> void:
 	await _frames(2)
 	_check(int(gs.get("active_slot")) == 3, "M2 loop: elevator selection sets GameSession.active_slot = 3")
 	_check(_btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 3", "M2 loop: start button names slot 3 ('%s')" % _btn_text(ui, "StartDescentButton"))
+	UIArt.reset_ui_sfx_stats()
 	await _press(ui, "StartDescentButton")
 	var in_facility: bool = await _wait_for_scene(gs, "facility", "", 8.0)
 	await _frames(3)
+	_check(UIArt.ui_sfx_count("ui_confirm") == 1 and UIArt.ui_sfx_count("ui_click") == 0 and UIArt.ui_sfx_count("ui_error") == 0, "M6.5 audio live: Start New Descent plays ui_confirm once on the persistent root as the scene swaps (click=%d confirm=%d error=%d)" % [UIArt.ui_sfx_count("ui_click"), UIArt.ui_sfx_count("ui_confirm"), UIArt.ui_sfx_count("ui_error")])
 	_check(in_facility, "M2 loop: Start New Descent enters the facility")
 	_check(str(gs.get("phase")) == "facility" and int(gs.get("floor_depth")) == 1, "M2 loop: facility floor 1 active (phase=%s floor=%d)" % [str(gs.get("phase")), int(gs.get("floor_depth"))])
 	_check(int(gs.get("active_slot")) == 3, "M2 loop: active_slot stays 3 so the Airlock autosave targets slot 3")
@@ -1887,8 +1904,11 @@ func _probe_elevator(ui: Node, gs: Node, sm: Node) -> void:
 	_check(el_head_icon != null and el_head_icon.texture == UIArt.icon("elevator"), "M3.5 hub: elevator modal header shows the elevator icon")
 	_check(_label_text(ui, "ModalHeaderNote").contains("AUTOSAVE AT EVERY AIRLOCK"), "M2 elevator: header notes autosave at Airlocks")
 	_check(_btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 1", "M2 elevator: start button reflects GameSession.active_slot ('%s')" % _btn_text(ui, "StartDescentButton"))
+	var el_click0: int = UIArt.ui_sfx_count("ui_click")
+	var el_err0: int = UIArt.ui_sfx_count("ui_error")
 	await _press(ui, "SlotButton3")
 	await _frames(2)
+	_check(UIArt.ui_sfx_count("ui_click") == el_click0 + 1 and UIArt.ui_sfx_count("ui_error") == el_err0, "M6.5 audio live: elevator save-slot plates play ui_click once (no error cue)")
 	_check(int(gs.get("active_slot")) == 3, "M2 elevator: selecting slot 3 updates GameSession.active_slot")
 	_check(_btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 3", "M2 elevator: start button text follows the selected slot ('%s')" % _btn_text(ui, "StartDescentButton"))
 	_check(_btn_text(ui, "LoadSavedButton") == "LOAD SAVED RUN  ·  SLOT 3", "M2 elevator: load button text follows the selected slot ('%s')" % _btn_text(ui, "LoadSavedButton"))
@@ -1898,6 +1918,11 @@ func _probe_elevator(ui: Node, gs: Node, sm: Node) -> void:
 	var detail_empty: String = _collect_labels(_find(ui, "ElevatorDetailBox"))
 	_check(detail_empty.contains("EMPTY SLOT"), "M2 elevator: detail panel explains the empty slot")
 	_check(_label_text(ui, "ElevatorFeedbackLabel").contains("Slot 3 selected"), "M2 elevator: feedback line reflects the selection ('%s')" % _label_text(ui, "ElevatorFeedbackLabel"))
+	# Even if a load press arrives for an empty/invalid slot, the handler answers with ui_error.
+	UIArt.reset_ui_sfx_stats()
+	await _press(ui, "LoadSavedButton")
+	await _frames(1)
+	_check(UIArt.ui_sfx_count("ui_error") == 1 and UIArt.ui_sfx_count("ui_click") == 0 and UIArt.ui_sfx_count("ui_confirm") == 0 and bool(ui.call("is_modal_open")), "M6.5 audio live: loading an empty slot plays ui_error once (no click/confirm) and keeps the elevator open")
 	# Write a temporary valid save in slot 3, reopen the elevator, verify listing + Load enabled.
 	var temp_state: Dictionary = {
 		"version": 1, "seed": 777001, "floor_depth": 3, "active_slot": 3,
@@ -2054,9 +2079,11 @@ func _probe_host_override(aui: Node, gs: Node) -> void:
 	_check(not bool(aui.call("is_modal_open")) and _block_count(gs) == 0 and str(gs.get("scene_id")) == "airlock", "M2 override: Cancel closes the modal without descending")
 	aui.call("open_terminal", "host_override")
 	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
 	await _press(aui, "OverrideConfirmButton")
 	var descended: bool = await _wait_for_scene(gs, "facility", "", 8.0)
 	await _frames(3)
+	_check(UIArt.ui_sfx_count("ui_confirm") == 1 and UIArt.ui_sfx_count("ui_click") == 0 and UIArt.ui_sfx_count("ui_error") == 0, "M6.5 audio live: Confirm Override plays ui_confirm once on the persistent root as the airlock descends (click=%d confirm=%d error=%d)" % [UIArt.ui_sfx_count("ui_click"), UIArt.ui_sfx_count("ui_confirm"), UIArt.ui_sfx_count("ui_error")])
 	_check(descended, "M2 override: Confirm forces the airlock and descends to the next floor")
 	_check(str(gs.get("phase")) == "facility" and int(gs.get("floor_depth")) == 2, "M2 override: now on facility floor 2 (phase=%s floor=%d)" % [str(gs.get("phase")), int(gs.get("floor_depth"))])
 	_check(_block_count(gs) == 0, "M2 override: UI block count is 0 after the forced descent (count=%d)" % _block_count(gs))
@@ -2155,9 +2182,11 @@ func _probe_load_saved(gs: Node, nm: Node, sm: Node) -> void:
 	_check(_btn_text(ui, "StartDescentButton") == "START NEW DESCENT  ·  SLOT 3" and _btn_text(ui, "LoadSavedButton") == "LOAD SAVED RUN  ·  SLOT 3", "M2 load: action buttons name the selected slot")
 	var detail: String = _collect_labels(_find(ui, "ElevatorDetailBox"))
 	_check(detail.contains("SAVED RUN — FLOOR 3") and detail.contains("424242") and detail.contains("55") and detail.contains("9"), "M2 load: detail panel lists floor, seed, research and scrap")
+	UIArt.reset_ui_sfx_stats()
 	await _press(ui, "LoadSavedButton")
 	var loaded: bool = await _wait_for_scene(gs, "airlock", "airlock_ui", 8.0)
 	await _frames(3)
+	_check(UIArt.ui_sfx_count("ui_confirm") == 1 and UIArt.ui_sfx_count("ui_click") == 0 and UIArt.ui_sfx_count("ui_error") == 0, "M6.5 audio live: Load Saved Run plays ui_confirm once on the persistent root as the scene swaps (click=%d confirm=%d error=%d)" % [UIArt.ui_sfx_count("ui_click"), UIArt.ui_sfx_count("ui_confirm"), UIArt.ui_sfx_count("ui_error")])
 	_check(loaded, "M2 load: Load Saved Slot 3 resumes in the Airlock with AirlockUI")
 	_check(int(gs.get("floor_depth")) == 3 and int(gs.get("run_seed")) == 424242, "M2 load: restored floor 3 / seed 424242 (floor=%d seed=%d)" % [int(gs.get("floor_depth")), int(gs.get("run_seed"))])
 	_check(int(gs.get("research_total")) == 55 and int(gs.get("scrap_total")) == 9, "M2 load: restored Research 55 / Scrap 9 (research=%d scrap=%d)" % [int(gs.get("research_total")), int(gs.get("scrap_total"))])
@@ -5118,41 +5147,12 @@ func _probe_ui_audio() -> void:
 	hub.call("_step_modal_fx", 0.5)
 	# Esc close = ui_click + one ui_modal_close.
 	UIArt.reset_ui_sfx_stats()
-	root.gui_release_focus()
-	for n in root.find_children("*", "", true, false):
-		if n.is_processing_input() or n.is_processing_unhandled_input():
-			var extra: String = ""
-			if n.has_method("is_open"):
-				extra += " is_open=" + str(n.call("is_open"))
-			if n.has_method("is_playing"):
-				extra += " is_playing=" + str(n.call("is_playing"))
-			if n.has_method("is_modal_open"):
-				extra += " is_modal_open=" + str(n.call("is_modal_open"))
-			if "visible" in n:
-				extra += " visible=" + str(n.get("visible"))
-			print("[dbg] input node: ", n.get_path(), " (", n.get_class(), ") in=", n.is_processing_input(), " unhandled=", n.is_processing_unhandled_input(), extra)
-	var dbg_mm: Node = root.get_node_or_null("MainMenu")
-	print("[dbg] MainMenu busy=", dbg_mm.get("_busy") if dbg_mm != null else "<none>", " paused=", paused, " root_children=", root.get_child_count(), " focus_owner=", root.gui_get_focus_owner())
-	for ch in root.get_children():
-		var line: String = "  root child: %s (%s) visible=%s" % [ch.name, ch.get_class(), str(ch.get("visible")) if "visible" in ch else "n/a"]
-		if ch is Window:
-			line += " window_focus=" + str((ch as Window).gui_get_focus_owner())
-		if ch is CanvasLayer:
-			for cc in ch.get_children():
-				if cc is Control and cc.has_method("is_open"):
-					line += " [%s open=%s vis=%s]" % [cc.name, str(cc.call("is_open")), str(cc.visible)]
-		print(line)
-	print("[dbg] gui_disable_input=", root.gui_disable_input, " embed_subwindows=", root.gui_embed_subwindows)
-	for w in root.find_children("*", "Window", true, false):
-		print("  window: ", w.get_path(), " (", w.get_class(), ") visible=", (w as Window).visible)
-	var dbg_ev := InputEventKey.new()
-	dbg_ev.keycode = KEY_ESCAPE
-	dbg_ev.physical_keycode = KEY_ESCAPE
-	dbg_ev.pressed = true
-	print("[dbg] action check: ui_cancel=", dbg_ev.is_action_pressed("ui_cancel"), " pause=", dbg_ev.is_action_pressed("pause"))
+	# Harness isolation: an earlier probe can leave a hover tooltip PopupPanel visible (in the
+	# real game tooltips auto-hide as soon as the mouse moves; the first Esc dismisses a visible
+	# tooltip before it reaches the modal). Move the pointer off any button, clear stale
+	# tooltips + GUI focus, then send Esc so it reaches the modal's unhandled-input handler.
+	await _clear_stray_tooltips()
 	await _push_escape()
-	await _frames(2)
-	print("[dbg] after esc: modal=", hub.call("is_modal_open"), " handled_now=", root.is_input_handled())
 	_check(UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_count("ui_modal_open") == 0 and not bool(hub.call("is_modal_open")) and _block_count(gs) == 0, "M6.5 audio: Esc-closing a hub modal plays ui_click + one ui_modal_close (click=%d close=%d open=%d modal=%s blocks=%d)" % [UIArt.ui_sfx_count("ui_click"), UIArt.ui_sfx_count("ui_modal_close"), UIArt.ui_sfx_count("ui_modal_open"), str(hub.call("is_modal_open")), _block_count(gs)])
 	hub.set_process(false)
 	hub.call("_step_modal_fx", 0.5)
@@ -5217,7 +5217,7 @@ func _probe_ui_audio() -> void:
 	await _frames(1)
 	_check(hub_dr2 >= 0 and _block_count(gs) == 0, "M6.5 audio: hub semantic / modal audio probe left no players and 0 UI blocks")
 
-	# --- 3) AirlockUI modal chirps ---
+	# --- 3) AirlockUI modal chirps: open / silent switch / Esc / scrim close ---
 	var aui_script: Script = load("res://scripts/ui/airlock_ui.gd") as Script
 	var aui: CanvasLayer = aui_script.new() as CanvasLayer
 	aui.name = "M65AudioAirlockUI"
@@ -5230,13 +5230,48 @@ func _probe_ui_audio() -> void:
 	var a_switch_ok: bool = UIArt.ui_sfx_count("ui_modal_open") == 2 and UIArt.ui_sfx_count("ui_modal_close") == 0
 	aui.set_process(false)
 	aui.call("_step_modal_fx", 0.5)
+	# Esc close = ui_click + one ui_modal_close.
+	UIArt.reset_ui_sfx_stats()
+	await _clear_stray_tooltips()
+	await _push_escape()
+	var a_esc_ok: bool = UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_count("ui_modal_open") == 0 and UIArt.ui_sfx_last_parent() == aui and not bool(aui.call("is_modal_open")) and _block_count(gs) == 0
+	aui.set_process(false)
+	aui.call("_step_modal_fx", 0.5)
+	# Scrim click close = ui_click + one ui_modal_close.
+	aui.call("open_terminal", "vending")
+	aui.set_process(false)
+	aui.call("_step_modal_fx", 0.5)
+	UIArt.reset_ui_sfx_stats()
+	var a_scrim: Control = aui.find_child("Scrim", true, false) as Control
+	if a_scrim != null:
+		var amb := InputEventMouseButton.new()
+		amb.button_index = MOUSE_BUTTON_LEFT
+		amb.pressed = true
+		a_scrim.gui_input.emit(amb)
+	await _frames(1)
+	var a_scrim_ok: bool = a_scrim != null and UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 1 and not bool(aui.call("is_modal_open"))
+	aui.set_process(false)
+	aui.call("_step_modal_fx", 0.5)
+	# Client request flow (offline = non-host): Buy -> soft ui_click + pending; host confirmation
+	# arriving through economy_changed -> ui_confirm (never both on the same action).
+	aui.call("open_terminal", "vending")
+	aui.set_process(false)
+	aui.call("_step_modal_fx", 0.5)
+	UIArt.reset_ui_sfx_stats()
+	aui.call("_on_vending_buy_pressed", "suit_plating")
+	var a_req_ok: bool = UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_confirm") == 0 and UIArt.ui_sfx_count("ui_error") == 0 and str(aui.get("_vend_pending_offer")) == "suit_plating"
+	UIArt.reset_ui_sfx_stats()
+	aui.call("_on_economy_changed", 0, 0)
+	var a_confirm_ok: bool = UIArt.ui_sfx_count("ui_confirm") == 1 and UIArt.ui_sfx_count("ui_click") == 0 and UIArt.ui_sfx_count("ui_error") == 0 and str(aui.get("_vend_pending_offer")) == ""
+	aui.set_process(false)
+	aui.call("_step_modal_fx", 0.5)
 	aui.call("close_modal")
-	var a_close_ok: bool = UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_last_parent() == aui
 	aui.set_process(false)
 	aui.call("_step_modal_fx", 0.5)
 	var a_dr: int = _drain_sfx_under(aui)
 	await _frames(2)
-	_check(a_open_ok and a_switch_ok and a_close_ok and a_dr >= 0 and _count_audio_players_under(aui) == 0 and _block_count(gs) == 0, "M6.5 audio: AirlockUI plays ui_modal_open on open / silent switch and ui_modal_close once on close, leaving no orphan players")
+	_check(a_open_ok and a_switch_ok and a_esc_ok and a_scrim_ok and a_dr >= 0 and _count_audio_players_under(aui) == 0 and _block_count(gs) == 0, "M6.5 audio: AirlockUI plays ui_modal_open on open / silent switch and ui_click + ui_modal_close once on Esc / scrim close, leaving no orphan players (open=%s switch=%s esc=%s scrim=%s drained=%d)" % [str(a_open_ok), str(a_switch_ok), str(a_esc_ok), str(a_scrim_ok), a_dr])
+	_check(a_req_ok and a_confirm_ok, "M6.5 audio: client vending request plays ui_click while pending and ui_confirm when the host confirms (no double cue) (req=%s confirm=%s)" % [str(a_req_ok), str(a_confirm_ok)])
 	root.remove_child(aui)
 	aui.free()
 	await _frames(1)
@@ -5300,6 +5335,34 @@ func _probe_ui_audio() -> void:
 	root.remove_child(hs)
 	hs.free()
 	await _frames(1)
+
+	# --- 4b) MainMenu: join validation error + cancel-connection click (no connect attempted) ---
+	var mm_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+	var mm: Control = mm_script.new() as Control
+	mm.name = "M65AudioMainMenu"
+	root.add_child(mm)
+	await _frames(2)
+	UIArt.reset_ui_sfx_stats()
+	var join_port: LineEdit = _find(mm, "JoinPortEdit") as LineEdit
+	if join_port != null:
+		join_port.text = "not-a-port"
+	await _press(mm, "JoinButton")
+	await _frames(1)
+	var mm_join_err: bool = join_port != null and UIArt.ui_sfx_count("ui_error") == 1 and UIArt.ui_sfx_count("ui_click") == 0 and UIArt.ui_sfx_count("ui_confirm") == 0 and str(mm.get("_busy")) == ""
+	# Pending connection (busy = join): the Join/CANCEL button cancels with a plain click.
+	UIArt.reset_ui_sfx_stats()
+	mm.call("_set_busy", "join")
+	await _press(mm, "JoinButton")
+	await _frames(1)
+	var mm_cancel_ok: bool = UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_confirm") == 0 and UIArt.ui_sfx_count("ui_error") == 0 and str(mm.get("_busy")) == ""
+	_check(mm_join_err, "M6.5 audio: MainMenu join with an invalid port plays ui_error only (no click/confirm, no connection started)")
+	_check(mm_cancel_ok, "M6.5 audio: cancelling a pending join from the Join/CANCEL button plays ui_click once (no confirm/error) and returns the menu to idle")
+	var mm_dr: int = _drain_sfx_under(mm)
+	await _frames(2)
+	root.remove_child(mm)
+	mm.free()
+	await _frames(2)
+	_check(mm_dr >= 0 and not bool(nm.call("is_online")), "M6.5 audio: MainMenu audio probe left no orphan players and networking offline (%d drained)" % mm_dr)
 
 	# --- 5) HUD typewriter ticks: subtitles + notifications, pause freeze, stop on completion ---
 	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script

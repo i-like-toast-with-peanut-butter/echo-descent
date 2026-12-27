@@ -641,6 +641,33 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 	var lights: Array = []
 	for room in rooms:
 		_plan_room_lights(rng, room, lights)
+	# Guarantee at least one ordinary (non-console, non-hero, non-start) room stays fully dark
+	# on every floor, even if the seeded gate lit every ordinary room (true-darkness pacing).
+	var ordinary_ids: Array[int] = []
+	var ordinary_dark := false
+	for room in rooms:
+		var rr_ld: Dictionary = room
+		if bool(rr_ld.get("is_hero", false)):
+			continue
+		var t_ld: String = str(rr_ld.get("type", ""))
+		if t_ld == "start" or t_ld == "console_a" or t_ld == "console_b":
+			continue
+		var rid_ld: int = int(rr_ld["id"])
+		ordinary_ids.append(rid_ld)
+		var has_ld := false
+		for l_v in lights:
+			if int((l_v as Dictionary).get("room", -1)) == rid_ld:
+				has_ld = true
+				break
+		if not has_ld:
+			ordinary_dark = true
+	if not ordinary_dark and not ordinary_ids.is_empty():
+		var drop_rid_ld: int = ordinary_ids[ordinary_ids.size() - 1]
+		var kept_ld: Array = []
+		for l_v in lights:
+			if int((l_v as Dictionary).get("room", -1)) != drop_rid_ld:
+				kept_ld.append(l_v)
+		lights = kept_ld
 
 	# -----------------------------------------------------------------------
 	# 12. Crates (standard rooms only; hero rooms are dressed by archetype).

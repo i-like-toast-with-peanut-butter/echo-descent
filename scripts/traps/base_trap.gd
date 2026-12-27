@@ -18,6 +18,9 @@ var last_notification: String = ""
 
 var _built: bool = false
 var _net_events_received: int = 0
+## M6.5 audio: per-trap SFX router (ArtAudio-backed; one-shots, rate limits, owned loops).
+var _sfx: ActorSfx = null
+var _sfx_clock: float = 0.0
 
 
 # ===========================================================================
@@ -34,6 +37,74 @@ func _ready() -> void:
 	# Clients ask the host for a state snapshot once their own node exists (late join / load race).
 	if not _is_host() and _can_rpc():
 		call_deferred("_client_request_trap_sync")
+
+
+func _exit_tree() -> void:
+	# Stop / free every owned positional loop (tripwire hum, vent gas hiss) when leaving the scene.
+	_sfx_stop_all_loops()
+
+
+# ---- SFX helpers (M6.5 audio: ArtAudio-backed, per-trap router in ActorSfx) -----------------
+
+func _sfx_setup(seed_key: String) -> void:
+	if _sfx == null:
+		_sfx = ActorSfx.new(self, seed_key + "|" + str(name))
+	else:
+		_sfx.set_owner(self)
+
+
+func _sfx_pos(height: float = 0.9) -> Vector3:
+	return global_position + Vector3(0.0, height, 0.0) if is_inside_tree() else position + Vector3(0.0, height, 0.0)
+
+
+func _sfx_tick(delta: float) -> void:
+	_sfx_clock += maxf(0.0, delta)
+	if _sfx != null:
+		_sfx.tick(delta)
+
+
+func _sfx_play(id: String, volume_db: float = -5.0, pitch: float = 1.0, max_distance: float = 24.0, pitch_jitter: float = 0.0, height: float = 0.9) -> bool:
+	## One-shot spatial cue played locally on this peer (unknown ids / caps are suppressed).
+	if _sfx == null:
+		return false
+	return _sfx.play(id, _sfx_pos(height), volume_db, pitch, max_distance, pitch_jitter)
+
+
+func _sfx_rate(key: String, id: String, min_interval: float, volume_db: float = -5.0, pitch: float = 1.0, max_distance: float = 24.0, pitch_jitter: float = 0.0, height: float = 0.9) -> bool:
+	## Rate-limited spatial cue (periodic cues such as the hack progress ticks).
+	if _sfx == null:
+		return false
+	return _sfx.rate(key, id, min_interval, _sfx_pos(height), volume_db, pitch, max_distance, pitch_jitter)
+
+
+func _sfx_loop_start(key: String, id: String, volume_db: float = -14.0, max_distance: float = 16.0, unit_size: float = 2.5, height: float = 0.9) -> bool:
+	## Starts (or keeps) an owned positional loop-safe player under `key` (child of this trap).
+	if _sfx == null:
+		return false
+	return _sfx.start_loop(key, id, _sfx_pos(height), volume_db, max_distance, unit_size)
+
+
+func _sfx_loop_stop(key: String) -> bool:
+	if _sfx == null:
+		return false
+	return _sfx.stop_loop(key)
+
+
+func _sfx_stop_all_loops() -> void:
+	if _sfx != null:
+		_sfx.stop_all_loops()
+
+
+func _sfx_loop_active(key: String) -> bool:
+	return _sfx != null and _sfx.is_loop_active(key)
+
+
+func get_sfx_stats() -> Dictionary:
+	## Diagnostics / tests: {"played": {id: count}, "suppressed": {key: count}, "total": n,
+	## "loops_active": [keys], "loop_starts": n, "loop_stops": n, "clock": seconds}.
+	if _sfx == null:
+		return {"played": {}, "suppressed": {}, "total": 0, "loops_active": [], "loop_starts": 0, "loop_stops": 0, "clock": 0.0}
+	return _sfx.stats()
 
 
 func _physics_process(delta: float) -> void:
@@ -375,88 +446,6 @@ func _add_sphere_mesh(parent: Node3D, radius: float, pos: Vector3, mat: Material
 	mi.position = pos
 	parent.add_child(mi)
 	return mi
-
-
-func _create_audio_player(local_pos: Vector3, max_distance: float = 24.0, unit_size: float = 4.0) -> AudioStreamPlayer3D:
-	## Headless-safe 3D one-shot player. Returns null when headless.
-	if GameConfig.is_headless():
-		return null
-	var p := AudioStreamPlayer3D.new()
-	p.name = "TrapAudio"
-	p.position = local_pos
-	p.max_distance = max_distance
-	p.unit_size = unit_size
-	p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
-	p.max_db = 3.0
-	add_child(p)
-	return p
-
-
-func _play_audio(player: AudioStreamPlayer3D, stream: AudioStreamWAV) -> void:
-	if player == null or not is_instance_valid(player) or stream == null:
-		return
-	if not player.is_inside_tree():
-		return
-	player.stream = stream
-	player.play()
-
-
-func _make_tone_stream(duration: float, freq_start: float, freq_end: float, volume: float = 0.45, noise_mix: float = 0.0, sample_rate: int = 16000) -> AudioStreamWAV:
-	## Procedural one-shot tone/noise burst (PCM16 mono). Returns null when headless.
-	if GameConfig.is_headless() or duration <= 0.0:
-		return null
-	var count: int = int(duration * float(sample_rate))
-	if count <= 0:
-		return null
-	var data := PackedByteArray()
-	data.resize(count * 2)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 0x5EED
-	var phase: float = 0.0
-	var mix: float = clampf(noise_mix, 0.0, 1.0)
-	for i in count:
-		var t: float = float(i) / float(count)
-		var freq: float = lerpf(freq_start, freq_end, t)
-		phase += TAU * freq / float(sample_rate)
-		var attack: float = minf(1.0, t * 40.0)
-		var env: float = (1.0 - t) * (1.0 - t) * attack
-		var s: float = sin(phase) * (1.0 - mix) + rng.randf_range(-1.0, 1.0) * mix
-		s = clampf(s * env * volume, -1.0, 1.0)
-		data.encode_s16(i * 2, int(s * 32767.0))
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_16_BITS
-	stream.mix_rate = sample_rate
-	stream.stereo = false
-	stream.data = data
-	return stream
-
-
-func _make_noise_stream(duration: float, volume: float = 0.28, sample_rate: int = 16000) -> AudioStreamWAV:
-	## Procedural hiss: noise with a smooth swell in/out envelope. Null when headless.
-	if GameConfig.is_headless() or duration <= 0.0:
-		return null
-	var count: int = int(duration * float(sample_rate))
-	if count <= 0:
-		return null
-	var data := PackedByteArray()
-	data.resize(count * 2)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 0xA11CE
-	var last: float = 0.0
-	for i in count:
-		var t: float = float(i) / float(count)
-		var env: float = sin(t * PI)
-		env = env * env
-		var white: float = rng.randf_range(-1.0, 1.0)
-		last = lerpf(last, white, 0.45)  # gentle low-pass so it sounds like gas, not static
-		var s: float = clampf(last * env * volume, -1.0, 1.0)
-		data.encode_s16(i * 2, int(s * 32767.0))
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_16_BITS
-	stream.mix_rate = sample_rate
-	stream.stereo = false
-	stream.data = data
-	return stream
 
 
 # ===========================================================================

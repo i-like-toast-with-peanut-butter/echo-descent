@@ -119,6 +119,9 @@ func _init() -> void:
 # ===========================================================================
 
 func _setup_enemy() -> void:
+	_sfx_setup("watcher")
+	_sfx_prime("growl")
+	_sfx_prime("idle_growl")
 	_rng.seed = hash(enemy_id + "_watcher") + spawn_floor * 8431
 	_scan_timer = 0.0
 	_seen_now = false
@@ -247,6 +250,12 @@ func _process(delta: float) -> void:
 	if _fx_windup > 0.0:
 		_fx_windup = maxf(0.0, _fx_windup - delta)
 	var blend: float = _tick_anim_clock(delta)
+	# M6.5 audio (local, rate-limited): prowl growl while hunting (sparser idle growl while patrolling).
+	if alive and _stun_time <= 0.0 and _has_flag(FLAG_VISIBLE):
+		if _windup_remaining >= 0.0 or state_id == STATE_CHASE or state_id == STATE_ATTACK or _searching or state_id == STATE_INVESTIGATE:
+			_sfx_rate("growl", "watcher_stalk_growl", 5.5, -7.5, 1.0, 24.0, 0.05)
+		else:
+			_sfx_rate("idle_growl", "watcher_stalk_growl", 11.0, -11.5, 0.9, 18.0, 0.05)
 	var windup_target: float = 1.0 if ((_windup_remaining >= 0.0 or _fx_windup > 0.0) and alive and _stun_time <= 0.0) else 0.0
 	_windup_pose = RigAnimator.damp(_windup_pose, windup_target, 16.0, delta)
 	_apply_watcher_pose(delta, blend)
@@ -728,15 +737,21 @@ func _on_enemy_event(kind: String, data: Dictionary) -> void:
 	match kind:
 		"windup":
 			_fx_windup = maxf(0.05, _as_float(data.get("duration", WINDUP_TIME), WINDUP_TIME))
+			_sfx_rate("windup", "watcher_stalk_growl", 0.6, -3.5, 1.18, 26.0, 0.04)
 		"attack":
 			_fx_windup = 0.0
 			_fx_swing = 0.28
+			_sfx_play("watcher_attack_swipe", -3.0, 1.0, 26.0, 0.06)
+		"damaged":
+			_sfx_rate("hurt", "watcher_hurt", 0.35, -4.0, 1.0, 24.0, 0.05)
 		"stunned":
 			_fx_windup = 0.0
 			_fx_swing = 0.0
+			_sfx_play("watcher_stun", -4.0, 1.0, 24.0, 0.0)
 		"death":
 			_fx_windup = 0.0
 			_fx_swing = 0.0
+			_sfx_play("watcher_death", -3.5, 1.0, 28.0, 0.0)
 		_:
 			pass
 

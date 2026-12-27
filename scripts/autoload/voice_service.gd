@@ -91,6 +91,15 @@ const CUE_HIJACK_SURGE_DB := -6.0                              # one-shot hijack
 const CUE_STATIC_BED_DB := -20.0                               # quiet static bed under radio speech
 const CUE_STATIC_HIJACK_DB := -12.0                            # soft swell while a hijack is active
 const RADIO_CUE_IDLE_SECONDS := 0.75                           # radio traffic idle timeout
+# Radio bus walkie-talkie coloration (HighPass -> soft-clip Distortion -> LowPass).
+const RADIO_HP_CUTOFF_HZ := 420.0
+const RADIO_HP_RESONANCE := 0.5
+const RADIO_DISTORTION_DRIVE := 0.22
+const RADIO_DISTORTION_PRE_GAIN := -2.0
+const RADIO_DISTORTION_POST_GAIN := -4.0
+const RADIO_DISTORTION_KEEP_HF_HZ := 2200.0
+const RADIO_LP_CUTOFF_HZ := 3000.0
+const RADIO_LP_RESONANCE := 0.5
 
 ## Max audible distance for proximity VOIP (metres). Mimics mirror this value via
 ## `audio_tuning_changed`. Changing it emits `audio_tuning_changed(value)`.
@@ -340,12 +349,15 @@ func _get_raw_input_devices() -> PackedStringArray:
 	return AudioServer.get_output_device_list()
 
 
-## Creates VOIP (dry) and Radio (high-pass + distortion + low-pass static
-## approximation) buses on demand. No-op in headless / without audio hardware.
+## Ensures the dry VOIP bus and the Radio bus (walkie coloration) exist. The bus
+## layout already predefines VOIP and Radio, so this normally only applies the
+## Radio effects; it stays safe when there is no audio hardware (headless dummy
+## AudioServer still hosts the bus layout and effects — no hardware gate here).
 func _setup_audio_buses() -> void:
-	if not _can_use_audio_hardware():
+	if AudioServer.get_bus_index("Master") == -1 and AudioServer.bus_count == 0:
 		return
-	_ensure_bus(VOIP_BUS)
+	if _can_use_audio_hardware():
+		_ensure_bus(VOIP_BUS)
 	_ensure_radio_bus()
 
 
@@ -360,28 +372,37 @@ func _ensure_bus(bus_name: String) -> int:
 	return idx
 
 
+## Returns the "Radio" bus index with its walkie-talkie coloration applied:
+## HighPass (420 Hz / res 0.5) -> Distortion (MODE_CLIP, drive 0.22, pre -2 dB,
+## post -4 dB, keep_hf 2200 Hz) -> LowPass (3000 Hz / res 0.5). If the bus already
+## has effects (pre-configured layout or an earlier call) they are left untouched,
+## so the function is idempotent. Works with the pre-defined layout bus (index 6,
+## 0 effects) as well as a bus created on demand, in headless and hardware runs.
 func _ensure_radio_bus() -> int:
-	var existing: int = AudioServer.get_bus_index(RADIO_BUS)
-	if existing != -1:
-		return existing
-	var idx: int = _ensure_bus(RADIO_BUS)
+	if AudioServer.get_bus_index("Master") == -1 and AudioServer.bus_count == 0:
+		return -1
+	var idx: int = AudioServer.get_bus_index(RADIO_BUS)
+	if idx == -1:
+		idx = _ensure_bus(RADIO_BUS)
+	if idx < 0:
+		return -1
 	if AudioServer.get_bus_effect_count(idx) > 0:
 		return idx
 	# Approximate walkie-talkie static: band-limit, soft clip/distort, then roll off hiss.
 	var high_pass := AudioEffectHighPassFilter.new()
-	high_pass.cutoff_hz = 420.0
-	high_pass.resonance = 0.5
+	high_pass.cutoff_hz = RADIO_HP_CUTOFF_HZ
+	high_pass.resonance = RADIO_HP_RESONANCE
 	AudioServer.add_bus_effect(idx, high_pass)
 	var distortion := AudioEffectDistortion.new()
 	distortion.mode = AudioEffectDistortion.MODE_CLIP
-	distortion.drive = 0.22
-	distortion.pre_gain = -2.0
-	distortion.post_gain = -4.0
-	distortion.keep_hf_hz = 2200.0
+	distortion.drive = RADIO_DISTORTION_DRIVE
+	distortion.pre_gain = RADIO_DISTORTION_PRE_GAIN
+	distortion.post_gain = RADIO_DISTORTION_POST_GAIN
+	distortion.keep_hf_hz = RADIO_DISTORTION_KEEP_HF_HZ
 	AudioServer.add_bus_effect(idx, distortion)
 	var low_pass := AudioEffectLowPassFilter.new()
-	low_pass.cutoff_hz = 3000.0
-	low_pass.resonance = 0.5
+	low_pass.cutoff_hz = RADIO_LP_CUTOFF_HZ
+	low_pass.resonance = RADIO_LP_RESONANCE
 	AudioServer.add_bus_effect(idx, low_pass)
 	return idx
 
@@ -412,8 +433,12 @@ func _ensure_capture_effect() -> AudioEffectCapture:
 
 
 ## Returns the playback bus for a clip, creating the VOIP/Radio buses lazily if the
-## audio hardware became usable after _ready(). Falls back to "Master".
+## audio hardware became usable after _ready(). Radio playback/cue paths always run
+## _ensure_radio_bus() first so the walkie coloration effects are present even when
+## the bus was pre-defined by the layout without effects. Falls back to "Master".
 func _get_playback_bus(bus_name: String) -> String:
+	if bus_name == RADIO_BUS:
+		_ensure_radio_bus()
 	if AudioServer.get_bus_index(bus_name) != -1:
 		return bus_name
 	if _can_use_audio_hardware():

@@ -29,6 +29,9 @@ const FLAG_SPEAKING := 8
 ## Expansion M1: chest lamp lit (Mimic mirrors its copied target's lamp on/off; replicated so
 ## clients toggle the disguise avatar's chest lamp + additive cone). Bit 5 = 16.
 const FLAG_LAMP_ON := 16
+## Expansion M2 / Gloam: the Gloam is currently lit by a player's chest lamp (darkness-blend
+## reveal; replicated so clients brighten its per-instance materials). Bit 6 = 32.
+const FLAG_GLOAM_LIT := 32
 
 # ---- Tuning ----------------------------------------------------------------
 const STATE_SEND_INTERVAL := 0.1
@@ -160,6 +163,8 @@ var _net_gait_speed: float = 0.0
 var _gait_sync_count: int = 0
 ## Cached rest transforms of animated rig parts: node -> {"pos": Vector3, "rot": Vector3}.
 var _rig_rest: Dictionary = {}
+## M6.5 audio: per-actor SFX router (set up by subclasses in _setup_enemy via _sfx_setup).
+var _sfx: ActorSfx = null
 
 
 # ===========================================================================
@@ -468,9 +473,58 @@ func _reset_gait_state() -> void:
 
 
 func _on_gait_step(_count: int) -> void:
-	## Host virtual hook: one or more foot plants just landed (RigAnimator.step_crossed). Reserved
-	## for footstep SFX / noise in a later pass (audio is not wired yet); `_gait_steps` counts them.
+	## Virtual hook: one or more foot plants just landed (RigAnimator.step_crossed). Called on the
+	## host (from _update_host_gait) AND on clients (from _update_client_gait) — i.e. exactly once
+	## per peer — so gait/footstep cues (Listener clicks, Lurker skitter, ...) are deterministic
+	## local SFX hooks. `_gait_steps` counts the plants on every peer.
 	pass
+
+
+# ---- SFX helpers (M6.5 audio: ArtAudio-backed, per-actor router in ActorSfx) ----------------
+
+func _sfx_setup(seed_key: String) -> void:
+	## Creates (or re-owns) this actor's SFX router; deterministic jitter seed from id/floor.
+	if _sfx == null:
+		_sfx = ActorSfx.new(self, seed_key + "|" + str(enemy_id) + "|" + str(spawn_floor))
+	else:
+		_sfx.set_owner(self)
+
+
+func _sfx_pos(height: float = 1.2) -> Vector3:
+	return global_position + Vector3(0.0, height, 0.0) if is_inside_tree() else position + Vector3(0.0, height, 0.0)
+
+
+func _sfx_play(id: String, volume_db: float = -5.0, pitch: float = 1.0, max_distance: float = 24.0, pitch_jitter: float = 0.0, height: float = 1.2) -> bool:
+	## One-shot spatial cue played locally on this peer (unknown ids / caps are suppressed).
+	if _sfx == null:
+		return false
+	return _sfx.play(id, _sfx_pos(height), volume_db, pitch, max_distance, pitch_jitter)
+
+
+func _sfx_rate(key: String, id: String, min_interval: float, volume_db: float = -5.0, pitch: float = 1.0, max_distance: float = 24.0, pitch_jitter: float = 0.0, height: float = 1.2) -> bool:
+	## Rate-limited spatial cue (sparse idle / gait / hurt cues): at most one per `min_interval`.
+	if _sfx == null:
+		return false
+	return _sfx.rate(key, id, min_interval, _sfx_pos(height), volume_db, pitch, max_distance, pitch_jitter)
+
+
+func _sfx_prime(key: String) -> void:
+	## Defers the first rate-limited cue for `key` by a full interval (sparse idle cues start quiet).
+	if _sfx != null:
+		_sfx.prime(key)
+
+
+func _sfx_tick(delta: float) -> void:
+	if _sfx != null:
+		_sfx.tick(delta)
+
+
+func get_sfx_stats() -> Dictionary:
+	## Diagnostics / tests: {"played": {id: count}, "suppressed": {key: count}, "total": n,
+	## "loops_active": [keys], "loop_starts": n, "loop_stops": n, "clock": seconds}.
+	if _sfx == null:
+		return {"played": {}, "suppressed": {}, "total": 0, "loops_active": [], "loop_starts": 0, "loop_stops": 0, "clock": 0.0}
+	return _sfx.stats()
 
 
 func _update_host_gait(delta: float) -> void:
@@ -525,7 +579,12 @@ func _update_client_gait(delta: float, prev_pos: Vector3) -> void:
 		# Foot-locked: the client phase advances by its OWN interpolated displacement. Normal
 		# interpolation lag makes the host phase run slightly ahead, so only a genuine desync
 		# (more than ~140 deg off, e.g. a missed respawn) snaps to the host's replicated phase.
+		var prev_phase_c: float = _gait_phase
 		_gait_phase = RigAnimator.advance_phase(_gait_phase, moved / delta, delta, stride)
+		var crossed_c: int = RigAnimator.step_crossed(prev_phase_c, _gait_phase)
+		if crossed_c > 0:
+			_gait_steps += crossed_c
+			_on_gait_step(crossed_c)
 		var err: float = wrapf(_net_gait_phase - _gait_phase, -PI, PI)
 		if absf(err) > 2.4:
 			_gait_phase = _net_gait_phase
@@ -542,6 +601,7 @@ func _tick_anim_clock(delta: float) -> float:
 	## All peers (called from _process): advances the local pose clock and returns the smoothed
 	## gait blend in [0, 1] (0 = rest/idle when standing, 1 = full stride at walking speed+).
 	_anim_time += delta
+	_sfx_tick(delta)
 	var want: float = clampf(_anim_speed / 1.1, 0.0, 1.0)
 	if _stun_time > 0.0 or not alive or state_id == STATE_STUNNED:
 		want = 0.0

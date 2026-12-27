@@ -2784,6 +2784,9 @@ func apply_hallucination_local(duration: float) -> void:
 	hallucination_started.emit(hallucination_time)
 	if _audio != null and is_instance_valid(_audio):
 		_audio.play_stun()   # robot_stun servo glitch (rate-limited)
+		# Local hallucination audio bed (loop-safe ghost_whisper_bed, 0.25 s fade-in); refreshing
+		# while active extends the timer and refreshes the bed without starting a duplicate loop.
+		_audio.set_whisper_bed(true)
 	if is_inside_tree():
 		var hud: Node = get_tree().get_first_node_in_group("hud")
 		if hud != null and hud.has_method("apply_hallucination"):
@@ -2810,6 +2813,9 @@ func _update_hallucination(delta: float) -> void:
 
 func _reset_camera_effects() -> void:
 	_camera_fx_active = false
+	if is_local_player and _audio != null and is_instance_valid(_audio):
+		# Hallucination ended / local death / restore: stop and free the whisper bed.
+		_audio.set_whisper_bed(false)
 	if camera != null and is_instance_valid(camera):
 		camera.fov = BASE_FOV
 		camera.rotation = Vector3.ZERO
@@ -3123,6 +3129,8 @@ func _rpc_dismembered(source_name: String, duration: float) -> void:
 		# applied yet, the normal death path hides them when it arrives.
 		if alive and _audio != null and is_instance_valid(_audio):
 			_audio.play_stun()   # grabbed / incapacitated (rate-limited; dead victims already powered down)
+		if _audio != null and is_instance_valid(_audio):
+			_audio.set_whisper_bed(false)   # being fed on: hallucination bed is cut off
 		if not alive:
 			if avatar != null and is_instance_valid(avatar):
 				avatar.set_viewmodel_active(false)

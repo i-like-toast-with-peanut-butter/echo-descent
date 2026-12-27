@@ -2010,7 +2010,7 @@ static func test_gloam() -> void:
 	for nn in _node_names(g):
 		if str(nn).begins_with("Gloam_"):
 			gloam_node_count += 1
-	_check("Gloam has 15 articulated nodes (Body, Head, Eyes, Rags, 2 Legs+2 Shins, 2 Arms+2 Forearms+2 Claws; got %d)" % gloam_node_count, gloam_node_count == 15)
+	_check("Gloam has 14 articulated nodes (Body, Head, Eyes, Rags, 2 Legs+2 Shins, 2 Arms+2 Forearms+2 Claws; got %d)" % gloam_node_count, gloam_node_count == 14)
 
 	# ----- silhouette / scale -----
 	var gb := _bounds(g)
@@ -2022,8 +2022,10 @@ static func test_gloam() -> void:
 
 	# ----- materials: dark-blend palette, only E_Gloam emissive -----
 	var gmats := _material_base_names(g)
-	for req_m in ["Gloam_Hide", "Gloam_Rag", "Gloam_Ash", "Gloam_Bone", "Gloam_Claw", "E_Gloam", "M_Rust_Dark", "M_Moss_Dark"]:
+	for req_m in ["Gloam_Hide", "Gloam_Rag", "Gloam_Ash", "Gloam_Bone", "Gloam_Claw", "Gloam_Rust", "Gloam_Moss", "E_Gloam"]:
 		_check("enemy_gloam material %s" % req_m, gmats.has(req_m))
+	_check("enemy_gloam uses only its own dark palette + E_Gloam (8 materials, no foreign bright mats; got %s)" % str(gmats),
+		gmats.size() == 8 and not gmats.has("M_Rust_Dark") and not gmats.has("M_Moss_Dark") and not gmats.has("M_Lichen"))
 	var hide_m := ArtMaterials.find_material(g, "Gloam_Hide") as StandardMaterial3D
 	_check("Gloam_Hide is a near-black matte hide (albedo.v %.3f < 0.12, roughness %.2f >= 0.9)" % [hide_m.albedo_color.v if hide_m != null else 1.0, hide_m.roughness if hide_m != null else 0.0],
 		hide_m != null and hide_m.albedo_color.v < 0.12 and hide_m.roughness >= 0.9 and not hide_m.emission_enabled)
@@ -2080,7 +2082,11 @@ static func test_gloam() -> void:
 	_check("manifest: Gloam_Claw_L parent=Gloam_Forearm_L + wrist pivot", str(m_claw.get("parent", "")) == "Gloam_Forearm_L" and _v3(m_claw.get("pivot_godot", []), Vector3(-0.470, 0.800, -0.470)))
 	_check("manifest: Gloam_Eyes parent=Gloam_Head + pivot (0, 1.935, -0.705)", str(m_eyes.get("parent", "")) == "Gloam_Head" and _v3(m_eyes.get("pivot_godot", []), Vector3(0.0, 1.935, -0.705)))
 	_check("manifest: Gloam_Shin_R parent=Gloam_Leg_R + knee pivot", str(m_shin.get("parent", "")) == "Gloam_Leg_R" and _v3(m_shin.get("pivot_godot", []), Vector3(0.070, 0.590, -0.210)))
-	_check("manifest: enemy_gloam lists 15 nodes", entry.get("objects", []).size() == 15)
+	var rust_m := ArtMaterials.find_material(g, "Gloam_Rust") as StandardMaterial3D
+	var moss_m := ArtMaterials.find_material(g, "Gloam_Moss") as StandardMaterial3D
+	_check("Gloam_Rust / Gloam_Moss dark crust accents stay near-black (v %.3f / %.3f < 0.12)" % [rust_m.albedo_color.v if rust_m != null else 1.0, moss_m.albedo_color.v if moss_m != null else 1.0],
+		rust_m != null and moss_m != null and rust_m.albedo_color.v < 0.12 and moss_m.albedo_color.v < 0.12 and rust_m.albedo_color.r > rust_m.albedo_color.b and moss_m.albedo_color.g > moss_m.albedo_color.r)
+	_check("manifest: enemy_gloam lists 14 nodes", entry.get("objects", []).size() == 14)
 
 	# ----- previews: 4-monster lineup + Gloam hero shot -----
 	for pn in ["preview_enemies.png", "preview_gloam.png"]:
