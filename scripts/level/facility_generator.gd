@@ -79,14 +79,19 @@ const L_BIO := Color(0.32, 0.72, 0.36)
 const L_CRT := Color(0.22, 0.62, 0.44)
 const L_POOL_COLD := Color(0.58, 0.68, 0.64)
 
-# Facility darkness budget (user lighting direction): near-black ambient + dark, thicker fog so
-# corridors read ~1 m with the chest lamp off; rooms stay atmospheric pools. Asserted by tests.
-const FACILITY_AMBIENT_ENERGY := 0.02
-const FACILITY_AMBIENT_COLOR := Color(1.50, 1.65, 1.58)
-const FACILITY_FOG_DENSITY := 0.055
-const FACILITY_FOG_LIGHT_ENERGY := 0.16
-const FACILITY_FOG_COLOR := Color(0.14, 0.17, 0.16)
-const FACILITY_BG_COLOR := Color(0.004, 0.005, 0.005)
+# Facility darkness budget (M6.5 true-darkness pass): with the chest lamp OFF the facility is
+# near-total black - no readable doorway/wall silhouettes, no corridor lights or glimmers; rooms
+# stay as dim local practical pools when you enter them. Asserted by tests + luminance captures.
+const FACILITY_AMBIENT_ENERGY := 0.0035
+const FACILITY_AMBIENT_COLOR := Color(0.30, 0.34, 0.32)
+const FACILITY_FOG_DENSITY := 0.072
+const FACILITY_FOG_LIGHT_ENERGY := 0.012
+const FACILITY_FOG_COLOR := Color(0.035, 0.042, 0.040)
+const FACILITY_BG_COLOR := Color(0.0005, 0.0006, 0.0006)
+const FACILITY_GLOW_INTENSITY := 0.18
+const FACILITY_GLOW_STRENGTH := 0.45
+const FACILITY_GLOW_BLOOM := 0.02
+const FACILITY_GLOW_HDR_THRESHOLD := 1.15
 
 var _box_seq: int = 0
 var _mats: Dictionary = {}
@@ -397,21 +402,21 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 			hero_rooms.append(i)
 
 	# -----------------------------------------------------------------------
-	# 6. Enemies: 4 + floor/2 clamped to 4..10 (floor 1 = 4 ... floor 12+ = 10). Guaranteed
-	#    at least one Mimic, Listener, Lurker and Watcher on every floor; the remaining count
-	#    comes from a seeded round-robin rotation (shallow floors rotate all four evenly,
-	#    deeper floors use a six-slot rotation weighted slightly toward Watcher / Listener).
-	#    Rooms are at least two graph steps away from the start bay (M5 spawn distance), never
-	#    blast-door leaf rooms; distance-1 rooms only if no deeper room exists at all.
+	# 6. Enemies: 5 + floor/2 clamped to 5..10 (floor 1 = 5, floors 2-3 = 6, 4-5 = 7,
+	#    6-7 = 8, 8-9 = 9, floor 10+ = 10 cap). Guaranteed at least one of each of the five
+	#    kinds (mimic, listener, lurker, watcher, gloam) on every floor; extras beyond the
+	#    base five come from a deterministic floor-rotated five-kind cycle (so balanced across
+	#    all kinds - at the 10-enemy cap every floor is 2 of each kind). One shared plan RNG
+	#    stream is kept for all placement; rooms are at least two graph steps away from the
+	#    start bay (M5 spawn distance), never blast-door leaf rooms; distance-1 rooms only if
+	#    no deeper room exists at all.
 	# -----------------------------------------------------------------------
-	var enemy_count: int = clampi(4 + half_floor, 4, 10)
-	var enemy_kinds: Array = ["mimic", "listener", "lurker", "watcher"]
-	var extra_order: Array = ["mimic", "listener", "lurker", "watcher"]
-	if floor_n >= 6:
-		extra_order = ["watcher", "listener", "lurker", "mimic", "watcher", "listener"]
+	var enemy_count: int = clampi(5 + half_floor, 5, 10)
+	var enemy_kinds: Array = ["mimic", "listener", "lurker", "watcher", "gloam"]
+	var extra_order: Array = ["mimic", "listener", "lurker", "watcher", "gloam"]
 	var extra_n: int = enemy_count - enemy_kinds.size()
 	if extra_n > 0:
-		var rot_start: int = rng.randi_range(0, extra_order.size() - 1)
+		var rot_start: int = posmod(floor_n, extra_order.size())
 		for _k in extra_n:
 			enemy_kinds.append(str(extra_order[(rot_start + _k) % extra_order.size()]))
 	_shuffle(rng, enemy_kinds)
@@ -1716,10 +1721,10 @@ func _make_environment() -> Environment:
 	env.fog_sky_affect = 0.0
 	env.fog_aerial_perspective = 0.0
 	env.glow_enabled = true
-	env.glow_intensity = 0.35
-	env.glow_strength = 0.62
-	env.glow_bloom = 0.04
-	env.glow_hdr_threshold = 1.0
+	env.glow_intensity = FACILITY_GLOW_INTENSITY
+	env.glow_strength = FACILITY_GLOW_STRENGTH
+	env.glow_bloom = FACILITY_GLOW_BLOOM
+	env.glow_hdr_threshold = FACILITY_GLOW_HDR_THRESHOLD
 	return env
 
 
@@ -1972,12 +1977,13 @@ func _build_wall_side(structure: Node3D, decor: Node3D, rid: int, side: String, 
 			for gi in 2:
 				var sgn: float = -1.0 if gi == 0 else 1.0
 				_add_box(decor, "DoorHazard_%s_R%02d_%d" % [side, rid, gi], Vector3(c.x, DOOR_HEIGHT + 0.44, z + sgn * (WALL_T * 0.5 + 0.02)), Vector3(DOOR_WIDTH + 0.1, 0.13, 0.03), hazard_mat, false)
-				# Short dim threshold strip only on special rooms / heroes (not normal rooms).
+				# Short worn painted threshold mark on special rooms / heroes (non-emissive: no
+				# glowing doorway outline in the dark).
 				if bool(_geo_room_is_special(rid)):
-					var gmat: Material = _mats["glow_amber"]
+					var gmat: Material = _mats["paint_amber"]
 					if rid == int(_geo_plan.get("exit_room", -1)):
-						gmat = _mats["glow_teal"]
-					_add_box(decor, "DoorLamp_%s_R%02d_%d" % [side, rid, gi], Vector3(c.x, DOOR_HEIGHT + 0.62, z + sgn * (WALL_T * 0.5 + 0.03)), Vector3(0.34, 0.05, 0.025), gmat, false)
+						gmat = _mats["paint_teal"]
+					_add_box(decor, "DoorPaintMark_%s_R%02d_%d" % [side, rid, gi], Vector3(c.x, DOOR_HEIGHT + 0.62, z + sgn * (WALL_T * 0.5 + 0.03)), Vector3(0.34, 0.05, 0.025), gmat, false)
 	else:
 		var x: float = c.x + (-hx if side == "W" else hx)
 		var full_len_z: float = d + WALL_T
@@ -1997,10 +2003,10 @@ func _build_wall_side(structure: Node3D, decor: Node3D, rid: int, side: String, 
 				var sgn2: float = -1.0 if gi2 == 0 else 1.0
 				_add_box(decor, "DoorHazard_%s_R%02d_%d" % [side, rid, gi2], Vector3(x + sgn2 * (WALL_T * 0.5 + 0.02), DOOR_HEIGHT + 0.44, c.z), Vector3(0.03, 0.13, DOOR_WIDTH + 0.1), hazard_mat, false)
 				if bool(_geo_room_is_special(rid)):
-					var gmat2: Material = _mats["glow_amber"]
+					var gmat2: Material = _mats["paint_amber"]
 					if rid == int(_geo_plan.get("exit_room", -1)):
-						gmat2 = _mats["glow_teal"]
-					_add_box(decor, "DoorLamp_%s_R%02d_%d" % [side, rid, gi2], Vector3(x + sgn2 * (WALL_T * 0.5 + 0.03), DOOR_HEIGHT + 0.62, c.z), Vector3(0.025, 0.05, 0.34), gmat2, false)
+						gmat2 = _mats["paint_teal"]
+					_add_box(decor, "DoorPaintMark_%s_R%02d_%d" % [side, rid, gi2], Vector3(x + sgn2 * (WALL_T * 0.5 + 0.03), DOOR_HEIGHT + 0.62, c.z), Vector3(0.025, 0.05, 0.34), gmat2, false)
 
 
 func _geo_room_is_special(rid: int) -> bool:
@@ -2641,12 +2647,12 @@ func _build_corridor(corridors: Node3D, decor: Node3D, lights_root: Node3D, edge
 	var cpos: Vector3 = mid + latv * (-0.94)
 	_add_box(decor, "%s_Cable" % cname, Vector3(cpos.x, 2.64, cpos.z), csz, _mats["rubber"], false)
 
-		# Ceiling fixtures are ALL dead: dark, unpowered lenses (emissive 0.13-0.18, no Omni/Spot
-	# lights) so corridors have zero live lights. With the chest lamp off a corridor reads only
-	# ~1 m of near-black ambient; the lamp reveals a tight line down the corridor.
+	# Ceiling fixtures are ALL dead: barely-visible unpowered lenses (emissive 0.014-0.028) and
+	# ZERO Omni/Spot lights in corridors. With the chest lamp off the corridor is total blackout
+	# (no ceiling/door/wall outlines); the lamp reveals a tight line down the corridor.
 	var fixture_count: int = clampi(int(round(clen / 4.4)), 1, 4)
-	var dead_lens: StandardMaterial3D = _emissive_mat(Color(0.56, 0.64, 0.56), 0.13, Color(0.05, 0.055, 0.05))
-	var dim_lens: StandardMaterial3D = _emissive_mat(Color(0.60, 0.68, 0.60), 0.18, Color(0.06, 0.065, 0.06))
+	var dead_lens: StandardMaterial3D = _emissive_mat(Color(0.56, 0.64, 0.56), 0.014, Color(0.025, 0.027, 0.025))
+	var dim_lens: StandardMaterial3D = _emissive_mat(Color(0.60, 0.68, 0.60), 0.028, Color(0.032, 0.035, 0.032))
 	var glimmer_slot: int = fixture_count / 2
 	for fi in fixture_count:
 		var f_along: float = 0.0
@@ -2657,28 +2663,6 @@ func _build_corridor(corridors: Node3D, decor: Node3D, lights_root: Node3D, edge
 		var fixture := _add_art(decor, "ceiling_light", Vector3(fpos.x, ch - 0.015, fpos.z), fx_rot, 0.86, "CorrFixture")
 		if fixture != null:
 			_replace_model_mat(fixture, "E_White", dim_lens if fi == glimmer_slot else dead_lens)
-	# At most one tiny dying emergency glimmer on every 3rd corridor (0.07 energy, 1.4 m range): a
-	# ~1 m halo around the dead fixture so the corridor is barely readable with the lamp off. No
-	# real corridor illumination is created anywhere else.
-	if idx % 3 == 0:
-		var g_along: float = 0.0
-		if fixture_count > 1:
-			g_along = lerpf(-clen * 0.5 + 1.4, clen * 0.5 - 1.4, float(glimmer_slot) / float(fixture_count - 1))
-		var gl := OmniLight3D.new()
-		gl.name = "CorrDyingLight_%02d" % idx
-		gl.position = mid + util * g_along + Vector3(0.0, ch - 0.2, 0.0)
-		gl.light_color = Color(0.70, 0.78, 0.66)
-		gl.light_energy = 0.07
-		gl.omni_range = 1.4
-		gl.omni_attenuation = 1.8
-		gl.shadow_enabled = false
-		gl.set_meta("bunker_base_energy", 0.07)
-		gl.set_meta("bunker_flicker", 0.35)
-		gl.set_meta("bunker_pulse", 0.12)
-		gl.set_meta("bunker_pulse_speed", 2.6)
-		gl.set_meta("bunker_phase", 0.7)
-		gl.set_meta("bunker_seed", idx * 31 + 5)
-		lights_root.add_child(gl)
 
 # Corridor grime: puddles, moss clumps at wall bases, occasional wall vent.
 	var crng := _local_rng("corridor:%d:%d:%d" % [int(_geo_plan.get("seed", 0)), int(_geo_plan.get("floor", 1)), idx])

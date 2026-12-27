@@ -22,9 +22,9 @@ const FONT_DIR := "res://assets/fonts/"
 ## Every model shipped with the art pack (id == file stem == res://assets/models/<id>.glb).
 const MODEL_IDS: Array[String] = [
 	# characters / enemies (three old-robot chassis variants of the operator: recon / bulwark / searcher;
-	# blind eyeless Listener + sighted Watcher hunter + Lurker crawler + Mimic tell prop)
+	# blind eyeless Listener + sighted Watcher hunter + Gloam darkness stalker + Lurker crawler + Mimic tell prop)
 	"operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_watcher",
-	"enemy_lurker", "mimic_tell_eye",
+	"enemy_lurker", "enemy_gloam", "mimic_tell_eye",
 	# hub / facility kit
 	"terminal_hub", "terminal_vending", "console_coop", "supply_cache", "elevator_arch",
 	"blast_door", "blast_door_frame", "override_panel", "crate_lab_a", "crate_lab_b",

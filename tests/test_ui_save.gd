@@ -5132,9 +5132,20 @@ func _probe_ui_audio() -> void:
 				extra += " visible=" + str(n.get("visible"))
 			print("[dbg] input node: ", n.get_path(), " (", n.get_class(), ") in=", n.is_processing_input(), " unhandled=", n.is_processing_unhandled_input(), extra)
 	var dbg_mm: Node = root.get_node_or_null("MainMenu")
-	print("[dbg] MainMenu busy=", dbg_mm.get("_busy") if dbg_mm != null else "<none>", " paused=", paused, " root_children=", root.get_child_count())
+	print("[dbg] MainMenu busy=", dbg_mm.get("_busy") if dbg_mm != null else "<none>", " paused=", paused, " root_children=", root.get_child_count(), " focus_owner=", root.gui_get_focus_owner())
+	for ch in root.get_children():
+		var line: String = "  root child: %s (%s) visible=%s" % [ch.name, ch.get_class(), str(ch.get("visible")) if "visible" in ch else "n/a"]
+		if ch is Window:
+			line += " window_focus=" + str((ch as Window).gui_get_focus_owner())
+		if ch is CanvasLayer:
+			for cc in ch.get_children():
+				if cc is Control and cc.has_method("is_open"):
+					line += " [%s open=%s vis=%s]" % [cc.name, str(cc.call("is_open")), str(cc.visible)]
+		print(line)
+	var dbg_ev_esc: bool = false
 	await _push_escape()
-	print("[dbg] after esc: MainMenu busy=", dbg_mm.get("_busy") if dbg_mm != null else "<none>", " modal=", hub.call("is_modal_open"))
+	await _frames(2)
+	print("[dbg] after esc: modal=", hub.call("is_modal_open"), " handled_now=", root.is_input_handled())
 	_check(UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_count("ui_modal_close") == 1 and UIArt.ui_sfx_count("ui_modal_open") == 0 and not bool(hub.call("is_modal_open")) and _block_count(gs) == 0, "M6.5 audio: Esc-closing a hub modal plays ui_click + one ui_modal_close (click=%d close=%d open=%d modal=%s blocks=%d)" % [UIArt.ui_sfx_count("ui_click"), UIArt.ui_sfx_count("ui_modal_close"), UIArt.ui_sfx_count("ui_modal_open"), str(hub.call("is_modal_open")), _block_count(gs)])
 	hub.set_process(false)
 	hub.call("_step_modal_fx", 0.5)

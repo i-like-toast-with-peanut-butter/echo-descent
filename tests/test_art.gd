@@ -36,6 +36,7 @@ const SIZE_RANGES := {
 	"enemy_listener": [Vector3(1.18, 1.9, 1.6), Vector3(1.45, 2.1, 1.86)],
 	"enemy_watcher": [Vector3(0.85, 1.9, 0.6), Vector3(1.4, 2.3, 1.1)],
 	"enemy_lurker": [Vector3(1.0, 1.0, 1.6), Vector3(1.6, 1.4, 2.1)],
+	"enemy_gloam": [Vector3(0.95, 1.95, 0.78), Vector3(1.5, 2.35, 1.45)],
 	"mimic_tell_eye": [Vector3(0.35, 0.2, 0.08), Vector3(0.65, 0.45, 0.25)],
 	"terminal_hub": [Vector3(1.0, 1.55, 0.6), Vector3(1.3, 1.9, 0.9)],
 	"terminal_vending": [Vector3(0.95, 1.85, 0.7), Vector3(1.2, 2.05, 1.05)],
@@ -93,6 +94,7 @@ static func run_all() -> Dictionary:
 	test_audio_pack()
 	test_articulated_rigs()
 	test_rig_animator()
+	test_gloam()
 	test_repo_hygiene_and_sizes()
 	var failures_copy: Array[String] = []
 	for f in _failures:
@@ -112,7 +114,7 @@ static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
 		"test_operator_chassis_variants", "test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
 		"test_hub_round_computer", "test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
-		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_articulated_rigs", "test_rig_animator", "test_repo_hygiene_and_sizes"]
+		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_articulated_rigs", "test_rig_animator", "test_gloam", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -222,10 +224,10 @@ static func _read_u32_le(bytes: PackedByteArray, off: int) -> int:
 
 static func test_library_api() -> void:
 	var ids := ArtLibrary.model_ids()
-	_check("ArtLibrary.model_ids has 45 assets", ids.size() == 45)
+	_check("ArtLibrary.model_ids has 46 assets", ids.size() == 46)
 	_check("M1: item_flashlight removed from model_ids", not ids.has("item_flashlight"))
-	_check("art pack lists enemy_watcher + blind-redesigned enemy_listener", ids.has("enemy_watcher") and ids.has("enemy_listener"))
-	for required in ["operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_watcher", "enemy_lurker", "terminal_hub", "terminal_vending",
+	_check("art pack lists enemy_watcher + blind-redesigned enemy_listener + enemy_gloam", ids.has("enemy_watcher") and ids.has("enemy_listener") and ids.has("enemy_gloam"))
+	for required in ["operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_watcher", "enemy_lurker", "enemy_gloam", "terminal_hub", "terminal_vending",
 			"console_coop", "supply_cache", "elevator_arch", "blast_door", "override_panel", "lab_tank",
 			"hub_signal_dish", "hub_generator", "hub_console_bank", "hub_round_computer", "hero_reactor_turbine",
 			"hero_culture_tank_broken", "fp_hand_r", "fp_hand_l", "item_walkie_talkie", "item_power_cell",
@@ -327,6 +329,7 @@ static func test_dimensions() -> void:
 		"enemy_lurker": ["Eye_Violet"],
 		"enemy_listener": ["E_Bio_Green"],
 		"enemy_watcher": ["E_Gaze_Amber", "E_Cyan", "E_Bio_Green"],
+		"enemy_gloam": ["E_Gloam"],
 		"supply_cache": ["E_Cyan", "E_Amber", "E_Green"],
 		"elevator_arch": ["E_Cyan", "E_Amber", "E_Red"],
 		"hero_reactor_turbine": ["E_Red"],
@@ -476,7 +479,7 @@ static func test_operator_chassis_variants() -> void:
 	_check("operator_model_id accepts full model id", ArtLibrary.operator_model_id("operator_body_bulwark") == "operator_body_bulwark")
 	_check("operator_model_id unknown -> recon", ArtLibrary.operator_model_id("definitely_not_a_chassis") == "operator_body" and ArtLibrary.operator_model_id("") == "operator_body")
 	var ids := ArtLibrary.model_ids()
-	_check("model_ids lists both variants (45 total)", ids.size() == 45 and ids.has("operator_body_bulwark") and ids.has("operator_body_searcher"))
+	_check("model_ids lists both variants (46 total)", ids.size() == 46 and ids.has("operator_body_bulwark") and ids.has("operator_body_searcher"))
 	var vm_b := ArtLibrary.operator_model("bulwark")
 	_check("operator_model('bulwark') loads bulwark GLB", vm_b != null and str(vm_b.name) == "operator_body_bulwark")
 	if vm_b != null:
@@ -1530,7 +1533,7 @@ static func test_atmosphere_helpers() -> void:
 # ---------------------------------------------------------------------------
 
 const AUDIO_DIR := "res://assets/audio/"
-const AUDIO_EXPECT_IDS := 123
+const AUDIO_EXPECT_IDS := 129
 const AUDIO_EXPECT_LOOPS := 15
 
 ## Boot ids from Phase 1 (ids unchanged; re-rendered at 16 kHz with crossfaded loops).
@@ -1553,7 +1556,7 @@ const AUDIO_CAT_VOLUME := {
 	"monsters": -5.0, "ui": -8.0, "ambience": -14.0, "music": -10.0,
 }
 const AUDIO_CAT_COUNTS := {
-	"boot": 10, "footsteps": 16, "player": 6, "items": 12, "radio": 7, "world": 23, "monsters": 25,
+	"boot": 10, "footsteps": 16, "player": 6, "items": 12, "radio": 7, "world": 23, "monsters": 31,
 	"ui": 8, "ambience": 14, "music": 2,
 }
 
@@ -1590,7 +1593,7 @@ static func _audio_expected_category(id: String) -> String:
 		return "radio"
 	if id.begins_with("ui_"):
 		return "ui"
-	if id.begins_with("mimic_") or id.begins_with("listener_") or id.begins_with("watcher_") or id.begins_with("lurker_"):
+	if id.begins_with("mimic_") or id.begins_with("listener_") or id.begins_with("watcher_") or id.begins_with("lurker_") or id.begins_with("gloam_"):
 		return "monsters"
 	if id == "amb_chase_tension_loop" or id == "amb_airlock_relief_loop":
 		return "music"
@@ -1602,7 +1605,7 @@ static func _audio_expected_category(id: String) -> String:
 static func test_audio_pack() -> void:
 	var ids := ArtAudio.ids()
 	var loops := ArtAudio.loop_safe_ids()
-	_check("ArtAudio.ids lists all 123 sounds (got %d)" % ids.size(), ids.size() == AUDIO_EXPECT_IDS and ArtAudio.SOUND_IDS.size() == AUDIO_EXPECT_IDS)
+	_check("ArtAudio.ids lists all 129 sounds (got %d)" % ids.size(), ids.size() == AUDIO_EXPECT_IDS and ArtAudio.SOUND_IDS.size() == AUDIO_EXPECT_IDS)
 	_check("ArtAudio.loop_safe_ids lists 15 loops (got %d)" % loops.size(), loops.size() == AUDIO_EXPECT_LOOPS and ArtAudio.LOOP_SAFE_IDS.size() == AUDIO_EXPECT_LOOPS)
 	_check("ArtAudio has no duplicate ids", _audio_unique_count(ids) == ids.size())
 	# headless default layout (default_bus_layout.tres) exposes the routing buses
@@ -1728,12 +1731,22 @@ static func test_audio_pack() -> void:
 		_check("%s ArtAudio.stream is AudioStreamWAV 16 kHz mono 16-bit" % id, stw != null and stw.mix_rate == 16000 and not stw.stereo and stw.format == AudioStreamWAV.FORMAT_16_BITS)
 		_check("%s ArtAudio.has_sound true" % id, ArtAudio.has_sound(id))
 	_check("every id has a WAV file (missing: %s)" % str(missing_wavs), missing_wavs.is_empty())
-	_check("sound pack total lean (%.0f KB < 15 MB; 123 files)" % (total_bytes / 1024.0), total_bytes > 3000 * 1024 and total_bytes < 15 * 1024 * 1024)
+	_check("sound pack total lean (%.0f KB < 15 MB; 129 files)" % (total_bytes / 1024.0), total_bytes > 3000 * 1024 and total_bytes < 15 * 1024 * 1024)
 	_check("loop-safe ids flagged: %d == %d" % [loop_count_flag, AUDIO_EXPECT_LOOPS], loop_count_flag == AUDIO_EXPECT_LOOPS)
 	for cat in AUDIO_CAT_COUNTS.keys():
 		_check("category '%s' has %d ids (got %d)" % [cat, int(AUDIO_CAT_COUNTS[cat]), int(cat_counts.get(cat, 0))], int(cat_counts.get(cat, 0)) == int(AUDIO_CAT_COUNTS[cat]))
 		_check("category_ids('%s') matches count" % cat, ArtAudio.category_ids(cat).size() == int(AUDIO_CAT_COUNTS[cat]))
 	_check("ids() covers every category exactly", int(cat_counts.size()) == AUDIO_CAT_COUNTS.size())
+
+	# ----- The Gloam: 6 one-click-style monster one-shots (SFX bus, -5 dB, not loop-safe) -----
+	var gloam_ids := ["gloam_wander_moan", "gloam_stalk_whisper", "gloam_attack", "gloam_hurt", "gloam_stun", "gloam_death"]
+	var gloam_ok := true
+	for gid in gloam_ids:
+		if not ids.has(gid) or ArtAudio.category(gid) != "monsters" or ArtAudio.bus_for(gid) != "SFX" or not is_equal_approx(ArtAudio.default_volume_db(gid), -5.0) or ArtAudio.is_loop_safe(gid) or not FileAccess.file_exists(AUDIO_DIR + gid + ".wav"):
+			gloam_ok = false
+			_check("gloam audio id valid: %s" % gid, false)
+	_check("6 Gloam audio ids present, category monsters, SFX bus, -5 dB, one-shots (not loop-safe)", gloam_ok and gloam_ids.size() == 6)
+	_check("monsters category now has 31 ids (25 + 6 Gloam)", ArtAudio.category_ids("monsters").size() == 31 and ArtAudio.category_ids("monsters").has("gloam_death"))
 
 	# ----- representative bus / category / trim spot checks -----
 	_check("ui_click -> UI bus, -8 dB", ArtAudio.category("ui_click") == "ui" and ArtAudio.bus_for("ui_click") == ("UI" if _audio_bus_exists("UI") else "Master") and is_equal_approx(ArtAudio.default_volume_db("ui_click"), -8.0))
@@ -1888,7 +1901,7 @@ static func test_audio_pack() -> void:
 	_check("assets/audio has no stray non-WAV/import files (%s)" % str(bad_files), bad_files.is_empty())
 	# docs mention the complete pack / registry / bus routing
 	var art_doc := FileAccess.get_file_as_string("res://ART_DIRECTION.md")
-	_check("ART_DIRECTION.md documents the complete 123-sound pack", art_doc.contains("123") and art_doc.contains("LOOP_SAFE_IDS") and art_doc.contains("play_spatial") and art_doc.contains("amb_chase_tension_loop") and art_doc.contains("bus_for"))
+	_check("ART_DIRECTION.md documents the complete 129-sound pack", art_doc.contains("129") and art_doc.contains("LOOP_SAFE_IDS") and art_doc.contains("play_spatial") and art_doc.contains("amb_chase_tension_loop") and art_doc.contains("bus_for"))
 	var sheet_abs := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_sound_pack.png")
 	_check("waveform contact sheet preview exists (preview_sound_pack.png)", FileAccess.file_exists(sheet_abs))
 	if FileAccess.file_exists(sheet_abs):
@@ -1896,7 +1909,7 @@ static func test_audio_pack() -> void:
 		_check("preview_sound_pack.png 1600x1000 PNG sane size (%.1f KB)" % (shb.size() / 1024.0), shb.size() > 20000 and shb.size() < 400000 and _read_u32_be(shb, 16) == 1600 and _read_u32_be(shb, 20) == 1000)
 	_check("audio_sheet.py generator present", FileAccess.file_exists("res://tools/art/audio_sheet.py"))
 	var audio_readme := FileAccess.get_file_as_string("res://tools/art/README.md")
-	_check("tools/art/README.md documents audio generators + ArtAudio registry", audio_readme.contains("audio_sfx.py") and audio_readme.contains("audio_ambience.py") and audio_readme.contains("LOOP_SAFE_IDS") and audio_readme.contains("123"))
+	_check("tools/art/README.md documents audio generators + ArtAudio registry", audio_readme.contains("audio_sfx.py") and audio_readme.contains("audio_ambience.py") and audio_readme.contains("LOOP_SAFE_IDS") and audio_readme.contains("129"))
 
 
 static func _audio_unique_count(arr: PackedStringArray) -> int:
@@ -1936,6 +1949,157 @@ static func _audio_orphan_wavs(ids: PackedStringArray) -> Array[String]:
 		fn = adir.get_next()
 	adir.list_dir_end()
 	return out
+
+
+# ---------------------------------------------------------------------------
+# 20. Milestone 6.5 roster expansion: The Gloam (enemy_gloam) - original darkness stalker
+# ---------------------------------------------------------------------------
+
+static func test_gloam() -> void:
+	var g := ArtLibrary.model("enemy_gloam")
+	_check("enemy_gloam loads", g != null)
+	if g == null:
+		return
+	var manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(MANIFEST_PATH))
+	var entry: Dictionary = {}
+	if manifest is Dictionary:
+		var assets_d: Dictionary = (manifest as Dictionary).get("assets", {})
+		_check("art manifest now lists 46 assets (got %d)" % assets_d.size(), assets_d.size() == 46)
+		if assets_d.has("enemy_gloam"):
+			entry = assets_d["enemy_gloam"] as Dictionary
+	_check("manifest contains enemy_gloam (category enemy)", not entry.is_empty() and str((entry.get("meta", {}) as Dictionary).get("category", "")) == "enemy")
+	if not entry.is_empty():
+		var mtris := int(entry.get("tris", 0))
+		var mbytes := int(entry.get("size_bytes", 0))
+		_check("enemy_gloam tri budget 9,000-16,000 (got %d)" % mtris, mtris >= 9000 and mtris <= 16000)
+		_check("enemy_gloam GLB compact < 500 KB (%.0f KB)" % (mbytes / 1024.0), mbytes > 150000 and mbytes < 500 * 1024)
+		var mb: Dictionary = entry.get("bounds_godot", {}) as Dictionary
+		var ms: Array = mb.get("size", []) as Array
+		_check("enemy_gloam manifest bounds sane (%.2f x %.2f x %.2f)" % [float(ms[0]), float(ms[1]), float(ms[2])],
+			ms.size() == 3 and float(ms[0]) >= 0.95 and float(ms[0]) <= 1.5 and float(ms[1]) >= 1.95 and float(ms[1]) <= 2.35 and float(ms[2]) >= 0.78 and float(ms[2]) <= 1.45)
+
+	# ----- articulated hierarchy: parents + world pivots (Godot coords, origin feet centre) -----
+	var body := _rig_node(g, "Gloam_Body", "", Vector3.ZERO)
+	var head := _rig_node(g, "Gloam_Head", "Gloam_Body", Vector3(0.0, 1.620, -0.335))
+	var eyes := _rig_node(g, "Gloam_Eyes", "Gloam_Head", Vector3(0.0, 1.935, -0.705))
+	_rig_mesh(_rig_node(g, "Gloam_Rags", "Gloam_Body", Vector3(0.0, 1.860, -0.060), 0.015), "Gloam_Rags")
+	_rig_mesh(head, "Gloam_Head")
+	_rig_mesh(eyes, "Gloam_Eyes")
+	if head != null:
+		_check("Gloam_Head neck pivot y in 1.55-1.65 (%.3f)" % _abs_pos(head).y, _abs_pos(head).y >= 1.55 and _abs_pos(head).y <= 1.65)
+	for sd in [["L", -1.0], ["R", 1.0]]:
+		var side: String = str(sd[0])
+		var sx: float = float(sd[1])
+		var leg := _rig_node(g, "Gloam_Leg_" + side, "Gloam_Body", Vector3(sx * 0.140, 1.045, 0.0))
+		_rig_mesh(leg, "Gloam_Leg_" + side)
+		var shin := _rig_node(g, "Gloam_Shin_" + side, "Gloam_Leg_" + side, Vector3(sx * 0.070, 0.590, -0.210))
+		_rig_mesh(shin, "Gloam_Shin_" + side)
+		var arm := _rig_node(g, "Gloam_Arm_" + side, "Gloam_Body", Vector3(sx * 0.300, 1.800, -0.220))
+		_rig_mesh(arm, "Gloam_Arm_" + side)
+		var fore := _rig_node(g, "Gloam_Forearm_" + side, "Gloam_Arm_" + side, Vector3(sx * 0.455, 1.310, -0.290))
+		_rig_mesh(fore, "Gloam_Forearm_" + side)
+		var claw := _rig_node(g, "Gloam_Claw_" + side, "Gloam_Forearm_" + side, Vector3(sx * 0.470, 0.800, -0.470))
+		_rig_mesh(claw, "Gloam_Claw_" + side)
+		if shin != null:
+			var sb := _rig_world_bounds(shin)
+			_check("Gloam_Shin_%s carries the foot + splayed claws to the floor (min y %.3f, max y %.2f)" % [side, sb.position.y, sb.end.y], sb.position.y >= -0.03 and sb.position.y <= 0.05 and sb.end.y > 0.45)
+		if claw != null:
+			var cb := _rig_world_bounds(claw)
+			_check("Gloam_Claw_%s hooked claws dangle toward the floor (lowest y %.2f < 0.42, tips below wrist 0.80)" % [side, cb.position.y], cb.position.y < 0.42 and cb.position.y > 0.15 and cb.end.y > 0.68)
+	var gloam_node_count := 0
+	for nn in _node_names(g):
+		if str(nn).begins_with("Gloam_"):
+			gloam_node_count += 1
+	_check("Gloam has 15 articulated nodes (Body, Head, Eyes, Rags, 2 Legs+2 Shins, 2 Arms+2 Forearms+2 Claws; got %d)" % gloam_node_count, gloam_node_count == 15)
+
+	# ----- silhouette / scale -----
+	var gb := _bounds(g)
+	_check("Gloam silhouette 1.0-1.5 wide, 2.0-2.3 tall, depth <= 1.4 (%.2f x %.2f x %.2f)" % [gb.size.x, gb.size.y, gb.size.z],
+		gb.size.x >= 1.0 and gb.size.x <= 1.5 and gb.size.y >= 2.0 and gb.size.y <= 2.3 and gb.size.z <= 1.4 and gb.size.z >= 0.7)
+	_check("Gloam feet planted at y ~ 0 (min y %.3f)" % gb.position.y, gb.position.y >= -0.03 and gb.position.y <= 0.05)
+	_check("Gloam total triangles 9,000-16,000 (got %d)" % ArtLibrary.count_triangles(g), ArtLibrary.count_triangles(g) >= 9000 and ArtLibrary.count_triangles(g) <= 16000)
+	_check("Gloam GLB on disk < 500 KB and matches manifest tris", (int(entry.get("tris", 0)) == ArtLibrary.count_triangles(g)) and _file_size(ProjectSettings.globalize_path(MODELS_DIR + "enemy_gloam.glb")) < 500 * 1024)
+
+	# ----- materials: dark-blend palette, only E_Gloam emissive -----
+	var gmats := _material_base_names(g)
+	for req_m in ["Gloam_Hide", "Gloam_Rag", "Gloam_Ash", "Gloam_Bone", "Gloam_Claw", "E_Gloam", "M_Rust_Dark", "M_Moss_Dark"]:
+		_check("enemy_gloam material %s" % req_m, gmats.has(req_m))
+	var hide_m := ArtMaterials.find_material(g, "Gloam_Hide") as StandardMaterial3D
+	_check("Gloam_Hide is a near-black matte hide (albedo.v %.3f < 0.12, roughness %.2f >= 0.9)" % [hide_m.albedo_color.v if hide_m != null else 1.0, hide_m.roughness if hide_m != null else 0.0],
+		hide_m != null and hide_m.albedo_color.v < 0.12 and hide_m.roughness >= 0.9 and not hide_m.emission_enabled)
+	var rag_m := ArtMaterials.find_material(g, "Gloam_Rag") as StandardMaterial3D
+	_check("Gloam_Rag is darker matte rag (albedo.v %.3f < 0.12, roughness %.2f >= 0.9)" % [rag_m.albedo_color.v if rag_m != null else 1.0, rag_m.roughness if rag_m != null else 0.0],
+		rag_m != null and rag_m.albedo_color.v < 0.12 and rag_m.roughness >= 0.9 and not rag_m.emission_enabled)
+	var bone_m := ArtMaterials.find_material(g, "Gloam_Bone") as StandardMaterial3D
+	_check("Gloam_Bone is dark slate (not bright white): albedo.v %.3f < 0.12, blue >= red" % (bone_m.albedo_color.v if bone_m != null else 1.0),
+		bone_m != null and bone_m.albedo_color.v < 0.12 and bone_m.albedo_color.b >= bone_m.albedo_color.r and not bone_m.emission_enabled)
+	var claw_m := ArtMaterials.find_material(g, "Gloam_Claw") as StandardMaterial3D
+	_check("Gloam_Claw is near-black (albedo.v %.3f < 0.12)" % (claw_m.albedo_color.v if claw_m != null else 1.0), claw_m != null and claw_m.albedo_color.v < 0.12 and not claw_m.emission_enabled)
+	var bright_em: Array[String] = []
+	var not_dark: Array[String] = []
+	for mm in gmats:
+		var sm := ArtMaterials.find_material(g, mm) as StandardMaterial3D
+		if sm == null:
+			continue
+		if mm == "E_Gloam":
+			continue
+		if sm.emission_enabled and sm.emission_energy_multiplier > 0.001:
+			bright_em.append("%s(%.2f)" % [mm, sm.emission_energy_multiplier])
+		if sm.albedo_color.v >= 0.12:
+			not_dark.append("%s(v=%.3f)" % [mm, sm.albedo_color.v])
+	_check("only E_Gloam is emissive on the Gloam (no glowing veins/parts; found %s)" % str(bright_em), bright_em.is_empty())
+	_check("every non-E_Gloam Gloam material is near-black (v < 0.12; bright=%s)" % str(not_dark), not_dark.is_empty())
+	var eg := ArtMaterials.find_material(g, "E_Gloam") as StandardMaterial3D
+	var eye_energy := _emission_energy_of(g, "E_Gloam")
+	_check("E_Gloam emissive with low base energy ~0.15 (0.08-0.35; got %.3f) so code can raise it to ~2.8" % eye_energy, eg != null and eg.emission_enabled and eye_energy >= 0.08 and eye_energy <= 0.35)
+	_check("E_Gloam emission is a cold pale cyan-white (g >= r, b >= r, all > 0.5; colour %s)" % str(eg.emission if eg != null else Color.BLACK), eg != null and eg.emission.g > 0.5 and eg.emission.b > 0.5 and eg.emission.g >= eg.emission.r and eg.emission.b >= eg.emission.r)
+	_check("E_Gloam base albedo is pale grey (v %.2f >= 0.3)" % (eg.albedo_color.v if eg != null else 0.0), eg != null and eg.albedo_color.v >= 0.3)
+	# eyes node = E_Gloam only; no Eye_*/Gaze material names that could confuse the Listener zero-eye checks
+	if eyes != null:
+		var em := _material_base_names(eyes)
+		_check("Gloam_Eyes carries E_Gloam only (%s)" % str(em), em.size() == 1 and em[0] == "E_Gloam")
+		_check("Gloam_Eyes has real geometry (%d tris)" % ArtLibrary.count_triangles(eyes), ArtLibrary.count_triangles(eyes) >= 120)
+	var bad_mats: Array[String] = []
+	for mm in gmats:
+		var ml := mm.to_lower()
+		if ml.begins_with("eye") or ml.find("gaze") >= 0:
+			bad_mats.append(mm)
+	_check("no Eye_*/Gaze materials on Gloam (found %s)" % str(bad_mats), bad_mats.is_empty())
+	var eye_nodes: Array[String] = []
+	for nn in _node_names(g):
+		if str(nn).to_lower().find("eye") >= 0:
+			eye_nodes.append(str(nn))
+	_check("the only 'eye' node on the Gloam is Gloam_Eyes (%s)" % str(eye_nodes), eye_nodes == ["Gloam_Eyes"])
+	# rest-pose neutrality: model faces -Z (brow / eye cluster forward of the neck pivot)
+	if eyes != null:
+		_check("Gloam faces -Z (eye cluster is forward of the neck pivot, z %.3f < %.3f)" % [_abs_pos(eyes).z, _abs_pos(head).z if head != null else 0.0], _abs_pos(eyes).z < (_abs_pos(head).z if head != null else 0.0) - 0.2)
+	# manifest hierarchy fields
+	var m_claw := _manifest_obj(entry, "Gloam_Claw_L")
+	var m_eyes := _manifest_obj(entry, "Gloam_Eyes")
+	var m_shin := _manifest_obj(entry, "Gloam_Shin_R")
+	_check("manifest: Gloam_Claw_L parent=Gloam_Forearm_L + wrist pivot", str(m_claw.get("parent", "")) == "Gloam_Forearm_L" and _v3(m_claw.get("pivot_godot", []), Vector3(-0.470, 0.800, -0.470)))
+	_check("manifest: Gloam_Eyes parent=Gloam_Head + pivot (0, 1.935, -0.705)", str(m_eyes.get("parent", "")) == "Gloam_Head" and _v3(m_eyes.get("pivot_godot", []), Vector3(0.0, 1.935, -0.705)))
+	_check("manifest: Gloam_Shin_R parent=Gloam_Leg_R + knee pivot", str(m_shin.get("parent", "")) == "Gloam_Leg_R" and _v3(m_shin.get("pivot_godot", []), Vector3(0.070, 0.590, -0.210)))
+	_check("manifest: enemy_gloam lists 15 nodes", entry.get("objects", []).size() == 15)
+
+	# ----- previews: 4-monster lineup + Gloam hero shot -----
+	for pn in ["preview_enemies.png", "preview_gloam.png"]:
+		var pp := ProjectSettings.globalize_path(PREVIEWS_DIR + pn)
+		_check("Gloam preview exists: %s" % pn, FileAccess.file_exists(pp))
+		if FileAccess.file_exists(pp):
+			var pb := FileAccess.get_file_as_bytes(pp)
+			var pw := _read_u32_be(pb, 16)
+			var ph := _read_u32_be(pb, 20)
+			_check("%s resolution sane (%dx%d)" % [pn, pw, ph], pw >= 800 and pw <= 1600 and ph >= 450 and ph <= 1000)
+			if pn == "preview_gloam.png":
+				_check("preview_gloam.png is 1440x810 (%dx%d)" % [pw, ph], pw == 1440 and ph == 810)
+			_check("%s size sane (%.1f KB)" % [pn, pb.size() / 1024.0], pb.size() > 50000 and pb.size() < 1.8 * 1048576.0)
+	# docs mention The Gloam + materials
+	var art_doc := FileAccess.get_file_as_string("res://ART_DIRECTION.md")
+	_check("ART_DIRECTION.md documents The Gloam (enemy_gloam, Gloam_* nodes/materials, E_Gloam reveal, preview_gloam.png)",
+		art_doc.contains("enemy_gloam") and art_doc.contains("Gloam_Hide") and art_doc.contains("Gloam_Eyes") and art_doc.contains("E_Gloam") and art_doc.contains("preview_gloam.png") and art_doc.contains("Gloam_Claw_L"))
+	_check("tools/art/README.md documents assets_gloam.py + enemy_gloam", FileAccess.get_file_as_string("res://tools/art/README.md").contains("assets_gloam.py") and FileAccess.get_file_as_string("res://tools/art/README.md").contains("enemy_gloam"))
+	g.free()
 
 
 # ---------------------------------------------------------------------------
@@ -1984,7 +2148,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 			var h := _read_u32_be(b, 20)
 			_check("%s is square power-of-two <= 1024 (%dx%d)" % [tf, w, h], w == h and w >= 128 and w <= 1024 and (w & (w - 1)) == 0)
 	_check("textures total compact (%.2f MB < 2.2 MB)" % (tex_bytes / 1048576.0), tex_bytes > 500000 and tex_bytes < 2.2 * 1048576.0)
-	# previews: 8-14 studio renders + 6-8 in-engine integration review shots (1280x720, compact),
+	# previews: 8-17 studio renders (incl. preview_gloam.png) + 6-8 in-engine integration review shots (1280x720, compact),
 	# all <= 1600 px wide. Studio previews may be up to 1.7 MB; integration shots stay <= 0.62 MB.
 	var dir := DirAccess.open(ProjectSettings.globalize_path(PREVIEWS_DIR)) if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(PREVIEWS_DIR)) else null
 	var preview_count := 0
@@ -2010,7 +2174,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 					_check("preview %s size sane (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 1.7 * 1048576.0)
 			fn = dir.get_next()
 		dir.list_dir_end()
-	_check("has %d studio preview images (8-15 expected)" % preview_count, preview_count >= 8 and preview_count <= 15)
+	_check("has %d studio preview images (8-17 expected)" % preview_count, preview_count >= 8 and preview_count <= 17)
 	_check("has %d integration review images (6-8 expected)" % integration_count, integration_count >= 6 and integration_count <= 8)
 	# no blender binaries / caches / zips committed inside the repo art folders
 	var bad := _find_forbidden_files("res://tools/art", [".blend", ".blend1", ".zip", ".exe", ".pyc", ".blend@"])

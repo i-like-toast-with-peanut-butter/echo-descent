@@ -2,10 +2,11 @@ class_name ArtAudio
 extends RefCounted
 ## Echo Descent - original sound pack registry + runtime helpers (headless-safe, no autoload).
 ##
-## Milestone 6.5 Phase B: every sound in `res://assets/audio/` is an original synthesized WAV
-## (16 kHz mono 16-bit PCM, stdlib Python generators in `tools/art/audio_*.py`, driven by
-## `python tools/art/build_audio.py`). 123 ids: 10 boot + 16 footsteps + 6 player + 12 items +
-## 7 radio + 25 world + 25 monsters + 8 UI + 14 ambience/music. 15 are loop-safe.
+## Milestone 6.5 Phase B (+ The Gloam): every sound in `res://assets/audio/` is an original
+## synthesized WAV (16 kHz mono 16-bit PCM, stdlib Python generators in `tools/art/audio_*.py`,
+## driven by `python tools/art/build_audio.py`). 129 ids: 10 boot + 16 footsteps + 6 player +
+## 12 items + 7 radio + 23 world + 31 monsters (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6)
+## + 8 UI + 14 ambience/music. 15 are loop-safe.
 ##
 ## Categories (`category(id)`): "boot" | "footsteps" | "player" | "items" | "radio" | "world" |
 ## "monsters" | "ui" | "ambience" | "music".
@@ -37,7 +38,7 @@ extends RefCounted
 
 const AUDIO_DIR := "res://assets/audio/"
 
-## Every sound id shipped in `assets/audio/` (boot sequence first, then gameplay families, then beds).
+## Every sound id shipped in `assets/audio/` (129; boot sequence first, then gameplay families, then beds).
 const SOUND_IDS: Array[String] = [
 	# --- boot / intro (unchanged ids) ---
 	"boot_relay_click", "boot_psu_hum", "boot_fan_spinup", "boot_drive_seek", "boot_tape_rewind",
@@ -67,6 +68,7 @@ const SOUND_IDS: Array[String] = [
 	"listener_attack_swipe", "listener_hurt", "listener_stun", "listener_death", "listener_feed_rip",
 	"watcher_stalk_growl", "watcher_attack_swipe", "watcher_hurt", "watcher_stun", "watcher_death",
 	"lurker_skitter", "lurker_hiss", "lurker_attack_swipe", "lurker_hurt", "lurker_stun", "lurker_death",
+	"gloam_wander_moan", "gloam_stalk_whisper", "gloam_attack", "gloam_hurt", "gloam_stun", "gloam_death",
 	# --- UI ---
 	"ui_hover", "ui_click", "ui_confirm", "ui_error", "ui_modal_open", "ui_modal_close", "ui_typing_tick",
 	"ui_ready_confirm",
@@ -130,7 +132,7 @@ static func normalize_id(id: String) -> String:
 	return ""
 
 
-## All full sound ids (123), in registry order (boot first).
+## All full sound ids (129), in registry order (boot first).
 static func ids() -> PackedStringArray:
 	return PackedStringArray(SOUND_IDS)
 
@@ -212,7 +214,7 @@ static func category(id: String) -> String:
 		return "radio"
 	if full.begins_with("ui_"):
 		return "ui"
-	if full.begins_with("mimic_") or full.begins_with("listener_") or full.begins_with("watcher_") or full.begins_with("lurker_"):
+	if full.begins_with("mimic_") or full.begins_with("listener_") or full.begins_with("watcher_") or full.begins_with("lurker_") or full.begins_with("gloam_"):
 		return "monsters"
 	if full == "amb_chase_tension_loop" or full == "amb_airlock_relief_loop":
 		return "music"

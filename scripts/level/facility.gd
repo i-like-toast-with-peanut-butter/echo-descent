@@ -15,6 +15,7 @@ const ELEVATOR_INSERT_RADIUS := 9.0
 const CONSOLE_USE_RADIUS := 9.0
 const CACHE_OPEN_RADIUS := 5.5
 const WATCHER_ENEMY_PATH := "res://scripts/enemies/watcher_enemy.gd"
+const GLOAM_ENEMY_PATH := "res://scripts/enemies/gloam_enemy.gd"
 # Deterministic loot rests on the floor (was a floating y = 0.45 pickup height); shared with the
 # generator constant so tests assert the same ground origin.
 const ITEM_GROUND_Y := FacilityGenerator.WORLD_ITEM_GROUND_Y
@@ -532,6 +533,13 @@ func _build_enemies() -> void:
 			enemy = _new_watcher_enemy()
 			if enemy == null:
 				enemy = ListenerEnemy.new()
+		elif kind == "gloam":
+			# GloamEnemy (slow darkness stalker) is resolved dynamically like Watcher; while the
+			# enemy agent's script is missing / not yet compilable, fall back to a Lurker so the
+			# spawn is never lost.
+			enemy = _new_gloam_enemy()
+			if enemy == null:
+				enemy = LurkerEnemy.new()
 		else:
 			enemy = LurkerEnemy.new()
 		if enemy == null:
@@ -546,20 +554,32 @@ func _build_enemies() -> void:
 		_enemies_root.add_child(enemy)
 
 
-## Dynamically instantiates WatcherEnemy when `scripts/enemies/watcher_enemy.gd` exists and is a
-## loadable BaseEnemy subclass; returns null otherwise so `_build_enemies` can fall back.
-func _new_watcher_enemy() -> Node:
-	if not ResourceLoader.exists(WATCHER_ENEMY_PATH):
+## Dynamically instantiates an enemy script (Watcher / Gloam) when the path exists and loads as
+## a BaseEnemy subclass; returns null otherwise so `_build_enemies` can apply its fallback.
+func _new_dynamic_enemy(script_path: String) -> Node:
+	if not ResourceLoader.exists(script_path):
 		return null
-	var ws: Resource = load(WATCHER_ENEMY_PATH)
-	if ws == null or not (ws is Script) or not (ws as Script).can_instantiate():
+	var res: Resource = load(script_path)
+	if res == null or not (res is Script) or not (res as Script).can_instantiate():
 		return null
-	var inst: Variant = (ws as Script).new()
+	var inst: Variant = (res as Script).new()
 	if inst is BaseEnemy:
 		return inst as Node
 	if inst is Node:
 		(inst as Node).free()
 	return null
+
+
+## Dynamically instantiates WatcherEnemy when `scripts/enemies/watcher_enemy.gd` exists and is a
+## loadable BaseEnemy subclass; returns null otherwise so `_build_enemies` can fall back.
+func _new_watcher_enemy() -> Node:
+	return _new_dynamic_enemy(WATCHER_ENEMY_PATH)
+
+
+## Dynamically instantiates GloamEnemy when `scripts/enemies/gloam_enemy.gd` exists and is a
+## loadable BaseEnemy subclass; returns null otherwise so `_build_enemies` can fall back.
+func _new_gloam_enemy() -> Node:
+	return _new_dynamic_enemy(GLOAM_ENEMY_PATH)
 
 
 func _build_traps() -> void:
