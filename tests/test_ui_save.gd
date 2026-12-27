@@ -23,7 +23,7 @@ var _suite_done: bool = false
 
 func _initialize() -> void:
 	# Watchdog: a runtime error inside an awaited probe would otherwise leave the tree running.
-	create_timer(95.0).timeout.connect(func() -> void:
+	create_timer(150.0).timeout.connect(func() -> void:
 		if not _suite_done:
 			print("test_ui_save: WATCHDOG TIMEOUT — aborting")
 			quit(4)
@@ -33,7 +33,12 @@ func _initialize() -> void:
 	await _run_m2_probes()
 	await _probe_art_theme_m35()
 	await _probe_crt_blend()
+	await _probe_recon_story_ui()
+	await _probe_subtitle_ux()
+	await _probe_host_settings_m4()
 	await _probe_walkie_chip_states()
+	await _probe_battery_percent()
+	await _probe_intro_cutscene()
 	_suite_done = true
 	print("")
 	print("test_ui_save: %d passed, %d failed" % [_passed, _failed])
@@ -672,9 +677,11 @@ func _run_scene_smoke() -> void:
 			var hall_v: Variant = hud.get_node_or_null("HUDRoot/HallucinationOverlay")
 			_check(hall_v is ColorRect and (hall_v as ColorRect).visible, "hallucination overlay becomes visible after apply_hallucination()")
 			var sub_v: Variant = hud.get_node_or_null("HUDRoot/BottomCenter/SubtitlePanel")
-			_check(sub_v is PanelContainer and (sub_v as PanelContainer).visible, "subtitle panel visible after show_subtitle()")
+			_check(sub_v is VBoxContainer and (sub_v as VBoxContainer).visible, "subtitle panel is a borderless VBox that becomes visible after show_subtitle()")
 			var notif_v: Variant = hud.get_node_or_null("HUDRoot/Notifications")
-			_check(notif_v is VBoxContainer and (notif_v as VBoxContainer).get_child_count() == 1, "notification added to stack")
+			var notif_lbl: Label = _find(hud, "NotificationText") as Label
+			var notif_pre: Label = _find(hud, "NotificationPrefix") as Label
+			_check(notif_v is VBoxContainer and (notif_v as VBoxContainer).get_child_count() == 1 and notif_lbl != null and notif_lbl.visible and notif_pre != null, "borderless notification feed shows the active toast (prefix + body labels, no per-message plate)")
 			var hotbar_v: Variant = hud.get_node_or_null("HUDRoot/BottomCenter/Hotbar")
 			_check(hotbar_v is HBoxContainer and (hotbar_v as HBoxContainer).get_child_count() == 4, "hotbar has 4 slots")
 			_check(bool(hud.call("is_pause_open")) == false, "pause overlay starts closed")
@@ -745,6 +752,67 @@ func _wait(sec: float) -> void:
 func _frames(count: int = 2) -> void:
 	for _i in range(count):
 		await process_frame
+
+
+## Real-time polling helper (headless frames can be very short, so never count frames
+## for timed animations): returns true as soon as pred() is true or the timeout hits.
+func _poll_until(pred: Callable, timeout: float = 8.0, step: float = 0.02) -> bool:
+	var deadline: int = Time.get_ticks_msec() + int(timeout * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		if bool(pred.call()):
+			return true
+		await create_timer(step).timeout
+	return bool(pred.call())
+
+
+## Fast-forwards the HUD typewriter on the active subtitle so timed tests stay short.
+func _advance_sub_typing(thud: Node) -> void:
+	var st: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	if str(st.get("phase", "")) == "typing":
+		thud.set("_sub_typed", float(int(st.get("total", 0))) + 1.0)
+	await _frames(2)
+
+
+func _sub_speaker_is(thud: Node, speaker: String) -> bool:
+	var st: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	return str(st.get("speaker", "")) == speaker
+
+
+func _sub_is_cleared(thud: Node) -> bool:
+	var st: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	return bool(st.get("visible", true)) == false and int(st.get("queued", -1)) == 0
+
+
+func _notif_phase_is(thud: Node, phase: String) -> bool:
+	var st: Dictionary = thud.call("get_notification_state") as Dictionary
+	return bool(st.get("active", false)) and str(st.get("phase", "")) == phase
+
+
+func _notif_body_is(thud: Node, body: String) -> bool:
+	var st: Dictionary = thud.call("get_notification_state") as Dictionary
+	return bool(st.get("active", false)) and str(st.get("body", "")) == body
+
+
+func _notif_is_long(thud: Node) -> bool:
+	var st: Dictionary = thud.call("get_notification_state") as Dictionary
+	return bool(st.get("active", false)) and str(st.get("body", "")).length() > 191 or (bool(st.get("active", false)) and str(st.get("body", "")).ends_with("…"))
+
+
+func _notif_is_idle(thud: Node) -> bool:
+	var st: Dictionary = thud.call("get_notification_state") as Dictionary
+	return bool(st.get("active", true)) == false and str(st.get("phase", "")) == "idle"
+
+
+## Counts box-like controls (panels / plates / rect backgrounds) under a node.
+func _count_plates(node: Node) -> int:
+	var n: int = 0
+	if node == null:
+		return 0
+	for ch in node.get_children():
+		if ch is Panel or ch is PanelContainer or ch is ColorRect or ch is NinePatchRect:
+			n += 1
+		n += _count_plates(ch)
+	return n
 
 
 ## Pushes a real Escape key press through the viewport (matches both ui_cancel and pause).
@@ -866,6 +934,7 @@ class _FakePlayer:
 	var walkie_charge: float = 100.0
 	var walkie_equipped: bool = false
 	var radio_active: bool = false
+	var current_prompt: String = ""
 
 
 ## Player double WITHOUT any walkie_* properties (guarded-read fallback check).
@@ -874,6 +943,42 @@ class _LegacyPlayer:
 	var selected_slot: int = 0
 	var inventory: _FakeInventory = null
 	var alive: bool = true
+
+
+## Player double WITH get_battery_ratio() and upgraded capacity (Halide Overcharge / meta battery).
+class _BatteryRatioPlayer:
+	extends Node
+	var selected_slot: int = 0
+	var inventory: _FakeInventory = null
+	var alive: bool = true
+	var health: float = 100.0
+	var max_health: float = 100.0
+	var stamina: float = 100.0
+	var max_stamina: float = 100.0
+	var flashlight_battery: float = 120.0
+	var max_battery: float = 120.0
+	var current_prompt: String = ""
+	var ratio_override: float = -1.0
+
+	func get_battery_ratio() -> float:
+		if ratio_override >= 0.0:
+			return ratio_override
+		return clampf(flashlight_battery / maxf(1.0, max_battery), 0.0, 1.0)
+
+
+## Player double WITHOUT get_battery_ratio(): the HUD must derive the percentage from the properties.
+class _BatteryPlainPlayer:
+	extends Node
+	var selected_slot: int = 0
+	var inventory: _FakeInventory = null
+	var alive: bool = true
+	var health: float = 100.0
+	var max_health: float = 100.0
+	var stamina: float = 100.0
+	var max_stamina: float = 100.0
+	var flashlight_battery: float = 120.0
+	var max_battery: float = 120.0
+	var current_prompt: String = ""
 
 
 func _wait_for_scene(gs: Node, scene_id: String, ui_group: String = "", timeout: float = 8.0) -> bool:
@@ -938,6 +1043,10 @@ func _run_m2_probes() -> void:
 		return
 	var hud: Node = gs.get_node_or_null("HUD")
 	_check(hud != null and hud.is_in_group("hud"), "M2: HUD present alongside HubUI")
+	var hub_notif_box: Node = _find(hud, "Notifications") if hud != null else null
+	var hub_notif_state: Dictionary = (hud.call("get_notification_state") as Dictionary) if hud != null else {}
+	var hub_notif_txt: String = str(hub_notif_state.get("text", ""))
+	_check(hub_notif_box != null and bool(hub_notif_state.get("is_command", false)) and hub_notif_txt.contains("SURFACE COMMAND:") and hub_notif_txt.contains("online") and hub_notif_txt.contains("descend"), "M5 live: hub entry queues a Surface Command instruction notification on the HUD ('%s')" % hub_notif_txt.substr(0, 180))
 	_check(not bool(ui.call("is_modal_open")) and _block_count(gs) == 0, "M2: HubUI starts closed with 0 UI blocks")
 	_check(not bool(ui.call("open_terminal", "warp_core")), "M2: open_terminal('warp_core') returns false")
 	await _frames(1)
@@ -999,8 +1108,10 @@ func _run_m2_probes() -> void:
 	await _probe_manual(ui, gs)
 	# --- Descent elevator modal (slot selection / saved-run listing) ---
 	await _probe_elevator(ui, gs, sm)
-	# --- M3: HUD radio chip (idle / transmitting / receiving traffic / hidden while dead) ---
+	# --- M3: HUD radio chip (walkie power/equip/charge states, PTT gating, traffic) ---
 	await _probe_hud_radio(hud, gs, vs)
+	# --- M4: live subtitle delivery from GameSession.net_show_subtitle (incl. Mimic hijack with walkie OFF) ---
+	await _probe_subtitle_live(hud, gs)
 
 	# --- Host settings embedded from the hub ---
 	gs.call("request_terminal", "host_settings", gs.get("local_player"))
@@ -1505,8 +1616,39 @@ func _probe_mic(ui: Node, gs: Node, vs: Node) -> void:
 
 
 func _probe_locker(ui: Node, gs: Node, nm: Node) -> void:
+	# Put a non-default chassis in the in-memory profile so profile loading is exercised
+	# (the outer probe restores the profile snapshot afterwards).
+	var pv0: Variant = nm.get("profile")
+	var prof_inj_ok: bool = false
+	if typeof(pv0) == TYPE_DICTIONARY:
+		(pv0 as Dictionary)["chassis"] = "searcher"
+		prof_inj_ok = true
 	ui.call("open_terminal", "locker")
 	await _frames(2)
+	var locker_txt: String = _collect_labels(ui)
+	var lock_title: String = _label_text(ui, "ModalTitle")
+	_check(lock_title == "CHASSIS & OPTIC LOCKER", "M5 locker: modal title reads CHASSIS & OPTIC LOCKER ('%s')" % lock_title)
+	_check(locker_txt.contains("Autonomous recon unit customization — every choice is copied by Mimics."), "M5 locker: intro frames customization as copied recon-unit choices")
+	_check(locker_txt.contains("CHASSIS / BODY") and locker_txt.contains("FACE / OPTICS") and locker_txt.contains("PAINT JOB"), "M5 locker: three labeled sections present (CHASSIS / BODY, FACE / OPTICS, PAINT JOB)")
+	# Chassis selector: 3 styles from NetworkManager.get_chassis_styles() (local fallback otherwise).
+	var styles_ok: bool = false
+	if nm.has_method("get_chassis_styles"):
+		var cs_v: Variant = nm.call("get_chassis_styles")
+		if typeof(cs_v) == TYPE_ARRAY:
+			var cs_ids: Array = []
+			for it in (cs_v as Array):
+				if typeof(it) == TYPE_DICTIONARY:
+					cs_ids.append(str((it as Dictionary).get("id", "")))
+			styles_ok = cs_ids.has("recon") and cs_ids.has("bulwark") and cs_ids.has("searcher")
+	_check(styles_ok, "M5 locker: NetworkManager.get_chassis_styles() exposes recon / bulwark / searcher")
+	var b_recon: Button = _find(ui, "ChassisButton_recon") as Button
+	var b_bulwark: Button = _find(ui, "ChassisButton_bulwark") as Button
+	var b_searcher: Button = _find(ui, "ChassisButton_searcher") as Button
+	_check(b_recon != null and b_bulwark != null and b_searcher != null, "M5 locker: three chassis selector buttons built (Recon / Bulwark / Searcher)")
+	var preview: Control = _find(ui, "SuitPreview") as Control
+	var cur_txt0: String = _label_text(ui, "LockerCurrentLabel")
+	_check(prof_inj_ok and cur_txt0.contains("CHASSIS SEARCHER") and cur_txt0.contains("FACE ") and cur_txt0.contains("PAINT #"), "M5 locker: current chassis loaded from profile ('%s')" % cur_txt0)
+	_check(preview != null and str(preview.get("chassis")) == "searcher" and b_searcher != null and _sb_bg(b_searcher, "normal").is_equal_approx(UIArt.AMBER_BG) and b_recon != null and not _sb_bg(b_recon, "normal").is_equal_approx(UIArt.AMBER_BG), "M5 locker: saved chassis button is selected (amber) and the preview shows that chassis")
 	_check(_label_text(ui, "LockerCurrentLabel").begins_with("CURRENT LOOK"), "M2 locker: current look label shown ('%s')" % _label_text(ui, "LockerCurrentLabel"))
 	_check(_find(ui, "SuitPreview") != null, "M2 locker: suit preview control built")
 	var presets: int = 0
@@ -1517,6 +1659,18 @@ func _probe_locker(ui: Node, gs: Node, nm: Node) -> void:
 	_check(_find(ui, "SuitColorPicker") != null, "M2 locker: custom ColorPickerButton present")
 	var visor_opt: OptionButton = _find(ui, "VisorOption") as OptionButton
 	_check(visor_opt != null and visor_opt.item_count >= 4, "M2 locker: visor OptionButton lists the visor styles (count=%d)" % (visor_opt.item_count if visor_opt != null else -1))
+	# Switching chassis updates the preview silhouette field, description and caption.
+	var desc_before: String = _label_text(ui, "ChassisDescLabel")
+	_check(desc_before != "" and not desc_before.begins_with("<missing"), "M5 locker: selected chassis description shown ('%s')" % desc_before)
+	await _press(ui, "ChassisButton_bulwark")
+	await _frames(1)
+	_check(preview != null and str(preview.get("chassis")) == "bulwark" and _label_text(ui, "ChassisDescLabel") != desc_before and _label_text(ui, "SuitPreviewCaption").contains("BULWARK"), "M5 locker: selecting Bulwark updates preview chassis, description and caption ('%s')" % _label_text(ui, "ChassisDescLabel"))
+	_check(b_bulwark != null and _sb_bg(b_bulwark, "normal").is_equal_approx(UIArt.AMBER_BG) and b_searcher != null and not _sb_bg(b_searcher, "normal").is_equal_approx(UIArt.AMBER_BG), "M5 locker: selected chassis button restyles (amber primary vs steel)")
+	await _press(ui, "ChassisButton_searcher")
+	await _frames(1)
+	_check(preview != null and str(preview.get("chassis")) == "searcher", "M5 locker: switching to Searcher updates the preview chassis")
+	await _press(ui, "ChassisButton_bulwark")
+	await _frames(1)
 	var cap_before: String = _label_text(ui, "SuitPreviewCaption")
 	await _press(ui, "SuitPreset2")
 	await _frames(1)
@@ -1536,13 +1690,23 @@ func _probe_locker(ui: Node, gs: Node, nm: Node) -> void:
 	_check(_label_text(ui, "VisorDescLabel").contains("Split"), "M2 locker: visor description follows the selection ('%s')" % _label_text(ui, "VisorDescLabel"))
 	await _press(ui, "LockerApplyButton")
 	await _frames(3)
+	var patch_v: Variant = ui.call("get_last_customization_patch")
+	var patch: Dictionary = patch_v as Dictionary if typeof(patch_v) == TYPE_DICTIONARY else {}
+	var pcol_v: Variant = patch.get("suit_color", null)
+	var pcol_ok: bool = typeof(pcol_v) == TYPE_COLOR and absf((pcol_v as Color).r - 0.92) < 0.02 and absf((pcol_v as Color).g - 0.48) < 0.02
+	_check(str(patch.get("chassis", "")) == "bulwark" and str(patch.get("visor", "")) == "split" and pcol_ok, "M5 locker: Apply sends {chassis, suit_color, visor} to NetworkManager.update_profile (%s)" % str(patch))
 	var prof_now: Dictionary = nm.call("get_profile") as Dictionary
 	_check(str(prof_now.get("visor", "")) == "split", "M2 locker: Apply writes visor 'split' to the profile")
 	var col_v: Variant = prof_now.get("suit_color", null)
 	var col_ok: bool = typeof(col_v) == TYPE_COLOR and absf((col_v as Color).r - 0.92) < 0.02 and absf((col_v as Color).g - 0.48) < 0.02 and absf((col_v as Color).b - 0.18) < 0.02
 	_check(col_ok, "M2 locker: Apply writes the selected preset colour to the profile")
+	_check(str(prof_now.get("chassis", "")) == "bulwark", "M5 locker: Apply persists chassis 'bulwark' to the profile (chassis=%s)" % str(prof_now.get("chassis", "<missing>")))
 	_check(_label_text(ui, "LockerFeedbackLabel").begins_with("Applied"), "M2 locker: success feedback shown ('%s')" % _label_text(ui, "LockerFeedbackLabel"))
-	_check(_label_text(ui, "LockerCurrentLabel").contains("VISOR SPLIT") and _label_text(ui, "LockerCurrentLabel").contains("SUIT #"), "M2 locker: current look label refreshed after Apply")
+	_check(_label_text(ui, "LockerCurrentLabel").contains("FACE SPLIT") and _label_text(ui, "LockerCurrentLabel").contains("PAINT #") and _label_text(ui, "LockerCurrentLabel").contains("CHASSIS BULWARK"), "M2 locker: current look label refreshed after Apply ('%s')" % _label_text(ui, "LockerCurrentLabel"))
+	# External profile_updated (roster sync / other terminal) refreshes chassis, face, paint + preview.
+	ui.call("_on_profile_updated", {"chassis": "searcher", "suit_color": Color(0.2, 0.72, 0.65, 1.0), "visor": "halo"})
+	await _frames(2)
+	_check(_label_text(ui, "LockerCurrentLabel").contains("CHASSIS SEARCHER") and _label_text(ui, "LockerCurrentLabel").contains("FACE HALO") and preview != null and str(preview.get("chassis")) == "searcher", "M5 locker: profile_updated refreshes chassis/face/paint preview and current label")
 	await _push_escape()
 	_check(not bool(ui.call("is_modal_open")) and _block_count(gs) == 0, "M2 locker: Esc closes the locker and returns block count to 0")
 
@@ -2143,6 +2307,39 @@ func _probe_art_theme_m35() -> void:
 		var fm_glass: ColorRect = _glass_of(fm_frame)
 		var fm_osd: Label = _find(fm, "ManualOsdLabel") as Label
 		_check(fm_glass != null and fm_glass.visible and fm_glass.material is ShaderMaterial and fm_osd != null and fm_osd.text == "● CH 04  ·  ARCHIVE", "CRT blend: standalone FieldManual frame has inner CRT glass and an OSD channel tag")
+		# M4: all 6 starter entries render as readable, scrollable dossier cards.
+		var fm_entries: Array = fm.call("get_entries") as Array
+		_check(fm_entries.size() >= 6, "M4 manual: Bestiary exposes all 6 starter entries (%d discovered)" % fm_entries.size())
+		var fm_cards: int = _count_entry_cards(fm)
+		_check(fm_cards >= 6 and fm_cards == fm_entries.size(), "M4 manual: every discovered entry renders as a dossier card (%d cards / %d entries)" % [fm_cards, fm_entries.size()])
+		var fm_lore: Label = _find(fm, "Lore") as Label
+		var lore_col: Color = fm_lore.get_theme_color("font_color") if fm_lore != null else Color(0, 0, 0, 1)
+		_check(fm_lore != null and fm_lore.autowrap_mode != TextServer.AUTOWRAP_OFF and fm_lore.get_theme_font_size("font_size") >= 13 and lore_col.r >= 0.6 and lore_col.g >= 0.6, "M4 manual: card lore copy wraps at readable size/contrast")
+		var fm_scroll: ScrollContainer = _find(fm, "EntryScroll") as ScrollContainer
+		if fm_scroll != null:
+			var vsb: VScrollBar = fm_scroll.get_v_scroll_bar()
+			var scrollable: bool = vsb.max_value > vsb.page
+			fm_scroll.scroll_vertical = 140
+			await _frames(2)
+			_check(scrollable and fm_scroll.scroll_vertical > 0, "M4 manual: entry list overflows the viewport and scrolls (max=%.0f page=%.0f scroll=%d)" % [vsb.max_value, vsb.page, fm_scroll.scroll_vertical])
+			fm_scroll.scroll_vertical = 0
+			await _frames(1)
+		fm.call("set_filter", "trap")
+		await _frames(1)
+		var trap_cards: int = _count_entry_cards(fm)
+		fm.call("set_filter", "enemy")
+		await _frames(1)
+		var enemy_cards: int = _count_entry_cards(fm)
+		fm.call("set_filter", "all")
+		await _frames(1)
+		_check(trap_cards >= 1 and enemy_cards >= 1 and trap_cards + enemy_cards == fm_entries.size(), "M4 manual: trap/enemy tabs show disjoint subsets summing to all entries (%d trap + %d enemy = %d)" % [trap_cards, enemy_cards, fm_entries.size()])
+		# Soft mechanics audit (lore/tips live in enemy/trap files, not owned by UI): printed for the report.
+		var lore_all: String = ""
+		for e_v in fm_entries:
+			var e: Dictionary = e_v as Dictionary
+			lore_all += " " + str(e.get("lore", "")) + " " + " ".join(e.get("survival_tips", []))
+		var lc: String = lore_all.to_lower()
+		print("  [info] Bestiary mechanics audit: mimic_lamp=%s mimic_voice=%s lurker_gaze=%s lurker_light=%s listener_noise=%s blast_failsafe=%s tripwire_crouch=%s vent_hallucination=%s" % [str(lc.contains("lamp")), str(lc.contains("voice")), str(lc.contains("gaze") or lc.contains("seen")), str(lc.contains("flashlight") or lc.contains("light")), str(lc.contains("noise") or lc.contains("sound")), str(lc.contains("failsafe")), str(lc.contains("crouch")), str(lc.contains("hallucination") or lc.contains("whisper"))])
 		fm.call("set_compact", true)
 		_check(fm_glass != null and not fm_glass.visible and fm_osd != null and not fm_osd.is_visible_in_tree(), "CRT blend: compact FieldManual (inside a host modal) drops its own glass layer and OSD tag")
 		root.remove_child(fm)
@@ -2178,6 +2375,9 @@ func _probe_art_theme_m35() -> void:
 		_check(hub_glass != null and hub_glass.visible and hub_glass.get_index() == 0 and hub_glass.material is ShaderMaterial and hub_glass.mouse_filter == Control.MOUSE_FILTER_IGNORE and hub_radius_ok, "CRT blend: hub modal frame has a rounded CRT bezel with a glass layer behind the content")
 		_check(hub_osd != null and hub_osd.text == "● CH 02  ·  PLAY" and hub_crt != null and hub_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE and str(hub_crt.get_meta("uiart_crt_preset", "")) == "modal" and _crt_param_ok(hub_crt_mat, "modal"), "CRT blend: hub modal shows a channel OSD tag and a restrained mouse-transparent CRT overlay above it")
 		_check(h_icon != null and h_icon.texture == UIArt.icon("locker"), "M3.5 hub: locker modal header shows the locker icon")
+		var hub_title_txt: String = _label_text(thub, "ModalTitle")
+		var hub_body_txt: String = _collect_labels(thub)
+		_check(hub_title_txt == "CHASSIS & OPTIC LOCKER" and hub_body_txt.contains("Autonomous recon unit customization — every choice is copied by Mimics."), "M5 hub: locker modal uses CHASSIS & OPTIC LOCKER title and recon-unit customization copy")
 		_check(h_title != null and h_title.get_theme_font("font") == UIArt.font("display_bold") and (h_title.get_theme_color("font_color") as Color).is_equal_approx(UIArt.AMBER), "M3.5 hub: modal title uses the amber display_bold heading")
 		var apply_btn: Button = _find(thub, "LockerApplyButton") as Button
 		_check(apply_btn != null and apply_btn.icon == UIArt.icon("locker") and _sb_bg(apply_btn, "normal").is_equal_approx(UIArt.MOSS_BG), "M3.5 hub: APPLY TO PROFILE is a moss success plate with a locker icon")
@@ -2197,6 +2397,16 @@ func _probe_art_theme_m35() -> void:
 		var rec_btn: Button = _find(thub, "RecordButton") as Button
 		var mic_icon: TextureRect = _find(thub, "ModalIcon") as TextureRect
 		_check(rec_btn != null and rec_btn.icon == UIArt.icon("mic") and _sb_bg(rec_btn, "normal").is_equal_approx(UIArt.AMBER_BG) and mic_icon != null and mic_icon.texture == UIArt.icon("mic"), "M3.5 hub: mic-calibration header + RECORD button carry the mic icon on an amber plate")
+		var mic_copy_txt: String = _collect_labels(thub)
+		_check(mic_copy_txt.contains("voiceprint reference for this recon unit's recorder"), "M5 hub: mic calibration copy frames the sample as the recon unit's voiceprint recorder reference")
+		thub.call("close_modal")
+		await _frames(2)
+		# M4: non-host (offline/menu) never instantiates HostSettingsUI — info modal only.
+		var opened_hs_info: bool = bool(thub.call("open_terminal", "host_settings"))
+		await _frames(2)
+		_check(opened_hs_info and bool(thub.call("is_modal_open")) and not bool(thub.call("has_host_settings_open")) and _find(thub, "HostSettingsUI") == null, "M4 hub: non-host 'host_settings' opens the info modal and never instantiates HostSettingsUI")
+		var client_info_txt: String = _collect_labels(thub)
+		_check(client_info_txt.contains("Host only") and client_info_txt.contains("API keys never leave the host machine"), "M4 hub: client info modal explains that API keys stay on the host machine")
 		thub.call("close_modal")
 		await _frames(2)
 		_check(not bool(thub.call("is_modal_open")) and _block_count(gs) == 0, "M3.5 hub: standalone HubUI modal probes leave 0 UI blocks")
@@ -2227,6 +2437,8 @@ func _probe_art_theme_m35() -> void:
 		var a_osd: Label = _find(taui, "ModalOsd") as Label
 		var a_crt: ColorRect = taui.get_node_or_null("AirlockUIRoot/CrtOverlay") as ColorRect
 		_check(a_glass != null and a_glass.visible and a_glass.get_index() == 0 and a_glass.material is ShaderMaterial and a_osd != null and a_osd.text == "● CH 06  ·  PLAY" and a_crt != null and a_crt.mouse_filter == Control.MOUSE_FILTER_IGNORE and str(a_crt.get_meta("uiart_crt_preset", "")) == "modal", "CRT blend: airlock vending modal has CRT glass backing, a CH 06 OSD tag and a mouse-transparent overlay")
+		var vend_copy_txt: String = _collect_labels(taui)
+		_check(vend_copy_txt.contains("supply fabricator upgrades for the whole squad of recon units"), "M5 airlock: vending copy frames the terminal as the squad's supply fabricator")
 		_check(r_label != null and r_label.get_theme_font("font") == UIArt.font("mono"), "M3.5 airlock: vending balances use the mono read-out font")
 		_check(b_med != null and b_med.icon == UIArt.icon("health") and b_med.text == "HEAL TEAM", "M3.5 airlock: Med-Gel Buy button keeps HEAL TEAM and carries the health icon")
 		taui.call("close_modal")
@@ -2585,3 +2797,1041 @@ func _probe_crt_blend() -> void:
 	_check(fb_ok and UIArt.crt_material(0.5) != null, "CRT blend: without the art pack the screen overlay is skipped safely while the UI-owned glass layer still works (and recovers)")
 	fb_panel.free()
 	await _frames(1)
+
+
+# ===========================================================================
+# M4: subtitle / Director UX probes
+# ===========================================================================
+
+## Live host probe: GameSession.net_show_subtitle -> HUD queue, including a Mimic radio-hijack
+## line while the local Walkie-Talkie is OFF (subtitle shows, radio chip stays OFF/gated).
+func _probe_subtitle_live(hud: Node, gs: Node) -> void:
+	print("[test_ui_save] M4 subtitle + radio-hijack wiring probe (live host)")
+	var lp: Node = gs.get("local_player")
+	var panel: Control = hud.get_node_or_null("HUDRoot/BottomCenter/SubtitlePanel") as Control
+	var sub_text: Label = _find(hud, "SubtitleText") as Label
+	var sub_speaker: Label = _find(hud, "SubtitleSpeaker") as Label
+	if lp == null or panel == null or sub_text == null or sub_speaker == null or not gs.has_method("net_show_subtitle"):
+		_check(false, "M4 subtitles: live probe requires local player, subtitle widgets and GameSession.net_show_subtitle")
+		return
+	var walkie_idx: int = _walkie_find_slot(lp, "walkie_talkie")
+	var other_idx: int = _walkie_find_slot(lp, "flashlight")
+	if other_idx < 0 or other_idx == walkie_idx:
+		other_idx = 1 if walkie_idx == 0 else 0
+	# Walkie OFF, sitting in the pocket: all radio output is gated.
+	if Input.is_action_pressed("radio_transmit"):
+		Input.action_release("radio_transmit")
+	hud.call("_on_voice_radio_activity", false)
+	_walkie_select_slot(lp, other_idx)
+	if bool(lp.get("walkie_on")):
+		lp.call("set_walkie_power", false)
+	await _wait(0.3)
+	await _frames(2)
+	hud.call("_clear_all_subtitles")
+	# (1) Mimic radio-hijack line through GameSession.net_show_subtitle while the walkie is OFF.
+	gs.call("net_show_subtitle", "Mimic", "Operator? Is that you? Come toward the lift.", 0.85)
+	await _wait(0.12)
+	var st_t: Dictionary = hud.call("get_subtitle_state") as Dictionary
+	var st_t_typed: int = int(st_t.get("typed", 0))
+	var st_t_total: int = int(st_t.get("total", 0))
+	var st_t_vis: String = str(st_t.get("visible_text", "?"))
+	_check(panel.visible and str(st_t.get("speaker", "")) == "Mimic" and str(st_t.get("text", "")) == "Operator? Is that you? Come toward the lift." and str(st_t.get("phase", "")) == "typing" and sub_speaker.text == "MIMIC //" and st_t_typed > 0 and st_t_typed < st_t_total and sub_text.text.begins_with(st_t_vis), "M4 subtitles: net_show_subtitle() delivers a borderless Mimic line typing out while the walkie is OFF (typed=%d/%d text='%s' speaker='%s')" % [st_t_typed, st_t_total, sub_text.text, sub_speaker.text])
+	_check(str(hud.call("get_radio_indicator_state")) == "off" and str(hud.call("get_radio_indicator_text")).begins_with("WALKIE OFF"), "M4 subtitles: radio chip stays OFF/gated while the Mimic line is shown (state=%s text='%s')" % [str(hud.call("get_radio_indicator_state")), str(hud.call("get_radio_indicator_text"))])
+	# Hijack radio-audio activity must not un-gate the chip while the walkie is OFF.
+	hud.call("_on_voice_radio_activity", true, 0.5)
+	await _frames(1)
+	_check(str(hud.call("get_radio_indicator_state")) == "off" and panel.visible, "M4 subtitles: traffic hint does not override the OFF chip and the subtitle stays visible")
+	hud.call("_on_voice_radio_activity", false)
+	# (2) A second speaker queues behind the active caption, then takes over.
+	gs.call("net_show_subtitle", "Director", "It is learning your voice.", 0.8)
+	await _frames(1)
+	var st_q: Dictionary = hud.call("get_subtitle_state") as Dictionary
+	_check(str(st_q.get("speaker", "")) == "Mimic" and int(st_q.get("queued", -1)) == 1, "M4 subtitles: a second speaker queues behind the active Mimic line (state=%s)" % str(st_q))
+	var saw_hold: bool = false
+	var saw_fade: bool = false
+	var st_next: Dictionary = {}
+	var deadline: int = Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < deadline:
+		await create_timer(0.02).timeout
+		var s: Dictionary = hud.call("get_subtitle_state") as Dictionary
+		if str(s.get("speaker", "")) == "Mimic":
+			if str(s.get("phase", "")) == "holding":
+				saw_hold = true
+			elif str(s.get("phase", "")) == "fading":
+				saw_fade = true
+		elif str(s.get("speaker", "")) == "Director":
+			st_next = s
+			break
+	_check(saw_hold and saw_fade and str(st_next.get("text", "")) == "It is learning your voice.", "M4 subtitles: Mimic line types, holds and fades before the queued Director line takes over (hold=%s fade=%s director_typed=%d/%d)" % [str(saw_hold), str(saw_fade), int(st_next.get("typed", 0)), int(st_next.get("total", 0))])
+	var st_end: Dictionary = {}
+	var deadline2: int = Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < deadline2:
+		await create_timer(0.02).timeout
+		var s2: Dictionary = hud.call("get_subtitle_state") as Dictionary
+		if bool(s2.get("visible", true)) == false and int(s2.get("queued", -1)) == 0:
+			st_end = s2
+			break
+	_check(not st_end.is_empty() and st_end.get("visible", true) == false and not panel.visible and int(st_end.get("queued", -1)) == 0, "M4 subtitles: caption hides once the queue drains")
+	# Leave the walkie OFF on the walkie slot for the probes that follow.
+	_walkie_select_slot(lp, walkie_idx)
+	await _wait(0.2)
+
+
+## Standalone HUD subtitle probe: multi-speaker FIFO queue, duration clamps, overflow,
+## long-line trim/wrap bounds above prompt+hotbar, and clear on death / scene / phase.
+func _probe_subtitle_ux() -> void:
+	print("[test_ui_save] Subtitle UX probe (borderless green letters, typewriter, queue, wrap bounds, clear)")
+	var gs: Node = _autoload_node("GameSession")
+	if gs == null:
+		_check(false, "Subtitle UX: GameSession autoload required")
+		return
+	var saved_lp: Node = gs.get("local_player") as Node
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "SubtitleUxHUD"
+	root.add_child(thud)
+	await _frames(2)
+	var sub_panel: Control = thud.get_node_or_null("HUDRoot/BottomCenter/SubtitlePanel") as Control
+	var sub_text: Label = _find(thud, "SubtitleText") as Label
+	var sub_speaker: Label = _find(thud, "SubtitleSpeaker") as Label
+	# --- Borderless CRT style: plain green mono letters, no plate/box anywhere behind them ---
+	var sub_txt_col: Color = sub_text.get_theme_color("font_color") if sub_text != null else Color.BLACK
+	var sub_mat: ShaderMaterial = (sub_text.material as ShaderMaterial) if sub_text != null else null
+	var sub_scan: float = float(sub_mat.get_shader_parameter("scan_dark")) if sub_mat != null else -1.0
+	var sub_shader_ok: bool = sub_mat != null and sub_mat.shader != null and sub_mat.shader.code.contains("scan_dark") and sub_mat.shader.code.contains("FRAGCOORD") and sub_scan >= 0.06 and sub_scan <= 0.2
+	_check(sub_panel is VBoxContainer and sub_text != null and sub_speaker != null, "Subtitle UX: SubtitlePanel (borderless VBox) / SubtitleText / SubtitleSpeaker exist")
+	_check(sub_panel is VBoxContainer and _count_plates(sub_panel) == 0 and sub_panel.mouse_filter == Control.MOUSE_FILTER_IGNORE and sub_text.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Subtitle UX: borderless caption - no panel/plate/background/ColorRect behind the letters, mouse ignored")
+	_check(sub_txt_col.g > 0.75 and sub_txt_col.g > sub_txt_col.r * 1.4 and sub_txt_col.g > sub_txt_col.b * 1.2, "Subtitle UX: body is bright phosphor-green mono text (#%s)" % sub_txt_col.to_html(false))
+	_check(sub_text.get_theme_font("font") == UIArt.font("mono") and sub_text.get_theme_constant("outline_size") >= 3 and sub_text.get_theme_color("font_outline_color").a > 0.8, "Subtitle UX: mono font + dark outline/shadow for legibility over the 3D scene (no box)")
+	_check(sub_shader_ok, "Subtitle UX: glyph material applies the old-TV scanline shader (scan_dark=%.2f flicker=%.3f)" % [sub_scan, float(sub_mat.get_shader_parameter("flicker")) if sub_mat != null else -1.0])
+	# (a) First line: appears immediately, types out one-by-one with a blinking cursor.
+	thud.call("show_subtitle", "Mimic", "Operator? Is that you? Come toward the light.", 0.85)
+	var st0: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(st0.get("visible", false) == true and str(st0.get("text", "")) == "Operator? Is that you? Come toward the light." and str(st0.get("speaker", "")) == "Mimic" and int(st0.get("queued", -1)) == 0 and str(st0.get("phase", "")) == "typing" and int(st0.get("typed", -1)) == 0, "Subtitle UX: first show_subtitle() line starts typing immediately (state=%s)" % str(st0))
+	_check(sub_panel != null and sub_panel.visible and sub_speaker != null and sub_speaker.visible and sub_speaker.text == "MIMIC //" and sub_text != null and sub_text.text == "_", "Subtitle UX: speaker prefix renders dim ('MIMIC //') and the typing line starts with a block cursor")
+	await _wait(0.12)
+	var st_a: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	var typed_a: int = int(st_a.get("typed", 0))
+	var vis_a: String = str(st_a.get("visible_text", ""))
+	_check(str(st_a.get("phase", "")) == "typing" and typed_a > 0 and typed_a < int(st_a.get("total", 0)) and sub_text.text == vis_a + ("_" if bool(st_a.get("cursor", false)) else ""), "Subtitle UX: text reveals character-by-character with a blinking cursor ('%s')" % sub_text.text)
+	_check(bool(st_a.get("cursor", false)) == sub_text.text.ends_with("_"), "Subtitle UX: get_subtitle_state().cursor mirrors the visible cursor")
+	await _wait(0.14)
+	var st_b: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(int(st_b.get("typed", 0)) > typed_a, "Subtitle UX: typing progresses over time (%d -> %d chars)" % [typed_a, int(st_b.get("typed", 0))])
+	# (b) Multiple speakers queue FIFO; blank lines are dropped; nothing replaces the active line.
+	thud.call("show_subtitle", "Director", "It is learning your voice.", 0.8)
+	thud.call("show_subtitle", "Radio", "Static clears for a second.", 0.85)
+	thud.call("show_subtitle", "Mimic", "   ", 1.0)
+	thud.call("show_subtitle", "Listener", "Something heavy drags across the corridor.", 0.8)
+	var st1: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(str(st1.get("text", "")) == "Operator? Is that you? Come toward the light." and int(st1.get("queued", -1)) == 3 and str(st1.get("speaker", "")) == "Mimic", "Subtitle UX: queued lines wait behind the active one; blank lines are dropped (queued=%d)" % int(st1.get("queued", -1)))
+	# Finish the active line: typing -> holding (full text, no cursor) -> fading (alpha drops) -> next.
+	await _advance_sub_typing(thud)
+	var st_hold: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(str(st_hold.get("phase", "")) == "holding" and int(st_hold.get("typed", -1)) == int(st_hold.get("total", -2)) and not bool(st_hold.get("cursor", true)) and sub_text.text == "Operator? Is that you? Come toward the light." and float(st_hold.get("remaining", 0.0)) > 0.1, "Subtitle UX: after typing completes the full line holds with no cursor (hold=%.2fs)" % float(st_hold.get("remaining", 0.0)))
+	var fade_alpha: float = -1.0
+	var deadline: int = Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < deadline:
+		await create_timer(0.02).timeout
+		var sf: Dictionary = thud.call("get_subtitle_state") as Dictionary
+		if str(sf.get("phase", "")) == "fading":
+			# Alpha is applied on the frame after entering "fading"; sample one tick later.
+			await create_timer(0.02).timeout
+			if str((thud.call("get_subtitle_state") as Dictionary).get("phase", "")) == "fading":
+				fade_alpha = sub_text.modulate.a
+			break
+	_check(fade_alpha > 0.0 and fade_alpha < 1.0, "Subtitle UX: line fades out over ~0.3 s before the next one starts (alpha=%.2f)" % fade_alpha)
+	var got_dir: bool = await _poll_until(_sub_speaker_is.bind(thud, "Director"), 6.0)
+	var st2: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(got_dir and str(st2.get("text", "")) == "It is learning your voice." and int(st2.get("queued", -1)) == 2 and str(st2.get("phase", "")) == "typing", "Subtitle UX: second speaker (Director) takes over after the first line fades (state=%s)" % str(st2))
+	await _advance_sub_typing(thud)
+	var got_radio: bool = await _poll_until(_sub_speaker_is.bind(thud, "Radio"), 6.0)
+	var st3: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(got_radio and str(st3.get("text", "")) == "Static clears for a second.", "Subtitle UX: queued Radio line follows in order (state=%s)" % str(st3))
+	await _advance_sub_typing(thud)
+	var got_listener: bool = await _poll_until(_sub_speaker_is.bind(thud, "Listener"), 6.0)
+	var st4: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(got_listener and str(st4.get("text", "")) == "Something heavy drags across the corridor." and int(st4.get("queued", -1)) == 0, "Subtitle UX: final queued Listener line becomes active last (state=%s)" % str(st4))
+	await _advance_sub_typing(thud)
+	var cleared: bool = await _poll_until(_sub_is_cleared.bind(thud), 6.0)
+	var st5: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(cleared and st5.get("visible", true) == false and sub_panel != null and not sub_panel.visible and str(st5.get("text", "x")) == "", "Subtitle UX: caption clears after the last queued line expires")
+	# (c) Duration handling: long -> 20 s max; tiny -> 0.8 s; non-positive -> default 3.5 s.
+	thud.call("show_subtitle", "Mimic", "Long line.", 999.0)
+	var cur_long: Dictionary = thud.get("_sub_current") as Dictionary
+	var d_long: float = float(cur_long.get("duration", 0.0))
+	_check(is_equal_approx(d_long, 20.0), "Subtitle UX: duration is clamped to 20 s max (%.2f)" % d_long)
+	thud.call("show_subtitle", "Radio", "Tiny duration.", 0.01)
+	thud.call("show_subtitle", "Radio", "Negative duration.", -4.0)
+	var q: Array = thud.get("_sub_queue") as Array
+	var d_short: float = float((q[0] as Dictionary).get("duration", 0.0)) if q.size() > 0 else -1.0
+	var d_neg: float = float((q[1] as Dictionary).get("duration", 0.0)) if q.size() > 1 else -1.0
+	_check(is_equal_approx(d_short, 0.8) and is_equal_approx(d_neg, 3.5), "Subtitle UX: tiny durations clamp to 0.8 s and non-positive durations default to 3.5 s (%.2f / %.2f)" % [d_short, d_neg])
+	thud.call("clear_subtitle_queue")
+	var st_cq: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(int(st_cq.get("queued", -1)) == 0 and str(st_cq.get("text", "")) == "Long line." and sub_panel != null and sub_panel.visible, "Subtitle UX: clear_subtitle_queue() empties the queue without touching the active caption")
+	# (d) Queue overflow keeps the newest 8 waiting lines.
+	thud.call("_clear_all_subtitles")
+	for i in range(12):
+		thud.call("show_subtitle", "Radio", "Overflow line %d" % i, 0.8)
+	var st_ov: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	var q2: Array = thud.get("_sub_queue") as Array
+	var first_q: String = str((q2[0] as Dictionary).get("text", "")) if q2.size() > 0 else ""
+	var last_q: String = str((q2[q2.size() - 1] as Dictionary).get("text", "")) if q2.size() > 0 else ""
+	_check(str(st_ov.get("text", "")) == "Overflow line 0" and int(st_ov.get("queued", -1)) == 8 and first_q == "Overflow line 4" and last_q == "Overflow line 11", "Subtitle UX: queue caps at 8 waiting lines and drops the oldest (queued=%d first='%s' last='%s')" % [int(st_ov.get("queued", -1)), first_q, last_q])
+	# (e) Long line trimmed at a word boundary; label wraps with a 4-line guard.
+	thud.call("_clear_all_subtitles")
+	var long_raw: String = ""
+	for i in range(18):
+		long_raw += "The corridor breathes behind you while the mimic practices your name; "
+	thud.call("show_subtitle", "Mimic", long_raw, 1.5)
+	var st_trim: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	var trimmed: String = str(st_trim.get("text", ""))
+	_check(trimmed.length() <= 241 and trimmed.ends_with("…") and not trimmed.contains("  "), "Subtitle UX: overlong line is trimmed to <= 240 chars at a word boundary with an ellipsis (len=%d)" % trimmed.length())
+	_check(sub_text != null and sub_text.autowrap_mode == TextServer.AUTOWRAP_WORD_SMART and sub_text.max_lines_visible <= 0 and sub_text.size_flags_horizontal == Control.SIZE_EXPAND_FILL, "Subtitle UX: caption label wraps the trimmed line (word-smart wrap, no max-lines clipping that would hide the body)")
+	await _advance_sub_typing(thud)
+	var st_trim2: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(sub_text != null and sub_text.text == trimmed and str(st_trim2.get("visible_text", "")) == trimmed and str(st_trim2.get("phase", "")) == "holding", "Subtitle UX: full trimmed line renders after typing completes (no truncation)")
+	thud.call("_clear_all_subtitles")
+	# (f) Fake player: prompt + long subtitle layout, death clear, scene/spawn clear.
+	var fp := _FakePlayer.new()
+	fp.name = "SubtitleUxPlayer"
+	fp.inventory = _FakeInventory.new()
+	fp.inventory.slots = [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
+	fp.current_prompt = "[E] Use the terminal"
+	root.add_child(fp)
+	gs.set("local_player", fp)
+	thud.call("_poll_state")
+	thud.call("show_subtitle", "Mimic", long_raw, 2.5)
+	await _advance_sub_typing(thud)
+	await _frames(2)
+	var prompt_panel: Control = _find(thud, "PromptPanel") as Control
+	var hotbar: Control = _find(thud, "Hotbar") as Control
+	var box_ok: bool = false
+	if sub_panel != null and prompt_panel != null and hotbar != null:
+		var sub_top: float = sub_panel.global_position.y
+		var sub_bottom: float = sub_top + sub_panel.size.y
+		var prompt_top: float = prompt_panel.global_position.y
+		var prompt_bottom: float = prompt_top + prompt_panel.size.y
+		var hot_top: float = hotbar.global_position.y
+		box_ok = sub_panel.visible and prompt_panel.visible and sub_top >= -0.5 and sub_bottom <= prompt_top + 1.0 and prompt_bottom <= hot_top + 1.0
+	_check(box_ok, "Subtitle UX: wrapped subtitle stays above the interaction prompt and hotbar without overlap (sub_y=%.0f sub_h=%.0f prompt_y=%.0f hotbar_y=%.0f)" % [sub_panel.global_position.y if sub_panel != null else -1.0, sub_panel.size.y if sub_panel != null else -1.0, prompt_panel.global_position.y if prompt_panel != null else -1.0, hotbar.global_position.y if hotbar != null else -1.0])
+	# Death clears the active caption + queue immediately.
+	thud.call("_clear_all_subtitles")
+	thud.call("show_subtitle", "Mimic", "Last words before the lights go out.", 5.0)
+	thud.call("show_subtitle", "Director", "Signal lost.", 5.0)
+	thud.call("_poll_state")
+	await _frames(1)
+	var st_predeath: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	fp.alive = false
+	thud.call("_poll_state")
+	var st_dead: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(st_predeath.get("visible", false) == true and int(st_predeath.get("queued", -1)) == 1 and st_dead.get("visible", true) == false and str(st_dead.get("text", "x")) == "" and int(st_dead.get("queued", -1)) == 0 and sub_panel != null and not sub_panel.visible, "Subtitle UX: death clears the active caption and the queue immediately")
+	fp.alive = true
+	thud.call("_poll_state")
+	thud.call("show_subtitle", "Director", "Back on your feet.", 5.0)
+	# Local player spawn / scene change clears captions.
+	thud.call("show_subtitle", "Radio", "Queued line in the old scene.", 5.0)
+	thud.call("_on_local_player_spawned", fp)
+	await _frames(1)
+	var st_spawn: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(st_spawn.get("visible", true) == false and int(st_spawn.get("queued", -1)) == 0 and str(st_spawn.get("text", "x")) == "", "Subtitle UX: local player spawn / scene change clears the active caption and queue")
+	# Polled scene_id change clears too (simulate a stale previous scene id).
+	thud.call("_poll_state")
+	thud.call("show_subtitle", "Mimic", "Old floor taunt.", 5.0)
+	thud.set("_last_scene_id", "hub")
+	thud.call("_poll_state")
+	await _frames(1)
+	var st_scene: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(st_scene.get("visible", true) == false and str(thud.get("_last_scene_id")) == str(gs.get("scene_id")), "Subtitle UX: a scene_id change detected by the poll clears stale captions ('hub' -> '%s')" % str(gs.get("scene_id")))
+	# Phase change handler clears before the next scene's HUD takes over.
+	thud.call("show_subtitle", "Mimic", "Phase bleed line.", 5.0)
+	thud.call("_on_phase_changed", "airlock")
+	await _frames(1)
+	var st_phase: Dictionary = thud.call("get_subtitle_state") as Dictionary
+	_check(st_phase.get("visible", true) == false and int(st_phase.get("queued", -1)) == 0, "Subtitle UX: phase change clears captions before the next scene")
+	# Restore tree.
+	gs.set("local_player", saved_lp)
+	root.remove_child(fp)
+	fp.free()
+	thud.queue_free()
+	await _frames(2)
+	_check(gs.get("local_player") == saved_lp, "Subtitle UX: probe restored GameSession.local_player")
+
+
+# ===========================================================================
+# M4: HostSettings degraded-mode messaging, badge flags, secret handling
+# ===========================================================================
+
+func _probe_host_settings_m4() -> void:
+	print("[test_ui_save] M4 HostSettings degraded-mode / badge / secret-handling probe")
+	var gs: Node = _autoload_node("GameSession")
+	var ai: Node = _autoload_node("AIDirector")
+	if gs == null or ai == null:
+		_check(false, "M4 settings: GameSession + AIDirector autoloads required")
+		return
+	var cfg_path: String = "user://host_settings.cfg"
+	var cfg_had: bool = FileAccess.file_exists(cfg_path)
+	var cfg_backup: String = FileAccess.get_file_as_string(cfg_path) if cfg_had else ""
+	var orig_settings: Dictionary = (ai.call("get_settings") as Dictionary).duplicate(true)
+	var script: Script = load("res://scripts/ui/host_settings_ui.gd") as Script
+	var hs: Control = script.new() as Control
+	hs.name = "M4HostSettings"
+	root.add_child(hs)
+	await _frames(2)
+	hs.call("open_panel")
+	await _frames(2)
+	# (1) Degraded-mode messaging: info banner, section captions, active-mode summary.
+	var info: Label = _find(hs, "InfoBanner") as Label
+	var info_txt: String = info.text if info != null else ""
+	_check(info_txt.contains("never sent to clients") and info_txt.contains("heuristic") and info_txt.to_lower().contains("subtitle"), "M4 settings: info banner explains host-only keys and that heuristic Director + subtitles work without keys")
+	var all_labels: String = _collect_labels(hs)
+	_check(all_labels.contains("Without keys") and all_labels.contains("falls back to subtitles") and all_labels.contains("fails fast"), "M4 settings: section captions explain degraded mode (no Whisper upload, heuristic LLM fallback, TTS fast-fail to subtitles)")
+	var summary_lbl: Label = _find(hs, "ModeSummaryLabel") as Label
+	_check(summary_lbl != null and summary_lbl.text == str(hs.call("get_mode_summary")) and summary_lbl.text.begins_with("ACTIVE  ·  ") and summary_lbl.text.contains("SUBTITLES ALWAYS ON"), "M4 settings: active-mode summary line matches get_mode_summary() ('%s')" % (summary_lbl.text if summary_lbl != null else "<missing>"))
+	# Secret fields are masked.
+	var acc_edit: LineEdit = _find(hs, "CloudflareAccountEdit") as LineEdit
+	var cf_edit: LineEdit = _find(hs, "CloudflareTokenEdit") as LineEdit
+	var llm_key_edit: LineEdit = _find(hs, "LlmKeyEdit") as LineEdit
+	var tts_key_edit: LineEdit = _find(hs, "TtsKeyEdit") as LineEdit
+	_check(cf_edit != null and cf_edit.secret and llm_key_edit != null and llm_key_edit.secret and tts_key_edit != null and tts_key_edit.secret and acc_edit != null and not acc_edit.secret, "M4 settings: Cloudflare token / LLM key / TTS key fields are masked (secret=true)")
+	# (2) Degraded badges: no keys + flags on -> heuristic Director, no transcription, local TTS.
+	var patch_empty: Dictionary = {
+		"cloudflare_account_id": "", "cloudflare_api_token": "",
+		"llm_endpoint_url": "", "llm_api_key": "",
+		"director_enabled": true, "llm_enabled": true, "whisper_enabled": true,
+		"tts_provider": "local_http", "tts_url": "http://127.0.0.1:8000", "tts_api_key": "",
+	}
+	_check(bool(ai.call("save_settings", patch_empty)), "M4 settings: AIDirector accepts the no-keys test configuration")
+	await _frames(1)
+	var wl: Label = _find(hs, "WhisperStatusLabel") as Label
+	var ll: Label = _find(hs, "LlmStatusLabel") as Label
+	var tl: Label = _find(hs, "TtsStatusLabel") as Label
+	_check(wl != null and ll != null and tl != null and wl.text == "WHISPER NOT CONFIGURED" and ll.text == "LLM NOT CONFIGURED · HEURISTIC" and tl.text == "TTS LOCAL HTTP", "M4 settings: no-keys badges show Whisper off, heuristic LLM and local TTS ('%s' / '%s' / '%s')" % [wl.text if wl != null else "<missing>", ll.text if ll != null else "<missing>", tl.text if tl != null else "<missing>"])
+	var sum0: String = str(hs.call("get_mode_summary"))
+	_check(sum0.contains("DIRECTOR: HEURISTIC") and sum0.contains("TRANSCRIPTION: OFF") and sum0.contains("TTS: LOCAL HTTP") and summary_lbl != null and summary_lbl.text == sum0, "M4 settings: no-keys summary reads heuristic Director + transcription off + subtitles ('%s')" % sum0)
+	var wb: PanelContainer = _find(hs, "WhisperStatusBadge") as PanelContainer
+	var lb: PanelContainer = _find(hs, "LlmStatusBadge") as PanelContainer
+	var tb: PanelContainer = _find(hs, "TtsStatusBadge") as PanelContainer
+	_check(wb != null and wb.tooltip_text.contains("subtitle") and lb != null and lb.tooltip_text.contains("subtitle") and tb != null and tb.tooltip_text.contains("fails fast"), "M4 settings: degraded badges explain the fallback (subtitles / heuristic / TTS fast-fail) in tooltips")
+	# (3) Fully configured + enabled badges + summary, and no secret leakage.
+	var SENT_CF: String = "cf-SENTINEL-111111"
+	var SENT_LLM: String = "llm-SENTINEL-222222"
+	var SENT_TTS: String = "tts-SENTINEL-333333"
+	var patch_keys: Dictionary = {
+		"cloudflare_account_id": "acct-demo", "cloudflare_api_token": SENT_CF,
+		"llm_endpoint_url": "https://llm.example.invalid/v1", "llm_api_key": SENT_LLM,
+		"llm_model": "deepseek-v4.1-flash",
+		"director_enabled": true, "llm_enabled": true, "whisper_enabled": true,
+		"tts_provider": "openai", "tts_url": "https://tts.example.invalid/v1", "tts_api_key": SENT_TTS,
+	}
+	_check(bool(ai.call("save_settings", patch_keys)), "M4 settings: AIDirector accepts the fully-configured test configuration")
+	await _frames(1)
+	hs.call("open_panel")
+	await _frames(1)
+	_check(wl != null and ll != null and tl != null and wl.text == "WHISPER CONFIGURED" and ll.text == "LLM CONFIGURED" and tl.text == "TTS OPENAI CONFIGURED", "M4 settings: configured badges show Whisper + LLM + OpenAI TTS active ('%s' / '%s' / '%s')" % [wl.text if wl != null else "<missing>", ll.text if ll != null else "<missing>", tl.text if tl != null else "<missing>"])
+	var sum1: String = str(hs.call("get_mode_summary"))
+	_check(sum1.contains("DIRECTOR: LLM") and sum1.contains("TRANSCRIPTION: WHISPER") and sum1.contains("TTS: OPENAI"), "M4 settings: configured summary reads LLM Director + Whisper + OpenAI TTS ('%s')" % sum1)
+	_check(summary_lbl != null and summary_lbl.text == sum1, "M4 settings: summary label refreshes with the saved configuration")
+	var leak: bool = false
+	var ltxt: String = _collect_labels(hs)
+	for sentinel in ["SENTINEL", SENT_CF, SENT_LLM, SENT_TTS]:
+		if ltxt.contains(str(sentinel)):
+			leak = true
+	for n in hs.find_children("*", "Control", true, false):
+		var c: Control = n as Control
+		if c != null and c.tooltip_text.contains("SENTINEL"):
+			leak = true
+	var status_lbl: Label = _find(hs, "StatusLabel") as Label
+	if status_lbl != null and status_lbl.text.contains("SENTINEL"):
+		leak = true
+	_check(not leak, "M4 settings: configured secret values never appear in labels, tooltips or the mode summary")
+	_check(acc_edit != null and acc_edit.text == "acct-demo" and cf_edit != null and cf_edit.text == SENT_CF and llm_key_edit != null and llm_key_edit.text == SENT_LLM and tts_key_edit != null and tts_key_edit.text == SENT_TTS, "M4 settings: fields are loaded from saved settings (masked inputs still hold values for save)")
+	await _press(hs, "SaveButton")
+	await _frames(2)
+	var status_txt: String = status_lbl.text if status_lbl != null else ""
+	_check(status_txt.begins_with("Settings saved to user://host_settings.cfg") and not status_txt.contains("SENTINEL"), "M4 settings: Save status message confirms persistence without echoing any secret ('%s')" % status_txt)
+	# (4) Enabled flags off with keys saved -> badges + summary reflect the flags.
+	_check(bool(ai.call("save_settings", {"director_enabled": false, "llm_enabled": false, "whisper_enabled": false})), "M4 settings: flags-off patch saved")
+	await _frames(1)
+	_check(wl != null and ll != null and tl != null and wl.text == "WHISPER SAVED · DISABLED" and ll.text == "DIRECTOR DISABLED" and tl.text == "TTS OPENAI CONFIGURED", "M4 settings: disabled flags show saved-but-disabled Whisper, Director off, TTS still configured ('%s' / '%s' / '%s')" % [wl.text if wl != null else "<missing>", ll.text if ll != null else "<missing>", tl.text if tl != null else "<missing>"])
+	var sum2: String = str(hs.call("get_mode_summary"))
+	_check(sum2.contains("DIRECTOR: OFF") and sum2.contains("TRANSCRIPTION: OFF (SAVED)") and sum2.contains("SUBTITLES ALWAYS ON"), "M4 settings: flags-off summary reflects disabled Director/Whisper while subtitles stay on ('%s')" % sum2)
+	_check(bool(ai.call("save_settings", {"director_enabled": true, "llm_enabled": false, "whisper_enabled": true})), "M4 settings: heuristic-mode patch saved")
+	await _frames(1)
+	_check(wl != null and ll != null and wl.text == "WHISPER CONFIGURED" and ll.text == "LLM SAVED · HEURISTIC MODE", "M4 settings: LLM saved but disabled shows heuristic mode ('%s' / '%s')" % [wl.text if wl != null else "<missing>", ll.text if ll != null else "<missing>"])
+	var sum3: String = str(hs.call("get_mode_summary"))
+	_check(sum3.contains("DIRECTOR: HEURISTIC") and sum3.contains("TRANSCRIPTION: WHISPER"), "M4 settings: heuristic-mode summary despite saved LLM key ('%s')" % sum3)
+	_check(bool(ai.call("save_settings", {"llm_enabled": true, "tts_provider": "openai", "tts_api_key": ""})), "M4 settings: openai-without-key patch saved")
+	await _frames(1)
+	_check(tl != null and tl.text == "TTS OPENAI · KEY NEEDED" and str(hs.call("get_mode_summary")).contains("TTS: OPENAI (KEY NEEDED)"), "M4 settings: OpenAI TTS without key warns KEY NEEDED ('%s' / '%s')" % [tl.text if tl != null else "<missing>", str(hs.call("get_mode_summary"))])
+	# Restore original settings + cfg file byte-for-byte.
+	ai.call("save_settings", orig_settings)
+	if cfg_had:
+		var f: FileAccess = FileAccess.open(cfg_path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(cfg_backup)
+			f.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(cfg_path))
+	ai.call("load_settings")
+	await _frames(1)
+	var cfg_now_ok: bool = FileAccess.file_exists(cfg_path) == cfg_had
+	if cfg_now_ok and cfg_had:
+		cfg_now_ok = FileAccess.get_file_as_string(cfg_path) == cfg_backup
+	hs.call("close_panel")
+	await _frames(1)
+	_check(cfg_now_ok and int(_block_count(gs)) == 0, "M4 settings: probe restored host_settings.cfg and released its UI block")
+	root.remove_child(hs)
+	hs.free()
+	await _frames(1)
+
+
+# ===========================================================================
+# M5: Recon-robot story framing (main menu / HUD directive feed / notifications / death)
+# ===========================================================================
+
+func _probe_recon_story_ui() -> void:
+	print("[test_ui_save] M5 recon-unit story framing probe (menu, directive feed, notifications)")
+	var gs: Node = _autoload_node("GameSession")
+	var nm: Node = _autoload_node("NetworkManager")
+	if gs == null:
+		_check(false, "M5 story: GameSession autoload required")
+		return
+	# --- Main menu framing ---
+	var menu_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+	var menu_v: Variant = menu_script.new() if menu_script != null else null
+	if menu_v is Control:
+		var menu: Control = menu_v as Control
+		menu.name = "M5MainMenu"
+		root.add_child(menu)
+		await _frames(2)
+		var sub_lbl: Label = _find(menu, "Subtitle") as Label
+		_check(sub_lbl != null and sub_lbl.text == "AUTONOMOUS RECON UNITS  ·  8-UNIT CO-OP HORROR ROGUELITE", "M5 menu: tagline reframed for autonomous recon units ('%s')" % (sub_lbl.text if sub_lbl != null else "<missing>"))
+		var menu_txt: String = _collect_labels(menu)
+		_check(menu_txt.contains("RECON UNIT") and menu_txt.contains("UNIT DESIGNATION") and menu_txt.contains("SURFACE COMMAND UPLINK"), "M5 menu: operator panel reframed as RECON UNIT with UNIT DESIGNATION and uplink tag")
+		var chassis_now: String = "recon"
+		if nm != null:
+			var pv: Variant = nm.get("profile")
+			if typeof(pv) == TYPE_DICTIONARY:
+				chassis_now = str((pv as Dictionary).get("chassis", "recon"))
+		var suit_lbl: Label = _find(menu, "SuitLabel") as Label
+		var suit_txt: String = suit_lbl.text if suit_lbl != null else "<missing>"
+		_check(suit_lbl != null and suit_txt.contains("CHASSIS %s" % chassis_now.to_upper()) and suit_txt.contains("FACE ") and suit_txt.contains("PAINT #"), "M5 menu: unit panel summarises chassis / face / paint ('%s')" % suit_txt)
+		_check(menu_txt.contains("Autonomous recon robot under Surface Command") and menu_txt.contains("Dead recon units still have a voice") and menu_txt.contains("Trust the chest lamp"), "M5 menu: recon-robot story copy in unit hint, field notes and tagline")
+		var host_b: Button = _find(menu, "HostButton") as Button
+		var join_b: Button = _find(menu, "JoinButton") as Button
+		_check(host_b != null and host_b.text == "HOST GAME" and join_b != null and join_b.text == "JOIN GAME" and menu_txt.contains("Surface Command uplink"), "M5 menu: HOST GAME / JOIN GAME labels stay intact; helper copy mentions the Surface Command uplink")
+		root.remove_child(menu)
+		menu.free()
+	else:
+		_check(false, "M5 menu: main_menu.gd instantiable")
+		await _frames(1)
+	# --- HUD directive feed, command notifications, unit OSD tag, death overlay ---
+	var saved_lp: Node = gs.get("local_player") as Node
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "M5StoryHUD"
+	root.add_child(thud)
+	await _frames(2)
+	thud.call("_poll_state")
+	var kicker: Label = _find(thud, "DirectiveKicker") as Label
+	_check(kicker != null and kicker.text == "SURFACE COMMAND // INSTRUCTION FEED", "M5 HUD: zone plate carries the SURFACE COMMAND // INSTRUCTION FEED kicker ('%s')" % (kicker.text if kicker != null else "<missing>"))
+	_check(_label_text(thud, "ZoneOsdLabel") == "CAM 01  ·  SIG" and _find(thud, "DirectiveStripe") is ColorRect, "M5 HUD: camera OSD tag kept and the objective sits on an amber directive stripe")
+	# Unit OSD tag follows the NetworkManager profile callsign.
+	var want_name: String = "RECON UNIT"
+	if nm != null:
+		var pv2: Variant = nm.get("profile")
+		if typeof(pv2) == TYPE_DICTIONARY:
+			var n_s: String = str((pv2 as Dictionary).get("name", "")).strip_edges()
+			if n_s != "":
+				want_name = n_s
+	var uosd: Label = _find(thud, "UnitOsdLabel") as Label
+	_check(uosd != null and uosd.text == "UNIT %s  ·  AUTONOMOUS" % want_name.to_upper(), "M5 HUD: unit OSD tag reads UNIT <callsign> · AUTONOMOUS ('%s')" % (uosd.text if uosd != null else "<missing>"))
+	# Directive texts keep their exact phrasing while presented as incoming commands.
+	thud.call("_update_objective", "hub")
+	var obj_lbl: Label = _find(thud, "ObjectiveLabel") as Label
+	var obj_row: Control = thud.get("_objective_row") as Control
+	_check(obj_lbl != null and obj_lbl.text == "Prepare at the terminals, then ride the Descent Elevator to begin a run." and obj_lbl.visible and obj_row != null and obj_row.visible, "M5 HUD: hub directive text preserved inside the instruction feed")
+	thud.call("_update_objective", "facility")
+	_check(obj_lbl != null and obj_lbl.text == "Restore power, sync both consoles and reach the Airlock Elevator.", "M5 HUD: facility directive text preserved ('%s')" % (obj_lbl.text if obj_lbl != null else "<missing>"))
+	thud.call("_update_objective", "airlock")
+	_check(obj_lbl != null and obj_lbl.text == "Spend Research at the Vending Terminal, Ready up at the Ready Console, then descend.", "M5 HUD: airlock directive text preserved ('%s')" % (obj_lbl.text if obj_lbl != null else "<missing>"))
+	thud.call("_update_objective", "main_menu")
+	_check(obj_row != null and not obj_row.visible, "M5 HUD: an empty directive hides the whole objective row")
+	# Notifications: borderless phosphor-green CRT letters (no plate), typed out one-by-one,
+	# queued sequentially so a directive arriving mid-type waits its turn.
+	var notif_box: Node = _find(thud, "Notifications")
+	var feed: Node = _find(thud, "NotificationFeed")
+	var n_pre: Label = _find(thud, "NotificationPrefix") as Label
+	var n_body: Label = _find(thud, "NotificationText") as Label
+	var cmd_body_txt: String = "Recover 3 Power Cells, sync both consoles, and reach the Airlock. Transmit all findings before unit loss."
+	thud.call("post_notification", "SURFACE COMMAND: " + cmd_body_txt)
+	thud.call("post_notification", "Walkie-Talkie ON — monitoring channel.")
+	await _wait(0.15)
+	await _frames(1)
+	var ns0: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(notif_box != null and feed is VBoxContainer and _count_plates(feed) == 0 and feed.mouse_filter == Control.MOUSE_FILTER_IGNORE and n_pre != null and n_body != null and n_pre.mouse_filter == Control.MOUSE_FILTER_IGNORE and n_body.mouse_filter == Control.MOUSE_FILTER_IGNORE, "M5 HUD: notification feed is borderless (no panel/plate/ColorRect behind the letters), mouse ignored")
+	_check(bool(ns0.get("active", false)) and bool(ns0.get("is_command", false)) and str(ns0.get("body", "")) == cmd_body_txt and str(ns0.get("text", "")) == "SURFACE COMMAND: " + cmd_body_txt and str(ns0.get("prefix", "")) == "SURFACE COMMAND //" and int(ns0.get("queued", -1)) == 1, "M5 HUD: Surface Command directive is the active borderless notification and the plain toast waits in the queue (active=%s queued=%d)" % [str(ns0.get("active", false)), int(ns0.get("queued", -1))])
+	_check(n_pre != null and n_pre.visible and n_pre.text == "SURFACE COMMAND //" and n_body != null and n_body.visible and str(ns0.get("phase", "")) == "typing" and int(ns0.get("typed", 0)) > 0 and int(ns0.get("typed", 0)) < int(ns0.get("total", 0)) and n_body.text == str(ns0.get("visible_text", "?")) + ("_" if bool(ns0.get("cursor", false)) else ""), "M5 HUD: command text types out one-by-one under the amber-green prefix with a blinking cursor ('%s')" % (n_body.text if n_body != null else "<missing>"))
+	var n_col: Color = n_body.get_theme_color("font_color") if n_body != null else Color.BLACK
+	var n_mat: ShaderMaterial = (n_body.material as ShaderMaterial) if n_body != null else null
+	var n_scan: float = float(n_mat.get_shader_parameter("scan_dark")) if n_mat != null else -1.0
+	_check(n_col.g > 0.8 and n_col.g > n_col.r * 1.25 and n_body.get_theme_font("font") == UIArt.font("mono") and n_mat != null and n_mat.shader != null and n_mat.shader.code.contains("scan_dark") and n_mat.shader.code.contains("FRAGCOORD") and n_scan >= 0.06 and n_scan <= 0.2 and n_body.get_theme_constant("outline_size") >= 3, "M5 HUD: message letters are bright phosphor-green mono with the subtle old-TV glyph shader + dark outline (color=#%s scan_dark=%.2f)" % [n_col.to_html(false), n_scan])
+	var vp_n: Vector2 = root.get_visible_rect().size
+	_check(n_body != null and n_body.autowrap_mode != TextServer.AUTOWRAP_OFF and notif_box != null and notif_box.size.x <= 690.0 and absf((notif_box.global_position.x + notif_box.size.x * 0.5) - vp_n.x * 0.5) < 2.0 and notif_box.global_position.y >= 120.0 and notif_box.global_position.y < vp_n.y * 0.4, "M5 HUD: notification column is top-centre, clear of the top plates, ~680 px wide with word wrap (x=%.0f y=%.0f w=%.0f vp=%.0fx%.0f)" % [notif_box.global_position.x if notif_box != null else -1.0, notif_box.global_position.y if notif_box != null else -1.0, notif_box.size.x if notif_box != null else -1.0, vp_n.x, vp_n.y])
+	var cmd_hold: bool = await _poll_until(_notif_phase_is.bind(thud, "holding"), 8.0, 0.02)
+	var ns1: Dictionary = thud.call("get_notification_state") as Dictionary
+	var cmd_rem: float = float(ns1.get("remaining", 0.0))
+	_check(cmd_hold and bool(ns1.get("is_command", false)) and n_body.text == cmd_body_txt and not bool(ns1.get("cursor", true)) and str(ns1.get("phase", "")) == "holding" and cmd_rem > 4.6 and cmd_rem <= 5.6 and n_body.get_line_count() >= 1 and n_body.get_line_count() <= 3, "M5 HUD: typed command holds ~5.4 s before fading, wrapped to <= 3 lines with no cursor (hold=%.2fs lines=%d)" % [cmd_rem, n_body.get_line_count()])
+	# Fast-forward the hold: fade (~0.3 s) then the queued plain toast starts.
+	thud.set("_notif_timer", 0.04)
+	var fade_a: float = -1.0
+	var fade_deadline: int = Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < fade_deadline:
+		await create_timer(0.02).timeout
+		var sf: Dictionary = thud.call("get_notification_state") as Dictionary
+		if str(sf.get("phase", "")) == "fading":
+			# Alpha is applied on the frame after entering "fading"; sample one tick later.
+			await create_timer(0.02).timeout
+			if str((thud.call("get_notification_state") as Dictionary).get("phase", "")) == "fading":
+				fade_a = n_body.modulate.a
+			break
+	_check(fade_a > 0.0 and fade_a < 1.0, "M5 HUD: command notification fades out over ~0.3 s before the next queued message starts (alpha=%.2f)" % fade_a)
+	var toast_on: bool = await _poll_until(_notif_body_is.bind(thud, "Walkie-Talkie ON — monitoring channel."), 3.0, 0.02)
+	var ns2: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(toast_on and not bool(ns2.get("is_command", true)) and not n_pre.visible and n_body.visible and n_body.get_theme_color("font_color").is_equal_approx(UIArt.PHOSPHOR) and n_body.get_theme_font_size("font_size") == 13 and int(ns2.get("queued", -1)) == 0 and str(ns2.get("phase", "")) == "typing", "M5 HUD: queued plain toast starts only after the command fades, green mono with no prefix (state phase=%s typed=%d/%d)" % [str(ns2.get("phase", "")), int(ns2.get("typed", 0)), int(ns2.get("total", 0))])
+	thud.set("_notif_typed", 999.0)
+	await _frames(2)
+	var ns3: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(str(ns3.get("phase", "")) == "holding" and float(ns3.get("remaining", 0.0)) > 3.0 and float(ns3.get("remaining", 0.0)) <= 3.65 and n_body.text == "Walkie-Talkie ON — monitoring channel.", "M5 HUD: plain toast holds ~3.6 s after typing completes (hold=%.2fs)" % float(ns3.get("remaining", 0.0)))
+	# Overlong generic notification is word-trimmed + wrapped, never clipped.
+	var huge: String = ""
+	for i in range(14):
+		huge += "Telemetry packet archived on this unit; "
+	thud.call("post_notification", huge)
+	thud.set("_notif_timer", 0.03)
+	var huge_active: bool = await _poll_until(_notif_is_long.bind(thud), 3.0, 0.02)
+	thud.set("_notif_typed", 999.0)
+	await _frames(2)
+	var ns4: Dictionary = thud.call("get_notification_state") as Dictionary
+	var huge_txt: String = n_body.text
+	_check(huge_active and huge_txt.length() <= 191 and huge_txt.ends_with("…") and n_body.autowrap_mode != TextServer.AUTOWRAP_OFF and n_body.get_line_count() >= 1 and n_body.get_line_count() <= 4 and notif_box.size.x <= 690.0, "M5 HUD: overlong notifications are word-trimmed at a word boundary and wrapped inside the top column (len=%d lines=%d)" % [huge_txt.length(), n_body.get_line_count()])
+	thud.set("_notif_timer", 0.01)
+	await _poll_until(_notif_is_idle.bind(thud), 3.0, 0.02)
+	# Queue cap: one active + at most 6 waiting; oldest waiting lines drop first.
+	for i in range(9):
+		thud.call("post_notification", "Queued packet %d" % i)
+	await _frames(2)
+	var ns5: Dictionary = thud.call("get_notification_state") as Dictionary
+	var nq: Array = thud.get("_notif_queue") as Array
+	var nq_first: String = str((nq[0] as Dictionary).get("body", "")) if nq.size() > 0 else ""
+	var nq_last: String = str((nq[nq.size() - 1] as Dictionary).get("body", "")) if nq.size() > 0 else ""
+	_check(str(ns5.get("body", "")) == "Queued packet 0" and int(ns5.get("queued", -1)) == 6 and nq_first == "Queued packet 3" and nq_last == "Queued packet 8", "M5 HUD: notification queue caps at 6 waiting messages and drops the oldest (queued=%d first='%s' last='%s')" % [int(ns5.get("queued", -1)), nq_first, nq_last])
+	# Phase change (scene transition) clears the active message and the queue.
+	thud.call("_on_phase_changed", "airlock")
+	await _frames(1)
+	var ns6: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(bool(ns6.get("active", true)) == false and int(ns6.get("queued", -1)) == 0 and not n_body.visible and not n_pre.visible, "M5 HUD: phase change clears active + queued notifications (no bleed into the next scene)")
+	# Death overlay reframed for destroyed recon units.
+	var fp := _FakePlayer.new()
+	fp.name = "M5StoryPlayer"
+	fp.inventory = _FakeInventory.new()
+	fp.inventory.slots = [{"id": "flashlight", "count": 1}, {"id": "walkie_talkie", "count": 1}, null, null]
+	root.add_child(fp)
+	gs.set("local_player", fp)
+	thud.call("_poll_state")
+	await _frames(2)
+	var death_v: Variant = thud.get_node_or_null("HUDRoot/DeathOverlay")
+	var death_hidden_ok: bool = not (death_v is Control) or not (death_v as Control).visible
+	fp.alive = false
+	thud.call("_poll_state")
+	await _frames(1)
+	var death_txt: String = _collect_labels(thud.get_node_or_null("HUDRoot/DeathOverlay"))
+	_check(death_hidden_ok and death_v is Control and (death_v as Control).visible and death_txt.contains("UNIT LOST") and death_txt.contains("CHASSIS OFFLINE") and death_txt.contains("TELEMETRY ARCHIVED") and death_txt.contains("AWAITING RECOVERY AT AIRLOCK") and death_txt.contains("recorders still hear"), "M5 HUD: death overlay reframed as UNIT LOST / CHASSIS OFFLINE / telemetry archived / recovery at Airlock")
+	fp.alive = true
+	thud.call("_poll_state")
+	await _frames(1)
+	# Restore tree.
+	gs.set("local_player", saved_lp)
+	root.remove_child(fp)
+	fp.free()
+	thud.queue_free()
+	await _frames(2)
+	_check(gs.get("local_player") == saved_lp, "M5 story: probe restored GameSession.local_player")
+
+
+# ===========================================================================
+# HUD battery percent probe (Halide Overcharge / meta battery: max_battery > 100)
+# ===========================================================================
+
+## The battery read-out is always a 0..100 % capacity ratio (never raw charge like "120%"),
+## driven by get_battery_ratio() when available and by flashlight_battery / max_battery
+## otherwise; the bar is driven from the same ratio so bar and label agree.
+func _probe_battery_percent() -> void:
+	print("[test_ui_save] HUD battery percent probe (capacity ratio with upgraded max battery)")
+	var gs: Node = _autoload_node("GameSession")
+	if gs == null:
+		_check(false, "Battery HUD: GameSession autoload required")
+		return
+	var saved_lp: Node = gs.get("local_player") as Node
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "BatteryPercentHUD"
+	root.add_child(thud)
+	await _frames(2)
+	var lbl: Label = thud.get("_val_battery") as Label
+	var bar: ProgressBar = thud.get("_bar_battery") as ProgressBar
+	_check(lbl != null and bar != null, "Battery HUD: value label and bar exist")
+
+	# (a) Player WITH get_battery_ratio(): max 120 (Halide Overcharge / meta battery).
+	var fp := _BatteryRatioPlayer.new()
+	fp.name = "BatteryRatioPlayer"
+	fp.flashlight_battery = 120.0
+	fp.max_battery = 120.0
+	root.add_child(fp)
+	gs.set("local_player", fp)
+	thud.call("_poll_state")
+	var a_full_txt: String = lbl.text
+	var a_full_ratio: float = bar.value / maxf(bar.max_value, 0.001)
+	var a_full_max: float = bar.max_value
+	fp.flashlight_battery = 60.0
+	thud.call("_poll_state")
+	var a_half_txt: String = lbl.text
+	var a_half_ratio: float = bar.value / maxf(bar.max_value, 0.001)
+	var a_low_half: bool = bool(thud.get("_bat_low_state"))
+	_check(a_full_txt == "100%" and a_half_txt == "50%" and absf(a_full_ratio - 1.0) < 0.001 and absf(a_half_ratio - 0.5) < 0.001 and is_equal_approx(a_full_max, 120.0), "Battery HUD: max 120 shows capacity percent, not raw charge — 120/120 reads '100%%' and 60/120 reads '50%%', bar at 100%%/50%% (full='%s' half='%s' bar=%.2f/%.2f max=%.0f)" % [a_full_txt, a_half_txt, a_full_ratio, a_half_ratio, a_full_max])
+	# The ratio helper drives label + bar together and is clamped to 0..100%.
+	fp.ratio_override = 0.6
+	thud.call("_poll_state")
+	_check(lbl.text == "60%" and absf(bar.value / maxf(bar.max_value, 0.001) - 0.6) < 0.001, "Battery HUD: get_battery_ratio() drives label and bar together (0.6 -> '60%%' / 60%% bar) ('%s' %.2f)" % [lbl.text, bar.value / maxf(bar.max_value, 0.001)])
+	fp.ratio_override = 1.4
+	thud.call("_poll_state")
+	_check(lbl.text == "100%" and absf(bar.value / maxf(bar.max_value, 0.001) - 1.0) < 0.001, "Battery HUD: out-of-range ratio is clamped to 100%% ('%s')" % lbl.text)
+	# Low-battery warning colour follows the ratio (20% of 120 = 24): 30/120 is fine, 24/120 is low.
+	fp.ratio_override = -1.0
+	fp.flashlight_battery = 30.0
+	thud.call("_poll_state")
+	var low_30: bool = bool(thud.get("_bat_low_state"))
+	fp.flashlight_battery = 24.0
+	thud.call("_poll_state")
+	var low_24: bool = bool(thud.get("_bat_low_state"))
+	_check(lbl.text == "20%" and absf(bar.value / maxf(bar.max_value, 0.001) - 0.2) < 0.001 and not low_30 and low_24, "Battery HUD: 24/120 (20%%) triggers the low-battery state while 30/120 (25%%) does not ('%s' low30=%s low24=%s)" % [lbl.text, str(low_30), str(low_24)])
+	# Over-capacity raw charge is clamped, never displayed as >100%.
+	fp.flashlight_battery = 180.0
+	thud.call("_poll_state")
+	_check(lbl.text == "100%" and absf(bar.value / maxf(bar.max_value, 0.001) - 1.0) < 0.001 and not bool(thud.get("_bat_low_state")), "Battery HUD: over-capacity charge (180/120) still reads '100%%' with a full bar ('%s')" % lbl.text)
+	fp.flashlight_battery = 0.0
+	thud.call("_poll_state")
+	_check(lbl.text == "0%" and absf(bar.value) < 0.001 and bool(thud.get("_bat_low_state")), "Battery HUD: empty battery reads '0%%' with an empty bar and the low state ('%s')" % lbl.text)
+
+	# (b) Player WITHOUT get_battery_ratio(): fallback flashlight_battery / max_battery.
+	var fp2 := _BatteryPlainPlayer.new()
+	fp2.name = "BatteryPlainPlayer"
+	fp2.max_battery = 120.0
+	fp2.flashlight_battery = 120.0
+	root.add_child(fp2)
+	gs.set("local_player", fp2)
+	thud.call("_poll_state")
+	var b_full_txt: String = lbl.text
+	var b_full_ratio: float = bar.value / maxf(bar.max_value, 0.001)
+	fp2.flashlight_battery = 60.0
+	thud.call("_poll_state")
+	var b_half_txt: String = lbl.text
+	var b_half_ratio: float = bar.value / maxf(bar.max_value, 0.001)
+	_check(b_full_txt == "100%" and b_half_txt == "50%" and absf(b_full_ratio - 1.0) < 0.001 and absf(b_half_ratio - 0.5) < 0.001, "Battery HUD: without get_battery_ratio() the fallback ratio gives 120/120 -> '100%%' and 60/120 -> '50%%' with a matching bar (full='%s' half='%s')" % [b_full_txt, b_half_txt])
+	# Default 100 capacity keeps the plain raw percentage.
+	fp2.max_battery = 100.0
+	fp2.flashlight_battery = 73.0
+	thud.call("_poll_state")
+	_check(lbl.text == "73%" and absf(bar.value / maxf(bar.max_value, 0.001) - 0.73) < 0.001, "Battery HUD: default 100 capacity keeps the raw percentage (73/100 -> '73%%') ('%s')" % lbl.text)
+
+	# Restore tree.
+	gs.set("local_player", saved_lp)
+	root.remove_child(fp)
+	fp.free()
+	root.remove_child(fp2)
+	fp2.free()
+	thud.queue_free()
+	await _frames(2)
+	_check(gs.get("local_player") == saved_lp, "Battery HUD: probe restored GameSession.local_player")
+
+
+# ===========================================================================
+# M5: IntroCutscene prologue (autostart rules, phases, audio, skip, fallback, replay)
+# ===========================================================================
+
+func _set_intro_flag(nm: Node, flag: bool) -> void:
+	var pv: Variant = nm.get("profile")
+	var p: Dictionary = (pv as Dictionary).duplicate(true) if typeof(pv) == TYPE_DICTIONARY else {}
+	p["intro_seen"] = flag
+	nm.set("profile", p)
+
+
+func _intro_phase_is(cut: Node, phase: String) -> bool:
+	return str(cut.call("get_phase")) == phase
+
+
+func _intro_not_playing(cut: Node) -> bool:
+	return not bool(cut.call("is_playing")) and str(cut.call("get_phase")) == "finished"
+
+
+func _record_phase(p: String, arr: Array) -> void:
+	arr.append(p)
+
+
+func _record_intro_finished(entered: bool, arr: Array) -> void:
+	arr.append(entered)
+
+
+func _on_probe_intro_phase(p: String, gs: Node, cap: Dictionary) -> void:
+	if p != "messages":
+		return
+	var h: Node = gs.get_node_or_null("HUD")
+	var hui: Node = gs.get_node_or_null("SceneUI")
+	cap["hud_hidden"] = 1 if (h is CanvasLayer and not (h as CanvasLayer).visible) else 0
+	cap["hub_hidden"] = 1 if (hui is CanvasLayer and not (hui as CanvasLayer).visible) else 0
+
+
+func _notification_matches_on_hud(hud: Node, full_text: String) -> int:
+	if hud == null:
+		return 0
+	var st: Dictionary = hud.call("get_notification_state") as Dictionary
+	var body_want: String = full_text.substr("SURFACE COMMAND:".length()).strip_edges()
+	var n: int = 0
+	if str(st.get("text", "")) == full_text:
+		n += 1
+	var q: Array = hud.get("_notif_queue") as Array
+	for item_v in q:
+		var item: Dictionary = item_v as Dictionary
+		if bool(item.get("is_command", false)) and str(item.get("body", "")) == body_want:
+			n += 1
+	return n
+
+
+func _probe_intro_cutscene() -> void:
+	print("[test_ui_save] M5 IntroCutscene prologue probe (auto-start guard, phases, audio, skip, fallback, replay)")
+	var gs: Node = _autoload_node("GameSession")
+	var nm: Node = _autoload_node("NetworkManager")
+	if gs == null or nm == null or not gs.has_method("host_fresh_lobby"):
+		_check(false, "Intro: GameSession + NetworkManager autoloads required")
+		return
+	# Snapshot profile.cfg + in-memory profile (mark_intro_seen persists the flag).
+	var prof_path: String = "user://profile.cfg"
+	var prof_had: bool = FileAccess.file_exists(prof_path)
+	var prof_backup: String = FileAccess.get_file_as_string(prof_path) if prof_had else ""
+	nm.call("get_profile")
+	var prof_mem: Dictionary = {}
+	var pv: Variant = nm.get("profile")
+	if typeof(pv) == TYPE_DICTIONARY:
+		prof_mem = (pv as Dictionary).duplicate(true)
+	var script_res: Script = load("res://scripts/ui/intro_cutscene.gd") as Script
+	_check(script_res != null, "Intro: scripts/ui/intro_cutscene.gd loads as a Script")
+	if script_res == null:
+		return
+	var cs: String = str((nm.call("get_local_info") as Dictionary).get("name", "R-07")) if nm.has_method("get_local_info") else str(prof_mem.get("name", "R-07"))
+
+	# --- (A) Auto-start rules: never headless; only windowed + unseen + main menu + no --no-intro ---
+	var blocked_ok: bool = not bool(script_res.call("is_auto_start_allowed", "headless", PackedStringArray(), false, "res://scenes/main_menu.tscn"))
+	blocked_ok = blocked_ok and not bool(script_res.call("is_auto_start_allowed", "windows", PackedStringArray(["--no-intro"]), false, "res://scenes/main_menu.tscn"))
+	blocked_ok = blocked_ok and not bool(script_res.call("is_auto_start_allowed", "windows", PackedStringArray(["user://x"]), false, "res://scenes/main_menu.tscn", true))
+	blocked_ok = blocked_ok and not bool(script_res.call("is_auto_start_allowed", "windows", PackedStringArray(), true, "res://scenes/main_menu.tscn"))
+	blocked_ok = blocked_ok and not bool(script_res.call("is_auto_start_allowed", "windows", PackedStringArray(), false, "res://scenes/hub.tscn"))
+	blocked_ok = blocked_ok and not bool(script_res.call("is_auto_start_allowed", "windows", PackedStringArray(), false, ""))
+	var allowed_ok: bool = bool(script_res.call("is_auto_start_allowed", "windows", PackedStringArray(), false, "res://scenes/main_menu.tscn"))
+	_check(blocked_ok and allowed_ok, "Intro auto-start: only windowed + unseen + main_menu + no --no-intro (headless / seen / other scene / --no-intro all blocked)")
+
+	# --- (B) Standalone instance: layer 120, always-processing, inert in headless tests ---
+	_set_intro_flag(nm, false)
+	var cut: CanvasLayer = script_res.new() as CanvasLayer
+	cut.name = "IntroProbeCutscene"
+	root.add_child(cut)
+	await _frames(3)
+	var intro_root: Control = _find(cut, "IntroRoot") as Control
+	_check(cut.layer == 120 and cut.process_mode == Node.PROCESS_MODE_ALWAYS and not bool(cut.call("is_playing")) and str(cut.call("get_phase")) == "idle" and intro_root != null and not intro_root.visible, "Intro: CanvasLayer is layer 120 / PROCESS_MODE_ALWAYS and stays idle (no auto-start) in headless tests")
+	_check(not bool(cut.call("can_auto_start")), "Intro: can_auto_start() is false under the headless test runner")
+	cut.call("skip")
+	_check(not bool(cut.call("is_playing")), "Intro: skip() while idle is a safe no-op")
+	# Borderless style helpers: no plates in the boot/message text columns.
+	var boot_box: Node = _find(cut, "BootLog")
+	var msg_feed: Node = _find(cut, "MessageFeed")
+	_check(boot_box is VBoxContainer and msg_feed is VBoxContainer and _count_plates(boot_box) == 0 and _count_plates(msg_feed) == 0, "Intro: boot log and recovery-team feed are borderless VBox columns (no panels/boxes)")
+	# Progress bar format: 10 blocks, e.g. 40% -> [####------]  40%.
+	var p40: String = str(cut.call("_progress_text", 0.4))
+	var p0: String = str(cut.call("_progress_text", 0.0))
+	var p100: String = str(cut.call("_progress_text", 1.0))
+	_check(p40 == "[####------]  40%" and p0 == "[----------]   0%" and p100 == "[##########] 100%", "Intro: boot progress renders blocks + percent ('%s' / '%s' / '%s')" % [p0, p40, p100])
+
+	# --- (C) Full fast-mode run over the menu (auto_host=false): phases, text beats, audio ---
+	var phases: Array = []
+	var finished_calls: Array = []
+	cut.connect("phase_changed", Callable(self, "_record_phase").bind(phases))
+	cut.connect("intro_finished", Callable(self, "_record_intro_finished").bind(finished_calls))
+	cut.set("fast_mode", true)
+	cut.set("force_host_failure", false)
+	_check(bool(cut.call("is_audio_library_available")), "Intro: ArtAudio library (scripts/art/audio_library.gd) is detected")
+	cut.call("play_intro", false, true)
+	_check(bool(cut.call("is_playing")) and str(cut.call("get_phase")) == "black" and not bool(nm.call("has_seen_intro")), "Intro: play_intro(false, true) starts in the black phase even when the intro was already seen (force)")
+	# Black phase starts the old-computer boot bed: relay click, PSU hum + static loops, fan spin-up.
+	var loop_ids_black: Array = cut.call("get_active_loop_ids") as Array
+	var players_black: int = int(cut.call("get_audio_player_count"))
+	var played_black: Array = cut.call("get_played_sound_ids") as Array
+	_check(loop_ids_black.has("boot_psu_hum") and loop_ids_black.has("boot_static_bed") and played_black.has("boot_relay_click") and players_black >= 2, "Intro: black phase starts looping boot_psu_hum + boot_static_bed plus the relay click (%d players, loops=%s)" % [players_black, str(loop_ids_black)])
+	# Missing-audio fallback mid-flight: a second run with the audio library disabled must still complete cleanly.
+	var done_c: bool = await _poll_until(_intro_not_playing.bind(cut), 6.0, 0.01)
+	var played: Array = cut.call("get_played_sound_ids") as Array
+	var missing_ids: Array = []
+	for want_id in ["boot_relay_click", "boot_psu_hum", "boot_fan_spinup", "boot_drive_seek", "boot_tape_rewind", "boot_post_beep", "boot_crt_degauss", "boot_static_bed", "boot_uplink_chirp"]:
+		if not played.has(want_id):
+			missing_ids.append(want_id)
+	_check(done_c and finished_calls == [false] and phases == ["black", "boot_commands", "vision_return", "messages", "finishing", "finished"], "Intro: fast standalone run signals black -> boot_commands -> vision_return -> messages -> finishing -> finished and intro_finished(false) (phases=%s finished=%s)" % [str(phases), str(finished_calls)])
+	_check(missing_ids.is_empty(), "Intro: boot audio ids registered during the run (relay/psu/fan/drive/tape/beep/degauss/static/uplink; missing=%s)" % str(missing_ids))
+	var blog: String = str(cut.call("get_boot_log_text"))
+	var beats_ok: bool = blog.contains("SURFACE COMMAND // EMERGENCY RECOVERY UPLINK") and blog.contains("BUNKER 07 — SEALED") and blog.contains("DEGRADED") and blog.contains("waking unit %s" % cs.to_upper()) and blog.contains("chassis bus ..... OK") and blog.contains("recorder pack .. OK") and blog.contains("chest lamp ..... OK") and blog.contains("optic feed ..... NO SIGNAL") and blog.contains("restoring optical feed") and blog.contains("[##########] 100%") and blog.contains("optical link ..... ONLINE")
+	_check(beats_ok, "Intro: boot log types the uplink header, Bunker 07 sealed, degraded relay, callsign wake, chassis/recorder/chest-lamp checks, NO SIGNAL optic feed, restore + 100%% progress")
+	var mtext: String = str(cut.call("get_messages_text"))
+	var header_lbl: Label = _find(cut, "IntroMessageHeader") as Label
+	var msg_beats_ok: bool = mtext.contains("%s, can you read us" % cs) and mtext.contains("Bunker 07 sealed") and mtext.contains("left behind") and mtext.contains("optics back") and mtext.contains("recorder pack keeps transmitting")
+	_check(msg_beats_ok and header_lbl != null and header_lbl.text == "SURFACE COMMAND // RECOVERY TEAM — LIVE LINK", "Intro: recovery-team transcript uses the callsign, 'left behind', 'optics back', 'recorder' beats under SURFACE COMMAND // RECOVERY TEAM — LIVE LINK")
+	var msg_lbl: Label = _find(cut, "WakeMessage") as Label
+	var boot_last: Label = null
+	if boot_box != null and boot_box.get_child_count() > 0:
+		boot_last = boot_box.get_child(boot_box.get_child_count() - 1) as Label
+	var boot_lbl: Label = boot_last
+	var msg_mat: ShaderMaterial = (msg_lbl.material as ShaderMaterial) if msg_lbl != null else null
+	var boot_mat: ShaderMaterial = (boot_lbl.material as ShaderMaterial) if boot_lbl != null else null
+	var mcol: Color = msg_lbl.get_theme_color("font_color") if msg_lbl != null else Color.BLACK
+	var bcol: Color = boot_lbl.get_theme_color("font_color") if boot_lbl != null else Color.BLACK
+	_check(msg_lbl != null and boot_lbl != null and msg_lbl.mouse_filter == Control.MOUSE_FILTER_IGNORE and boot_lbl.mouse_filter == Control.MOUSE_FILTER_IGNORE and mcol.g > 0.75 and mcol.g > mcol.r * 1.3 and bcol.g > 0.7 and bcol.g > bcol.r * 1.2 and msg_mat != null and boot_mat != null and msg_mat.shader != null and msg_mat.shader.code.contains("scan_dark") and boot_mat.shader != null and boot_mat.shader.code.contains("scan_dark") and msg_lbl.get_theme_constant("outline_size") >= 3 and boot_lbl.get_theme_constant("outline_size") >= 3 and boot_lbl.custom_minimum_size.x >= 600.0 and boot_lbl.autowrap_mode == TextServer.AUTOWRAP_OFF, "Intro: boot + recovery-team letters are borderless phosphor green with the old-TV glyph shader and dark outline (boot rows stay single-line in a fixed 660 px column)")
+	_check(bool(nm.call("has_seen_intro")) and FileAccess.file_exists(prof_path) and FileAccess.get_file_as_string(prof_path).contains("intro_seen=true"), "Intro: finishing marks the intro seen in NetworkManager and persists intro_seen=true to user://profile.cfg")
+	_check(intro_root != null and not intro_root.visible and intro_root.mouse_filter == Control.MOUSE_FILTER_IGNORE and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE, "Intro: overlay root is hidden and click-through after finishing (mouse free)")
+	await _frames(4)
+	_check((cut.call("get_active_loop_ids") as Array).is_empty() and int(cut.call("get_audio_player_count")) == 0, "Intro: all boot audio loops/one-shots are stopped and freed after finishing (loops=%d players=%d)" % [(cut.call("get_active_loop_ids") as Array).size(), int(cut.call("get_audio_player_count"))])
+	# Text layout of the message feed: full transcript fits in the lower-centre of the view.
+	var feed_rect: Rect2 = msg_feed.get_global_rect() if msg_feed is Control else Rect2()
+	var vp: Vector2 = root.get_visible_rect().size
+	_check(msg_feed is Control and feed_rect.size.x > 200.0 and feed_rect.size.x <= 940.5 and feed_rect.position.y >= vp.y * 0.25 and (feed_rect.position.y + feed_rect.size.y) <= vp.y + 0.5 and absf((feed_rect.position.x + feed_rect.size.x * 0.5) - vp.x * 0.5) < 2.0, "Intro: recovery-team transcript sits lower-centre over the live view without overflowing the viewport (x=%.0f y=%.0f w=%.0f h=%.0f vp=%.0fx%.0f)" % [feed_rect.position.x, feed_rect.position.y, feed_rect.size.x, feed_rect.size.y, vp.x, vp.y])
+	# play_intro without force is refused once seen.
+	phases.clear()
+	finished_calls.clear()
+	cut.call("play_intro", false, false)
+	await _frames(2)
+	_check(not bool(cut.call("is_playing")) and phases.is_empty(), "Intro: play_intro(false, false) is ignored once the intro has been seen")
+
+	# --- (D) Missing audio degrades gracefully (ids recorded, no players created, run completes) ---
+	var saved_checked: bool = bool(cut.get("_audio_checked"))
+	var saved_audio: Variant = cut.get("_audio_script")
+	cut.set("_audio_checked", true)
+	cut.set("_audio_script", null)
+	_set_intro_flag(nm, false)
+	phases.clear()
+	finished_calls.clear()
+	cut.call("play_intro", false, true)
+	_check(int(cut.call("get_audio_player_count")) == 0, "Intro: missing audio library creates no AudioStreamPlayers")
+	var done_noaudio: bool = await _poll_until(_intro_not_playing.bind(cut), 6.0, 0.01)
+	await _frames(2)
+	_check(done_noaudio and finished_calls == [false] and int(cut.call("get_audio_player_count")) == 0 and str(cut.call("get_boot_log_text")).contains("optical link ..... ONLINE") and str(cut.call("get_messages_text")).contains("recorder pack keeps transmitting"), "Intro: without ArtAudio the cutscene still completes with the same text and zero audio players")
+	cut.set("_audio_checked", saved_checked)
+	cut.set("_audio_script", saved_audio)
+
+	# --- (E) Skip keys/click: Space, Enter, Esc and left click each skip cleanly ---
+	var skip_events: Array = []
+	var ev_space := InputEventKey.new()
+	ev_space.keycode = KEY_SPACE
+	ev_space.pressed = true
+	skip_events.append(["Space", ev_space])
+	var ev_enter := InputEventKey.new()
+	ev_enter.keycode = KEY_ENTER
+	ev_enter.pressed = true
+	skip_events.append(["Enter", ev_enter])
+	var ev_esc := InputEventKey.new()
+	ev_esc.keycode = KEY_ESCAPE
+	ev_esc.pressed = true
+	skip_events.append(["Esc", ev_esc])
+	var ev_click := InputEventMouseButton.new()
+	ev_click.button_index = MOUSE_BUTTON_LEFT
+	ev_click.pressed = true
+	skip_events.append(["Click", ev_click])
+	var skip_inputs_ok: bool = true
+	for pair_v in skip_events:
+		var pair: Array = pair_v as Array
+		cut.set("fast_mode", false)
+		finished_calls.clear()
+		cut.call("play_intro", false, true)
+		await _frames(1)
+		if not bool(cut.call("is_playing")):
+			skip_inputs_ok = false
+			continue
+		cut.call("_input", pair[1])
+		var sk_done: bool = await _poll_until(_intro_not_playing.bind(cut), 3.0, 0.01)
+		var loops_after: Array = cut.call("get_active_loop_ids") as Array
+		await _frames(3)
+		if not (sk_done and finished_calls == [false] and loops_after.is_empty() and int(cut.call("get_audio_player_count")) == 0 and not bool(cut.call("is_playing"))):
+			skip_inputs_ok = false
+			print("  [info] skip input %s failed (done=%s finished=%s loops=%s players=%d)" % [str(pair[0]), str(sk_done), str(finished_calls), str(loops_after), int(cut.call("get_audio_player_count"))])
+	_check(skip_inputs_ok, "Intro: Space / Enter / Esc / left click each skip immediately, stop+fade all boot audio and finish cleanly (no lingering loops or players)")
+
+	# --- (F) Host failure: UPLINK BLOCKED notice, menu fallback, intro still marked seen ---
+	cut.set("fast_mode", true)
+	cut.set("force_host_failure", true)
+	_set_intro_flag(nm, false)
+	phases.clear()
+	finished_calls.clear()
+	cut.call("play_intro", true, true)
+	var done_f: bool = await _poll_until(_intro_not_playing.bind(cut), 5.0, 0.01)
+	await _frames(4)
+	var blocked_label: Label = _find(cut, "BlockedLabel") as Label
+	var want_blocked: String = "UPLINK BLOCKED — PORT %d UNAVAILABLE" % int(GameConfig.DEFAULT_PORT)
+	_check(done_f and str(cut.call("get_last_blocked_text")) == want_blocked and blocked_label != null and not blocked_label.visible, "Intro: host failure shows the amber 'UPLINK BLOCKED — PORT 8910 UNAVAILABLE' notice then hides it ('%s')" % str(cut.call("get_last_blocked_text")))
+	_check(finished_calls == [false] and phases.has("vision_return") and phases.has("finishing") and phases.has("finished") and bool(nm.call("has_seen_intro")) and not bool(nm.call("is_online")) and str(gs.get("phase")) == "menu", "Intro: host failure falls back to the menu with intro_finished(false), marks the intro seen and leaves networking offline (phases=%s)" % str(phases))
+	_check((cut.call("get_active_loop_ids") as Array).is_empty() and int(cut.call("get_audio_player_count")) == 0 and intro_root != null and not intro_root.visible, "Intro: host failure stops/frees all boot audio and hides the overlay")
+	cut.set("force_host_failure", false)
+
+	# --- (G) Host success: auto-host default port, vision return over the Hub, HUD hidden then restored ---
+	_set_intro_flag(nm, false)
+	phases.clear()
+	finished_calls.clear()
+	var cap: Dictionary = {"hud_hidden": -1, "hub_hidden": -1}
+	var cap_cb: Callable = Callable(self, "_on_probe_intro_phase").bind(gs, cap)
+	cut.connect("phase_changed", cap_cb)
+	cut.call("play_intro", true, true)
+	var done_g: bool = await _poll_until(_intro_not_playing.bind(cut), 12.0, 0.02)
+	if cut.is_connected("phase_changed", cap_cb):
+		cut.disconnect("phase_changed", cap_cb)
+	var hud_node: Node = gs.get_node_or_null("HUD")
+	var hub_ui: Node = gs.get_node_or_null("SceneUI")
+	var lp: Node = gs.get("local_player") as Node
+	var played_g: Array = cut.call("get_played_sound_ids") as Array
+	_check(done_g and finished_calls == [true] and phases.has("messages") and str(gs.get("phase")) == "hub" and bool(nm.call("is_online")), "Intro: auto-host starts the default-port lobby, returns vision over the Hub and finishes with intro_finished(true) (phases=%s finished=%s)" % [str(phases), str(finished_calls)])
+	_check(int(cap.get("hud_hidden", -1)) == 1 and int(cap.get("hub_hidden", -1)) == 1, "Intro: HUD + HubUI are hidden while the recovery-team messages play over the Hub (hud_hidden=%d hub_hidden=%d)" % [int(cap.get("hud_hidden", -1)), int(cap.get("hub_hidden", -1))])
+	_check(hud_node is CanvasLayer and (hud_node as CanvasLayer).visible and hub_ui is CanvasLayer and (hub_ui as CanvasLayer).visible and not bool(gs.call("is_ui_blocked")), "Intro: finish restores HUD and HubUI visibility and leaves no UI block behind")
+	var boot_active: bool = false
+	if lp != null and lp.has_method("is_boot_sequence_active"):
+		boot_active = bool(lp.call("is_boot_sequence_active"))
+	_check(lp != null and not boot_active and played_g.has("boot_servo_stand") and played_g.has("boot_crt_degauss") and played_g.has("boot_uplink_chirp"), "Intro: vision return plays degauss + uplink chirp and the stand-up servo cue, and the player boot sequence is ended (servo=%s rear_ok=%s)" % [str(played_g.has("boot_servo_stand")), str(lp != null and not boot_active)])
+	await _frames(2)
+	var want_full: String = "SURFACE COMMAND: Recon unit %s online. Prepare at the terminals, then descend." % cs
+	var ncount: int = _notification_matches_on_hud(hud_node, want_full)
+	_check(ncount == 1, "Intro: finishing posts the Surface Command 'Recon unit <callsign> online…' directive to the HUD exactly once (matches=%d)" % ncount)
+	await _frames(4)
+	_check((cut.call("get_active_loop_ids") as Array).is_empty() and int(cut.call("get_audio_player_count")) == 0, "Intro: no audio players leak after the Hub finish (loops=%d players=%d)" % [(cut.call("get_active_loop_ids") as Array).size(), int(cut.call("get_audio_player_count"))])
+	# Leave the Hub cleanly (same as the pause-menu Leave path).
+	cut.set("fast_mode", false)
+	gs.call("host_return_to_menu")
+	var back_menu: bool = await _wait_for_scene(gs, "main_menu", "", 8.0)
+	await _frames(3)
+	_check(back_menu and not bool(nm.call("is_online")) and str(gs.get("phase")) == "menu", "Intro: probe returned from the Hub to the main menu")
+
+	# --- (H) Skip during the live host flow: Space during black boots straight into the Hub ---
+	cut.set("fast_mode", false)
+	_set_intro_flag(nm, false)
+	phases.clear()
+	finished_calls.clear()
+	cut.call("play_intro", true, true)
+	await _wait(0.1)
+	var pre_skip_phase: String = str(cut.call("get_phase"))
+	var loops_before_skip: Array = cut.call("get_active_loop_ids") as Array
+	cut.call("_input", ev_space)
+	_check(pre_skip_phase == "black" and loops_before_skip.has("boot_psu_hum") and str(cut.call("get_phase")) == "black", "Intro: live auto-host intro is in the black phase with the PSU hum loop before the skip")
+	var done_h: bool = await _poll_until(_intro_not_playing.bind(cut), 12.0, 0.02)
+	await _frames(3)
+	var hud_h: Node = gs.get_node_or_null("HUD")
+	var hub_h: Node = gs.get_node_or_null("SceneUI")
+	var lp_h: Node = gs.get("local_player") as Node
+	_check(done_h and finished_calls == [true] and str(gs.get("phase")) == "hub" and lp_h != null, "Intro: skipping during the black phase still hosts the uplink and lands in the Hub (finished=%s phase=%s)" % [str(finished_calls), str(gs.get("phase"))])
+	_check(str(cut.call("get_boot_log_text")) == "" and str(cut.call("get_messages_text")) == "" and phases.has("finished"), "Intro: skip aborts the command typing and recovery-team messages (no partial transcript)")
+	_check(hud_h is CanvasLayer and (hud_h as CanvasLayer).visible and hub_h is CanvasLayer and (hub_h as CanvasLayer).visible and not bool(gs.call("is_ui_blocked")) and intro_root != null and not intro_root.visible and intro_root.mouse_filter == Control.MOUSE_FILTER_IGNORE and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE, "Intro: skip restores HUD/HubUI, releases the overlay mouse filter and leaves no UI block (blocked=%s)" % str(gs.call("is_ui_blocked")))
+	await _frames(4)
+	_check((cut.call("get_active_loop_ids") as Array).is_empty() and int(cut.call("get_audio_player_count")) == 0 and bool(nm.call("has_seen_intro")), "Intro: skip immediately stops/frees all boot audio (no lingering hum/static) and marks the intro seen")
+	gs.call("host_return_to_menu")
+	var back_menu2: bool = await _wait_for_scene(gs, "main_menu", "", 8.0)
+	await _frames(2)
+	_check(back_menu2, "Intro: probe returned to the main menu after the skip test")
+
+	# --- (I) MainMenu REPLAY INTRO ghost button ---
+	# Use the registered /root/IntroCutscene autoload when present (Lead registers it); otherwise
+	# promote the probe instance to that name. The menu only talks to /root/IntroCutscene.
+	var existing: Node = root.get_node_or_null("IntroCutscene")
+	var intro_node: Node = existing
+	if intro_node == null:
+		root.remove_child(cut)
+		cut.name = "IntroCutscene"
+		root.add_child(cut)
+		await _frames(2)
+		intro_node = cut
+	else:
+		root.remove_child(cut)
+		cut.free()
+		cut = null
+		await _frames(2)
+		if intro_node.has_method("is_playing") and bool(intro_node.call("is_playing")):
+			intro_node.call("skip")
+			await _poll_until(_intro_not_playing.bind(intro_node), 5.0, 0.01)
+		phases.clear()
+		finished_calls.clear()
+		intro_node.connect("phase_changed", Callable(self, "_record_phase").bind(phases))
+		intro_node.connect("intro_finished", Callable(self, "_record_intro_finished").bind(finished_calls))
+	_set_intro_flag(nm, false)
+	var menu_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+	var menu: Control = menu_script.new() as Control
+	menu.name = "IntroReplayMenu"
+	root.add_child(menu)
+	await _frames(3)
+	var replay_btn: Button = _find(menu, "ReplayIntroButton") as Button
+	var status_lbl: Label = _find(menu, "StatusLabel") as Label
+	var footer: Control = _find(menu, "StatusFooter") as Control
+	_check(replay_btn != null and replay_btn.text == "REPLAY INTRO" and not replay_btn.visible, "Replay intro: footer button exists ('REPLAY INTRO') and is hidden before the intro has been seen")
+	_set_intro_flag(nm, true)
+	menu.call("_refresh_profile")
+	await _frames(2)
+	_check(replay_btn != null and replay_btn.visible and not replay_btn.disabled and footer != null and status_lbl != null and replay_btn.get_parent() == status_lbl.get_parent(), "Replay intro: visible as a subtle ghost button in the status footer once has_seen_intro() is true")
+	var btn_rect: Rect2 = replay_btn.get_global_rect() if replay_btn != null else Rect2()
+	var foot_rect: Rect2 = footer.get_global_rect() if footer != null else Rect2()
+	var screen_w: float = float(root.get_visible_rect().size.x)
+	var screen_h: float = float(root.get_visible_rect().size.y)
+	_check(replay_btn != null and footer != null and btn_rect.position.x >= 0.0 and btn_rect.position.y >= 0.0 and btn_rect.position.x + btn_rect.size.x <= screen_w + 0.5 and btn_rect.position.y + btn_rect.size.y <= screen_h + 0.5 and btn_rect.position.y + btn_rect.size.y <= foot_rect.position.y + foot_rect.size.y + 0.5 and (status_lbl == null or not btn_rect.intersects(status_lbl.get_global_rect())) and _find(menu, "HostSettingsButton") != null, "Replay intro: footer button fits inside 1280x720 without overlapping the status line or host settings (btn=%.0f,%.0f %.0fx%.0f)" % [btn_rect.position.x, btn_rect.position.y, btn_rect.size.x, btn_rect.size.y])
+	menu.call("_set_busy", "host")
+	_check(replay_btn != null and not replay_btn.visible, "Replay intro: hidden while the menu is busy (host/join in progress)")
+	menu.call("_set_busy", "")
+	_check(replay_btn != null and replay_btn.visible, "Replay intro: visible again when the menu is idle")
+	# Autoload absent -> hidden gracefully.
+	root.remove_child(intro_node)
+	menu.call("_refresh_replay_button")
+	await _frames(1)
+	var hidden_no_auto: bool = replay_btn != null and not replay_btn.visible
+	root.add_child(intro_node)
+	menu.call("_refresh_replay_button")
+	await _frames(2)
+	_check(hidden_no_auto and replay_btn != null and replay_btn.visible, "Replay intro: hidden gracefully when /root/IntroCutscene is absent and reappears when it returns")
+	# Click -> IntroCutscene.play_intro(true, true): simulate the host-failure fallback so no port is bound.
+	intro_node.set("fast_mode", true)
+	intro_node.set("force_host_failure", true)
+	finished_calls.clear()
+	replay_btn.pressed.emit()
+	await _frames(1)
+	var click_started: bool = bool(intro_node.call("is_playing")) and str(intro_node.call("get_phase")) == "black"
+	var click_done: bool = await _poll_until(_intro_not_playing.bind(intro_node), 6.0, 0.01)
+	_check(click_started and click_done and finished_calls == [false] and str(intro_node.call("get_last_blocked_text")) == want_blocked and replay_btn != null and replay_btn.visible, "Replay intro: clicking REPLAY INTRO calls play_intro(true, true) (force + auto-host), falls back to the menu on host failure and the button returns")
+	intro_node.set("fast_mode", false)
+	intro_node.set("force_host_failure", false)
+	root.remove_child(menu)
+	menu.free()
+	await _frames(2)
+
+	# --- Cleanup: remove the test cutscene node (if added) and restore the profile snapshot ---
+	if intro_node == cut and cut != null:
+		root.remove_child(cut)
+		cut.free()
+		cut = null
+	await _frames(2)
+	if prof_had:
+		var pf: FileAccess = FileAccess.open(prof_path, FileAccess.WRITE)
+		if pf != null:
+			pf.store_string(prof_backup)
+			pf.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(prof_path))
+	if not prof_mem.is_empty():
+		nm.set("profile", prof_mem.duplicate(true))
+	_check(nm.get("profile") != null and str(gs.get("phase")) == "menu" and not bool(nm.call("is_online")), "Intro: probe restored the profile snapshot and left the game offline on the menu")
+	_check(str(nm.call("has_seen_intro")) == str(bool(prof_mem.get("intro_seen", false))).to_lower(), "Intro: has_seen_intro() restored to its original value (%s)" % str(nm.call("has_seen_intro")))

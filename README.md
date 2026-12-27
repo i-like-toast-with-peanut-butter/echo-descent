@@ -2,9 +2,9 @@
 
 **An 8-player 3D first-person co-op roguelite horror descent built with Godot 4.3+ and GDScript.**
 
-You and up to seven operators descend from the Surface Command Staging Hub into an endless, procedurally stitched research facility. Scavenge batteries, Power Cells and keycards, hold the line with two-person console syncs, and reach the Airlock Elevator before the things down there learn your voice. The Mimic copies your suit, your callsign, your flashlight, and — if the host has the AI features configured — the voices of your dead teammates.
+You are not human. You are an **autonomous recon unit** — an obsolete, ruggedized robot under Surface Command — lowered into a derelict Cold-War research bunker. Each unit is fully self-directed in the field (played by you) but receives its instructions straight from the people who sent it in, displayed on its own optic/HUD screen. Recover Power Cells, hold the two-person console sync, and transmit as much data as possible before your chassis or signal is lost. Along the way the Mimics learn your chassis, your callsign, your chest lamp and — if the host enables the AI features — the recorded voices of your destroyed squadmates.
 
-> **Status:** complete playable loop (Hub → procedural floors → Airlock → endless next floor), 8-player ENet networking, proximity VOIP + Walkie-Talkie radio, modular enemy/trap base classes, host-only AI Director with Cloudflare Whisper transcription, LLM decisions and hybrid spliced/TTS voice generation. All verification is headless (`tools/check.ps1`).
+> **Status:** complete playable loop (Hub → procedural floors → Airlock → endless next floor), 8-player ENet networking, proximity VOIP + Walkie-Talkie radio with power/equip rules, modular enemy/trap base classes, host-only AI Director with Cloudflare Whisper transcription, LLM decisions and hybrid spliced/TTS voice generation. Fully re-art-directed as a dark derelict Cold-War bunker with Blender-generated robots/creatures/props, old-metal analog consoles, CRT/old-camera UI, first-person robot body + hand viewmodel, chest lamp, chassis customization, a first-launch Recovery Uplink intro cutscene, and borderless green typewriter message/subtitle text. Verification is headless + real multi-process ENet probes (`tools/check.ps1`).
 
 ---
 
@@ -16,18 +16,20 @@ You and up to seven operators descend from the Surface Command Staging Hub into 
    godot --path .
    ```
    Alternatively set `GODOT_BIN` to your Godot console executable and use the bundled script (which points at the local Godot 4.3 binary on this machine if present).
-3. On the main menu enter a **callsign**, then choose:
+   - Use `-- --no-intro` to bypass the first-launch cutscene, or delete `intro_seen` from `user://profile.cfg` to replay it.
+3. **First launch — Recovery Uplink:** the robots were left sealed inside Bunker 07; Surface Command has finally reached you. A short skippable cutscene plays (black CRT → typed boot commands → vision returns as your unit stands up → typed messages from the Recovery Team), then drops you into the Surface Hub (auto-hosts on UDP 8910). Later launches go straight to the main menu, which also has a **REPLAY INTRO** button.
+4. On the main menu enter a **callsign**, then choose:
    - **Host Game** — starts an ENet server on the chosen UDP port (default `8910`, max 8 players total) and drops you into the Surface Hub. Solo play is just hosting and starting the descent yourself.
    - **Join Game** — enter the host's LAN IP (or public IP/forwarded port) and join. Clients do **not** need API keys, models, TTS, or any host configuration.
-4. In the **Surface Hub**, walk to a terminal and press **E**:
-   - **Mic Calibration** — records a clean 10 s calibration clip for your persistent `player_uuid`.
-   - **Suit & Visor Locker** — customize suit color and visor style; Mimics copy this look.
-   - **Meta-Progression** — spend Core Data on permanent Vitality / Battery / Stamina perks.
+5. In the **Surface Hub**, walk to a terminal and press **E**:
+   - **Voiceprint Calibration** — records a clean 10 s calibration clip for your persistent `player_uuid`.
+   - **Chassis & Optic Locker** — choose your robot **body/chassis** (Recon Mk I, Bulwark Mk II, Searcher Mk III), **face/optic style** (standard, split, halo, veteran) and **paint job**; Mimics copy every choice.
+   - **Core Data Archive / Meta-Progression** — spend Core Data on permanent Vitality / Battery / Stamina perks for future deployments.
    - **Field Manual** — browse every enemy/trap automatically discovered from `BaseEnemy` / `BaseTrap` subclasses.
-   - **Descent Elevator** (Host) — start Floor 1, or load one of three saved Airlock runs.
-   - **Host Console** (Host) — configure Cloudflare Whisper / LLM / voice cloning keys locally.
-5. **Floor loop:** scavenge → collect and insert **Power Cells** at the Airlock Elevator → complete the **Co-op Console Sync** (Console A + Console B by two different players within 12 s; a lone survivor gets a 4 s bypass) → all living players gather at the elevator → ride to the Airlock.
-6. **Airlock:** everyone receives Core Data, the Host auto-saves the run, and players spend Research Data at the Vending Terminal. Toggle the Ready-Check switch (`E`). When every connected survivor is ready, a 3 s countdown takes the team to the next floor. The Host can use the Override console to descend immediately. Saved runs resume from this Airlock.
+   - **Recon Deployment Lift / Descent Elevator** (Host) — deploy to Floor 1, or load one of three saved Airlock runs.
+   - **Surface Command Uplink / Host Console** (Host) — configure Cloudflare Whisper / LLM / voice cloning keys locally.
+6. **Floor loop:** scavenge → collect and insert **Power Cells** at the Airlock Elevator → complete the **Co-op Console Sync** (Console A + Console B by two different players within 12 s; a lone survivor gets a 4 s bypass) → all living players gather at the elevator → ride to the Airlock.
+7. **Airlock:** everyone receives Core Data, the Host auto-saves the run, and players spend Research Data at the Supply Fabricator (Vending Terminal). Toggle the Ready-Check switch (`E`). When every connected survivor is ready, a 3 s countdown takes the team to the next floor. The Host can use the Override console to descend immediately. Saved runs resume from this Airlock.
 
 ---
 
@@ -38,7 +40,7 @@ You and up to seven operators descend from the Surface Command Staging Hub into 
 | Move / look | `W A S D` / Mouse |
 | Sprint (drains stamina, makes footstep noise) | `Shift` |
 | Crouch (quieter, avoids laser beams) | `Ctrl` or `C` |
-| Chest flashlight toggle (drains battery) | `F` (works from any hotbar slot; the beam originates at your suit's chest lamp) |
+| Chest flashlight toggle (drains battery) | `F` (works from any hotbar slot; the beam comes from the caged lamp set flush into your robot's chest) |
 | Interact / pick up | `E` |
 | Use / attack with selected hotbar item | Left Mouse |
 | Drop selected stack | `G` |
@@ -47,9 +49,25 @@ You and up to seven operators descend from the Surface Command Staging Hub into 
 | Pause / release mouse | `Esc` (click the game window to recapture) |
 
 ### First-person view
-- Looking down reveals your suited **first-person torso, left arm, legs and chest-mounted lamp**; helmet/visors are hidden from your own camera but visible on teammates and the Mimic.
-- Selecting a hotbar slot with an item brings up a **camera-space right-hand viewmodel** holding that item; empty slots show no hand. Using an item plays its animation (Flashlight wrist flick, Battery Pack raise/inject, Stun Baton wind-up swing, Motion Sensor press, Walkie-Talkie raise/switch, Power Cell/Keycard present). Holding `V` with the walkie equipped raises it toward your face.
-- Remote operators and the Mimic wear the full third-person operator model including chest light, visor style, suit tint, backpack and nameplate.
+- Looking down reveals your robot's **first-person torso, legs and flush caged chest lamp**; head/optics are hidden from your own camera but visible on teammates and the Mimic.
+- Selecting a hotbar slot with an item brings up a camera-space **mechanical gripper hand** holding that item; empty slots show no hand. Using an item plays its animation (Flashlight wrist flick, Battery Pack raise/inject, Stun Baton wind-up swing, Motion Sensor press, Walkie-Talkie raise/switch, Power Cell/Keycard present). Holding `V` with the walkie equipped raises it toward your face.
+- Remote operators and the Mimic wear the full third-person recon-robot model: worn hull, selected chassis, paint job, optic face, flush chest lamp and the field-recorder radio backpack with reels and whip antennas.
+
+### Recon robots, chassis & story
+- Players are **autonomous recon robots** built for a Cold-War bunker and left sealed inside for years. Surface Command has re-established an uplink and wakes you to gather Power Cells, map the facility and transmit everything you find before your chassis fails.
+- Each robot keeps a **field recorder/radio backpack** (tape reels, gauges, data cartridge, whip antennas) — dead units' recorded voices remain in the host's voice pool, which is why the Mimic prefers them.
+- **Chassis / Body:** `Recon Mk I` (balanced), `Bulwark Mk II` (wide heavy armor, reinforced twin-reel recorder pack), `Searcher Mk III` (tall scout frame, lightweight single-reel pack + long antenna). Choose in the Hub Locker; more bodies can be added as new model variants.
+- **Face / Optics:** `standard` (single CRT lens), `split` (twin lenses), `halo` (sensor bar + ring), `veteran` (clustered optics, heavy brow).
+- **Paint job:** 8 worn armor presets + custom color picker. All choices persist in `profile.cfg`, sync through the roster, apply live, and are copied by Mimics.
+
+### Screen messages & subtitles
+- Surface Command instructions, pickups/purchases notices, and Mimic/voice subtitles appear as **plain phosphor-green CRT letters with no boxes or panels** — subtle scanline/flicker on the glyphs, a dark text shadow for legibility, and a **one-by-one typewriter reveal** with a blinking cursor. Messages queue sequentially and fade after a readable hold.
+- The HUD objective plate is labeled `SURFACE COMMAND // INSTRUCTION FEED` with the unit's callsign; entering a new floor/Airlock prints the next direct order to your screen.
+
+### Recovery Uplink intro
+- First normal launch: black screen → typed command lines (`SURFACE COMMAND // EMERGENCY RECOVERY UPLINK`, locating Bunker 07, chassis/recorder/chest lamp checks, optic feed offline → restoring) → CRT static and degauss as vision returns → low-angle first-person view rises as your robot stands up → typed live messages from the Recovery Team appear (no boxes) → HUD comes online in the Hub.
+- Soundtrack of the boot is fully original: relay clunk, PSU hum, fan spin-up, drive seeks, tape rewind, POST beeps, CRT degauss, modem-like uplink chirp, and servo/hydraulic stand-up.
+- Skip with `Space` / `Enter` / `Esc` / click. Auto-plays only on first windowed launch with an unseen profile; `--no-intro` bypasses it; `REPLAY INTRO` is in the main menu footer afterwards.
 
 ### Items
 | Item | Use |
@@ -75,7 +93,7 @@ The visual direction is a **run-down, abandoned Cold-War-era underground researc
 - **Palette & materials:** dirty grey/blue-green concrete, wet floors, oxidized/rusted riveted steel, peeling olive-drab paint, faded hazard stripes, and moss/lichen creeping through damp corners and vents. Emissive lights are sparse, weak, failing practicals (dim amber/teal emergency lamps, dying CRT screens, a rare red beacon).
 - **Darkness first:** near-black ambient light and fog with long pitch-dark stretches; the chest-mounted flashlight is the primary light source. Hero rooms are mostly silhouette with one weak pool/shaft on their landmark.
 - **Layout:** a spine of tight **~2.3 m wide, ~2.8 m high corridors** built from ribbed concrete/steel with low pipes and cables, connecting compact rooms and **2–4 larger hero set-piece rooms per floor** (14–18 m wide, 5–6.5 m tall): reactor/turbine hall, flooded specimen chamber with a broken culture tank, collapsed storage bay, dead control archive, and the freight lift bay. All seeded deterministically per floor.
-- **Art pack:** 42 low-poly `.glb` models generated reproducibly with Blender Python (`tools/art/`): operator body with chest lamp and 4 visors, Listener, Lurker, Mimic tell, first-person glove/forearm viewmodels, 9 item models, bunker prop/terminal/trap/elevator/hub kit and hero-room landmarks. Runtime helpers live in `scripts/art/` (`ArtLibrary`, `ArtMaterials`, `ArtTheme`, `ArtAtmosphere`) with automatic primitive fallbacks. See `ART_DIRECTION.md` for palette, lighting bible, asset inventory, previews (`assets/previews/`) and integration map.
+- **Art pack:** 44 low-poly `.glb` models generated reproducibly with Blender Python (`tools/art/`): three recon-robot chassis variants (`operator_body`, `operator_body_bulwark`, `operator_body_searcher` with flush caged chest lamps, four optic faces, recorder/radio backpacks), Listener, Lurker, Mimic tell, robot-gripper first-person viewmodels, 9 item models, old-metal analog terminals/console/cache/vending/override/racks/desk, bunker prop/trap/elevator/hub kit and hero-room landmarks. Plus 10 original procedural boot WAVs (`assets/audio/`), tileable textures, 22 SVG icons and OFL fonts. Runtime helpers live in `scripts/art/` (`ArtLibrary`, `ArtMaterials`, `ArtTheme`, `ArtAtmosphere`, `ArtAudio`) with automatic primitive fallbacks. See `ART_DIRECTION.md` for palette, lighting bible, asset inventory, previews (`assets/previews/`) and integration map. Milestone 6.5 expands this into the full sound/SFX pack and final placeholder sweep.
 - **UI:** analog bunker-terminal theme using bundled OFL fonts (Chakra Petch + Share Tech Mono), 22 custom SVG icons, muted graphite/rust/moss/amber palette, subtle CRT scanline/vignette overlay and a shader-driven hallucination overlay. Harmless if the art pack is missing.
 
 ---
@@ -153,9 +171,10 @@ Respond with raw `audio/wav` bytes (`Content-Type: audio/wav`) **or** JSON `{ "a
 ```
 project.godot                      Autoloads, InputMap, GL Compatibility renderer
 scenes/*.tscn                      Minimal root+script scenes (no uid://; all content built in code)
-assets/models/                     42 Blender-generated .glb models (characters, kit, hero props, items, FP hands)
-assets/textures|icons|fonts|previews  Generated tileable PBR-ish textures, SVG icons, OFL fonts, dark previews
-scripts/art/                       ArtLibrary, ArtMaterials, ArtTheme, ArtAtmosphere, bunker/CRT/hallucination shaders
+assets/models/                     44 Blender-generated .glb models (3 robot chassis, creatures, old-metal kit, hero props, items, FP grippers)
+assets/audio/                      Original procedural WAVs (boot/intro pack; expanded in Milestone 6.5)
+assets/textures|icons|fonts|previews  Generated tileable textures, SVG icons, OFL fonts, dark previews + integration screenshots
+scripts/art/                       ArtLibrary, ArtMaterials, ArtTheme, ArtAtmosphere, ArtAudio, bunker/CRT/hallucination shaders
 scripts/core/
   game_config.gd                   Shared constants (layers, VOIP limits, chunk size)
   game_session.gd                  Lead-owned orchestrator: scene flow, run state, economy,
@@ -172,7 +191,7 @@ scripts/items/                     ItemDatabase, WorldItem, CoopConsole
 scripts/level/                     Hub, FacilityGenerator (tight corridors + hero rooms), Facility, Airlock, SupplyCache
 scripts/enemies/  scripts/traps/   BaseEnemy + Mimic/Listener/Lurker; BaseTrap + 3 traps
 scripts/voice/                     WhisperClient, LLMClient, AudioSplicer, VoiceCloneProvider
-scripts/ui/                        MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, Bestiary, FieldManual, PauseMenu, UIArt
+scripts/ui/                        MainMenu, HUD, HubUI, AirlockUI, HostSettingsUI, Bestiary, FieldManual, PauseMenu, UIArt, IntroCutscene
 tests/                             Headless test runner, solo/MP integration probes + domain/art helpers
 tools/check.ps1  tools/mp_check.ps1  Verification pipelines (single-process + multi-process ENet)
 tools/art/                         Reproducible Blender Python generators + preview renderer (no Blender binary committed)
@@ -193,12 +212,12 @@ powershell -ExecutionPolicy Bypass -File tools/check.ps1
 Stages:
 1. `godot --headless --path . --import --quit` — imports and parses the project.
 2. `godot --headless --path . --check-only --script res://tests/check_project.gd` — standalone parse probe (`--check-only` mode does not register autoloads, so project-wide checks run in stage 3).
-3. `godot --headless --path . res://tests/test_runner.tscn` — runs inside the real project tree with autoloads: loads every script, validates WAV utilities, inventory/items, AudioSplicer, deterministic facility generation/hero rooms/lighting plans, bestiary auto-discovery, the full Blender art pack (`tests/test_art.gd`, 1072+ checks), save round-trips/corruption safety, autoload contracts, and domain tests.
+3. `godot --headless --path . res://tests/test_runner.tscn` — runs inside the real project tree with autoloads: loads every script, validates WAV utilities, inventory/items, AudioSplicer, deterministic facility generation/hero rooms/lighting plans, bestiary auto-discovery, the full Blender art + audio pack (`tests/test_art.gd`, 1442+ checks), save round-trips/corruption safety, autoload contracts, and domain tests.
 4. `godot --headless --path . res://tests/solo_loop_probe.tscn` — real solo-host integration: opens every Hub terminal modal, descends to Floor 1, opens a Supply Cache with a Keycard, completes the solo console fallback, inserts Power Cells, departs to the Airlock, checks Core Data/autosave/vending, readies up through the 3 s countdown to Floor 2, exercises the Host override to Floor 3, returns to the menu, and reloads the saved Airlock run. The probe restores the local profile, host settings, and test save slot afterward.
 5. `powershell -ExecutionPolicy Bypass -File tools/mp_check.ps1` — launches a real separate host process plus two client processes over ENet (each with isolated `APPDATA`): client join, roster/spawn/state sync, VOIP relay sanity (walkies powered on), shared descent, client-opened Supply Cache, two-peer console sync, Power Cell insertion, departure validation, Airlock Core Data/autosave, client vending purchase, Ready-Check countdown to Floor 2, client leave, late-join resync of unlocked Floor 2 progress, and cleanup.
 6. `godot --headless --path . --quit-after 30` — boots the main menu and fails on script errors.
 
-`tools/check.ps1` runs stages 1–3 plus the solo and multiplayer probes and the boot smoke; pass `-SkipMP` if you only want the single-process stages. Domain suites can be run standalone from their `tests/test_*.gd` helpers (gameplay 357+, UI/save 632+, net/walkie gating, voice 298+, enemies 257+51, level 7708, art 1072+).
+`tools/check.ps1` runs stages 1–3 plus the solo and multiplayer probes and the boot smoke; pass `-SkipMP` if you only want the single-process stages. Domain suites can be run standalone from their `tests/test_*.gd` helpers (gameplay 480+, UI/save 791+, net/walkie/chassis/radio gating, voice 452 standalone / 332 sync mock-HTTP, enemies 266+52, level 7756, art+audio 1442+).
 
 For a shareable visual overview, open `screenshots/index.html` (captioned 1280×720 captures of the real game).
 

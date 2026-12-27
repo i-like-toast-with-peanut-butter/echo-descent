@@ -46,6 +46,19 @@ const SIDESTEP_PROGRESS_EPS := 0.1
 ## While strafing, check this far ahead along the wanted direction: as soon as it is clear,
 ## end the sidestep early (so the body slips through the opening it just reached).
 const SIDESTEP_CLEAR_PROBE := 0.4
+## When a sidestep triggers, probe both perpendicular sides this far ahead and pick the open one.
+const SIDESTEP_SIGN_PROBE := 0.65
+## Door-aware steering: facility paths hand out corridor midpoints, so the straight line to the
+## next waypoint can clip a doorway jamb (off-axis start, hero-room detour, prop beside a door).
+## When the line ahead is blocked by a wall, walk to the doorway of the current room first and
+## step through it instead of grinding along the wall.
+const DOOR_STEER_PROBE := 2.0
+const DOOR_APPROACH_RADIUS := 0.95
+const DOOR_EXIT_LEAD := 1.6
+## Corridor-side doorstep ring: a body standing in a doorway is up to ~0.7 m outside the room
+## rectangle (radius + wall), still counts as being at that room's door.
+const DOOR_ROOM_MARGIN := 0.9
+const DOOR_MARGIN_DOOR_RADIUS := 2.45
 
 @export var display_name: String = "Entity"
 @export var max_health: float = 100.0
@@ -706,7 +719,15 @@ func _move_towards(target_pos: Vector3, speed: float, delta: float, stop_distanc
 	if _sidestep_timer > 0.0:
 		move_dir = Vector3(-dir.z, 0.0, dir.x) * _sidestep_sign
 	elif _stuck_time >= SIDESTEP_TRIGGER_STUCK and _sidestep_cooldown <= 0.0:
-		if _last_sidestep_failed:
+		# Pick the side that is actually open: probe both perpendicular candidates and prefer the
+		# unblocked one (at a doorway jamb the side toward the opening is free, the other is wall).
+		var perp_step := Vector3(-dir.z, 0.0, dir.x)
+		var probe_a: bool = test_move(global_transform, perp_step * SIDESTEP_SIGN_PROBE)
+		var probe_b: bool = test_move(global_transform, -perp_step * SIDESTEP_SIGN_PROBE)
+		if probe_a != probe_b:
+			_sidestep_sign = 1.0 if not probe_a else -1.0
+			_last_sidestep_failed = false
+		elif _last_sidestep_failed:
 			_sidestep_sign = -_sidestep_sign
 			_last_sidestep_failed = false
 		_sidestep_timer = SIDESTEP_TIME
@@ -831,7 +852,123 @@ func _path_next_waypoint(goal: Vector3, delta: float) -> Vector3:
 		else:
 			break
 	var wp: Vector3 = _path[_path_index]
-	return Vector3(wp.x, pos.y, wp.z)
+	var wp_flat := Vector3(wp.x, pos.y, wp.z)
+	var door_target: Vector3 = _door_steer_override(pos, wp_flat)
+	if door_target != Vector3.INF:
+		return door_target
+	return wp_flat
+
+
+func _door_steer_override(pos: Vector3, wp_pos: Vector3) -> Vector3:
+	## Returns a doorway steer target when the straight line to the next waypoint is blocked by a
+	## wall, or Vector3.INF when the normal waypoint steering should be used. Only applies inside a
+	## room of the facility plan (MockFacility / arenas without a plan keep the plain waypoints).
+	var to_wp: Vector3 = wp_pos - pos
+	to_wp.y = 0.0
+	var dist: float = to_wp.length()
+	if dist < 0.6:
+		return Vector3.INF
+	var dir: Vector3 = to_wp / dist
+	if not test_move(global_transform, dir * minf(dist, DOOR_STEER_PROBE)):
+		return Vector3.INF
+	var plan: Dictionary = _get_facility_plan()
+	if plan.is_empty():
+		return Vector3.INF
+	var rooms: Array = plan.get("rooms", []) as Array
+	var rid: int = _find_plan_room_index(plan, pos)
+	if rid < 0 or rid >= rooms.size():
+		return Vector3.INF
+	var room: Dictionary = rooms[rid] as Dictionary
+	# A waypoint inside the same room means a prop/corner is in the way: normal steering + sidestep.
+	if _plan_point_in_room(room, wp_pos):
+		return Vector3.INF
+	var edges: Array = room.get("edges", []) as Array
+	if edges.is_empty():
+		return Vector3.INF
+	# In the corridor-side doorstep ring only steer through a door when we are actually standing
+	# at one of this room's doorways (not while simply walking along the corridor beside a wall).
+	var in_margin_ring: bool = not _plan_point_in_room(room, pos)
+	var best: Vector3 = Vector3.ZERO
+	var best_score: float = INF
+	for e_v in edges:
+		var e: Dictionary = e_v as Dictionary
+		var ds: Vector3 = e.get("door_self", Vector3.ZERO) as Vector3
+		var do: Vector3 = e.get("door_other", Vector3.ZERO) as Vector3
+		var ds_f := Vector3(ds.x, pos.y, ds.z)
+		# Door axis: door_self (room side) -> door_other (corridor side).
+		var axis := Vector3(do.x - ds.x, 0.0, do.z - ds.z)
+		var axis_len: float = axis.length()
+		if axis_len < 0.05:
+			continue
+		axis /= axis_len
+		var d_pos: float = _flat_distance(pos, ds_f)
+		# Step through the opening: leaving the room goes outward (+axis); from the corridor-side
+		# doorstep ring head to whichever side of the door the waypoint is on.
+		var through: Vector3 = axis
+		if in_margin_ring:
+			var wp_side: float = (wp_pos.x - ds_f.x) * axis.x + (wp_pos.z - ds_f.z) * axis.z
+			through = axis if wp_side >= 0.0 else -axis
+		var exit_pt: Vector3 = ds_f + through * DOOR_EXIT_LEAD
+		var score: float = INF
+		if in_margin_ring:
+			# At a doorstep from the corridor: enter by the nearest door (and only if it is close).
+			if d_pos > DOOR_MARGIN_DOOR_RADIUS:
+				continue
+			score = d_pos
+		else:
+			# Inside the room: go to the door that leads to the waypoint (standing on its far side
+			# after stepping through must not pull us back out the way we came).
+			score = d_pos + DOOR_EXIT_LEAD + _flat_distance(exit_pt, wp_pos)
+		if score < best_score:
+			best_score = score
+			if d_pos <= DOOR_APPROACH_RADIUS:
+				# Aligned with the opening: step through it to the far side of the wall.
+				best = exit_pt
+			else:
+				best = ds_f
+	if best_score == INF:
+		return Vector3.INF
+	return best
+
+
+func _get_facility_plan() -> Dictionary:
+	var facility: Node = _get_facility_node()
+	if facility == null:
+		return {}
+	var pv: Variant = null
+	if facility.has_method("get_plan"):
+		pv = facility.call("get_plan")
+	if not (pv is Dictionary):
+		pv = facility.get("plan")
+	if pv is Dictionary:
+		return pv as Dictionary
+	return {}
+
+
+func _find_plan_room_index(plan: Dictionary, pos: Vector3) -> int:
+	## Room of the facility plan whose rectangle (plus a small door-threshold margin) holds `pos`;
+	## -1 for corridors / outside.
+	var rooms: Array = plan.get("rooms", []) as Array
+	var found: int = -1
+	var found_excess: float = INF
+	for i in rooms.size():
+		var r: Dictionary = rooms[i] as Dictionary
+		var c: Vector3 = r.get("center", Vector3.ZERO) as Vector3
+		var sz: Vector2 = r.get("size", Vector2(8.0, 8.0)) as Vector2
+		var dx: float = absf(pos.x - c.x)
+		var dz: float = absf(pos.z - c.z)
+		if dx <= sz.x * 0.5 + DOOR_ROOM_MARGIN and dz <= sz.y * 0.5 + DOOR_ROOM_MARGIN:
+			var excess: float = maxf(0.0, dx - sz.x * 0.5) + maxf(0.0, dz - sz.y * 0.5)
+			if excess < found_excess - 0.0001:
+				found_excess = excess
+				found = i
+	return found
+
+
+func _plan_point_in_room(room: Dictionary, pt: Vector3) -> bool:
+	var c: Vector3 = room.get("center", Vector3.ZERO) as Vector3
+	var sz: Vector2 = room.get("size", Vector2(8.0, 8.0)) as Vector2
+	return absf(pt.x - c.x) <= sz.x * 0.5 + 0.1 and absf(pt.z - c.z) <= sz.y * 0.5 + 0.1
 
 
 func _node_exposes_floor_path(node: Node) -> bool:

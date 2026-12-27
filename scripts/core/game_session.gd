@@ -1010,10 +1010,28 @@ func _change_scene_local(target: String, payload: Dictionary) -> void:
 		_broadcast_airlock_state()
 		_after_airlock_ready_change_on_enter()
 		_schedule_autosave()
+	_queue_scene_directive()
 	for _i in _queued_notifications.size():
 		post_notification(_queued_notifications[_i])
 	_queued_notifications.clear()
 	scene_changed.emit(scene_id, payload.duplicate(true))
+
+
+func _queue_scene_directive() -> void:
+	# Surface Command feeds direct instructions to each autonomous recon unit's screen.
+	var callsign := str(NetworkManager.get_local_info().get("name", "Recon Unit"))
+	match phase:
+		"hub":
+			_queued_notifications.append("SURFACE COMMAND: Recon unit %s online. Prepare at the terminals, then descend." % callsign)
+		"facility":
+			var required := clampi(2 + floor_depth / 2, 2, 4)
+			if current_scene_root != null and is_instance_valid(current_scene_root):
+				var req_v: Variant = current_scene_root.get("power_cells_required")
+				if req_v is int or req_v is float:
+					required = int(req_v)
+			_queued_notifications.append("SURFACE COMMAND: Recover %d Power Cells, sync both consoles, and reach the Airlock. Transmit all findings before unit loss." % required)
+		"airlock":
+			_queued_notifications.append("SURFACE COMMAND: Telemetry received. Re-arm, resupply, and await the next directive.")
 
 
 func _after_airlock_ready_change_on_enter() -> void:
@@ -1349,6 +1367,9 @@ func _sync_player_nodes() -> void:
 	for i in sorted_ids.size():
 		var pid := int(sorted_ids[i])
 		if player_nodes.has(pid):
+			var existing: Node = player_nodes[pid]
+			if existing != null and is_instance_valid(existing) and roster.has(pid) and existing.has_method("update_roster_info"):
+				existing.update_roster_info((roster[pid] as Dictionary).duplicate(true))
 			continue
 		if not roster.has(pid):
 			continue

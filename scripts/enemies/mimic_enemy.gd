@@ -1,9 +1,11 @@
 class_name MimicEnemy
 extends BaseEnemy
-## Echo Descent — Mimic: copies a roster player's avatar, callsign, suit, visor,
-## flashlight and voice UUID, stalks prey from a distance, and closes in for a
-## claw attack once its target is isolated or the AIDirector orders a lure/ambush.
-## Contract: ROADMAP.md §4 (1.4), §5.12.
+## Echo Descent — Mimic: copies a roster unit's recon-robot chassis / armor paint, optic face
+## and visor, callsign, chest-mounted lamp and the recorded voice pool tied to that unit's
+## persistent player_uuid (destroyed units' voices preferred). It stalks prey from a
+## distance, speaks through proximity or hijacks the Walkie-Talkie radio channel, and
+## closes in for a claw attack once its target is isolated or the AIDirector orders a
+## lure/ambush. Contract: ROADMAP.md §4 (1.4), §5.12.
 
 const PLAYER_AVATAR_SCRIPT := "res://scripts/player/player_avatar.gd"
 
@@ -24,6 +26,10 @@ const DISENGAGE_TIME := 4.0
 const VOICE_RETRY_WAIT := 0.45
 const VOICE_RETRY_ATTEMPTS := 2
 const DEFAULT_SUIT := Color(0.25, 0.4, 0.62)
+## Robot chassis variants copied from the target roster entry (mirrors NetworkManager.CHASSIS_IDS /
+## ArtLibrary.OPERATOR_BODY_VARIANTS; legacy or unknown values fall back to "recon").
+const DEFAULT_CHASSIS := "recon"
+const CHASSIS_STYLES: Array[String] = ["recon", "bulwark", "searcher"]
 
 @export var mimic_hearing_range: float = GameConfig.MIMIC_HEARING_RANGE
 
@@ -300,10 +306,13 @@ func _host_make_disguise(peer_id: int, entry: Dictionary, pnode: Node) -> Dictio
 	var uuid: String = _as_string(entry.get("uuid", ""), "")
 	var suit: Color = DEFAULT_SUIT
 	var visor: String = "standard"
+	var chassis: String = DEFAULT_CHASSIS
 	if entry.has("suit_color"):
 		suit = _as_color(entry.get("suit_color", null), DEFAULT_SUIT)
 	if entry.has("visor"):
 		visor = _as_string(entry.get("visor", "standard"), "standard")
+	if entry.has("chassis"):
+		chassis = _sanitize_chassis(entry.get("chassis", DEFAULT_CHASSIS))
 	if pnode != null and is_instance_valid(pnode):
 		if call_name == "":
 			call_name = _as_string(pnode.get("callsign"), "")
@@ -321,6 +330,8 @@ func _host_make_disguise(peer_id: int, entry: Dictionary, pnode: Node) -> Dictio
 				var vs2: Variant = pnode.get("visor_style")
 				if vs2 is String and (vs2 as String) != "":
 					visor = vs2 as String
+		if not entry.has("chassis"):
+			chassis = _sanitize_chassis(pnode.get("chassis"))
 	call_name = call_name.strip_edges().substr(0, 20)
 	if call_name == "":
 		call_name = ("Operator %d" % peer_id) if peer_id > 0 else "Operator"
@@ -332,10 +343,23 @@ func _host_make_disguise(peer_id: int, entry: Dictionary, pnode: Node) -> Dictio
 		"callsign": call_name,
 		"suit_color": suit,
 		"visor": visor,
+		"chassis": chassis,
 		"peer_id": peer_id,
 		"flashlight": true,
 		"voice_uuid": uuid,
 	}
+
+
+func _sanitize_chassis(raw: Variant) -> String:
+	## Accepts the roster chassis keys ("recon" / "bulwark" / "searcher", case-insensitive, also
+	## the "operator_body_bulwark" model-id form); anything else (missing / legacy / unknown) -> recon.
+	if raw is String or raw is StringName:
+		var s: String = str(raw).strip_edges().to_lower()
+		if s.begins_with("operator_body"):
+			s = s.substr("operator_body".length()).trim_prefix("_")
+		if CHASSIS_STYLES.has(s):
+			return s
+	return DEFAULT_CHASSIS
 
 
 func _host_build_disguise_for_uuid(want_uuid: String) -> Dictionary:
@@ -388,17 +412,20 @@ func _apply_disguise(info: Dictionary) -> void:
 	if visor == "":
 		visor = "standard"
 	var fl_on: bool = _as_bool(disguise_info.get("flashlight", true), true)
+	# Legacy disguise payloads (or an older host) may omit "chassis": default to recon.
+	var chassis: String = _sanitize_chassis(disguise_info.get("chassis", DEFAULT_CHASSIS))
 	disguise_info["callsign"] = call_name
 	disguise_info["name"] = call_name
 	disguise_info["suit_color"] = suit
 	disguise_info["visor"] = visor
+	disguise_info["chassis"] = chassis
 	disguise_info["flashlight"] = fl_on
 	copied_uuid = _as_string(disguise_info.get("voice_uuid", ""), "")
 	voice_uuid = copied_uuid
 	_disguise_peer = _as_int(disguise_info.get("peer_id", 0), 0)
 	if _avatar != null and is_instance_valid(_avatar):
 		if _avatar.has_method("configure"):
-			_avatar.call("configure", {"name": call_name, "suit_color": suit, "visor": visor, "alive": true})
+			_avatar.call("configure", {"name": call_name, "suit_color": suit, "visor": visor, "chassis": chassis, "alive": true})
 		if _avatar.has_method("set_callsign"):
 			_avatar.call("set_callsign", call_name)
 		if _avatar.has_method("set_first_person"):
@@ -516,6 +543,8 @@ func receive_director_action(action: Dictionary) -> void:
 			_isolated_time = 0.0
 			_calm_time = 0.0
 			_prey_refresh = 0.0
+			# A silent order supersedes any voice clip still waiting on a retry.
+			_voice_seq += 1
 			if _set_flag(FLAG_AGGRESSIVE, false) and net_flags != _reliable_flags_sent:
 				_broadcast_flags_reliable()
 				_state_dirty = true
@@ -564,6 +593,9 @@ func receive_director_action(action: Dictionary) -> void:
 	# Voice playback: VoicePool clip bytes only; never any external API call from clients.
 	if clip_id != "":
 		_host_dispatch_voice(clip_id, line, mode_s, disp_name, target_peer, duration, is_radio)
+	else:
+		# An action without audio still supersedes a clip that is waiting on a retry.
+		_voice_seq += 1
 	_host_event("director", {"type": type_s, "mode": mode_s, "target_peer": target_peer, "duration": duration})
 
 
@@ -960,9 +992,35 @@ func _fetch_clip_bytes(clip_id: String) -> PackedByteArray:
 
 func _host_dispatch_voice(clip_id: String, line: String, mode: String, disp_name: String, target_peer: int, duration: float, is_radio: bool) -> void:
 	## Host: fetch bytes once; if present mirror to clients reliably and play locally.
-	## A missing/stale clip is skipped safely (the subtitle has already been shown).
+	## If the bytes are not there yet (clip still being committed / manifest beat the bytes),
+	## retry briefly before giving up — the subtitle has already been shown either way. A newer
+	## voice action (or a silent order) bumps `_voice_seq` and supersedes a pending retry.
+	_voice_seq += 1
+	var token: int = _voice_seq
 	var bytes: PackedByteArray = _fetch_clip_bytes(clip_id)
 	if bytes.is_empty():
+		_host_await_clip(clip_id, line, mode, disp_name, target_peer, duration, is_radio, token, VOICE_RETRY_WAIT)
+		return
+	_deliver_voice(clip_id, line, mode, disp_name, target_peer, duration, is_radio, token, bytes)
+
+
+func _host_await_clip(clip_id: String, line: String, mode: String, disp_name: String, target_peer: int, duration: float, is_radio: bool, token: int, wait_s: float) -> void:
+	for _attempt in VOICE_RETRY_ATTEMPTS:
+		if not is_inside_tree():
+			return
+		await get_tree().create_timer(wait_s).timeout
+		if not is_inside_tree() or not alive or not _is_host_mode():
+			return
+		if token != _voice_seq:
+			return
+		var bytes: PackedByteArray = _fetch_clip_bytes(clip_id)
+		if not bytes.is_empty():
+			_deliver_voice(clip_id, line, mode, disp_name, target_peer, duration, is_radio, token, bytes)
+			return
+
+
+func _deliver_voice(clip_id: String, line: String, mode: String, disp_name: String, target_peer: int, duration: float, is_radio: bool, token: int, bytes: PackedByteArray) -> void:
+	if token != _voice_seq or bytes.is_empty():
 		return
 	_radio_speaker_id = 900 + (absi(hash(clip_id)) % 1000)
 	if _can_rpc():
@@ -1052,14 +1110,14 @@ func _is_online_mode() -> bool:
 
 static func get_bestiary_entry() -> Dictionary:
 	var tips: Array[String] = [
-		"Stay within sight of a teammate: the Mimic commits to prey that stays isolated for too long.",
-		"Count your squad. A callsign that answers after its owner died is not your teammate.",
-		"If a familiar voice asks you to come alone, stay put and check on the real person by radio.",
-		"When a supposed teammate breaks into a sprint toward you and ignores questions, make distance.",
+		"Verify squadmates visually, not just by callsign: check the chassis armor paint, optic visor and chest lamp up close, then confirm by radio.",
+		"Beware radio lures: a hijacked Walkie-Talkie can throw a familiar voice at you from anywhere on the floor - never walk toward a radio voice while isolated.",
+		"Count your squad: destroyed units' voices can be mimicked from their recorded voice pool - a callsign that answers after its owner was destroyed is not your teammate.",
+		"Stay close to teammates: the Mimic only commits to an isolated unit, and sprinting well clear of it for a few seconds makes it fall back to stalking.",
 	]
 	return {
 		"name": "Mimic",
 		"category": "enemy",
-		"lore": "It wears the suit, the visor and the voice of someone who descended with you. The roster says they are dead; the figure at the edge of your flashlight says otherwise. It shadows isolated stragglers from just outside comfortable range, then closes in for the kill.",
+		"lore": "It rebuilds itself from a recon robot's remains: the chassis and armor paint, the optic face and visor, the stencilled callsign, a chest-mounted lamp burning at the same angle, and the recorded voice pool tied to that unit's persistent player_uuid. It prefers the voices of destroyed units, speaking to you up close over proximity or hijacking the Walkie-Talkie radio channel in the dead unit's voice. The roster says they are destroyed; the figure at the edge of your flashlight says otherwise, and it shadows isolated stragglers from just outside comfortable range before closing in for the kill.",
 		"survival_tips": tips,
 	}

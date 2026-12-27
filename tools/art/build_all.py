@@ -18,7 +18,7 @@ if HERE not in sys.path:
 
 from lib_art import merge_manifest  # noqa: E402
 
-MODULES = ["operator", "enemies", "facility", "hub", "heroes", "fp_hand", "items"]
+MODULES = ["operator", "operator_variants", "enemies", "facility", "hub", "heroes", "fp_hand", "items"]
 
 
 def main():

@@ -13,6 +13,7 @@
 - A run-down, abandoned underground bunker fused with analog industrial horror: board-formed and water-stained grey concrete, riveted rusted steel bulkheads, olive-drab / khaki military paint, peeling grey-green institutional paint, chipped ochre hazard markings, exposed pipes, low conduits, sagging cables.
 - Damp decay everywhere: moss and lichen creeping from vents, plinths, pipe tops and ceiling corners; rust streaks bleeding down from bolts and hatches; standing water and slime pooled at the feet of props; vines hanging in broken set-pieces.
 - Heavy, boxy, Cold-War / 1970s–80s analog hardware: chunky beveled consoles with CRT glass and physical keys, big bakelite-style knobs, relay racks with mostly dead LEDs, freight-lift doors, valve wheels, pressure gauges, cage lamps and military stencil plates.
+- **Player robots (story):** the players are old autonomous recon robots sent into the derelict Cold-War lab / bunker to investigate and transmit as much data as possible before they are lost. They are fully autonomous units driven directly by the players; instructions, status and read-outs appear on their built-in screens, lamps and chest optics. Their chassis is chipped olive-drab / gunmetal painted steel over exposed servo, bellows and hydraulic joints, with an old sensor-head (camera housing + dark optic glass, no human face), a flush caged chest headlamp and a prominent old military field-recorder / radio transmitter pack on the back.
 - Darkness first: the default look is near-black with deep shadows, thin haze, and a near-total absence of continuous lighting. The flashlight is the primary light source; everything else is a sparse, weak, failing practical.
 - Creatures are pale, wet, grimy bunker/cave-born mutants with moss and rusted hardware fused into them; their bioluminescence is sickly, patchy and dim.
 
@@ -33,6 +34,12 @@
 9. **Retro-metal console pass (latest):** the eight consoles / computer cabinets (`terminal_hub`, `terminal_vending`, `console_coop`, `supply_cache`, `override_panel`, `hub_console_bank`, `desk_terminal`, `server_rack`) were rebuilt in `tools/art/assets_old_hw.py` (+ reusable hardware helpers in `tools/art/old_hw.py`) as heavy 1970s–80s riveted ironmongery: gunmetal / olive-drab steel cabinets, bolted service doors and hinges, thick worn CRT bezels with deep dark glass and small dim phosphor read-outs, chunky mechanical keybanks, bakelite knobs, guarded bat toggles, round analog dial gauges, louvred vents, tape reels, stencilled plates and coiled handset cords. All clean sci-fi glow strips, pale cyan pads/rings and flat glowing rectangles are gone; only tiny dim indicator lamps, dim CRT phosphor (`Screen`) and one small amber beacon/bulb remain. Three GLB-only paint/steel materials were added (`M_Gunmetal`, `M_Gunmetal_Light`, `M_Olive_Drab`); every runtime-referenced material name (`Screen`, `E_White`, `E_Cyan`, `E_Amber`, `E_Teal`, `E_Red`, `E_Green`, `E_Warm`) and all node names/pivots are unchanged.
 
 ---
+
+10. **Autonomous recon-robot redesign (latest):** `operator_body.glb` is now an old 1970s-80s military recon robot, not a person in a hazmat suit. Painted cast armour plates use `Suit_Base` (primary) / `Suit_Dark` (secondary) and stay runtime-tintable; the chassis is exposed mechanical gearing (`M_Gunmetal`, `M_Gunmetal_Light`, `M_Steel`, `M_Steel_Dark`, `M_Steel_Light`, `M_Bare`) with servo hip/knee/ankle/shoulder/elbow/wrist joints, ribbed `M_Rubber` bellows, hydraulic pistons/hoses and steel gripper hands. Stencils `R-07`, hazard stripes, khaki webbing/tape, rust, moss and lichen carry the derelict-bunker wear. The head is an armoured camera housing with dark glass and four optic variants (round CRT lens / twin lenses / sensor slit + roof halo ring / heavy-brow cluster + scar). The `operator_backpack` is a prominent old field-recorder / radio transmitter pack (reel-to-reel tape bay, analog signal meter, data-cartridge slot, louvres, hazard band, `R-07` + arrow stencil, twin whip/stub antennas, side canisters, webbing straps, cable loom). The chest lamp is now a **recessed circular caged headlamp seated flush in a cast ring on the breastplate** (no protruding barrel). `fp_hand_r/l` are matching articulated steel robot grippers with painted armour forearm shells and ribbed flex bellows. New preview `preview_operator_back.png` + refreshed `preview_characters.png`, `preview_fp_view.png`, `preview_hub.png`, `preview_hero_rooms.png`.
+
+11. **Operator robot chassis variants (latest):** two body kits share the recon robot family and the same 13 part node names, chest lamp pivot/lens coordinates and tint/visor material names: `operator_body_bulwark.glb` (Bulwark Mk II - heavy siege/recon frame: broader layered chest/gorget, big layered shoulder pauldrons, reinforced forearm/shin/thigh slabs, heavy tread boots, larger boxier armoured sensor head with all 4 optics, bigger reinforced recorder pack with scaled twin reels, guard rails/bars, aux canister, 2nd whip antenna, heavy webbing straps) and `operator_body_searcher.glb` (Searcher Mk III - lean long-range scout: narrower torso/pelvis/limbs, slimmer armour with exposed joint cables/fins/sensors, taller slimmer sensor head with roof mast + rangefinder, lightweight single-reel recorder pack with extra sensor canister and long whip antenna). `ArtLibrary` gained `OPERATOR_BODY_VARIANTS`, `operator_model_id(chassis)`, `operator_model(chassis)` and a String-chassis form of `configure_operator(...)`; `model_ids()` is now 44. New turnaround sheet `preview_chassis_variants.png` (front + back pairs of all three).
+
+12. **Procedural boot / intro audio pack (latest):** ten original 16-bit PCM mono 22,050 Hz WAVs in `assets/audio/` synthesized with the Python standard library by `tools/art/build_audio.py` (no downloads, 823 KB total, peak -4 to -6 dBFS, no clipping): `boot_relay_click`, `boot_psu_hum`*, `boot_fan_spinup`, `boot_drive_seek`, `boot_tape_rewind`, `boot_post_beep`, `boot_crt_degauss`, `boot_static_bed`*, `boot_uplink_chirp`, `boot_servo_stand` (* = fade-loopable). Runtime helper `ArtAudio` (`scripts/art/audio_library.gd`, `class_name ArtAudio`) provides cached streams, fire-and-forget one-shots and loop players for the first-launch IntroCutscene (old recon robot / terminal powering up, booting, CRT degaussing, uplinking and standing up).
 
 ## 2. Palette
 
@@ -223,13 +230,15 @@ Landmark placement: hero-room landmarks are best as **non-colliding decorative s
 
 ---
 
-## 6. Asset Inventory (42 GLB models, `assets/models/`)
+## 6. Asset Inventory (44 GLB models, `assets/models/`; audio pack in `assets/audio/`, see §9.3)
 
 All are self-contained `.glb` files; dimensions are Godot X × Y × Z in metres (bounds include moss/puddle/cable overhang); tri counts are from `tools/art/asset_manifest.json` (the manifest is regenerated by `tools/art/build_all.py` and is the canonical machine-readable inventory).
 
 | id | bounds X × Y × Z (m) | tris | size | node(s) |
 |---|---|---|---|---|
-| `operator_body` | 1.00 × 2.09 × 0.89 | 16506 | 690 KB | operator_leg_l, operator_leg_r, operator_pelvis, operator_torso, operator_helmet, operator_backpack, operator_arm_l, operator_arm_r, operator_visor_standard, operator_visor_split, operator_visor_halo, operator_visor_veteran, **operator_chest_lamp** |
+| `operator_body` | 1.04 × 2.02 × 0.74 | 21896 | 825 KB | operator_leg_l, operator_leg_r, operator_pelvis, operator_torso, operator_helmet, operator_backpack, operator_arm_l, operator_arm_r, operator_visor_standard, operator_visor_split, operator_visor_halo, operator_visor_veteran, **operator_chest_lamp** |
+| `operator_body_bulwark` | 1.33 × 2.08 × 0.83 | 24792 | 964 KB | same 13 nodes as operator_body (Bulwark Mk II heavy frame) |
+| `operator_body_searcher` | 0.90 × 2.14 × 0.67 | 22732 | 859 KB | same 13 nodes as operator_body (Searcher Mk III scout frame) |
 | `enemy_listener` | 1.05 × 2.05 × 0.89 | 17516 | 372 KB | Listener_Body, Listener_Claws, Listener_Ears, Listener_SonarGlow |
 | `enemy_lurker` | 1.35 × 1.17 × 1.89 | 9760 | 205 KB | Lurker_Body, Lurker_EyeCluster |
 | `mimic_tell_eye` | 0.51 × 0.36 × 0.16 | 1708 | 62 KB | MimicTell_Visor, MimicTell_Eye |
@@ -260,8 +269,8 @@ All are self-contained `.glb` files; dimensions are Godot X × Y × Z in metres 
 | `hub_console_bank` | 2.61 × 1.62 × 1.10 | 21748 | 775 KB | Hub_Console_Bank |
 | `hero_reactor_turbine` | 5.29 × 5.36 × 5.74 | 13664 | 385 KB | Hero_Reactor_Turbine |
 | `hero_culture_tank_broken` | 3.73 × 4.97 × 4.75 | 10788 | 286 KB | Hero_Culture_Tank_Broken |
-| `fp_hand_r` | 0.26 × 0.39 × 0.57 | 3778 | 105 KB | FP_HandR, FP_Cuff, FP_Sleeve |
-| `fp_hand_l` | 0.27 × 0.40 × 0.57 | 3734 | 102 KB | FP_HandL, FP_Cuff, FP_Sleeve |
+| `fp_hand_r` | 0.25 × 0.38 × 0.57 | 5064 | 154 KB | FP_HandR, FP_Cuff, FP_Sleeve |
+| `fp_hand_l` | 0.26 × 0.39 × 0.58 | 5064 | 154 KB | FP_HandL, FP_Cuff, FP_Sleeve |
 | `item_flashlight` | 0.14 × 0.14 × 0.44 | 1496 | 54 KB | Flashlight |
 | `item_walkie_talkie` | 0.12 × 0.36 × 0.09 | 952 | 50 KB | Walkie_Talkie |
 | `item_battery_pack` | 0.18 × 0.23 × 0.11 | 892 | 45 KB | Battery_Pack |
@@ -274,22 +283,44 @@ All are self-contained `.glb` files; dimensions are Godot X × Y × Z in metres 
 
 ### 6.1 Character / enemy part details
 
-**`operator_body`** — worn hazmat/exo operator, 1.82 m to helmet crown, 2.09 m incl. whip antenna; root origin between the feet; faces Godot −Z. 13 top-level nodes:
+**`operator_body`** — old autonomous recon robot (1970s-80s military hardware), 1.90 m to housing crown, 2.02 m incl. whip antenna; root origin between the feet; faces Godot −Z; bounds 1.04 × 2.02 × 0.74 m, 21,896 tris. 13 top-level nodes (names/pivots unchanged):
 
 | Node | Pivot (Godot, at rest) | Notes |
 |---|---|---|
-| `operator_torso` | (0, 1.06, 0) | chest rig, breath hose, status LEDs, yoke, collar, back plate |
-| `operator_pelvis` | (0, 0.95, 0) | belt, pouches, canister, torn wool rag |
-| `operator_leg_l` / `operator_leg_r` | (∓0.115, 0.93, 0) | hip pivot; thigh/shin/boot incl. mud, rust, khaki wraps |
-| `operator_arm_l` / `operator_arm_r` | (∓0.315, 1.505, 0) | shoulder pivot; pauldron, gauntlet, glove; left arm has wrist display |
-| `operator_helmet` | (0, 1.60, 0) | neck pivot; shell, brow, jaw, ear pods, rear breather, lichen |
-| `operator_backpack` | (0, 1.33, 0.15) | pack hull, canisters, burlap bedroll, antenna, lashed tool, tarp, pack LED |
-| `operator_visor_standard` / `_split` / `_halo` / `_veteran` | (0, 1.683, −0.152) | overlapping at the face socket; show exactly one |
-| `operator_chest_lamp` | (0.0, 1.37, −0.19) | **primary chest-mounted flashlight** on the centre of the chest plate, barrel facing −Z; lens centre at local `(0, 0, -0.25)` = rest-pose root space `(0, 1.37, -0.44)`; protective brow overhangs to local z −0.268. Cable runs down to the belt. Dim warm lens `LampLens` + `E_Warm` emitter dot + `E_Cyan` status LED. The old `operator_shoulder_lamp` node is **removed** (no longer in the GLB); `ArtLibrary.chest_lamp_node()` still falls back to that legacy name if an older avatar is loaded. |
+| `operator_torso` | (0, 1.06, 0) | ribbed rubber waist bellows + side pistons, cast `M_Gunmetal` frame, painted `Suit_Base` breastplate with `Suit_Dark` side plates/lames, bolted seams, `R-07` + hazard + arrow stencils, status LEDs (`E_Cyan`/`E_Amber`), lamp socket recess, shoulder sockets/yokes, back plate/mounts |
+| `operator_pelvis` | (0, 0.95, 0) | cast gearbox block, `Suit_Base` front plate + `Suit_Dark` rear/lower plates, hip axle + rubber sockets, side power/coolant canister with hose, khaki webbing strap + small pouch |
+| `operator_leg_l` / `operator_leg_r` | (∓0.115, 0.93, 0) | hip pivot; servo hip/knee/ankle joints, dark inner truss, ribbed bellows, painted `Suit_Base` thigh/greave/shin + `Suit_Dark` side/knee plates, twin hydraulic calf pistons + hose, treaded steel/rubber boots with hazard strap, rust/moss |
+| `operator_arm_l` / `operator_arm_r` | (−0.315, 1.505, 0) | shoulder pivot; servo shoulder/elbow joints + bolts, painted `Suit_Base` pauldron / `Suit_Dark` sides, armoured upper arm + gauntlet forearm, hydraulic rod/hose, rubber seals, steel gripper fingers/thumb with rubber pads; left forearm carries an old `E_Cyan` wrist instrument |
+| `operator_helmet` | (0, 1.60, 0) | neck pivot; armoured camera housing (`Suit_Base` shell + `Suit_Dark` top/side plates), dark `M_DarkGlass` face panel, riveted brow/jaw/side rails, side sensor pods with vents + tiny `E_Cyan`/`E_Amber` LEDs, rear housing/vents, cable glands + hoses, `R-07` brow stencil, lichen/moss |
+| `operator_backpack` | (0, 1.33, 0.15) | **old military field-recorder / radio transmitter pack** (MUST stay prominent): gunmetal/olive case + tinted `Suit_Base` side shells, rear `M_Olive_Drab` recorder panel with recessed reel-to-reel tape bay (2 reels + heads), analog signal meter (`M_Sheet` face + `M_RedPaint` needle), data-cartridge slot + `M_Amber` eject, vents, `E_Cyan`/`E_Amber` lamps, hazard band + `R-07`/arrow stencils, twin antennas (`E_Amber` tips, `RecorderAntenna` to ~2.02 m), side canisters, `M_Khaki` webbing shoulder straps + buckles, cable hoses, brackets, tape/rust/moss |
+| `operator_visor_standard` / `_split` / `_halo` / `_veteran` | (0, 1.683, −0.152) | overlapping at the face socket; show exactly one. `standard` = single round CRT/camera lens (`VisorGlow`) in a bolted cast bezel; `split` = twin round lenses left `VisorGlow_A` (amber) / right `VisorGlow_B` (cyan); `halo` = wide `VisorGlow` sensor slit bar + sensor node + rugged gunmetal halo ring with `VisorGlow` inner band on a roof gimbal; `veteran` = heavy riveted brow with clustered optics (large main lens + 2 auxiliary lenses, `VisorGlow`) + diagonal `VisorGlow` scar |
+| `operator_chest_lamp` | (0.0, 1.37, −0.19) | **recessed circular caged chest headlamp** seated flush in a cast ring (`LampReinforceRing`/`LampCollar`/`LampGasket`, 6 hex bolts) on the breastplate centre. Lens front centre local **`(0, 0, -0.035)`** → rest-pose root **`(0, 1.37, -0.225)`**, facing −Z. `LampLens` disc + `E_Warm` emitter dot + `LampLensRing` + `LampGuardRing` + cross guard bars/hub (front reaches rest z ≈ −0.238, i.e. ~4 cm proud of the chest plate at z ≈ −0.196 — no long barrel) + `E_Cyan` status LED + caged hazard tabs + rubber cable/strain relief down into the chest. `operator_shoulder_lamp` remains **removed** (legacy fallback lookup only). |
 
-- **Suit tint:** override/`ArtMaterials.restyle` the materials **`Suit_Base`** (primary wear panels) and **`Suit_Dark`** (secondary undersuit, tinted `suit_color.darkened(0.42)`). Default embedded colours are muted olive-grey (`Suit_Base` ≈ mid grey-olive, `Suit_Dark` darker) so the pack still reads as worn military without tinting. Hardware stays steel/khaki/rubber/rust.
+- **Robot materials / tint:** `Suit_Base` (primary painted armour plates) and `Suit_Dark` (secondary armour/recess plates) are tinted per instance via `ArtLibrary.tint_operator` / `configure_operator` (`Suit_Base = suit_color`, `Suit_Dark = suit_color.darkened(0.42)`). FP-body restyle keys all exist on the model: `Suit_Base`, `Suit_Dark`, `M_Steel_Light`, `M_Steel`, `M_Steel_Dark`, `M_Khaki`, `M_Amber`, `M_Teal_Paint`, `M_Bare`, `M_Rubber`. Other materials: `M_Gunmetal`, `M_Gunmetal_Light`, `M_Olive_Drab`, `M_DarkGlass`, `M_Black`, `M_White`, `M_Sheet`, `M_RedPaint`, `M_Rust`, `M_Rust_Dark`, `M_Moss_Dark`, `M_Lichen`, `LampLens`, `E_Warm`, `E_Cyan`, `E_Amber`, `VisorGlow`, `VisorGlow_A`, `VisorGlow_B`. No organic cloth materials remain.
 - **Visor glow:** `VisorGlow` (standard cyan-teal, halo warm, veteran red-orange), `VisorGlow_A` (split left/amber), `VisorGlow_B` (split right/teal). `ArtLibrary.set_operator_visor()` does visibility + glow colour.
 - Mesh nodes are static rigid parts (no armature/skin): animate by rotating the part pivots (legs/arms swing, helmet pitch, torso lean) or by the existing whole-`_body` crouch/lunge transforms.
+
+#### Operator chassis variants (`operator_body_bulwark.glb`, `operator_body_searcher.glb`)
+
+Same story family of old autonomous recon robots, same 13 logical part node names (`operator_torso`, `operator_pelvis`, `operator_leg_l/r`, `operator_arm_l/r`, `operator_helmet`, `operator_backpack`, `operator_visor_standard/_split/_halo/_veteran`, `operator_chest_lamp`), same robot materials (`Suit_Base`, `Suit_Dark` tintable armour; `LampLens`, `E_Warm`, `E_Cyan`; `VisorGlow`, `VisorGlow_A`, `VisorGlow_B`; `M_Gunmetal`, `M_Gunmetal_Light`, `M_Steel`, `M_Steel_Light`, `M_Steel_Dark`, `M_Rubber`, `M_Amber`, `M_Khaki`, `M_Olive_Drab`, `M_DarkGlass`, `M_Sheet`, ...) and the **identical chest lamp node**: pivot `(0.0, 1.37, -0.19)` (Godot), lens front local `(0.0, 0.0, -0.035)`, rest `(0.0, 1.37, -0.225)`; same flush caged 4 cm chest assembly (`operator_chest_lamp` mesh unchanged from recon, 1028 tris).
+
+| | `operator_body` (recon) | `operator_body_bulwark` (Bulwark Mk II) | `operator_body_searcher` (Searcher Mk III) |
+|---|---|---|---|
+| Role / silhouette | balanced recon frame; 1.04 × 2.02 × 0.74 m | heavy siege/recon frame; broad layered armor; **1.33 × 2.08 × 0.83 m** | lean long-range scout; narrow tall frame; **0.90 × 2.14 × 0.67 m** |
+| Tris / size | 21,896 / 825 KB | 24,792 / 964 KB | 22,732 / 859 KB |
+| Torso pivot | (0, 1.06, 0) | (0, 1.06, 0) | (0, 1.06, 0) |
+| Pelvis pivot | (0, 0.95, 0) | (0, 0.95, 0) | (0, 0.95, 0) |
+| Hip pivots | (±0.115, 0.93, 0) | **(±0.145, 0.93, 0)** | (±0.115, 0.93, 0) |
+| Shoulder pivots | (±0.315, 1.505, 0) | **(±0.400, 1.505, 0)** | **(±0.270, 1.505, 0)** |
+| Helmet pivot | (0, 1.60, 0) | (0, 1.60, 0) | (0, 1.60, 0) |
+| Visor pivots (`_standard/_split/_halo/_veteran`, all four same) | (0, 1.683, −0.152) | **(0, 1.6896, −0.1672)** | **(0, 1.6905, −0.1444)** |
+| Backpack pivot | (0, 1.33, 0.15) | (0, 1.33, 0.15) | (0, 1.33, 0.15) |
+| Chest lamp pivot / lens local / lens rest | (0, 1.37, −0.19) / (0, 0, −0.035) / (0, 1.37, −0.225) | **identical** | **identical** |
+| Body spec | recon armour proportions | torso x1.26/y1.03 + gorget/collar slabs; pelvis x1.22; legs x1.22/y1.12 shifted to ±0.145 + heavy sole/lugs/toe, shin/thigh slabs, knee blocks; arms x/y1.14 shifted to ±0.40 + layered 0.65 half-width pauldron shells w/ hazard stripe, forearm slabs; helmet/visors scale (1.14, 1.10, 1.08) + brow slab/cheek armour; pack scale (1.18, 1.12, 1.06) + side rails, rear frame bars, tape-bay guards, aux canister, 2nd whip antenna, strap pads/buckles | torso x0.78/z1.03 + collar braces/cables; pelvis x0.86; legs x0.84/y0.86 + shin fins/ankle sensors/inner cable; arms x/y0.82 at ±0.27 + slim caps, forearm scanner w/ lens + amber LED, wrist sensor, shoulder-elbow cable; helmet/visors scale (0.86, 0.95, 1.09) + roof sensor mast (`E_Cyan` tip, top ~2.09 m) + rangefinder + side fins; custom lightweight single-reel recorder pack (one big tape reel, signal meter, cartridge slot, vents, hazard band, `R-07`/arrow, khaki straps, brackets) + extra sensor canister (amber band + glass cap) + long whip antenna (tip ~2.14 m) |
+| Backpack | twin-reel recorder pack | bigger reinforced twin-reel recorder pack (scaled 1.18/1.12/1.06 + heavy guards, aux canister, 2 antennas) | lightweight single-reel recorder pack + sensor canister + long antenna |
+| Optic styles | all 4 | all 4 (same meshes scaled + re-pivoted) | all 4 (same meshes scaled + re-pivoted) |
+
+- Every variant exposes `Suit_Base` / `Suit_Dark` painted armour (tint with `ArtLibrary.tint_operator`), a `M_Olive_Drab` + `M_Sheet` + `M_Amber` + `M_Khaki` recorder pack, and all chest-lamp / visor materials. `configure_operator`, `tint_operator`, `set_operator_visor`, `chest_lamp_node`, `chest_lamp_lens_local` and `attach_chest_flashlight` work on any variant (parts are found by name).
 
 **`enemy_listener`** — 2.05 m hunched blind humanoid; pale grimy skin, huge ribbed fan ear-membranes with dim green sonar cores and veins, stitched-shut eye sockets, stitched mouth with jagged seam teeth, exposed bone ribs around a dim green core, spine cables, rusted restraint harness ring + fused control module, long forearms with hooked claws, moss/lichen on back, knees and skull, mud-caked feet. Nodes: `Listener_Body` (origin feet), `Listener_Claws` (origin), `Listener_Ears` + `Listener_SonarGlow` (both pivot at the ear-hub centre `(0, 1.735, −0.335)` so scaling them produces a "sonar flare" without detaching from the head). Emissive material `E_Bio_Green`.
 
@@ -316,21 +347,21 @@ All are self-contained `.glb` files; dimensions are Godot X × Y × Z in metres 
 
 ---
 
-### 6.3 First-person viewmodel hands (`fp_hand_r.glb`, `fp_hand_l.glb`)
+### 6.3 First-person robot manipulator hands (`fp_hand_r.glb`, `fp_hand_l.glb`)
 
-Worn bunker glove + armoured forearm for the local player's first-person view (Phase-2 feature; the hand is on screen constantly, so it carries the same materials as the operator: rubber glove, steel knuckle guard / gauntlet, **`Suit_Base` canvas sleeve (tintable with `ArtLibrary.tint_operator` / `ArtMaterials.restyle` to the player's suit colour)**, faded `M_Amber` band, `M_Khaki` wrap, rust/grime, no emissives).
+Old robot manipulator grippers for the local player's first-person view (Phase-2 feature): chunky articulated steel fingers/thumb with bare-metal pins and rubber grip pads wrapping an implied handle, painted cast armour back-of-hand plate and forearm shell (**`Suit_Base` tintable with `ArtLibrary.tint_operator` / `ArtMaterials.restyle`**, `Suit_Dark` secondary plates), dark steel hand frame, exposed wrist servo + geared `M_Gunmetal_Light` cuff, ribbed `M_Rubber` flex bellows, `M_Gunmetal` gauntlet plate, faded `M_Amber` band, `M_Khaki` webbing strap + buckle, hydraulic rod/housing/hose, rust/grime. **No emissives.**
 
 | Property | `fp_hand_r` (required, gripping hand) | `fp_hand_l` (optional support hand) |
 |---|---|---|
 | Nodes | `FP_HandR` (pivot `(0,0,0)`), `FP_Cuff` (wrist pivot `(0.058, −0.035, 0.082)`), `FP_Sleeve` (same wrist pivot) | `FP_HandL` (pivot `(0,0,0)`), `FP_Cuff` + `FP_Sleeve` (wrist pivot `(−0.060, −0.060, 0.082)`) |
 | Origin | **Palm / grip centre** — the held item's grip sits at `(0,0,0)` | Support grip centre (cupping from below-left around the same item axis) |
-| Grip axis | Godot **Z** through the origin; fingers + thumb curl around a ~6.5 cm handle (clear bore radius ≈ 0.034; nothing inside r < 0.03 near the origin) | Same axis; fingers cup under/left, thumb over the top |
+| Grip axis | Godot **Z** through the origin; steel fingers + thumb curl around a ~6.5 cm handle (clear bore radius ≈ 0.034; nothing inside r < 0.02 near the origin) | Same axis; fingers cup under/left, thumb over the top |
 | Item orientation | Item long axis roughly along Godot Z pointing forward (−Z): e.g. `item_flashlight` lens toward −Z, its body radius (~0.037 at scale 1.0–1.15) fills the bore | Same |
-| Forearm | Slimmer worn sleeve/cuff (Phase-2 windowed-review tweak so the hand does not crowd the lower-right of the frame): runs back toward **+Z** (camera), down to y ≈ −0.28, right to x ≈ +0.17; open end at z ≈ +0.49 sits behind the camera | Runs back toward +Z, down to y ≈ −0.29, left to x ≈ −0.19 |
-| Bounds (X × Y × Z, m) | 0.24 × 0.37 × 0.56 | 0.25 × 0.38 × 0.57 |
-| Triangles | 3778 (hand 2098 / cuff 488 / sleeve 1192) | 3734 |
-| Materials | `Suit_Base` (sleeve), `M_Rubber`, `M_Steel_Dark`, `M_Steel_Light`, `M_Steel`, `M_Bare`, `M_Amber`, `M_Khaki`, `M_Rust`, `M_Rust_Dark` | same |
-| Suggested camera-local placement | `ArtLibrary.FP_HAND_R_CAMERA_POS = (0.24, −0.24, −0.38)`, yaw `FP_HAND_R_CAMERA_YAW = +0.16 rad` (inward), optional small pitch/roll | `FP_HAND_L_CAMERA_POS = (−0.16, −0.26, −0.52)`, yaw `FP_HAND_L_CAMERA_YAW = −0.20 rad`, or nearer the barrel e.g. `(0.16, −0.30, −0.70)` for two-handed holds |
+| Forearm | Dark steel frame + ribbed `M_Rubber` flex bellows near the wrist → painted `Suit_Base` forearm shell with `M_Gunmetal` gauntlet plate, amber band, khaki webbing strap, exposed piston/hose; runs back toward **+Z** (camera), down to y ≈ −0.29, right to x ≈ +0.18; open end at z ≈ +0.50 sits behind the camera | Runs back toward +Z, down to y ≈ −0.30, left to x ≈ −0.19 |
+| Bounds (X × Y × Z, m) | 0.25 × 0.38 × 0.57 | 0.26 × 0.39 × 0.58 |
+| Triangles | 5064 (hand 2856 / cuff 660 / sleeve 1692) | 5064 |
+| Materials | `Suit_Base`, `Suit_Dark`, `M_Rubber`, `M_Steel_Dark`, `M_Steel_Light`, `M_Amber`, `M_Khaki`, `M_Bare`, `M_Gunmetal`, `M_Gunmetal_Light`, `M_Rust`, `M_Rust_Dark` (no `M_Steel` / no emissives) | same |
+| Suggested camera-local placement | `ArtLibrary.FP_HAND_R_CAMERA_POS = (0.24, −0.24, −0.38)`, yaw `FP_HAND_R_CAMERA_YAW = +0.16 rad` (inward), optional small pitch/roll; gameplay uses a smaller/further hold `(0.29, −0.29, −0.42)` × 0.75 scale | `ArtLibrary.FP_HAND_L_CAMERA_POS = (−0.16, −0.26, −0.52)`, yaw `FP_HAND_L_CAMERA_YAW = −0.20 rad`, or nearer the barrel e.g. `(0.16, −0.30, −0.70)` for two-handed holds |
 
 **Sample held-item placement (right hand, camera-local):**
 ```gdscript
@@ -338,7 +369,7 @@ var hand := ArtLibrary.fp_hand("r")            # fp_hand_r; origin = grip centre
 camera.add_child(hand)
 hand.position = ArtLibrary.FP_HAND_R_CAMERA_POS          # (0.24, -0.24, -0.38)
 hand.rotation = Vector3(0.04, ArtLibrary.FP_HAND_R_CAMERA_YAW, -0.10)   # slight pitch / inward yaw / roll
-ArtLibrary.tint_operator(hand, suit_color)                # tint the Suit_Base sleeve to match the avatar
+ArtLibrary.tint_operator(hand, suit_color)                # tint the Suit_Base armour shell/plates to match the robot chassis
 
 var item := ArtLibrary.item_model("flashlight")           # or any item_* / prop mesh
 hand.add_child(item)                                       # item origin sits at the grip centre
@@ -401,22 +432,27 @@ var f := ArtLibrary.font("display_bold")             # falls back to ThemeDB.fal
 static func model(id: String) -> Node3D                 # cached PackedScene, instantiated; null if missing
 static func scene(id: String) -> PackedScene            # null if missing
 static func has_model(id: String) -> bool
-static func model_ids() -> PackedStringArray            # 42 ids
+static func model_ids() -> PackedStringArray            # 44 ids (recon + bulwark + searcher operator bodies, ...)
 static func item_model(item_id: String) -> Node3D       # "flashlight" -> item_flashlight
 static func fp_hand(side := "r") -> Node3D              # "r" -> fp_hand_r, "l"/"left" -> fp_hand_l
-# chest-mounted flashlight (operator_body) + constants:
+# operator robot chassis variants (same 13 part nodes + chest lamp coords + materials):
+#   OPERATOR_BODY_VARIANTS = {"recon": "operator_body", "bulwark": "operator_body_bulwark", "searcher": "operator_body_searcher"}
+static func operator_model_id(chassis: String) -> String      # key or model id -> GLB id; unknown/empty -> "operator_body"
+static func operator_model(chassis := "recon") -> Node3D     # instantiate "recon" / "bulwark" / "searcher" (unknown -> recon)
+# chest-mounted flashlight (all operator_body variants) + constants:
 #   OPERATOR_CHEST_LAMP = "operator_chest_lamp", OPERATOR_CHEST_LAMP_LEGACY = "operator_shoulder_lamp"
-#   CHEST_LAMP_LENS_LOCAL = (0, 0, -0.25)        # lens offset in the lamp node's local space
-#   CHEST_LAMP_LENS_REST_LOCAL = (0, 1.37, -0.44) # lens in rest-pose avatar/root space
+#   CHEST_LAMP_LENS_LOCAL = (0, 0, -0.035)       # lens offset in the lamp node's local space (recessed caged headlamp)
+#   CHEST_LAMP_LENS_REST_LOCAL = (0, 1.37, -0.225) # lens in rest-pose avatar/root space
 #   FP_HAND_R_ID / FP_HAND_L_ID, FP_HAND_R_CAMERA_POS = (0.24, -0.24, -0.38), FP_HAND_R_CAMERA_YAW = 0.16
 #   FP_HAND_L_CAMERA_POS = (-0.16, -0.26, -0.52), FP_HAND_L_CAMERA_YAW = -0.20
 static func chest_lamp_node(root: Node3D) -> Node3D               # operator_chest_lamp, else legacy shoulder lamp
-static func chest_lamp_lens_local(root: Node3D) -> Vector3        # (0,0,-0.25) chest / (-0.04,0.08,-0.177) legacy
+static func chest_lamp_lens_local(root: Node3D) -> Vector3        # (0,0,-0.035) chest / (-0.04,0.08,-0.177) legacy
 static func attach_chest_flashlight(root: Node3D, light: SpotLight3D) -> bool  # parent light to lamp at lens, facing -Z
 static func extract_parts(root: Node, names: Array) -> Dictionary
 static func find_part(root: Node, part_name: String) -> Node3D
 static func parts_with_prefix(root: Node, prefix: String) -> Dictionary
-static func configure_operator(root: Node3D, suit_color: Color, visor_style := "standard", visor_energy := 1.15) -> Dictionary
+static func configure_operator(root_or_chassis: Variant, suit_color: Color, visor_style := "standard", visor_energy := 1.15) -> Dictionary
+    # pass a Node3D (any variant, existing behaviour) OR a chassis String key -> creates operator_model(key) and returns its parts + "_root"
 static func tint_operator(root: Node3D, suit_color: Color) -> void
 static func set_operator_visor(root: Node3D, style: String, visor_energy := 1.15) -> Node3D
 static func count_triangles(root: Node) -> int
@@ -521,9 +557,48 @@ floor_mi.material_override = ArtMaterials.wet_floor(true)          # puddle glos
 rib_mi.material_override = ArtMaterials.steel(true)                # rusted riveted plate texture
 ```
 
+### 8.5 `ArtAudio` (`audio_library.gd`) - boot / intro audio pack
+
+`class_name ArtAudio extends RefCounted` - cached, headless-safe helpers for `res://assets/audio/*.wav` (no autoload required; missing files return `null`; play helpers never error on null/invalid parent, parent outside the tree or headless audio - when the parent is outside the tree the player is configured/returned but `play()` is deferred to the caller).
+
+```gdscript
+const SOUND_IDS := ["boot_relay_click", "boot_psu_hum", "boot_fan_spinup", "boot_drive_seek",
+    "boot_tape_rewind", "boot_post_beep", "boot_crt_degauss", "boot_static_bed",
+    "boot_uplink_chirp", "boot_servo_stand"]
+const LOOP_SAFE_IDS := ["boot_psu_hum", "boot_static_bed"]   # quiet faded edges, loop-friendly
+
+static func normalize_id(id: String) -> String          # "relay_click" / "boot_relay_click.wav" / res:// path -> full id, else ""
+static func ids() -> PackedStringArray                  # 10 full ids
+static func loop_safe_ids() -> PackedStringArray        # 2 loop-safe ids
+static func is_loop_safe(id: String) -> bool
+static func has_sound(id: String) -> bool               # false for missing/unknown (no errors)
+static func stream(id: String) -> AudioStream           # cached AudioStreamWAV; null if missing/unknown
+static func play_one_shot(parent: Node, id: String, volume_db := -6.0, pitch_scale := 1.0) -> AudioStreamPlayer
+    # creates child player, sets stream/volume/pitch, plays, auto-frees on `finished`; null-safe / outside-tree safe
+static func play_loop(parent: Node, id: String, volume_db := -6.0, fade_in := 0.0) -> AudioStreamPlayer
+    # duplicates the WAV, sets LOOP_FORWARD over the whole file (cached one-shot stream stays unlooped),
+    # optional linear fade-in (needs in-tree parent); caller owns the player (queue_free() to stop)
+```
+
+Short aliases without the `boot_` prefix are accepted everywhere (`play_one_shot(self, "relay_click")` == `"boot_relay_click"`). Example IntroCutscene sequence:
+
+```gdscript
+ArtAudio.play_one_shot(self, "boot_relay_click", -4.0)           # power switch clunk
+var hum := ArtAudio.play_loop(self, "boot_psu_hum", -8.0, 1.2)   # old PSU comes alive (fade in)
+ArtAudio.play_one_shot(self, "boot_fan_spinup", -7.0)            # case fan spins up
+ArtAudio.play_one_shot(self, "boot_crt_degauss", -5.0)           # monitor thump / bwong
+ArtAudio.play_one_shot(self, "boot_tape_rewind", -8.0)           # robot recorder pack rewinds
+ArtAudio.play_one_shot(self, "boot_drive_seek", -8.0)            # floppy/HDD boot chatter
+ArtAudio.play_one_shot(self, "boot_post_beep", -5.0)             # POST beep
+var bed := ArtAudio.play_loop(self, "boot_static_bed", -12.0, 0.6)
+ArtAudio.play_one_shot(self, "boot_uplink_chirp", -7.0)          # Surface Command handshake
+ArtAudio.play_one_shot(self, "boot_servo_stand", -3.0)           # robot stands up (~3.2 s camera rise)
+# fade out/stop loops when the cutscene ends: if hum != null: hum.queue_free(); if bed != null: bed.queue_free()
+```
+
 ---
 
-## 9. Generated Textures & Shaders
+## 9. Generated Textures, Shaders & Audio
 
 ### 9.1 Textures (`assets/textures/`, generated by `tools/art/build_textures.py`, numpy + tiny PNG encoder, seamless/tileable)
 
@@ -543,6 +618,25 @@ Total 1.6 MB. Everything falls back gracefully to colour-only materials if textu
 - **`crt_overlay.gdshader`** *(canvas_item)* — full-screen scanlines, rolling flicker, film grain, heavy vignette, soot tint. Put on an ignoring `ColorRect` above HUD/scene (`ArtMaterials.make_crt_overlay(0.6)`).
 - **`hallucination.gdshader`** *(canvas_item post-process)* — screen-texture wave warp, chromatic split, sickly violet↔moss vertical banding, crawling scan shadows, grain, closing vignette. Put on a full-screen `ColorRect` as the **last** child of the HUD overlay layer and animate `intensity` during `apply_hallucination(duration)`.
 
+### 9.3 Boot / intro audio pack (`assets/audio/`)
+
+Ten original procedural WAVs synthesized with **Python standard library only** (`math`, `random`, `wave`, `array` - no numpy/external downloads) by `tools/art/build_audio.py` (runs with system Python 3.8+ or Blender's bundled Python; deterministic seeds). Format: 16-bit PCM mono, **22,050 Hz**, DC-free, short raised-cosine edge fades, peak-normalised to **-4 to -6 dBFS** with zero clipped samples; 823 KB total (all <= 350 KB). Regenerate with `python tools/art/build_audio.py` then `godot --headless --path . --import --quit`.
+
+| File | Duration | Size | Loop-safe | Content |
+|---|---:|---:|---|---|
+| `boot_relay_click.wav` | 0.200 s | 8.7 KB | no | heavy power relay/solenoid clunk + contact bounce + tiny electrical tick |
+| `boot_psu_hum.wav` | 4.000 s | 172.3 KB | **yes** | old PSU hum: 50 Hz fundamental + harmonics (25/50/100/150/200/250/300/350/400 Hz), slow swell/rise, soft hiss, tiny capacitor tick; faded edges for loop crossfade |
+| `boot_fan_spinup.wav` | 2.600 s | 112.0 KB | no | old case fan / dry bearing spin-up: blade-pass pitch 30 -> 95 Hz, air band sweeping 260 -> 1300 Hz with whirr AM, sparse bearing ticks, settles into soft whirr |
+| `boot_drive_seek.wav` | 1.500 s | 64.6 KB | no | floppy / old HDD head chatter: spindle hum 73 Hz + stepped seek clicks, thunks, 4-pulse stepper rattles, end-release clunk |
+| `boot_tape_rewind.wav` | 1.650 s | 71.1 KB | no | robot recorder pack tape spool: spool motor 95 -> 260 Hz with wow/flutter, band-limited whirr + hiss AM, speed-following spool ticks, engage/stop clunks |
+| `boot_post_beep.wav` | 0.160 s | 6.9 KB | no | classic single PC-speaker POST beep ~880 Hz with softened harmonics, slight sag, low-passed to sound old/muted |
+| `boot_crt_degauss.wav` | 1.250 s | 53.9 KB | no | CRT degauss: heavy thump, descending wobbling coil tone "bwong" (150 -> 86 Hz + harmonics, 5 Hz wobble), 50 Hz field hum, static crackle bursts/pops |
+| `boot_static_bed.wav` | 3.600 s | 155.1 KB | **yes** | quiet CRT static bed: 50/100/150 Hz hum, faint 9.4 kHz whistle, filtered hiss with slow flutter, sparse crackles/pops, rolling tape-like crackle; faded edges for looping under dialogue/UI |
+| `boot_uplink_chirp.wav` | 0.950 s | 41.0 KB | no | old modem / Surface Command handshake: warbled 2100 Hz answer tone, rising chirp, phase-continuous FSK warble (2200/1300 Hz @ 58 baud), falling chirp, 1070/1270 Hz data warble, ACK chirp, line hiss + telephone band-limiting |
+| `boot_servo_stand.wav` | 3.200 s | 137.9 KB | no | robot stand-up for a ~3.2 s camera rise: joint-unlock clunk (0.04 s), primary hip/knee servo whine rising 150 -> 340 -> ~300 Hz with gear-tooth whine + gearbox noise (0.16-1.82 s), secondary torso/arm servo (1.05-2.47 s), hydraulic pressure hiss (1.38-2.10 s), heavier lock-upright clunk (2.02 s), settle servo (2.24-2.96 s), lock relay tick + quiet idling hum tail |
+
+Loop notes: `boot_psu_hum` and `boot_static_bed` start/end on 25-40 ms faded quiet edges and are intended for `AudioStreamWAV.LOOP_FORWARD` (ArtAudio.play_loop duplicates the stream and loops the whole file); every file is loop-clean (zero edges) but the other eight are authored as one-shots.
+
 ---
 
 ## 10. Previews (`assets/previews/`, 1440 × 810, low-key dark renders)
@@ -551,16 +645,18 @@ Regenerate everything with `blender -b --factory-startup -P tools/art/render_pre
 
 | File | What it shows |
 |---|---|
-| `preview_characters.png` | 4 worn operator suit variants & the 4 visors (field grey-blue/standard, olive/split, khaki/halo, oxide-red/veteran) with the **chest-mounted flashlight** on each torso, wet studio floor, weak warm pool |
-| `preview_fp_view.png` | first-person viewmodel mock: `fp_hand_r` gripping `item_flashlight` + optional `fp_hand_l` support hand on the barrel at camera framing (≈70° vertical FOV), suit-tinted sleeves, warm lamp bounce against a dark bunker wall |
+| `preview_characters.png` | 4 old autonomous recon-robot chassis paint variants & the 4 optic variants (field grey-blue/standard round lens, olive/split twin lenses, khaki/halo sensor slit + roof ring, oxide-red/veteran heavy brow + clustered optics + scar) with the **flush recessed caged chest headlamp**, stencils/hazard bands, exposed joints, wet studio floor, weak warm pool |
+| `preview_operator_back.png` | rear three-quarter hero shot: two recon robots showing the **field-recorder / radio transmitter backpacks** (reel-to-reel tape bay, analog signal meter, cartridge slot, `R-07` + arrow stencils, hazard band, whip/stub antennas, side canisters, khaki webbing straps) and weathered armour, warm work-lamp pool + teal/amber rims |
+| `preview_chassis_variants.png` | turnaround sheet of all three robot chassis variants (front + back/three-quarter pairs): recon (grey-blue, standard lens, twin-reel pack), Bulwark Mk II (olive, veteran cluster optics, broad shoulders/heavy boots, big reinforced twin-reel pack + aux canister/2 antennas), Searcher Mk III (khaki, halo ring/slit, narrow tall frame, single-reel pack + sensor canister + long whip antenna); chest lamps + recorder packs visible, warm work-lamp key pools + teal/amber rims |
+| `preview_fp_view.png` | first-person robot viewmodel mock: steel/armour `fp_hand_r` gripper holding `item_flashlight` + `fp_hand_l` support gripper cradling the barrel at camera framing (≈70° vertical FOV), dark tuned robot-hand palette (painted armour, ribbed flex bellows, amber band/khaki strap), warm lamp bounce against a dark bunker wall |
 | `preview_enemies.png` | Listener, Lurker and the Mimic tell prop as near-silhouettes with dim teal/bile/violet rims |
 | `preview_terminals.png` | retro-metal analogue consoles: terminal_hub, console_coop, supply_cache, terminal_vending, tripwire_emitter, override_panel under a single weak torch pool |
 | `preview_airlock.png` | rusted freight-lift bay: elevator_arch + blast_door_frame/blast_door + override_panel (cast junction box, flip-up cover, caged amber bulb) + ceiling_light, dying pool, teal ring, red beacon |
 | `preview_props.png` | locker_bank, desk_terminal (olive CRT desk + handset + lamp), server_rack (relay/tape rack), lab_tank (murky, specimen, algae), bunk_bed, crates a/b/c, barrel, pipe elbow, wall pipes, vent |
-| `preview_hub.png` | hub_console_bank (three round-corner CRT monitors, tape bay, side relay racks), hub_signal_dish, hub_generator + operator in a dim cavernous staging bunker |
+| `preview_hub.png` | hub_console_bank (three round-corner CRT monitors, tape bay, side relay racks), hub_signal_dish, hub_generator + recon-robot operator with recorder pack in a dim cavernous staging bunker |
 | `preview_items.png` | all 9 pickup models on a damp wall bench |
 | `preview_corridor.png` | claustrophobic 2.3 m × 2.8 m corridor mock-up: ribbed bulkheads, low pipes, moss/puddles, failing lamp, factory silhouettes, flashlight cone, Listener ahead, Lurker low |
-| `preview_hero_rooms.png` | double-height hero-room mock-up: hero_reactor_turbine + hero_culture_tank_broken with operator for scale, cold skylight shaft, red beacon |
+| `preview_hero_rooms.png` | double-height hero-room mock-up: hero_reactor_turbine + hero_culture_tank_broken with recon-robot operator for scale, cold skylight shaft, red beacon |
 
 ### 10.1 In-engine integration review (`integration_*.png`, final pass 2026-12-27)
 
@@ -592,11 +688,11 @@ Remaining rough edges observed while shooting (domain-owned, not edited here): (
 - Replace `_apply_suit()` with `ArtLibrary.tint_operator(_art_root, suit_color)` (tints `Suit_Base` + darkened `Suit_Dark`). Call once in `_configure`/`set_suit_color`.
 - Replace visor primitive building in `_apply_visor()` with `ArtLibrary.set_operator_visor(_art_root, visor_style, 1.15)`. Keep `VISOR_STYLES` validation; the pack's dim visor colours live in `ArtLibrary.VISOR_GLOW`.
 - Keep the existing `_body` wrapper for crouch (`_body.position.y = -CROUCH_DROP`, `_body.rotation.x = deg_to_rad(-11)`), first-person hiding (`_body.visible = show`), and `HeadPivot` logic if you want head pitch: either parent is unchanged (helmet is a sibling inside the GLB root) or add `ArtLibrary.find_part(_art_root, "operator_helmet")` and set its `rotation.x = _look_pitch * 0.6` (pivot is at the neck). Torso lean/arms/legs can be animated by rotating the named part nodes around their joint pivots.
-- **Flashlight (chest-mounted on `operator_body.glb`):** the primary lamp node is **`operator_chest_lamp`** at root-space `(0.0, 1.37, -0.19)`; its lens centre is local **`(0, 0, -0.25)`** = rest-pose root space **`(0, 1.37, -0.44)`**, facing −Z. The old `operator_shoulder_lamp` node no longer exists in `operator_body.glb`; `ArtLibrary.chest_lamp_node(root)` checks `operator_chest_lamp` first and falls back to the legacy `operator_shoulder_lamp` name (lens `(-0.04, 0.08, -0.177)`) only if an old avatar asset is loaded. Attach the `SpotLight3D` with `ArtLibrary.attach_chest_flashlight(_art_root, _light)` — it reparents the light to the lamp node at the lens offset with identity rotation, so the beam follows torso turns/leans and the lens is the light origin. If no lamp node exists, keep the light on the avatar root / head pivot as today. When the flashlight is off, dim the lens: `ArtMaterials.restyle(_art_root, "LampLens", Color(1.0, 0.74, 0.44), 0.0, "emission")` (and back to `1.6` when on; `E_Warm` emitter dot 0.0–1.2). Keep `_light` energy modest (2.6–3.4, range 11–14 m, angle 27–29°). First-person: the local camera-mounted `SpotLight3D` on `PlayerController` stays the lighting source (same lens world position), while the avatar's chest lamp is hidden with the rest of `_body`.
-- **First-person viewmodel hand (local player, `PlayerController` / `PlayerAvatar`):** add `ArtLibrary.fp_hand("r")` (and optionally `"l"`) as a child of the local `Camera3D` (or the avatar's camera rig) with `position = FP_HAND_R_CAMERA_POS (0.24, -0.24, -0.38)` and `rotation = Vector3(0.04, 0.16, -0.10)`; tint the sleeve with `ArtLibrary.tint_operator(hand, suit_color)`. The hand's origin is the palm/grip centre, so the held item (`ArtLibrary.item_model("flashlight")`, `item_stun_baton`, `item_motion_sensor`, …) can be added as a child of the hand (nudged forward ~`(0, 0, -0.05)`; long axis along −Z; `item_flashlight` at scale ≈1.15 fits the grip bore). Show the hand only for the local living player, hide it when first-person body is hidden by menus/death, lower it slightly while crouching/sprinting (`position.y -= 0.05…0.08`, extra roll), and keep `cast_shadow = OFF` on the hand + held item. Keep the primitive `PlayerAvatar` fallback when `fp_hand_r` is missing.
+- **Flashlight (chest-mounted on `operator_body.glb`):** the primary lamp node is **`operator_chest_lamp`** at root-space `(0.0, 1.37, -0.19)`; its lens front centre is local **`(0, 0, -0.035)`** = rest-pose root space **`(0, 1.37, -0.225)`**, facing −Z (flush recessed caged chest headlamp; chest plate front z ≈ −0.196). The old `operator_shoulder_lamp` node no longer exists in `operator_body.glb`; `ArtLibrary.chest_lamp_node(root)` checks `operator_chest_lamp` first and falls back to the legacy `operator_shoulder_lamp` name (lens `(-0.04, 0.08, -0.177)`) only if an old avatar asset is loaded. Attach the `SpotLight3D` with `ArtLibrary.attach_chest_flashlight(_art_root, _light)` — it reparents the light to the lamp node at the lens offset with identity rotation, so the beam follows torso turns/leans and the lens is the light origin. If no lamp node exists, keep the light on the avatar root / head pivot as today. When the flashlight is off, dim the lens: `ArtMaterials.restyle(_art_root, "LampLens", Color(1.0, 0.74, 0.44), 0.0, "emission")` (and back to `1.6` when on; `E_Warm` emitter dot 0.0–1.2). Keep `_light` energy modest (2.6–3.4, range 11–14 m, angle 27–29°). First-person: the local camera-mounted `SpotLight3D` on `PlayerController` stays the lighting source (same lens world position), while the avatar's chest lamp is hidden with the rest of `_body`.
+- **First-person viewmodel hand (local player, `PlayerController` / `PlayerAvatar`):** add `ArtLibrary.fp_hand("r")` (and optionally `"l"`) as a child of the local `Camera3D` (or the avatar's camera rig) with `position = FP_HAND_R_CAMERA_POS (0.24, -0.24, -0.38)` and `rotation = Vector3(0.04, 0.16, -0.10)`; tint the painted cast armour shell/plates with `ArtLibrary.tint_operator(hand, suit_color)` (or restyle `VM_HAND_PALETTE` keys `Suit_Base`, `Suit_Dark`, `M_Steel_Light`, `M_Steel`, `M_Steel_Dark`, `M_Rubber`, `M_Amber`, `M_Khaki`, `M_Bare`, `M_Rust`, `M_Rust_Dark`). The hand's origin is the palm/grip centre, so the held item (`ArtLibrary.item_model("flashlight")`, `item_stun_baton`, `item_motion_sensor`, …) can be added as a child of the hand (nudged forward ~`(0, 0, -0.05)`; long axis along −Z; `item_flashlight` at scale ≈1.15 fits the grip bore). Show the hand only for the local living player, hide it when first-person body is hidden by menus/death, lower it slightly while crouching/sprinting (`position.y -= 0.05…0.08`, extra roll), and keep `cast_shadow = OFF` on the hand + held item. Keep the primitive `PlayerAvatar` fallback when `fp_hand_r` is missing.
 - Radio indicator: keep the existing `RadioLed` sphere or use `ArtMaterials.restyle(_art_root, "E_Cyan", Color(0.36, 0.82, 0.34), 1.2, "both")` on the pack LED for transmit feedback; leave nameplate `Label3D` unchanged.
 - **Do not** edit `ArtMaterials.find_material(root, "Suit_Base")` on a pristine avatar: glTF materials are shared across all instances, so that would recolour every player and the Mimic. `tint_operator / configure_operator / set_operator_visor / restyle` are instance-local (per-avatar overrides); `restyle(..., shared = true)` is the explicit shared opt-in.
-- Fallback: if `ArtLibrary.model("operator_body") == null`, run exactly today's primitive code path.
+- Chassis variants: use `ArtLibrary.operator_model(chassis)` / `operator_model_id(chassis)` (keys `recon` / `bulwark` / `searcher`, unknown -> recon) instead of hard-coding `model("operator_body")`; every helper (`tint_operator`, `configure_operator`, `set_operator_visor`, `chest_lamp_node`, `chest_lamp_lens_local`, `attach_chest_flashlight`) works unchanged because part node names and the chest lamp pivot/lens coordinates are identical across variants. Fallback: if the chosen operator GLB is null, run exactly today's primitive code path.
 
 **`scripts/enemies/mimic_enemy.gd`** — already copies `PlayerAvatar`; nothing extra required. Optional tell: on radio hijack / glitch states, spawn `ArtLibrary.model("mimic_tell_eye")` scaled ≈0.55–0.7 hovering ~0.12 m in front of the visor for 0.4–0.8 s (or as a floor prop near ambush spots), pulse `MimicTell_Eye` via `ArtMaterials.restyle(tell, "Eye_Violet", Color(0.58, 0.28, 0.78), 2.0, "both")`. The eye/iris are dim by default (`Eye_Violet` 1.75 energy).
 
@@ -668,6 +764,10 @@ Remaining rough edges observed while shooting (domain-owned, not edited here): (
 | Airlock | 0.04–0.06 | 0.02–0.03 | 1 cold pool over ready-check + 1 amber pool over vending + red/green status lamps at exit | screens 0.9–1.2, strips 0.8–1.2 |
 | Flashlight (always primary) | — | — | 2.6–3.6 energy, range 11–14 m, angle 26–30°, attenuation 0.8–1.0 | lens 1.4–1.8 |
 
+### 11.6 UIAndStoryAgent - IntroCutscene boot audio integration
+
+The first-launch intro cutscene can drive the old recon-robot / terminal power-up with `ArtAudio` (no autoload, no project settings changes needed). Suggested sequence against the ~3.2 s camera rise: `boot_relay_click` at the power switch -> `boot_psu_hum` (loop with fade-in) -> `boot_fan_spinup` -> `boot_crt_degauss` at the monitor flash -> `boot_drive_seek` / `boot_tape_rewind` while the robot/terminal boots -> `boot_post_beep` on the boot screen -> `boot_static_bed` (loop, quiet) + `boot_uplink_chirp` when Surface Command connects -> `boot_servo_stand` on the robot stand-up camera rise (~3.2 s; its two clunks sit at 0.04 s and 2.02 s). One-shots auto-free on finish; loop players returned by `play_loop` are owned by the cutscene (`queue_free()` on skip/end or fade `volume_db` with a Tween). All helpers tolerate null parents, a player outside the tree and headless/dummy audio drivers, and `ArtAudio.stream("missing")` returns null. Keep loop volumes around -8 to -12 dB and one-shots around -3 to -8 dB; files are already peak-normalised to -4..-6 dBFS.
+
 ---
 
 ## 12. Regeneration Pipeline (`tools/art/`)
@@ -690,7 +790,8 @@ $blender = "C:\Users\maxth\AppData\Local\Temp\opencode\blender42\blender-4.2.3-w
 | Script | Purpose |
 |---|---|
 | `lib_art.py` | Blender helper library: bunker palette, beveled boxes / cylinders / spheres / tori / Catmull-Rom tubes / prisms, weathering helpers (`add_moss`, `add_clump`, `add_puddle`, `add_streak`), pivots, GLB export, stats & manifest merge. |
-| `assets_operator.py` | `operator_body` (13 named parts). |
+| `assets_operator.py` | `operator_body` recon robot (13 named parts). |
+| `assets_operator_variants.py` | `operator_body_bulwark` (Bulwark Mk II heavy frame) + `operator_body_searcher` (Searcher Mk III scout frame) built from the recon parts with variant proportions/extras; keep all 13 node names + exact chest lamp pivot/lens. Added to `build_all.MODULES` as `operator_variants`. |
 | `assets_enemies.py` | `enemy_listener`, `enemy_lurker`, `mimic_tell_eye`. |
 | `assets_facility.py` | 22 facility/hub-kit models (the 7 retro-metal terminal/console/cache/rack/desk builders are delegated to `assets_old_hw.py`). |
 | `assets_hub.py` | `hub_signal_dish`, `hub_generator`; `hub_console_bank` is delegated to `assets_old_hw.py`. |
@@ -703,7 +804,10 @@ $blender = "C:\Users\maxth\AppData\Local\Temp\opencode\blender42\blender-4.2.3-w
 | `build_textures.py` | numpy tileable texture generator + minimal PNG encoder. |
 | `build_icons.py` | Generates the 22 SVG icon sources. |
 | `render_previews.py` | Cycles studio preview scenes (dark/low-key). |
+| `build_audio.py` | Python stdlib-only synthesis of the 10 boot/intro WAVs into `assets/audio/` (no numpy/Blender required; run with `python tools/art/build_audio.py`). |
 | `asset_manifest.json` | Machine-readable inventory: per-asset tris, verts, per-node pivots/bounds/materials, size bytes. |
+
+Runtime audio helper: `scripts/art/audio_library.gd` (`class_name ArtAudio`) - cached `stream()`, `play_one_shot()`, `play_loop()`, `ids()`, `has_sound()`, `is_loop_safe()` for the 10 WAVs in `assets/audio/` (covered by `tests/test_art.gd::test_audio_pack`).
 
 Runtime support added in Phase 2: `scripts/art/atmosphere.gd` (`ArtAtmosphere` — environment presets, CRT/hallucination overlays, deterministic `flicker_multiplier` / `make_flicker_state` / `update_flicker_state`, dim practical-light presets; covered by `tests/test_art.gd::test_atmosphere_helpers`). No asset ids, paths, node names, pivots or materials changed in Phase 2.
 

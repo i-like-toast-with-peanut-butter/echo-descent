@@ -1004,6 +1004,8 @@ func _stream_clip_to_peer(peer_id: int, clip_id: String, meta: Dictionary, wav_b
 	while offset < total:
 		var end: int = mini(offset + chunk, total)
 		rpc_id(peer_id, "_download_chunk", xfer_id, offset, wav_bytes.slice(offset, end))
+		if end - offset > _stat_max_chunk_bytes:
+			_stat_max_chunk_bytes = end - offset
 		offset = end
 	rpc_id(peer_id, "_download_end", xfer_id)
 	_stat_clips_streamed += 1

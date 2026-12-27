@@ -38,6 +38,7 @@ static func run_all() -> Dictionary:
 		test_enemies_and_traps(),
 		test_paths_and_rooms(),
 		test_hero_detour_side(),
+		test_hide_spots_and_robustness(),
 		test_geometry_builder(),
 	]
 	for suite_v in suites:
@@ -63,7 +64,7 @@ static func run_all_failures() -> Array[String]:
 
 ## Detailed per-test entry points (each returns {passed, failed, failures}).
 static func get_test_functions() -> Array[String]:
-	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_geometry_builder"]
+	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder"]
 
 
 static func _result(failures: Array[String], passed: int) -> Dictionary:
@@ -1053,6 +1054,317 @@ static func test_hero_detour_side() -> Dictionary:
 				var path_clear: PackedVector3Array = FacilityGenerator.compute_path(plan, k_a, k_b)
 				_expect(failures, path_clear.size() == 2, "%s %s clear-of-ring leg should stay direct (size %d)" % [tag, arch, path_clear.size()])
 				passed += 1
+	return _result(failures, passed)
+
+
+static func _blocked_by_props_xz(p: Vector3, props: Array, rid: int, pad: float) -> bool:
+	for p_v in props:
+		var pd: Dictionary = p_v
+		if int(pd.get("room", -1)) != rid:
+			continue
+		var ppos: Vector3 = pd["pos"]
+		var ps: Vector3 = pd["size"]
+		if absf(p.x - ppos.x) <= ps.x * 0.5 + pad and absf(p.z - ppos.z) <= ps.z * 0.5 + pad:
+			return true
+	return false
+
+
+static func _blocked_by_obs_xz(p: Vector3, room_center: Vector3, obs: Array, pad: float) -> bool:
+	for ob_v in obs:
+		var ob: Dictionary = ob_v
+		var oc: Vector3 = ob["c"]
+		var oh: Vector2 = ob["h"]
+		if absf(p.x - room_center.x - oc.x) <= oh.x + pad and absf(p.z - room_center.z - oc.z) <= oh.y + pad:
+			return true
+	return false
+
+
+# ---------------------------------------------------------------------------
+# 7c. Robustness sweep (floors 1-12) + hiding-spot quality
+# ---------------------------------------------------------------------------
+
+static func test_hide_spots_and_robustness() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	var gen := FacilityGenerator.new()
+	for seed_v in [1234, 4242, 7777, 42]:
+		for fl in range(1, 13):
+			var plan: Dictionary = gen.generate(seed_v, fl)
+			var tag := "seed=%d floor=%d" % [seed_v, fl]
+			# --- Determinism ---
+			if JSON.stringify(plan) != JSON.stringify(gen.generate(seed_v, fl)):
+				failures.append("%s plan is not deterministic" % tag)
+			var rooms: Array = plan["rooms"]
+			var rc_n: int = rooms.size()
+			if rc_n != clampi(6 + fl * 2, 6, 20) or int(plan["room_count"]) != rc_n:
+				failures.append("%s room count %d outside expectation" % [tag, rc_n])
+			var exp_heroes: int = clampi(2 + (1 if fl >= 3 else 0) + (1 if fl >= 6 else 0), 2, 4)
+			if (plan["hero_rooms"] as Array).size() != exp_heroes or int(plan["hero_count"]) != exp_heroes or exp_heroes < 2 or exp_heroes > 4:
+				failures.append("%s hero count %d != %d (must stay in 2..4)" % [tag, (plan["hero_rooms"] as Array).size(), exp_heroes])
+			var exit_id: int = int(plan["exit_room"])
+			var exit_room: Dictionary = rooms[exit_id]
+			if not bool(exit_room.get("is_hero", false)) or str(exit_room.get("hero_archetype", "")) != "lift_bay" or float(exit_room.get("keep_out_radius", 0.0)) > 0.01:
+				failures.append("%s exit room must be a centre-free lift_bay hero room" % tag)
+			if bool((rooms[0] as Dictionary).get("is_hero", false)):
+				failures.append("%s start room must not be a hero room" % tag)
+			# --- Edges: corridor gap fits a 2.3 m corridor + walls; doors aligned + on walls ---
+			var edges: Array = plan["edges"]
+			var adj: Dictionary = {}
+			for e_v in edges:
+				var e: Dictionary = e_v
+				var ea: int = int(e["a"])
+				var eb: int = int(e["b"])
+				if not adj.has(ea):
+					adj[ea] = []
+				(adj[ea] as Array).append(eb)
+				if not adj.has(eb):
+					adj[eb] = []
+				(adj[eb] as Array).append(ea)
+				var da: Vector3 = e["door_a"]
+				var db: Vector3 = e["door_b"]
+				var gap: float = Vector2(db.x - da.x, db.z - da.z).length()
+				if gap < 4.0:
+					failures.append("%s corridor %d-%d gap %.2f m too short for a 2.3 m corridor + walls" % [tag, ea, eb, gap])
+				if absf(da.x - db.x) > 0.05 and absf(da.z - db.z) > 0.05:
+					failures.append("%s corridor %d-%d doorways not aligned" % [tag, ea, eb])
+				for pr_v in [[ea, da], [eb, db]]:
+					var rid_d: int = int(pr_v[0])
+					var dp: Vector3 = pr_v[1]
+					var rd: Dictionary = rooms[rid_d]
+					var rdc: Vector3 = rd["center"]
+					var rdhx: float = (rd["size"] as Vector2).x * 0.5
+					var rdhz: float = (rd["size"] as Vector2).y * 0.5
+					var on_wall: bool = (is_equal_approx(absf(dp.x - rdc.x), rdhx) and absf(dp.z - rdc.z) <= rdhz + 0.01) or (is_equal_approx(absf(dp.z - rdc.z), rdhz) and absf(dp.x - rdc.x) <= rdhx + 0.01)
+					if not on_wall:
+						failures.append("%s doorway %s is not on a wall of room %d" % [tag, str(dp), rid_d])
+			# --- Graph connectivity + path API arrival for every room ---
+			var seen: Dictionary = {0: true}
+			var queue: Array = [0]
+			var head := 0
+			while head < queue.size():
+				var cur: int = int(queue[head])
+				head += 1
+				for nb_v in (adj.get(cur, []) as Array):
+					if not seen.has(int(nb_v)):
+						seen[int(nb_v)] = true
+						queue.append(int(nb_v))
+			if seen.size() != rc_n:
+				failures.append("%s only %d/%d rooms reachable from start" % [tag, seen.size(), rc_n])
+			var start_c: Vector3 = (rooms[0] as Dictionary)["center"]
+			for i in rc_n:
+				var tgt: Vector3 = (rooms[i] as Dictionary)["center"]
+				var pr: PackedVector3Array = FacilityGenerator.compute_path(plan, start_c, Vector3(tgt.x + 0.3, 0.0, tgt.z - 0.3))
+				if pr.size() < 2 or pr[pr.size() - 1].distance_to(Vector3(tgt.x + 0.3, 0.0, tgt.z - 0.3)) > 0.02:
+					failures.append("%s compute_path(start -> room %d) does not arrive" % [tag, i])
+			# --- Consoles, blast rooms, enemy spawn pool ---
+			var consoles: Array = plan["console_rooms"]
+			var c0: int = int(consoles[0])
+			var c1: int = int(consoles[1])
+			if c0 == c1 or c0 == 0 or c1 == 0 or c0 == exit_id or c1 == exit_id:
+				failures.append("%s console rooms invalid %s" % [tag, str(consoles)])
+			var blast_ids: Dictionary = {}
+			for t_v in (plan["traps"] as Array):
+				var td: Dictionary = t_v
+				if str(td["kind"]) == "blast_door":
+					var brid: int = int((td["config"] as Dictionary)["room_id"])
+					blast_ids[brid] = true
+				if blast_ids.has(c0) or blast_ids.has(c1) or blast_ids.has(0) or blast_ids.has(exit_id):
+					failures.append("%s blast-door room overlaps start/exit/console room" % tag)
+			for cid_v in [c0, c1]:
+				var croom: Dictionary = rooms[int(cid_v)]
+				if float(croom.get("keep_out_radius", 0.0)) > 0.01:
+					failures.append("%s console room %d is a landmark hero room (%s): console would be buried in the centre keep-out island" % [tag, int(cid_v), str(croom.get("hero_archetype", ""))])
+				var cpad: PackedVector3Array = FacilityGenerator.compute_path(plan, start_c, croom["center"])
+				if cpad.size() < 2 or cpad[cpad.size() - 1].distance_to(croom["center"]) > 0.02:
+					failures.append("%s console room %d unreachable via compute_path" % [tag, int(cid_v)])
+			var enemies: Array = plan["enemies"]
+			var allowed_rooms := 0
+			for i in rc_n:
+				if i != 0 and not blast_ids.has(i):
+					allowed_rooms += 1
+			if allowed_rooms < enemies.size() or allowed_rooms < 5:
+				failures.append("%s only %d valid enemy spawn rooms (excluding blast rooms) for %d enemies" % [tag, allowed_rooms, enemies.size()])
+			for ed_v in enemies:
+				var ed: Dictionary = ed_v
+				if blast_ids.has(int(ed["room"])):
+					failures.append("%s enemy %s spawns inside blast-door room %d" % [tag, str(ed["name"]), int(ed["room"])])
+			# --- Fixed room obstacles + prop / point collision checks ---
+			var fixed_by_room: Dictionary = {}
+			for rv in rooms:
+				var rr: Dictionary = rv
+				fixed_by_room[int(rr["id"])] = gen._room_fixed_obstacles(rr)
+			var props: Array = plan["props"]
+			var loot: Array = plan["loot"]
+			var caches: Array = plan["caches"]
+			var avoid_pts: Array = []
+			var cells := 0
+			var cell_rooms: Dictionary = {}
+			var req: int = int(plan["power_cells_required"])
+			for ld_v in loot:
+				var ld: Dictionary = ld_v
+				var iid: String = str(ld["item_id"])
+				var lrid: int = int(ld["room"])
+				var lpos: Vector3 = ld["position"]
+				avoid_pts.append(lpos)
+				if lrid < 0 or lrid >= rc_n or FacilityGenerator.find_room_index_for_position(plan, lpos) != lrid:
+					failures.append("%s loot %s not inside its room %d" % [tag, iid, lrid])
+					continue
+				var lr: Dictionary = rooms[lrid]
+				if _blocked_by_props_xz(lpos, props, lrid, 0.45):
+					failures.append("%s loot %s at %s clips a crate in room %d" % [tag, iid, str(lpos), lrid])
+				if _blocked_by_obs_xz(lpos, lr["center"], fixed_by_room[lrid], 0.4):
+					failures.append("%s loot %s at %s sits inside fixed room dressing in room %d" % [tag, iid, str(lpos), lrid])
+				var lkeep: float = float(lr.get("keep_out_radius", 0.0))
+				if lkeep > 0.01 and Vector2(lpos.x - (lr["center"] as Vector3).x, lpos.z - (lr["center"] as Vector3).z).length() < lkeep + 0.5:
+					failures.append("%s loot %s inside hero keep-out island of room %d" % [tag, iid, lrid])
+				if iid == "power_cell":
+					cells += 1
+					if lrid == 0 or cell_rooms.has(lrid):
+						failures.append("%s power cell room %d invalid/duplicate" % [tag, lrid])
+					cell_rooms[lrid] = true
+					var cpath: PackedVector3Array = FacilityGenerator.compute_path(plan, start_c, lpos)
+					if cpath.size() < 2 or cpath[cpath.size() - 1].distance_to(lpos) > 0.02:
+						failures.append("%s power cell in room %d unreachable via compute_path" % [tag, lrid])
+			if cells != req:
+				failures.append("%s power cells %d != required %d" % [tag, cells, req])
+			for cd_v in caches:
+				var cd: Dictionary = cd_v
+				var crid2: int = int(cd["room"])
+				var cpos: Vector3 = cd["position"]
+				avoid_pts.append(cpos)
+				var cr2: Dictionary = rooms[crid2]
+				if _blocked_by_props_xz(cpos, props, crid2, 0.95):
+					failures.append("%s cache at %s clips a crate in room %d" % [tag, str(cpos), crid2])
+				if _blocked_by_obs_xz(cpos, cr2["center"], fixed_by_room[crid2], 0.7):
+					failures.append("%s cache at %s sits inside fixed room dressing in room %d" % [tag, str(cpos), crid2])
+				var ctp: Vector3 = cpos + Vector3(0.8, 0.0, 0.8)
+				var crsz: Vector2 = cr2["size"]
+				var crc: Vector3 = cr2["center"]
+				if absf(ctp.x - crc.x) > crsz.x * 0.5 - 0.5 or absf(ctp.z - crc.z) > crsz.y * 0.5 - 0.5:
+					failures.append("%s cache probe teleport %s leaves room %d" % [tag, str(ctp), crid2])
+				if _blocked_by_props_xz(ctp, props, crid2, 0.35) or _blocked_by_obs_xz(ctp, crc, fixed_by_room[crid2], 0.35):
+					failures.append("%s cache probe teleport %s is blocked in room %d" % [tag, str(ctp), crid2])
+			for ed_v2 in enemies:
+				var ed2: Dictionary = ed_v2
+				var erid: int = int(ed2["room"])
+				var epos: Vector3 = ed2["position"]
+				avoid_pts.append(epos)
+				if erid < 0 or erid >= rc_n:
+					continue
+				var eroom: Dictionary = rooms[erid]
+				if _blocked_by_props_xz(epos, props, erid, 0.5):
+					failures.append("%s enemy %s at %s clips a crate in room %d" % [tag, str(ed2["name"]), str(epos), erid])
+				if _blocked_by_obs_xz(epos, eroom["center"], fixed_by_room[erid], 0.45):
+					failures.append("%s enemy %s at %s sits inside fixed room dressing in room %d" % [tag, str(ed2["name"]), str(epos), erid])
+			for t2_v in (plan["traps"] as Array):
+				var t2: Dictionary = t2_v
+				if str(t2["kind"]) == "vent":
+					avoid_pts.append((t2["config"] as Dictionary)["position"])
+			for rv3 in rooms:
+				var r3: Dictionary = rv3
+				var rtype3: String = str(r3["type"])
+				if rtype3 == "console_a" or rtype3 == "console_b" or rtype3 == "exit":
+					avoid_pts.append(r3["center"])
+			# Props: never clip fixed room dressing.
+			for p_v in props:
+				var pd2: Dictionary = p_v
+				var prid: int = int(pd2["room"])
+				var ppos: Vector3 = pd2["pos"]
+				var psz: Vector3 = pd2["size"]
+				for ob_v2 in (fixed_by_room[prid] as Array):
+					var ob2: Dictionary = ob_v2
+					var oc2: Vector3 = ob2["c"]
+					var oh2: Vector2 = ob2["h"]
+					var prc: Vector3 = rooms[prid]["center"]
+					if absf(ppos.x - prc.x - oc2.x) <= oh2.x + psz.x * 0.5 + 0.1 and absf(ppos.z - prc.z - oc2.z) <= oh2.y + psz.z * 0.5 + 0.1:
+						failures.append("%s crate at %s overlaps fixed room dressing in room %d" % [tag, str(ppos), prid])
+						break
+			# Spawn points: 8 inside the start room, clear of crates and the start-room dressing.
+			var spawns: Array = gen._build_spawn_points(plan)
+			if spawns.size() != 8:
+				failures.append("%s expected 8 spawn points (got %d)" % [tag, spawns.size()])
+			var start_room: Dictionary = rooms[0]
+			var start_sz: Vector2 = start_room["size"]
+			for sp_v in spawns:
+				var sp: Vector3 = (sp_v as Transform3D).origin
+				if absf(sp.x - start_c.x) > start_sz.x * 0.5 - 0.8 or absf(sp.z - start_c.z) > start_sz.y * 0.5 - 0.8:
+					failures.append("%s spawn %s too close to the start room wall" % [tag, str(sp)])
+				if _blocked_by_props_xz(sp, props, 0, 0.4) or _blocked_by_obs_xz(sp, start_c, fixed_by_room[0], 0.4):
+					failures.append("%s spawn %s collides with start-room geometry" % [tag, str(sp)])
+			# --- Hero detours: waypoints stay outside keep-out islands and inside room bounds ---
+			for rv4 in rooms:
+				var rh: Dictionary = rv4
+				var keep_r: float = float(rh.get("keep_out_radius", 0.0))
+				if keep_r <= 0.05:
+					continue
+				var hc: Vector3 = rh["center"]
+				var hsz: Vector2 = rh["size"]
+				var hrad: float = minf(hsz.x, hsz.y) * 0.5
+				for qk in 6:
+					var ang: float = float(qk) * 1.047 + 0.3
+					var ha := Vector3(hc.x + cos(ang) * (keep_r + 0.4), 0.0, hc.z + sin(ang) * (keep_r + 0.4))
+					var hb := Vector3(hc.x + cos(ang * 1.7) * hrad * 0.72, 0.0, hc.z + sin(ang * 1.7) * hrad * 0.72)
+					var hp: PackedVector3Array = FacilityGenerator.compute_path(plan, ha, hb)
+					if hp.size() < 2:
+						failures.append("%s hero detour query returned an empty path" % tag)
+						continue
+					for wk in range(1, hp.size() - 1):
+						var wp: Vector3 = hp[wk]
+						if Vector2(wp.x - hc.x, wp.z - hc.z).length() < keep_r:
+							failures.append("%s hero detour waypoint %s lands inside the keep-out island" % [tag, str(wp)])
+						if absf(wp.x - hc.x) > hsz.x * 0.5 - 0.4 or absf(wp.z - hc.z) > hsz.y * 0.5 - 0.4:
+							failures.append("%s hero detour waypoint %s lands outside its room bounds" % [tag, str(wp)])
+			# --- Hiding spots: valid Lurker hiding points across every room ---
+			var hide_spots: Array = plan["hide_spots"]
+			if hide_spots.size() < rc_n * 2:
+				failures.append("%s hide spots %d < %d (2 per room)" % [tag, hide_spots.size(), rc_n * 2])
+			var covered: Dictionary = {}
+			var accepted_hs: Array = []
+			for hi in hide_spots.size():
+				var hs_w: Variant = hide_spots[hi]
+				if not (hs_w is Vector3):
+					failures.append("%s hide spot %d is not a Vector3" % [tag, hi])
+					continue
+				var hs: Vector3 = hs_w
+				var hrid: int = FacilityGenerator.find_room_index_for_position(plan, hs)
+				var hr: Dictionary = rooms[hrid]
+				var hrc: Vector3 = hr["center"]
+				var hrsz: Vector2 = hr["size"]
+				covered[hrid] = int(covered.get(hrid, 0)) + 1
+				var wall_d: float = minf(hrsz.x * 0.5 - absf(hs.x - hrc.x), hrsz.y * 0.5 - absf(hs.z - hrc.z))
+				if wall_d < 0.8:
+					failures.append("%s hide spot %d wall clearance %.2f m < 0.8 m (room %d)" % [tag, hi, wall_d, hrid])
+				if absf(hs.x - hrc.x) > hrsz.x * 0.5 + 0.01 or absf(hs.z - hrc.z) > hrsz.y * 0.5 + 0.01:
+					failures.append("%s hide spot %d outside room %d" % [tag, hi, hrid])
+				var hkeep: float = float(hr.get("keep_out_radius", 0.0))
+				if hkeep > 0.01 and Vector2(hs.x - hrc.x, hs.z - hrc.z).length() < hkeep + 0.6:
+					failures.append("%s hide spot %d inside hero keep-out island of room %d" % [tag, hi, hrid])
+				for he_v in (hr["edges"] as Array):
+					var hdoor: Vector3 = (he_v as Dictionary)["door_self"]
+					if Vector2(hs.x - hdoor.x, hs.z - hdoor.z).length() < 1.5:
+						failures.append("%s hide spot %d sits in a doorway lane of room %d" % [tag, hi, hrid])
+						break
+				if _blocked_by_props_xz(hs, props, hrid, 0.5):
+					failures.append("%s hide spot %d clips a crate in room %d" % [tag, hi, hrid])
+				if _blocked_by_obs_xz(hs, hrc, fixed_by_room[hrid], 0.5):
+					failures.append("%s hide spot %d sits inside room dressing in room %d" % [tag, hi, hrid])
+				for q_v in avoid_pts:
+					var qp: Vector3 = q_v
+					if Vector2(hs.x - qp.x, hs.z - qp.z).length() < 1.0:
+						failures.append("%s hide spot %d within 1 m of a pickup/enemy/console/vent" % [tag, hi])
+						break
+				for a_v in accepted_hs:
+					var ap: Vector3 = a_v
+					if Vector2(hs.x - ap.x, hs.z - ap.z).length() < 1.2:
+						failures.append("%s hide spot %d duplicates another spot (< 1.2 m apart)" % [tag, hi])
+						break
+				accepted_hs.append(hs)
+			if covered.size() != rc_n:
+				failures.append("%s hide spots only cover %d/%d rooms" % [tag, covered.size(), rc_n])
+			for i2 in rc_n:
+				if int(covered.get(i2, 0)) < 2:
+					failures.append("%s room %d has only %d hide spots (< 2)" % [tag, i2, int(covered.get(i2, 0))])
+			passed += 1
 	return _result(failures, passed)
 
 

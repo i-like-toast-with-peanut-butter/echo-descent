@@ -18,7 +18,7 @@ const CONTROLS: Array = [
 	["W A S D", "Move"],
 	["Shift", "Sprint (drains stamina, makes footstep noise)"],
 	["Ctrl / C", "Crouch (duck under laser tripwires)"],
-	["F", "Toggle flashlight"],
+	["F", "Toggle chest lamp"],
 	["E", "Interact / pick up"],
 	["LMB", "Use selected hotbar item"],
 	["G", "Drop selected item"],

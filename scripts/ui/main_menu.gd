@@ -23,7 +23,7 @@ const CONTROLS: Array = [
 	["W A S D", "Move"],
 	["Shift", "Sprint (drains stamina)"],
 	["Ctrl / C", "Crouch (duck under laser beams)"],
-	["F", "Toggle flashlight"],
+	["F", "Toggle chest lamp"],
 	["E", "Interact / pick up"],
 	["LMB", "Use selected hotbar item"],
 	["G", "Drop selected item"],
@@ -48,6 +48,7 @@ var _join_ip: LineEdit = null
 var _join_port: LineEdit = null
 var _join_button: Button = null
 var _settings_button: Button = null
+var _replay_button: Button = null
 var _status_label: Label = null
 
 
@@ -60,6 +61,7 @@ func _ready() -> void:
 	UIArt.apply_theme(self)
 	_build_ui()
 	_connect_network_signals()
+	_connect_intro_signal()
 	_refresh_profile()
 	_set_busy("")
 	# Returning to the menu after a lost host / dropped connection: surface the reason.
@@ -203,7 +205,20 @@ func _refresh_profile(profile_override: Variant = null) -> void:
 	var visor: String = str(_profile.get("visor", "standard")).strip_edges()
 	if visor == "":
 		visor = "standard"
-	_suit_label.text = "SUIT  #%s  ·  VISOR  %s" % [suit_color.to_html(false).to_upper(), visor.to_upper()]
+	var chassis_v: Variant = _profile.get("chassis", "recon")
+	var chassis_id: String = str(chassis_v) if chassis_v != null else "recon"
+	if chassis_id.strip_edges() == "":
+		chassis_id = "recon"
+	_suit_label.text = "CHASSIS %s  ·  FACE %s  ·  PAINT #%s" % [_chassis_short(chassis_id), visor.to_upper(), suit_color.to_html(false).to_upper()]
+	_suit_label.tooltip_text = "Autonomous recon unit: %s chassis, %s face/optics, paint #%s. Copied exactly by Mimics." % [_chassis_short(chassis_id).capitalize(), visor.capitalize(), suit_color.to_html(false).to_upper()]
+	_refresh_replay_button()
+
+
+func _chassis_short(chassis_id: String) -> String:
+	var cid: String = chassis_id.strip_edges().to_lower()
+	if cid == "":
+		cid = "recon"
+	return cid.to_upper()
 
 
 func _apply_callsign() -> String:
@@ -344,6 +359,7 @@ func _set_busy(mode: String) -> void:
 		_join_ip.editable = free
 	if _join_port != null:
 		_join_port.editable = free
+	_refresh_replay_button()
 
 
 func _set_status(text: String, color: Color) -> void:
@@ -391,6 +407,85 @@ func _on_host_settings_pressed() -> void:
 
 func _on_host_settings_closed() -> void:
 	_refresh_profile()
+	_refresh_replay_button()
+
+
+# ===========================================================================
+# Replay intro (subtle ghost button in the status footer)
+# ===========================================================================
+
+## The IntroCutscene autoload, or null when it is not registered (button stays hidden).
+func _intro_cutscene() -> Node:
+	var tree: SceneTree = get_tree()
+	if tree == null or tree.root == null:
+		return null
+	var n: Node = tree.root.get_node_or_null("IntroCutscene")
+	if n != null and n.has_method("play_intro"):
+		return n
+	return null
+
+
+## Visible only after the intro has been seen, when the menu is idle (no host/join in
+## progress, not online as a client), the host-settings modal is closed and the autoload
+## exists. Kept subtle and in the footer row so the 1280x720 layout never shifts.
+func _refresh_replay_button() -> void:
+	if _replay_button == null:
+		return
+	_replay_button.visible = _can_replay_intro()
+	if _replay_button.visible:
+		_replay_button.disabled = false
+
+
+func _can_replay_intro() -> bool:
+	if _busy != "":
+		return false
+	if _host_settings != null and is_instance_valid(_host_settings) and _host_settings.visible:
+		return false
+	if NetworkManager != null and NetworkManager.has_method("is_online"):
+		var on_v: Variant = NetworkManager.call("is_online")
+		if typeof(on_v) == TYPE_BOOL and bool(on_v):
+			return false
+	if NetworkManager == null or not NetworkManager.has_method("has_seen_intro"):
+		return false
+	var seen_v: Variant = NetworkManager.call("has_seen_intro")
+	if not (typeof(seen_v) == TYPE_BOOL and bool(seen_v)):
+		return false
+	return _intro_cutscene() != null
+
+
+func _connect_intro_signal() -> void:
+	var cut: Node = _intro_cutscene()
+	if cut == null or not cut.has_signal("intro_finished"):
+		return
+	var cb: Callable = Callable(self, "_on_intro_finished")
+	if not cut.is_connected("intro_finished", cb):
+		cut.connect("intro_finished", cb)
+
+
+func _on_intro_finished(_entered_hub: bool) -> void:
+	# e.g. host failed after a replay and we fell back to the menu: show the button again.
+	_refresh_profile()
+	_refresh_replay_button()
+
+
+func _on_replay_intro_pressed() -> void:
+	if _busy != "":
+		return
+	var cut: Node = _intro_cutscene()
+	if cut == null:
+		_refresh_replay_button()
+		return
+	if cut.has_method("is_playing"):
+		var pv: Variant = cut.call("is_playing")
+		if typeof(pv) == TYPE_BOOL and bool(pv):
+			return
+	if _callsign_edit != null:
+		_callsign_edit.release_focus()
+	if _join_ip != null:
+		_join_ip.release_focus()
+	if _join_port != null:
+		_join_port.release_focus()
+	cut.call("play_intro", true, true)
 
 
 # ===========================================================================
@@ -440,7 +535,7 @@ func _build_ui() -> void:
 	title.add_theme_constant_override("shadow_offset_y", 3)
 	title.add_theme_constant_override("shadow_outline_size", 14)
 	title_col.add_child(title)
-	var subtitle := _label("8-PLAYER CO-OP HORROR ROGUELITE", 15, COL_TEAL, false, "mono")
+	var subtitle := _label("AUTONOMOUS RECON UNITS  ·  8-UNIT CO-OP HORROR ROGUELITE", 14, COL_TEAL, false, "mono")
 	subtitle.name = "Subtitle"
 	title_col.add_child(subtitle)
 	var title_spacer := Control.new()
@@ -505,9 +600,25 @@ func _build_ui() -> void:
 	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	UIArt.style_crt_screen(footer, "hud", 0.06, 3)
 	page.add_child(footer)
+	var footer_row := HBoxContainer.new()
+	footer_row.name = "FooterRow"
+	footer_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	footer_row.add_theme_constant_override("separation", 12)
+	footer.add_child(footer_row)
 	_status_label = _label("", 13, COL_TEXT, true, "mono")
 	_status_label.name = "StatusLabel"
-	footer.add_child(_status_label)
+	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	footer_row.add_child(_status_label)
+	# Subtle ghost "REPLAY INTRO" (seen-intro + idle + autoload registered only).
+	_replay_button = _make_button("REPLAY INTRO", "ghost", 11)
+	_replay_button.name = "ReplayIntroButton"
+	_replay_button.tooltip_text = "Replay the Surface Command recovery prologue. Skippable at any time with Space, Enter, Esc or click."
+	_replay_button.custom_minimum_size = Vector2(122, 24)
+	_replay_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_replay_button.visible = false
+	_replay_button.pressed.connect(_on_replay_intro_pressed)
+	footer_row.add_child(_replay_button)
 
 	# --- CRT scanline / grain / vignette overlay (pure ambience, ignores the mouse) ---
 	_add_crt_overlay()
@@ -535,11 +646,12 @@ func _build_operator_panel() -> PanelContainer:
 	head.add_theme_constant_override("separation", 8)
 	box.add_child(head)
 	head.add_child(UIArt.icon_rect("locker", 16.0, COL_ACCENT))
-	head.add_child(_label("OPERATOR", 15, COL_ACCENT, false, "display_bold"))
+	head.add_child(_label("RECON UNIT", 15, COL_ACCENT, false, "display_bold"))
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
+	head.add_child(_label("SURFACE COMMAND UPLINK", 9, Color(0.50, 0.62, 0.55, 0.60), false, "mono"))
 	_id_label = _label("ID  --------", 11, COL_DIM, false, "mono")
 	_id_label.name = "IdLabel"
 	head.add_child(_id_label)
@@ -548,49 +660,48 @@ func _build_operator_panel() -> PanelContainer:
 	row.add_theme_constant_override("separation", 10)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(row)
-	var cs_label := _label("CALLSIGN", 11, COL_MUTED, false, "mono")
-	cs_label.custom_minimum_size = Vector2(ROW_LABEL_WIDTH, 0)
+	var cs_label := _label("UNIT DESIGNATION", 11, COL_MUTED, false, "mono")
+	cs_label.custom_minimum_size = Vector2(132, 0)
 	cs_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(cs_label)
 	_callsign_edit = LineEdit.new()
 	_callsign_edit.name = "CallsignEdit"
-	_callsign_edit.placeholder_text = "Operator"
+	_callsign_edit.placeholder_text = "Recon Unit"
 	_callsign_edit.max_length = 20
 	_callsign_edit.text = "Operator"
 	_callsign_edit.custom_minimum_size = Vector2(0, 34)
 	_callsign_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_callsign_edit.select_all_on_focus = true
-	_callsign_edit.tooltip_text = "Your callsign on the roster (max 20 characters). Saved to your profile."
+	_callsign_edit.tooltip_text = "Designation of this autonomous recon unit on the roster (max 20 characters). Saved to your profile."
 	_style_line_edit(_callsign_edit)
 	_callsign_edit.text_submitted.connect(_on_callsign_submitted)
 	_callsign_edit.focus_exited.connect(_on_callsign_focus_exited)
 	row.add_child(_callsign_edit)
 
 	var meta_row := HBoxContainer.new()
-	meta_row.add_theme_constant_override("separation", 10)
+	meta_row.add_theme_constant_override("separation", 6)
 	meta_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(meta_row)
 	_swatch = ColorRect.new()
 	_swatch.name = "SuitSwatch"
 	_swatch.color = Color(0.3, 0.62, 0.85, 1.0)
-	_swatch.custom_minimum_size = Vector2(20, 20)
+	_swatch.custom_minimum_size = Vector2(18, 18)
 	_swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	meta_row.add_child(_swatch)
-	_suit_label = _label("SUIT  #4D9ED9  ·  VISOR  STANDARD", 11, COL_MUTED, false, "mono")
+	_suit_label = _label("CHASSIS RECON  ·  FACE STANDARD  ·  PAINT #4D9ED9", 10, COL_MUTED, false, "mono")
 	_suit_label.name = "SuitLabel"
+	_suit_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_suit_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_suit_label.clip_text = true
+	_suit_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	meta_row.add_child(_suit_label)
-	var sp2 := Control.new()
-	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sp2.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	meta_row.add_child(sp2)
-	_core_label = _label("CORE DATA  0", 12, COL_GOLD, false, "mono")
+	_core_label = _label("CORE DATA  0", 11, COL_GOLD, false, "mono")
 	_core_label.name = "CoreDataLabel"
 	_core_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	meta_row.add_child(_core_label)
 
-	var hint := _label("Change suit color and visor at the Locker Terminal in the hub. Core Data is spent on permanent perks.", 11, COL_DIM, true)
+	var hint := _label("Autonomous recon robot under Surface Command. Customize chassis, face/optics and paint at the Hub locker; Core Data buys permanent field upgrades.", 11, COL_DIM, true)
 	box.add_child(hint)
 	return panel
 
@@ -612,7 +723,7 @@ func _build_host_panel() -> PanelContainer:
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
-	head.add_child(_label("UP TO 8 OPERATORS", 10, COL_DIM, false, "mono"))
+	head.add_child(_label("UP TO 8 RECON UNITS", 10, COL_DIM, false, "mono"))
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
@@ -644,7 +755,7 @@ func _build_host_panel() -> PanelContainer:
 	_host_button.pressed.connect(_on_host_pressed)
 	row.add_child(_host_button)
 
-	var hint := _label("You run the lobby, AI Director and saves. Forward UDP %d on your router for players outside your network." % GameConfig.DEFAULT_PORT, 11, COL_DIM, true)
+	var hint := _label("You run the Surface Command uplink, AI Director and saves. Forward UDP %d on your router for units outside your network." % GameConfig.DEFAULT_PORT, 11, COL_DIM, true)
 	box.add_child(hint)
 	return panel
 
@@ -666,7 +777,7 @@ func _build_join_panel() -> PanelContainer:
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(sp)
-	head.add_child(_label("CLIENT", 10, COL_DIM, false, "mono"))
+	head.add_child(_label("RECON UNIT  ·  CLIENT", 10, COL_DIM, false, "mono"))
 
 	var row1 := HBoxContainer.new()
 	row1.add_theme_constant_override("separation", 10)
@@ -721,7 +832,7 @@ func _build_join_panel() -> PanelContainer:
 	_join_button.pressed.connect(_on_join_pressed)
 	row2.add_child(_join_button)
 
-	var hint := _label("Clients need no API keys. Once connected, wait — the host moves everyone into the run.", 11, COL_DIM, true)
+	var hint := _label("Clients need no API keys — the Surface Command uplink handles AI, voice and saves. Once connected, wait; the host deploys everyone into the bunker.", 11, COL_DIM, true)
 	box.add_child(hint)
 	return panel
 
@@ -775,7 +886,7 @@ func _build_controls_panel() -> PanelContainer:
 	var notes: Array[String] = [
 		"Sprinting makes noise. Listeners are blind — not deaf.",
 		"Crouch under laser tripwires. Never sprint through a dark doorway.",
-		"Dead operators still have a voice. The Mimic knows how to use it.",
+		"Dead recon units still have a voice. The Mimic knows how to use it.",
 	]
 	for note in notes:
 		var note_row := HBoxContainer.new()
@@ -792,7 +903,7 @@ func _build_controls_panel() -> PanelContainer:
 	rule.custom_minimum_size = Vector2(0, 1)
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(rule)
-	var tagline := _label("Trust the flashlight. Doubt the voice on the radio.", 12, Color(0.66, 0.72, 0.56, 1.0), true)
+	var tagline := _label("Trust the chest lamp. Doubt the voice on the radio.", 12, Color(0.66, 0.72, 0.56, 1.0), true)
 	box.add_child(tagline)
 	return panel
 
@@ -1002,10 +1113,10 @@ class MenuBackdrop extends Control:
 			draw_line(Vector2(tx, 9.0), Vector2(tx, 9.0 + th), tick_col, 1.0)
 			tx += 8.0
 			ti += 1
-		# OSD microcopy: blinking REC dot + "REC   BUNKER CAM 07   SIG 03".
+		# OSD microcopy: blinking REC dot + "REC   RECON UPLINK 07   SURFACE CMD".
 		var osd_font: Font = UIArt.font("mono")
 		if osd_font != null:
-			var osd_txt: String = "REC   BUNKER CAM 07   SIG 03"
+			var osd_txt: String = "REC   RECON UPLINK 07   SURFACE CMD"
 			var osd_size: int = 11
 			var tw: float = osd_font.get_string_size(osd_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, osd_size).x
 			var ox: float = w * 0.52 - (tw + 14.0) * 0.5

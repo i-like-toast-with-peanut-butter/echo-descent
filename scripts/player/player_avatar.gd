@@ -23,6 +23,9 @@ extends Node3D
 
 const DEFAULT_SUIT_COLOR := Color(0.34, 0.43, 0.49, 1.0)
 const VISOR_STYLES: Array[String] = ["standard", "split", "halo", "veteran"]
+## Robot chassis variants (shared 13 part names, chest-lamp pivot/lens and material names).
+const CHASSIS_DEFAULT := "recon"
+const CHASSIS_STYLES: Array[String] = ["recon", "bulwark", "searcher"]
 
 ## Primitive-fallback visor colours (the GLB path uses ArtLibrary.VISOR_GLOW instead).
 const VISOR_COLORS := {
@@ -37,17 +40,20 @@ const NAME_HEIGHT := 2.1
 ## Local first-person body offset (relative to the normal standing pose): the body is lowered and
 ## nudged slightly forward so the collar sits well below the eye camera (eye 1.68) and the forward
 ## view stays clean at rest; looking down (~-0.5 rad) reads the chest lamp, chest and legs.
-const FP_BODY_DROP := 0.28
+const FP_BODY_DROP := 0.16
 const FP_BODY_FORWARD := 0.06
 const FP_CROUCH_EXTRA_DROP := 0.06
 ## FP-only torso trim (narrower + shallower chest, height unchanged): the collar sits further back
-## so the chest lamp housing/lens clears it at normal look-down pitch, shoulders stay on the arms
-## and no body part drops below the waist. Full-body / remote / Mimic avatars keep scale 1.
-const FP_TORSO_SCALE := Vector3(0.92, 1.0, 0.90)
-## FP-only chest-lamp stand-off (added to the lamp node's rest position): the housing sits a little
-## proud of the chest so the lamp body + emissive lens read clearly over the collar; the external
-## beam origin (get_current_lamp_position) follows.
-const FP_LAMP_OFFSET := Vector3(0.0, -0.02, -0.04)
+## so the chest lamp clears it at normal look-down pitch, shoulders stay on the arms and no body
+## part drops below the waist. Full-body / remote / Mimic avatars keep scale 1.
+const FP_TORSO_SCALE := Vector3(0.92, 1.0, 0.88)
+## FP-only chest-lamp stand-off + upward tilt. The art-pack chest lamp is a recessed caged headlamp
+## flush with the chest plate, so seen from straight above the collar hides it. In first-person
+## body view the lamp sits proud of the chest and tilts up toward the wearer, which puts the
+## glowing lens in view when looking down (~-0.5 rad). The external beam origin
+## (get_current_lamp_position) follows both the offset and the tilt.
+const FP_LAMP_OFFSET := Vector3(0.0, -0.02, -0.20)
+const FP_LAMP_TILT_DEG := 50.0
 ## Worn dark olive-grey palette for the local first-person body (per-instance albedo overrides only,
 ## never shared): stops the visible jacket / torso reading as a pale smooth mass under the nearby
 ## camera fill light. Materials missing from the asset are skipped by ArtMaterials.restyle.
@@ -57,6 +63,7 @@ const FP_BODY_PALETTE := {
 	"M_Steel_Light": Color(0.30, 0.31, 0.27, 1.0),
 	"M_Steel": Color(0.20, 0.21, 0.19, 1.0),
 	"M_Steel_Dark": Color(0.11, 0.12, 0.11, 1.0),
+	"M_Gunmetal": Color(0.19, 0.20, 0.18, 1.0),
 	"M_Khaki": Color(0.26, 0.25, 0.19, 1.0),
 	"M_Amber": Color(0.42, 0.31, 0.13, 1.0),
 	"M_Teal_Paint": Color(0.14, 0.18, 0.16, 1.0),
@@ -81,17 +88,18 @@ const ART_NECK_PIVOT := Vector3(0.0, 1.6, 0.0)
 ## rest-pose avatar space (0, 1.37, -0.44)); legacy `operator_shoulder_lamp` only as fallback.
 const ART_CHEST_LAMP := "operator_chest_lamp"
 const ART_CHEST_LAMP_LEGACY := "operator_shoulder_lamp"
-const ART_CHEST_LAMP_LENS_LOCAL := Vector3(0.0, 0.0, -0.25)
-const ART_CHEST_LAMP_LENS_REST := Vector3(0.0, 1.37, -0.44)
+const ART_CHEST_LAMP_LENS_LOCAL := Vector3(0.0, 0.0, -0.035)
+const ART_CHEST_LAMP_LENS_REST := Vector3(0.0, 1.37, -0.225)
 const ART_SHOULDER_LAMP_LENS_LOCAL := Vector3(-0.04, 0.08, -0.177)
 const ART_LENS_COLOR := Color(1.0, 0.74, 0.44, 1.0)
 const ART_LENS_ON_ENERGY := 1.8
 ## FP-only domed lens cap on the chest lamp (see `_build_fp_lens_glow`).
-const FP_LENS_GLOW_RADIUS := 0.056
+const FP_LENS_GLOW_RADIUS := 0.054
 const FP_LENS_GLOW_COLOR := Color(1.0, 0.64, 0.32, 1.0)
 const FP_LENS_GLOW_ON_ENERGY := 1.15
 const FP_LENS_GLOW_OFF_ALBEDO := Color(0.24, 0.22, 0.16, 1.0)
 const FP_LENS_GLOW_ON_ALBEDO := Color(0.62, 0.46, 0.26, 1.0)
+const FP_LENS_GLOW_SCALE := Vector3(1.0, 0.86, 0.56)   # flattened dome over the lens disc (lamp-local)
 const ART_WARM_EMITTER_COLOR := Color(1.0, 0.70, 0.40, 1.0)
 const ART_WARM_EMITTER_ON_ENERGY := 1.1
 const ART_RADIO_IDLE_COLOR := Color(0.24, 0.62, 0.58, 1.0)
@@ -108,6 +116,8 @@ static var _art_mats_checked: bool = false
 var callsign: String = "Operator"
 var suit_color: Color = DEFAULT_SUIT_COLOR
 var visor_style: String = "standard"
+var chassis: String = CHASSIS_DEFAULT      # robot body/frame: "recon" | "bulwark" | "searcher"
+var _art_model_id: String = ""             # operator_body* GLB id actually loaded ("" = primitive)
 
 var _flashlight_on: bool = false
 var _flashlight_range: float = 12.0
@@ -120,6 +130,7 @@ var _fp_body_view: bool = false        # local first-person: keep torso/legs, hi
 var _viewmodel_active: bool = false    # local first-person: viewmodel hand replaces the body right arm
 var _external_flashlight: bool = false # local: PlayerController owns the camera-aimed beam
 var _shadows_off: bool = false
+var _render_layer: int = 0             # != 0: local FP body render layer bit (2)
 
 var _built: bool = false
 var _body: Node3D = null
@@ -154,19 +165,25 @@ var _art_visor_nodes: Dictionary = {}   # "operator_visor_<style>" -> Node3D
 var _art_visor_rest: Dictionary = {}    # "operator_visor_<style>" -> rest Transform3D
 # Flashlight origin in avatar space (rest pose): chest lamp lens, or legacy/fallback position.
 var _lamp_lens_pos: Vector3 = ART_CHEST_LAMP_LENS_REST
+var _lamp_lens_in_lamp: Vector3 = ART_CHEST_LAMP_LENS_LOCAL   # lens centre in lamp-node local space
 var _lamp_source: String = "fallback"
 
 
 func _ready() -> void:
 	_ensure_built()
 	_apply_all()
+	if _render_layer != 0 and _body != null:
+		_set_layers_recursive(_body, _render_layer)
 
 
 # ---------------------------------------------------------------------------
 # Public API (all safe before add_child)
 # ---------------------------------------------------------------------------
 
-## info keys: `name` (callsign), `suit_color` (Color or html string), `visor` (style id).
+## info keys: `name` (or `callsign`), `suit_color` (Color or html string), `visor` (style id),
+## `chassis` (robot body: "recon" default / "bulwark" / "searcher"; unknown -> "recon"), `alive`.
+## Safe before add_child (stored, applied in _ready) and on a live avatar (chassis swap rebuilds
+## the art root cleanly and re-applies every state).
 func configure(info: Dictionary) -> void:
 	if info == null:
 		return
@@ -182,9 +199,109 @@ func configure(info: Dictionary) -> void:
 		suit_color = _to_color(info.get("suit_color"), suit_color)
 	if info.has("visor"):
 		visor_style = _normalize_visor(str(info.get("visor", "standard")))
+	chassis = _normalize_chassis(str(info.get("chassis", CHASSIS_DEFAULT)))
 	if info.has("alive"):
 		_alive = bool(info.get("alive", true))
-	_apply_all()
+	if not _built:
+		return
+	if _needs_art_rebuild():
+		_rebuild_body_art()
+	else:
+		_apply_all()
+
+
+## Current chassis key ("recon" / "bulwark" / "searcher").
+func get_chassis() -> String:
+	return chassis
+
+
+## GLB id of the operator model actually loaded (`operator_body`, `operator_body_bulwark`,
+## `operator_body_searcher`), or "" on the primitive fallback.
+func get_art_model_id() -> String:
+	return _art_model_id
+
+
+## Live appearance update from a roster / profile dict (only present keys are applied):
+## `name`/`callsign`, `suit_color`, `visor`, `chassis`, `alive`. Swaps the chassis model when it
+## changed and re-applies tint, visor, flashlight, first-person trim/palette, radio, pitch and
+## crouch without leaving stale nodes or breaking first-person view / shadows. Safe before build.
+func apply_appearance(info: Dictionary) -> void:
+	if info == null or info.is_empty():
+		return
+	if info.has("chassis"):
+		chassis = _normalize_chassis(str(info.get("chassis", CHASSIS_DEFAULT)))
+	if info.has("name"):
+		var nm := str(info.get("name", ""))
+		if nm != "":
+			callsign = nm
+	elif info.has("callsign"):
+		var nm2 := str(info.get("callsign", ""))
+		if nm2 != "":
+			callsign = nm2
+	if info.has("suit_color"):
+		suit_color = _to_color(info.get("suit_color"), suit_color)
+	if info.has("visor"):
+		visor_style = _normalize_visor(str(info.get("visor", "standard")))
+	if info.has("alive"):
+		_alive = bool(info.get("alive", true))
+	if not _built:
+		return
+	if _needs_art_rebuild():
+		_rebuild_body_art()
+	else:
+		_apply_all()
+
+
+## Switches the robot chassis live (`recon` / `bulwark` / `searcher`; unknown -> recon).
+## Optionally also applies a suit colour and/or visor style in the same call. Returns true when a
+## new art model was loaded (false when unchanged / primitive fallback).
+func set_chassis(chassis_id: String, new_suit_color: Variant = null, new_visor_style: String = "") -> bool:
+	chassis = _normalize_chassis(chassis_id)
+	if new_suit_color != null:
+		suit_color = _to_color(new_suit_color, suit_color)
+	if new_visor_style != "":
+		visor_style = _normalize_visor(new_visor_style)
+	if not _built:
+		return false
+	if not _needs_art_rebuild():
+		_apply_all()
+		return false
+	return _rebuild_body_art()
+
+
+## Normalizes a chassis key or model id; unknown / empty input falls back to "recon".
+func _normalize_chassis(raw: String) -> String:
+	var s: String = raw.strip_edges().to_lower()
+	if s.begins_with("operator_body"):
+		s = s.substr("operator_body".length()).trim_prefix("_")
+		if s == "":
+			return CHASSIS_DEFAULT
+	if CHASSIS_STYLES.has(s):
+		return s
+	return CHASSIS_DEFAULT
+
+
+## GLB model id for a chassis key (ArtLibrary.operator_model_id when available).
+func _chassis_model_id(chassis_key: String = "") -> String:
+	var key: String = _normalize_chassis(chassis_key if chassis_key != "" else chassis)
+	var lib: Script = _art_lib()
+	if lib != null and lib.has_method("operator_model_id"):
+		return str(lib.operator_model_id(key))
+	if lib != null and not (lib.has_method("model")):
+		return ART_OPERATOR_ID
+	if key == CHASSIS_DEFAULT:
+		return ART_OPERATOR_ID
+	return "operator_body_" + key
+
+
+## True when the loaded art root does not match the wanted chassis (or should be rebuilt).
+func _needs_art_rebuild() -> bool:
+	var lib: Script = _art_lib()
+	if lib == null:
+		return false   # art pack unavailable: stay on the primitive fallback
+	if _art_root == null or not is_instance_valid(_art_root):
+		return true
+	return _art_model_id != _chassis_model_id(chassis)
 
 
 func set_callsign(text: String) -> void:
@@ -292,15 +409,14 @@ func get_lamp_lens_position() -> Vector3:
 	return _lamp_lens_pos
 
 
-## Current flashlight origin in avatar space: the rest lamp position transformed by the live body
-## pose (crouch drop/lean and the first-person body offset). `_light` is a child of `_body` at the
-## rest lens position, so this equals the light's avatar-space position in every view mode; in
-## first-person body view the FP-only lamp stand-off (`FP_LAMP_OFFSET`) is included.
+## Current flashlight origin in avatar space: the live chest-lamp lens, transformed by the body
+## pose (crouch drop/lean and the first-person body offset). In first-person body view the FP-only
+## lamp stand-off and upward tilt are included, so the external beam origin stays on the lens.
 func get_current_lamp_position() -> Vector3:
 	if _body != null and is_instance_valid(_body):
 		var local: Vector3 = _lamp_lens_pos
 		if _art_lamp != null and is_instance_valid(_art_lamp) and _lamp_source == ART_CHEST_LAMP:
-			local += _art_lamp.position - _art_lamp_rest.origin
+			local = _art_lamp.transform * _lamp_lens_in_lamp
 		return _body.transform * local
 	return _lamp_lens_pos
 
@@ -418,19 +534,119 @@ func _build_body() -> void:
 	_build_nameplate()
 
 
-## Instantiates `operator_body` through ArtLibrary (dynamic). Returns null on any failure.
+## Instantiates the robot chassis GLB for `chassis` through ArtLibrary (dynamic). Tries
+## `operator_model(chassis)` (or `model(operator_model_id(chassis))`), falls back to the recon
+## `operator_body` when a variant GLB is missing/broken, and returns null (primitive fallback)
+## when the art pack itself is unavailable. Sets `_art_model_id` to what was actually loaded.
 func _create_art_body() -> Node3D:
 	var lib: Script = _art_lib()
 	if lib == null:
 		return null
-	var raw: Variant = lib.model(ART_OPERATOR_ID)
+	var want_id: String = _chassis_model_id(chassis)
+	var raw: Variant = null
+	if lib.has_method("model"):
+		raw = lib.model(want_id)
+	elif lib.has_method("operator_model"):
+		raw = lib.operator_model(chassis)
+	if not (raw is Node3D) and want_id != ART_OPERATOR_ID and lib.has_method("model"):
+		# Chassis GLB missing/broken -> fall back to the recon robot model.
+		raw = lib.model(ART_OPERATOR_ID)
+		want_id = ART_OPERATOR_ID
 	if not (raw is Node3D):
 		return null
 	var model: Node3D = raw as Node3D
 	model.position = Vector3.ZERO
 	model.rotation = Vector3.ZERO
 	model.scale = Vector3.ONE
+	_art_model_id = want_id
 	return model
+
+
+## Rebuilds the body visuals for the current `chassis` (live chassis switch / appearance change).
+## Frees the previous art root or primitive nodes, builds the matching model (or primitive
+## fallback) and re-applies every state so nothing stale survives (tint, visor, flashlight + glow
+## dome, FP trim/palette, radio LEDs, head pitch, crouch, visibility/shadows/render layers).
+func _rebuild_body_art() -> bool:
+	if not _built or _body == null:
+		return false
+	_free_body_visual_children()
+	_art_root = _create_art_body()
+	if _art_root != null:
+		_build_art_rig()
+	else:
+		_art_model_id = ""
+		_build_primitive_body()
+	_apply_all()
+	# Fresh meshes default to render layer 1; restore the local first-person layer (2) when the
+	# avatar is a local FP body so the new chassis is still lit by the camera fill light only.
+	if _render_layer != 0:
+		_set_layers_recursive(_body, _render_layer)
+	return _art_root != null
+
+
+## Frees the current visual children of `_body` (old art root, primitive limbs, head pivot, FP
+## glow dome) while keeping the avatar-owned `_light` node (re-parented to `_body` if needed).
+func _free_body_visual_children() -> void:
+	if _body == null:
+		return
+	if _light != null and is_instance_valid(_light) and _light.get_parent() != null and _light.get_parent() != _body:
+		var lp: Node = _light.get_parent()
+		lp.remove_child(_light)
+		_body.add_child(_light)
+	for c in _body.get_children():
+		if c == _light:
+			continue
+		if c is Node3D:
+			(c as Node3D).visible = false
+		c.queue_free()
+	_art_root = null
+	_art_helmet = null
+	_art_arm_r = null
+	_art_torso = null
+	_art_lamp = null
+	_art_lamp_rest = Transform3D.IDENTITY
+	_fp_lens_glow = null
+	_fp_lens_glow_mat = null
+	_art_visor_nodes.clear()
+	_art_visor_rest.clear()
+	_fp_mat_backup.clear()
+	_head_pivot = null
+	_visor_container = null
+	_lens_mi = null
+	_radio_mi = null
+	_shadows_off = false
+
+
+## Ensures `_light` is a child of `parent` at `local_pos` with identity rotation (reused across
+## chassis rebuilds so the SpotLight3D identity / tuning is preserved).
+func _attach_light_to(parent: Node, local_pos: Vector3) -> void:
+	if parent == null:
+		return
+	if _light == null or not is_instance_valid(_light):
+		_light = _make_flashlight()
+	var lp: Node = _light.get_parent()
+	if lp != parent:
+		if lp != null:
+			lp.remove_child(_light)
+		parent.add_child(_light)
+	_light.position = local_pos
+	_light.rotation = Vector3.ZERO
+
+
+## Sets the render layer bit(s) of every GeometryInstance3D in the avatar (local first-person body
+## uses bit 2 so the camera's fill light lights it without brightening the world). Stored so a
+## live chassis rebuild puts the fresh meshes on the same layer.
+func set_render_layer(layer_bit: int) -> void:
+	_render_layer = layer_bit
+	if _body != null and is_instance_valid(_body):
+		_set_layers_recursive(_body, layer_bit)
+
+
+func _set_layers_recursive(node: Node, layer_bit: int) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).layers = layer_bit
+	for c in node.get_children():
+		_set_layers_recursive(c, layer_bit)
 
 
 ## Art path: attach the GLB under `_body`, cache head/visor pivots, attach the flashlight light
@@ -478,7 +694,8 @@ func _build_art_rig() -> void:
 			_art_lamp = lamp_raw as Node3D
 			_art_lamp_rest = _art_lamp.transform
 			_lamp_source = ART_CHEST_LAMP
-			_lamp_lens_pos = _art_lamp.transform * _lamp_lens_local(lib, _art_lamp, ART_CHEST_LAMP)
+			_lamp_lens_in_lamp = _lamp_lens_local(lib, _art_lamp, ART_CHEST_LAMP)
+			_lamp_lens_pos = _art_lamp.transform * _lamp_lens_in_lamp
 			_build_fp_lens_glow(lib)
 		else:
 			var legacy_raw: Variant = lib.find_part(_art_root, ART_CHEST_LAMP_LEGACY)
@@ -486,20 +703,21 @@ func _build_art_rig() -> void:
 				_art_lamp = legacy_raw as Node3D
 				_art_lamp_rest = _art_lamp.transform
 				_lamp_source = ART_CHEST_LAMP_LEGACY
-				_lamp_lens_pos = _art_lamp.transform * _lamp_lens_local(lib, _art_lamp, ART_CHEST_LAMP_LEGACY)
+				_lamp_lens_in_lamp = _lamp_lens_local(lib, _art_lamp, ART_CHEST_LAMP_LEGACY)
+				_lamp_lens_pos = _art_lamp.transform * _lamp_lens_in_lamp
 
 	# SpotLight3D: origin at the chest lamp lens (avatar space, facing -Z). Remote proxies / Mimic
 	# show this beam directly; the local player switches the avatar to external-flashlight mode
-	# and owns the camera-aimed beam from the same chest lens.
-	_light = _make_flashlight()
-	_body.add_child(_light)
-	_light.position = _lamp_lens_pos
+	# and owns the camera-aimed beam from the same chest lens. `_light` is created once and reused
+	# across live chassis rebuilds.
+	_attach_light_to(_body, _lamp_lens_pos)
 
 
 ## FP-only domed lens cap on the chest lamp. In first-person body view the real `LampLens` disc
 ## faces -Z (away from the wearer's eye), so the lit lens could never be seen when looking down.
-## This small dome sits on the lamp's front at the lens centre and brightens with `set_flashlight`
-## (dark glass when off, warm emissive 1.8 when on), so the lit chest lamp reads from above.
+## This flattened dome sits on the lamp's lens face and brightens with `set_flashlight`
+## (dark glass when off, warm emissive when on). The FP lamp tilt/stand-off brings that face into
+## view when looking down, so the lit chest lamp reads from above.
 ## Shown only in first-person body view; remote / Mimic full-body avatars never see it.
 func _build_fp_lens_glow(lib: Script) -> void:
 	if _art_lamp == null or not is_instance_valid(_art_lamp):
@@ -509,7 +727,7 @@ func _build_fp_lens_glow(lib: Script) -> void:
 	_fp_lens_glow_mat.emission_enabled = true
 	var sm := SphereMesh.new()
 	sm.radius = FP_LENS_GLOW_RADIUS
-	sm.height = FP_LENS_GLOW_RADIUS * 1.7
+	sm.height = FP_LENS_GLOW_RADIUS * 2.0
 	sm.radial_segments = 14
 	sm.rings = 7
 	_fp_lens_glow = MeshInstance3D.new()
@@ -517,9 +735,10 @@ func _build_fp_lens_glow(lib: Script) -> void:
 	_fp_lens_glow.mesh = sm
 	_fp_lens_glow.material_override = _fp_lens_glow_mat
 	_fp_lens_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Sits on the lamp housing's top-front crown (proud of the top face) so it is what the wearer
-	# sees of the lit lens when looking down at the chest.
-	_fp_lens_glow.position = lens_local + Vector3(0.0, 0.078, 0.036)
+	# Flattened dome sitting on the lamp's lens face (proud of the caged housing front). Because
+	# the FP lamp is tilted up toward the wearer, this face is what is seen when looking down.
+	_fp_lens_glow.position = lens_local + Vector3(0.0, 0.0, -0.008)
+	_fp_lens_glow.scale = FP_LENS_GLOW_SCALE
 	_fp_lens_glow.visible = false
 	_art_lamp.add_child(_fp_lens_glow)
 
@@ -653,9 +872,7 @@ func _build_primitive_body() -> void:
 	# Shoulder lamp housing + lens (front-right of the chest, facing -Z).
 	_add_box(_head_pivot, Vector3(0.11, 0.09, 0.12), Vector3(0.2, -0.07, -0.11), _trim_mat, Vector3.ZERO, "LampHousing")
 	_lens_mi = _add_sphere(_head_pivot, 0.042, Vector3(0.2, -0.07, -0.165), _lens_mat, "LampLens")
-	_light = _make_flashlight()
-	_light.position = Vector3(0.2, -0.05, -0.2)
-	_head_pivot.add_child(_light)
+	_attach_light_to(_head_pivot, Vector3(0.2, -0.05, -0.2))
 
 	# Radio handset on the left chest strap with an LED indicator.
 	_add_box(_head_pivot, Vector3(0.075, 0.13, 0.055), Vector3(-0.165, -0.2, -0.14), _trim_mat, Vector3(0.0, 0.0, 0.08), "RadioBody")
@@ -713,9 +930,17 @@ func _apply_fp_body_palette(enabled: bool) -> void:
 					_fp_mat_backup[nm] = (existing as StandardMaterial3D).albedo_color
 			mats.restyle(_art_root, nm, FP_BODY_PALETTE[mat_key] as Color)
 	elif not _fp_mat_backup.is_empty():
+		# Restore GLB colours for the non-suit palette materials; the suit pieces always follow
+		# the current `suit_color` via tint_operator (so a colour edit made while in FP view sticks).
 		for mat_key in _fp_mat_backup.keys():
-			mats.restyle(_art_root, str(mat_key), _fp_mat_backup[mat_key] as Color)
+			var nm2: String = str(mat_key)
+			if nm2 == "Suit_Base" or nm2 == "Suit_Dark":
+				continue
+			mats.restyle(_art_root, nm2, _fp_mat_backup[mat_key] as Color)
 		_fp_mat_backup.clear()
+		var lib2: Script = _art_lib()
+		if lib2 != null:
+			lib2.tint_operator(_art_root, suit_color)
 
 
 func _apply_callsign() -> void:
@@ -807,7 +1032,13 @@ func _apply_pose() -> void:
 	if _art_torso != null and is_instance_valid(_art_torso):
 		_art_torso.scale = FP_TORSO_SCALE if fp_body else Vector3.ONE
 	if _art_lamp != null and is_instance_valid(_art_lamp) and _lamp_source == ART_CHEST_LAMP:
-		_art_lamp.position = _art_lamp_rest.origin + (FP_LAMP_OFFSET if fp_body else Vector3.ZERO)
+		if fp_body:
+			# First-person body view: lamp stood proud of the chest and tilted up toward the wearer
+			# so its lens reads from above; full-body / remote / Mimic avatars keep the rest pose.
+			var tilt := Basis(Vector3.RIGHT, deg_to_rad(FP_LAMP_TILT_DEG))
+			_art_lamp.transform = Transform3D(tilt * _art_lamp_rest.basis, _art_lamp_rest.origin + FP_LAMP_OFFSET)
+		else:
+			_art_lamp.transform = _art_lamp_rest
 	if _nameplate != null:
 		_nameplate.position.y = (NAME_HEIGHT - CROUCH_DROP) if _crouched else NAME_HEIGHT
 	_apply_head_pitch()

@@ -39,6 +39,7 @@ class MockPlayer extends Node3D:
 	var alive: bool = true
 	var suit_color: Color = Color(0.2, 0.5, 0.8)
 	var visor: String = "standard"
+	var chassis: String = "recon"
 	var flashlight_battery: float = 100.0
 	var max_battery: float = 100.0
 	var crouched: bool = false
@@ -79,9 +80,14 @@ class MockFacility extends Node3D:
 	var path_calls: int = 0
 	var path_points: PackedVector3Array = PackedVector3Array()
 	var hiding_spots: Array = []
+	## Optional facility plan (rooms with door edges) for door-aware steering tests.
+	var plan: Dictionary = {}
 
 	func _ready() -> void:
 		add_to_group("facility_map")
+
+	func get_plan() -> Dictionary:
+		return plan
 
 	func get_floor_path(_from: Vector3, _to: Vector3) -> PackedVector3Array:
 		path_calls += 1
@@ -420,6 +426,14 @@ func _test_mimic(p_host: Node) -> void:
 	_check("Mimic builds a full PlayerAvatar", bool(info.get("has_avatar", false)))
 	_check("Mimic is_active() true in facility phase", mimic.is_active())
 	_check("Mimic is_radio_hijacking() false at rest", not mimic.is_radio_hijacking())
+	# Bestiary copy matches the current mechanics (recon-robot chassis/armor, optic visor, chest lamp,
+	# player_uuid voice pool with destroyed units first, proximity speech + Walkie-Talkie radio hijack).
+	var m_best: Dictionary = MimicEnemy.get_bestiary_entry()
+	var m_lore: String = str(m_best.get("lore", ""))
+	var m_tips: String = " ".join(PackedStringArray(m_best.get("survival_tips", []) as Array)).to_lower()
+	_check("Mimic bestiary: chassis/armor, optic visor, chest lamp, player_uuid voice pool (destroyed units preferred), proximity + radio hijack; no 'suit' wording", m_lore.findn("chassis") != -1 and m_lore.findn("armor") != -1 and m_lore.findn("visor") != -1 and m_lore.findn("chest-mounted lamp") != -1 and m_lore.find("player_uuid") != -1 and m_lore.findn("voice pool") != -1 and m_lore.findn("destroyed") != -1 and m_lore.findn("proximity") != -1 and m_lore.findn("walkie-talkie") != -1 and m_lore.findn("radio") != -1 and m_lore.findn("suit") == -1 and m_tips.find("radio") != -1 and m_tips.find("chassis") != -1 and m_tips.find("chest lamp") != -1 and m_tips.find("destroyed") != -1, "lore=%s" % m_lore)
+	var tw_lore: String = str(LaserTripwireTrap.get_bestiary_entry().get("lore", ""))
+	_check("Laser Tripwire bestiary lore uses chassis-armor framing (no 'suit' wording)", tw_lore.findn("suit") == -1 and tw_lore.findn("chassis armor") != -1, tw_lore)
 	_check("Mimic health 120 / state info idle|patrol while shadowing", is_equal_approx(float(info.get("health", 0.0)), 120.0) and int(info.get("state_id", -1)) != BaseEnemy.STATE_STUNNED)
 
 	# Hearing range follows VoiceService tuning changes.
@@ -504,6 +518,34 @@ func _test_mimic(p_host: Node) -> void:
 	_check("Lure directive does not attack (state investigate, no damage)", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_INVESTIGATE and player.damage_taken <= 0.01, "state=%d dmg=%.1f" % [int(mimic.get_state_info().get("state_id", -1)), player.damage_taken])
 	mimic.receive_director_action({"type": "silent"})
 
+	# 'speak' directive: proximity speech keeps stalking (SPEAKING only, no aggressive/hijack flags);
+	# the same action on the radio mode opens the radio-hijack window.
+	mimic.receive_director_action({"type": "silent"})
+	player.global_position = Vector3(0.0, 0.0, 0.0)
+	mimic.global_position = Vector3(0.0, 0.0, 8.0)
+	player.damage_taken = 0.0
+	mimic.receive_director_action({"type": "speak", "target_peer": 1, "mode": "proximity", "line": "Did you hear that?", "clip_id": "", "display_name": "Maya", "duration": 2.0})
+	await _sim_seconds(p_host, 0.2)
+	var sp_info: Dictionary = mimic.get_state_info()
+	_check("Speak (proximity) directive: SPEAKING flag only, no AGGRESSIVE/RADIO_HIJACK, metadata speak/proximity, keeps shadowing (state patrol)", (int(sp_info.get("flags", 0)) & BaseEnemy.FLAG_SPEAKING) != 0 and (int(sp_info.get("flags", 0)) & (BaseEnemy.FLAG_AGGRESSIVE | BaseEnemy.FLAG_RADIO_HIJACK)) == 0 and str(sp_info.get("director_type", "")) == "speak" and str(sp_info.get("director_mode", "")) == "proximity" and int(sp_info.get("state_id", -1)) == BaseEnemy.STATE_PATROL and not mimic.is_radio_hijacking(), "flags=%d type=%s state=%d" % [int(sp_info.get("flags", 0)), str(sp_info.get("director_type", "")), int(sp_info.get("state_id", -1))])
+	mimic.receive_director_action({"type": "speak", "target_peer": 1, "mode": "radio", "line": "Answer me on the radio.", "clip_id": "", "display_name": "Maya", "duration": 1.5})
+	await _sim_seconds(p_host, 0.2)
+	var sr_info: Dictionary = mimic.get_state_info()
+	_check("Speak (radio) directive: radio-hijack window + SPEAKING + RADIO_HIJACK flags, holds the channel in place (state special)", mimic.is_radio_hijacking() and (int(sr_info.get("flags", 0)) & (BaseEnemy.FLAG_RADIO_HIJACK | BaseEnemy.FLAG_SPEAKING)) == (BaseEnemy.FLAG_RADIO_HIJACK | BaseEnemy.FLAG_SPEAKING) and str(sr_info.get("director_mode", "")) == "radio" and int(sr_info.get("state_id", -1)) == BaseEnemy.STATE_SPECIAL, "flags=%d mode=%s state=%d" % [int(sr_info.get("flags", 0)), str(sr_info.get("director_mode", "")), int(sr_info.get("state_id", -1))])
+	await _sim_seconds(p_host, 3.6)
+	_check("Speak (radio) hijack window expires after duration + 2 s", not mimic.is_radio_hijacking() and (int(mimic.get_state_info().get("flags", 0)) & BaseEnemy.FLAG_RADIO_HIJACK) == 0, "flags=%d rem=%.2f" % [int(mimic.get_state_info().get("flags", 0)), float(mimic.get_state_info().get("radio_hijack_remaining", 0.0))])
+	# Missing non-empty clip id: the subtitle still fires, nothing is played, the host retry gives up
+	# cleanly after its attempts, and a silent order cancels a pending retry.
+	subtitles.clear()
+	var plays_before_missing: int = int(mimic.get_state_info().get("voice_plays", 0))
+	mimic.receive_director_action({"type": "speak", "target_peer": 1, "mode": "proximity", "line": "This clip does not exist.", "clip_id": "missing_unit_clip_01", "display_name": "Maya", "duration": 2.0})
+	await _sim_seconds(p_host, 0.7)
+	var miss_info: Dictionary = mimic.get_state_info()
+	_check("Missing clip id: subtitle still shown once, no audio played, director state applied, no crash", subtitles.size() == 1 and str((subtitles[0] as Dictionary).get("text", "")) == "This clip does not exist." and int(miss_info.get("voice_plays", 0)) == plays_before_missing and str(miss_info.get("director_type", "")) == "speak" and int(miss_info.get("director_actions", 0)) > 0, "voice_plays %d -> %d subs=%s" % [plays_before_missing, int(miss_info.get("voice_plays", 0)), str(subtitles)])
+	mimic.receive_director_action({"type": "silent"})
+	await _sim_seconds(p_host, 0.1)
+	_check("Silent order clears the director state + aggressive flag", str(mimic.get_state_info().get("director_type", "")) == "silent" and (int(mimic.get_state_info().get("flags", 0)) & BaseEnemy.FLAG_AGGRESSIVE) == 0, "flags=%d type=%s" % [int(mimic.get_state_info().get("flags", 0)), str(mimic.get_state_info().get("director_type", ""))])
+
 	# Prolonged isolation commits the ambush even without a director order; breaking far away
 	# for > 4 s afterwards makes the Mimic fall back to stalking (solo counterplay).
 	mimic.receive_director_action({"type": "silent"})
@@ -555,9 +597,99 @@ func _test_mimic(p_host: Node) -> void:
 	await _sim_seconds(p_host, 0.15)
 	_check("Dead Mimic ignores stun requests", not bool(mimic.get_state_info().get("stunned", true)))
 
+	# Free the first arena first: _get_living_players() spans the whole tree, so the chassis test
+	# arena must be the only one with players when the new Mimics pick their disguise.
+	await _free_arena(p_host, root)
+
+	# ---- Chassis variants (recon / bulwark / searcher robots): the disguise copies the target's
+	# chassis (legacy/unknown -> recon), the Mimic avatar ends on the matching operator_body GLB, and
+	# roster-built / client-applied / director re-disguises carry the chassis too.
+	_reset_time_scale()
+	# --- Arena 1: a bulwark target (+ a distant searcher used by the director re-disguise check).
+	var arena_c: Dictionary = _make_arena(p_host, "MimicChassisArena")
+	var root_c: Node3D = arena_c["root"] as Node3D
+	var p_bul: MockPlayer = _add_player(root_c, 1, Vector3(0.0, 0.0, 0.0), "Bulwark", "uuid-bulwark")
+	p_bul.chassis = "bulwark"
+	p_bul.suit_color = Color(0.55, 0.5, 0.4)
+	var p_sea: MockPlayer = _add_player(root_c, 2, Vector3(14.0, 0.0, 0.0), "Searcher", "uuid-searcher")
+	p_sea.chassis = "searcher"
+	p_sea.visor = "halo"
+	var m_bul := MimicEnemy.new()
+	m_bul.name = "Enemy_Mimic_Bulwark"
+	m_bul.position = Vector3(0.0, 0.0, 2.5)
+	m_bul.setup_enemy("Enemy_Mimic_Bulwark", 1)
+	root_c.add_child(m_bul)
+	await _sim_seconds(p_host, 0.35)
+	var d_bul: Dictionary = m_bul.get_state_info().get("disguise", {}) as Dictionary
+	var a_bul: Node = m_bul.get("_avatar")
+	_check("Mimic disguise copies chassis 'bulwark' + avatar ends on the bulwark chassis GLB", str(d_bul.get("chassis", "")) == "bulwark" and str(d_bul.get("callsign", "")) == "Bulwark" and a_bul != null and str(a_bul.call("get_chassis")) == "bulwark" and str(a_bul.call("get_art_model_id")) == ArtLibrary.operator_model_id("bulwark") and ArtLibrary.operator_model_id("bulwark") == "operator_body_bulwark", "disguise=%s chassis=%s model=%s" % [str(d_bul), str(a_bul.call("get_chassis")) if a_bul != null else "none", str(a_bul.call("get_art_model_id")) if a_bul != null else "none"])
+	# Roster-entry path (used when a director action names a dead player's voice UUID / a client replies).
+	var legacy_entry: Dictionary = {"name": "Veteran", "uuid": "uuid-vet", "suit_color": Color(0.3, 0.4, 0.5), "visor": "standard"}
+	var r_legacy: Dictionary = m_bul.call("_host_make_disguise", 7, legacy_entry, null) as Dictionary
+	var r_bul: Dictionary = m_bul.call("_host_make_disguise", 7, {"name": "Fallen", "uuid": "uuid-fallen", "chassis": "bulwark", "suit_color": Color(0.4, 0.4, 0.4), "visor": "standard"}, null) as Dictionary
+	var r_bad: Dictionary = m_bul.call("_host_make_disguise", 7, {"name": "Glitch", "uuid": "uuid-glitch", "chassis": "operator_body_titan"}, null) as Dictionary
+	var r_model: Dictionary = m_bul.call("_host_make_disguise", 7, {"name": "ModelForm", "uuid": "uuid-model", "chassis": "operator_body_searcher"}, null) as Dictionary
+	_check("Roster-built disguise (dead-player voice path): missing chassis -> recon, valid chassis kept, unknown -> recon, model-id form normalised", str(r_legacy.get("chassis", "")) == "recon" and str(r_bul.get("chassis", "")) == "bulwark" and str(r_bad.get("chassis", "")) == "recon" and str(r_model.get("chassis", "")) == "searcher", "legacy=%s bul=%s bad=%s model=%s" % [str(r_legacy.get("chassis", "")), str(r_bul.get("chassis", "")), str(r_bad.get("chassis", "")), str(r_model.get("chassis", ""))])
+	# Broadcast payload + apply: the disguise dict sent by _rpc_mimic_disguise/_rpc_mimic_req_disguise carries chassis.
+	m_bul.call("_host_set_disguise", r_bul, false)
+	await _sim_seconds(p_host, 0.1)
+	var a_bul2: Node = m_bul.get("_avatar")
+	_check("Applying a roster-built disguise switches the Mimic avatar to that chassis (bulwark GLB) and the payload carries chassis", str((m_bul.get("disguise_info") as Dictionary).get("chassis", "")) == "bulwark" and str((m_bul.get_state_info().get("disguise", {}) as Dictionary).get("chassis", "")) == "bulwark" and str(a_bul2.call("get_chassis")) == "bulwark" and str(a_bul2.call("get_art_model_id")) == "operator_body_bulwark", "info=%s model=%s" % [str(m_bul.get("disguise_info")), str(a_bul2.call("get_art_model_id")) if a_bul2 != null else "none"])
+	# Client-side apply: legacy payload without chassis defaults to recon; payload with chassis is honoured.
+	m_bul.call("_apply_disguise", {"name": "OldPayload", "callsign": "OldPayload", "suit_color": Color(0.3, 0.4, 0.5), "visor": "standard", "peer_id": 8, "flashlight": true, "voice_uuid": "uuid-old"})
+	await _sim_seconds(p_host, 0.1)
+	var a_after_legacy: Node = m_bul.get("_avatar")
+	var legacy_ok: bool = str((m_bul.get("disguise_info") as Dictionary).get("chassis", "")) == "recon" and str((m_bul.get_state_info().get("disguise", {}) as Dictionary).get("chassis", "")) == "recon" and str(a_after_legacy.call("get_chassis")) == "recon" and str(a_after_legacy.call("get_art_model_id")) == "operator_body"
+	m_bul.call("_apply_disguise", {"name": "ClientPayload", "callsign": "ClientPayload", "suit_color": Color(0.3, 0.4, 0.5), "visor": "standard", "chassis": "searcher", "peer_id": 9, "flashlight": true, "voice_uuid": "uuid-sea"})
+	await _sim_seconds(p_host, 0.1)
+	var a_after_client: Node = m_bul.get("_avatar")
+	_check("Disguise apply (client/RPC path): legacy payload defaults to recon; payload with chassis switches to searcher", legacy_ok and str(a_after_client.call("get_chassis")) == "searcher" and str(a_after_client.call("get_art_model_id")) == "operator_body_searcher" and str((m_bul.get_state_info().get("disguise", {}) as Dictionary).get("chassis", "")) == "searcher", "legacy_ok=%s model=%s" % [str(legacy_ok), str(a_after_client.call("get_art_model_id")) if a_after_client != null else "none"])
+	# Re-disguise through a director action naming another living unit's voice UUID copies that unit's chassis.
+	m_bul.call("receive_director_action", {"type": "speak", "target_peer": 1, "mode": "proximity", "line": "Just us now.", "clip_id": "", "voice_uuid": "uuid-searcher", "display_name": "", "duration": 2.0})
+	await _sim_seconds(p_host, 0.15)
+	var a_reskin: Node = m_bul.get("_avatar")
+	var rd: Dictionary = m_bul.get_state_info().get("disguise", {}) as Dictionary
+	_check("Director re-disguise by voice UUID copies that unit's chassis (searcher) + callsign + avatar GLB", str(m_bul.get("copied_uuid")) == "uuid-searcher" and str(rd.get("callsign", "")) == "Searcher" and str(rd.get("chassis", "")) == "searcher" and str(a_reskin.call("get_chassis")) == "searcher" and str(a_reskin.call("get_art_model_id")) == "operator_body_searcher", "disguise=%s model=%s" % [str(rd), str(a_reskin.call("get_art_model_id")) if a_reskin != null else "none"])
+	await _free_arena(p_host, root_c)
+
+	# --- Arena 2: searcher target only (offline fallback picks the first isolated player, so each
+	# spawn-selection variant gets its own arena with a single player).
+	_reset_time_scale()
+	var arena_s: Dictionary = _make_arena(p_host, "MimicChassisSearcherArena")
+	var root_s: Node3D = arena_s["root"] as Node3D
+	var p_s2: MockPlayer = _add_player(root_s, 2, Vector3(0.0, 0.0, 0.0), "Searcher", "uuid-searcher")
+	p_s2.chassis = "searcher"
+	p_s2.visor = "halo"
+	var m_sea := MimicEnemy.new()
+	m_sea.name = "Enemy_Mimic_Searcher"
+	m_sea.position = Vector3(0.0, 0.0, 2.5)
+	m_sea.setup_enemy("Enemy_Mimic_Searcher", 1)
+	root_s.add_child(m_sea)
+	await _sim_seconds(p_host, 0.35)
+	var d_sea: Dictionary = m_sea.get_state_info().get("disguise", {}) as Dictionary
+	var a_sea: Node = m_sea.get("_avatar")
+	_check("Mimic disguise copies chassis 'searcher' (with visor + callsign) + avatar ends on the searcher chassis GLB", str(d_sea.get("chassis", "")) == "searcher" and str(d_sea.get("callsign", "")) == "Searcher" and str(d_sea.get("visor", "")) == "halo" and a_sea != null and str(a_sea.call("get_chassis")) == "searcher" and str(a_sea.call("get_art_model_id")) == ArtLibrary.operator_model_id("searcher") and ArtLibrary.operator_model_id("searcher") == "operator_body_searcher", "disguise=%s" % str(d_sea))
+	await _free_arena(p_host, root_s)
+
+	# --- Arena 3: unknown chassis value on the target -> recon fallback.
+	_reset_time_scale()
+	var arena_o: Dictionary = _make_arena(p_host, "MimicChassisOddArena")
+	var root_o: Node3D = arena_o["root"] as Node3D
+	var p_o2: MockPlayer = _add_player(root_o, 3, Vector3(0.0, 0.0, 0.0), "Odd", "uuid-odd")
+	p_o2.chassis = "walker"   # unknown chassis value -> must fall back to recon
+	var m_odd := MimicEnemy.new()
+	m_odd.name = "Enemy_Mimic_Odd"
+	m_odd.position = Vector3(0.0, 0.0, 2.5)
+	m_odd.setup_enemy("Enemy_Mimic_Odd", 1)
+	root_o.add_child(m_odd)
+	await _sim_seconds(p_host, 0.35)
+	var d_odd: Dictionary = m_odd.get_state_info().get("disguise", {}) as Dictionary
+	var a_odd: Node = m_odd.get("_avatar")
+	_check("Unknown chassis value falls back to 'recon' in the disguise + avatar", str(d_odd.get("chassis", "")) == "recon" and a_odd != null and str(a_odd.call("get_chassis")) == "recon" and str(a_odd.call("get_art_model_id")) == ArtLibrary.operator_model_id("recon"), "disguise=%s model=%s" % [str(d_odd), str(a_odd.call("get_art_model_id")) if a_odd != null else "none"])
+	await _free_arena(p_host, root_o)
+
 	if GameSession.subtitle_shown.is_connected(subtitle_cb):
 		GameSession.subtitle_shown.disconnect(subtitle_cb)
-	await _free_arena(p_host, root)
 
 
 # ===========================================================================
@@ -722,6 +854,43 @@ func _test_listener(p_host: Node) -> void:
 	var passed_door: bool = await _wait_until(p_host, func() -> bool: return wedged.global_position.z > 2.9 or p_door.damage_taken > 0.0, 6.0)
 	_check("Enemy un-wedges from a doorway jamb and chases through the opening", passed_door, "pos=%s state=%d dmg=%.1f" % [str(wedged.global_position), int(wedged.get_state_info().get("state_id", -1)), p_door.damage_taken])
 	await _free_arena(p_host, root2)
+
+	# Door-aware steering (facility plans): the path waypoint is a corridor midpoint beyond the room
+	# wall, and the straight line from an off-axis start clips the doorway jamb. With the room plan
+	# exposed, the enemy walks to the doorway first and steps through instead of grinding the wall.
+	_reset_time_scale()
+	var arena3: Dictionary = _make_arena(p_host, "ListenerDoorPlanArena")
+	var root3: Node3D = arena3["root"] as Node3D
+	var facility3: MockFacility = arena3["facility"] as MockFacility
+	facility3.path_points = PackedVector3Array([Vector3(0.0, 0.0, 12.0)])   # corridor midpoint beyond the wall
+	facility3.plan = {
+		"rooms": [
+			{"id": 0, "center": Vector3(0.0, 0.0, 0.0), "size": Vector2(12.0, 12.0), "edges": [{"to": 1, "door_self": Vector3(0.0, 0.0, 6.0), "door_other": Vector3(0.0, 0.0, 18.0)}]},
+			{"id": 1, "center": Vector3(0.0, 0.0, 24.0), "size": Vector2(12.0, 12.0), "edges": [{"to": 0, "door_self": Vector3(0.0, 0.0, 18.0), "door_other": Vector3(0.0, 0.0, 6.0)}]},
+		],
+	}
+	# Wall across X at z = 6 with a 2.0 m doorway at x in [-1, 1].
+	_add_wall_box(root3, Vector3(7.0, 3.2, 0.3), Vector3(-4.5, 1.6, 6.0))
+	_add_wall_box(root3, Vector3(7.0, 3.2, 0.3), Vector3(4.5, 1.6, 6.0))
+	var p_plan: MockPlayer = _add_player(root3, 4, Vector3(4.5, 0.0, 0.0), "Plan", "uuid-plan")
+	var off_axis := ListenerEnemy.new()
+	off_axis.name = "Enemy_Listener_Plan"
+	off_axis.position = Vector3(-3.2, 0.0, 3.0)   # the direct line to the corridor waypoint (0, 12) clips the wall west of the door
+	off_axis.setup_enemy("Enemy_Listener_Plan", 1)
+	root3.add_child(off_axis)
+	await _sim_seconds(p_host, 0.1)
+	off_axis.apply_noise(Vector3(0.0, 0.0, 12.0), 1.0, 4, "voice")
+	var through_z: float = off_axis.global_position.z
+	for _i in 14:
+		await _sim_seconds(p_host, 0.25)
+		through_z = maxf(through_z, off_axis.global_position.z)
+		if through_z > 9.5:
+			break
+		var osi: Dictionary = off_axis.get_state_info()
+		if int(osi.get("state_id", -1)) != BaseEnemy.STATE_CHASE or not bool(osi.get("has_target", false)):
+			off_axis.apply_noise(Vector3(0.0, 0.0, 12.0), 1.0, 4, "voice")
+	_check("Door-aware steering: off-axis enemy walks to the doorway and steps through toward the corridor waypoint", through_z > 9.5, "pos=%s max_z=%.2f" % [str(off_axis.global_position), through_z])
+	await _free_arena(p_host, root3)
 
 
 # ===========================================================================
@@ -1074,6 +1243,7 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	# After the short trigger flicker the beam dims almost off and the LaserLens dims for the recharge.
 	await _sim_seconds(p_host, 0.45)
 	_check("Tripwire art: flicker settles into near-off beam + dim LaserLens during cooldown", t_lens_mat.emission_energy_multiplier < 0.35 and t_beam_mat.emission_energy_multiplier < 0.25 and t_beam_mat.albedo_color.a < 0.2, "lens=%.2f beam=%.2f alpha=%.2f" % [t_lens_mat.emission_energy_multiplier, t_beam_mat.emission_energy_multiplier, t_beam_mat.albedo_color.a])
+	_check("Tripwire does not double-fire while the player stays in the beam during cooldown (28 total, 1 event, trigger_count 1)", is_equal_approx(p1.damage_taken, 28.0) and p1.damage_events.size() == 1 and int(trap.get_state_info().get("trigger_count", 0)) == 1, "dmg=%.1f events=%d trig=%d" % [p1.damage_taken, p1.damage_events.size(), int(trap.get_state_info().get("trigger_count", 0))])
 
 	# Free the listener so it cannot interfere with the cooldown/crouch checks.
 	listener.queue_free()
@@ -1405,6 +1575,15 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 			vent = t as HallucinationVentTrap
 	var spawned_ok: bool = mimic != null and listener != null and lurker != null and blast != null and trip != null and vent != null
 	_check("Real facility spawned Mimic, Listener, Lurker + 3 traps", spawned_ok, "enemies=%d traps=%d" % [tree.get_nodes_in_group("enemies").size(), tree.get_nodes_in_group("traps").size()])
+	# Level's spawn rule: no enemy starts inside the blast-door room (the lockdown would seal its hide/chase routes).
+	var fac_plan: Dictionary = facility.call("get_plan") as Dictionary
+	var blast_room_idx: int = FacilityGenerator.find_room_index_for_position(fac_plan, blast.get_state_info().get("room_center", Vector3.ZERO) as Vector3)
+	var spawn_rooms_ok: bool = blast_room_idx >= 0 and mimic != null and listener != null and lurker != null
+	if spawn_rooms_ok:
+		for e_sp in [mimic, listener, lurker]:
+			if FacilityGenerator.find_room_index_for_position(fac_plan, (e_sp as Node3D).global_position) == blast_room_idx:
+				spawn_rooms_ok = false
+	_check("No enemy spawns inside the blast-door room (Level's new spawn rule)", spawn_rooms_ok, "blast_room=%d mimic=%s listener=%s lurker=%s" % [blast_room_idx, str(mimic.global_position if mimic != null else "none"), str(listener.global_position if listener != null else "none"), str(lurker.global_position if lurker != null else "none")])
 	var keeper: Dictionary = {"active": false, "p_host": p_host, "mimic": mimic}
 	var result: Dictionary = {}
 	if spawned_ok:

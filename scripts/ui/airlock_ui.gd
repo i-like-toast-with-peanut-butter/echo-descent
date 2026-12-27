@@ -27,7 +27,7 @@ const COL_SUBPANEL := Color(0.055, 0.063, 0.055, 0.94)
 const COL_CARD_BORDER := Color(0.290, 0.306, 0.267, 0.80)
 
 const TERMINAL_META := {
-	"vending": {"kicker": "AIRLOCK TERMINAL  ·  VENDING", "title": "VENDING TERMINAL", "width": 960.0, "note": "RUN-WIDE UPGRADES"},
+	"vending": {"kicker": "AIRLOCK TERMINAL  ·  SUPPLY FABRICATOR", "title": "VENDING TERMINAL", "width": 960.0, "note": "RUN-WIDE UPGRADES"},
 	"ready_check": {"kicker": "AIRLOCK TERMINAL  ·  READY-CHECK", "title": "READY-CHECK", "width": 900.0, "note": "SEALED UNTIL ALL READY"},
 	"host_override": {"kicker": "AIRLOCK TERMINAL  ·  HOST OVERRIDE", "title": "HOST OVERRIDE", "width": 840.0, "note": "HOST ONLY"},
 }
@@ -485,7 +485,7 @@ func _build_vending() -> void:
 	_vend_scrap_label.text = str(int(GameSession.scrap_total))
 	_vend_core_label.text = str(_core_data())
 
-	_content.add_child(_label("Run-wide upgrades for the whole squad. Scrap recycles into Research Data at 5 → 12. Spend Research before you descend.", 12, COL_MUTED, true))
+	_content.add_child(_label("Run-wide supply fabricator upgrades for the whole squad of recon units. Scrap recycles into Research Data at 5 → 12. Spend Research before deployment.", 12, COL_MUTED, true))
 
 	# --- Offer cards ---
 	_vend_list_box = VBoxContainer.new()
@@ -509,7 +509,7 @@ func _build_vending() -> void:
 		_vend_feedback_label.text = _vend_feedback_text
 		_vend_feedback_label.add_theme_color_override("font_color", _vend_feedback_color)
 	else:
-		_vend_feedback_label.text = "Processed by the host for the whole squad. Med-Gel is repeatable; upgrades cap at level 2; Research and Scrap do not carry between runs."
+		_vend_feedback_label.text = "Fabricated by the host for the whole squad. Med-Gel is repeatable; upgrades cap at level 2; Research and Scrap do not carry between runs."
 		_vend_feedback_label.add_theme_color_override("font_color", COL_MUTED)
 
 
@@ -843,7 +843,7 @@ func _build_ready_check() -> void:
 			row.add_child(_label("WAITING…", 13, COL_MUTED, false, "mono"))
 		_ready_rows_box.add_child(row)
 
-	_content.add_child(_label("Doors stay sealed until every survivor is ready. Host override is available. The host can also force the doors from the Host Override terminal — you will descend automatically once the countdown reaches zero.", 11, COL_DIM, true))
+	_content.add_child(_label("Airlock doors stay sealed until every unit is ready. Host override is available. The host can also force the doors from the Host Override terminal — the squad deploys automatically once the countdown reaches zero.", 11, COL_DIM, true))
 
 
 func _on_ready_toggle_pressed() -> void:

@@ -21,8 +21,8 @@ const FONT_DIR := "res://assets/fonts/"
 
 ## Every model shipped with the art pack (id == file stem == res://assets/models/<id>.glb).
 const MODEL_IDS: Array[String] = [
-	# characters / enemies
-	"operator_body", "enemy_listener", "enemy_lurker", "mimic_tell_eye",
+	# characters / enemies (three old-robot chassis variants of the operator: recon / bulwark / searcher)
+	"operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_lurker", "mimic_tell_eye",
 	# hub / facility kit
 	"terminal_hub", "terminal_vending", "console_coop", "supply_cache", "elevator_arch",
 	"blast_door", "blast_door_frame", "override_panel", "crate_lab_a", "crate_lab_b",
@@ -59,14 +59,26 @@ const FONT_FILES := {
 
 const VISOR_NODES := ["operator_visor_standard", "operator_visor_split", "operator_visor_halo", "operator_visor_veteran"]
 
+# --- Operator robot chassis variants (story: old autonomous recon robots; all share the 13 part
+#     node names, the chest lamp pivot/lens coordinates and the tint/visor material names) --------
+## Chassis key -> operator_body GLB id. Unknown keys fall back to "operator_body" (recon).
+const OPERATOR_BODY_VARIANTS := {
+	"recon": "operator_body",
+	"bulwark": "operator_body_bulwark",
+	"searcher": "operator_body_searcher",
+}
+const OPERATOR_DEFAULT_MODEL := "operator_body"
+
 # --- Chest-mounted flashlight (primary lamp on operator_body) ------------------------------------
 const OPERATOR_CHEST_LAMP := "operator_chest_lamp"
 ## Legacy node name kept only as a fallback lookup for older avatars/prefabs (no longer exported).
 const OPERATOR_CHEST_LAMP_LEGACY := "operator_shoulder_lamp"
-## Lens centre in operator_chest_lamp local space (Godot): straight ahead along the lamp's -Z.
-const CHEST_LAMP_LENS_LOCAL := Vector3(0.0, 0.0, -0.25)
+## Lens centre in operator_chest_lamp local space (Godot): flush recessed caged chest headlamp,
+## 3.5 cm in front of the lamp pivot (0, 0.19, 1.37 Blender = 0, 1.37, -0.19 Godot).
+const CHEST_LAMP_LENS_LOCAL := Vector3(0.0, 0.0, -0.035)
 ## Lens centre in rest-pose avatar/root space (operator_body origin between the feet).
-const CHEST_LAMP_LENS_REST_LOCAL := Vector3(0.0, 1.37, -0.44)
+## = pivot (0, 1.37, -0.19) + (0, 0, -0.035); the chest plate front sits at z ~ -0.196.
+const CHEST_LAMP_LENS_REST_LOCAL := Vector3(0.0, 1.37, -0.225)
 ## Legacy shoulder-lamp lens offset (Godot local) - only used if a legacy node is present.
 const LEGACY_SHOULDER_LAMP_LENS_LOCAL := Vector3(-0.04, 0.08, -0.177)
 
@@ -258,10 +270,42 @@ static func _collect_prefix(node: Node, prefix: String, out: Dictionary) -> void
 # Operator (PlayerAvatar / Mimic) helpers
 # ---------------------------------------------------------------------------
 
-## Configure an instantiated operator_body: tint the suit (Suit_Base / Suit_Dark), show only the
-## requested visor style, and set the visor glow colour + dim energy. Returns found part nodes.
-static func configure_operator(root: Node3D, suit_color: Color, visor_style: String = "standard",
+## Map a chassis key ("recon" / "bulwark" / "searcher") or model id to an operator_body GLB id.
+## Unknown / empty input falls back to the recon chassis ("operator_body"). Case-insensitive;
+## also accepts the full model ids ("operator_body_bulwark", ...).
+static func operator_model_id(chassis: String) -> String:
+	var key := chassis.strip_edges().to_lower()
+	if key.begins_with("operator_body"):
+		key = key.substr("operator_body".length()).trim_prefix("_")
+	if OPERATOR_BODY_VARIANTS.has(key):
+		return str(OPERATOR_BODY_VARIANTS[key])
+	if key == "operator_body":
+		return "operator_body"
+	return OPERATOR_DEFAULT_MODEL
+
+
+## Instantiate an operator robot chassis by key ("recon" / "bulwark" / "searcher"; unknown -> recon).
+## Every variant exposes the same 13 part node names, same chest lamp pivot/lens coordinates and the
+## same Suit_Base / Suit_Dark / visor glow / chest lamp material names.
+static func operator_model(chassis: String = "recon") -> Node3D:
+	return model(operator_model_id(chassis))
+
+
+## Configure an instantiated operator robot: tint the painted armour (Suit_Base / Suit_Dark), show
+## only the requested visor style, and set the visor glow colour + dim energy. Works on any chassis
+## variant (parts are looked up by name). Returns the found part nodes.
+## `root_or_chassis`: an instantiated operator_body* Node3D, or a chassis String key
+## ("recon" / "bulwark" / "searcher") — in the String case a fresh instance is created via
+## operator_model() and returned ONLY through the returned parts dictionary (free it yourself).
+static func configure_operator(root_or_chassis: Variant, suit_color: Color, visor_style: String = "standard",
 		visor_energy: float = 1.15) -> Dictionary:
+	var root: Node3D = null
+	var created_from_chassis := false
+	if root_or_chassis is Node3D:
+		root = root_or_chassis as Node3D
+	elif root_or_chassis is String or root_or_chassis is StringName:
+		root = operator_model(str(root_or_chassis))
+		created_from_chassis = root != null
 	if root == null:
 		return {}
 	var style := visor_style.to_lower()
@@ -274,6 +318,8 @@ static func configure_operator(root: Node3D, suit_color: Color, visor_style: Str
 	var visor := set_operator_visor(root, style, visor_energy)
 	if visor != null:
 		parts["operator_visor_" + style] = visor
+	if created_from_chassis:
+		parts["_root"] = root
 	return parts
 
 
@@ -288,8 +334,9 @@ static func chest_lamp_node(root: Node3D) -> Node3D:
 	return find_part(root, OPERATOR_CHEST_LAMP_LEGACY)
 
 
-## Lens-centre offset in the lamp node's local space (Godot): chest lamp (0, 0, -0.25) facing -Z;
-## legacy shoulder lamp (-0.04, 0.08, -0.177). Use with attach_chest_flashlight() or manually.
+## Lens-centre offset in the lamp node's local space (Godot): chest lamp (0, 0, -0.035) facing -Z
+## (recessed caged chest headlamp; rest-pose (0, 1.37, -0.225)); legacy shoulder lamp
+## (-0.04, 0.08, -0.177) only for old assets. Use with attach_chest_flashlight() or manually.
 static func chest_lamp_lens_local(root: Node3D) -> Vector3:
 	var lamp := chest_lamp_node(root)
 	if lamp != null and _norm_node_name(lamp.name) == OPERATOR_CHEST_LAMP:

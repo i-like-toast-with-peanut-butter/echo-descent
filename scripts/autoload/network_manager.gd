@@ -3,7 +3,7 @@ extends Node
 ##
 ## Responsibilities:
 ##  - Local profile persisted in user://profile.cfg (persistent UUID, callsign, suit
-##    color, visor style, Core Data, meta-upgrade levels).
+##    color, visor style, chassis/body style, Core Data, meta-upgrade levels).
 ##  - Host/join/leave over the NetworkTransport abstraction (EnetTransport today).
 ##  - Authoritative player roster (host) with registration/sync/cleanup RPCs.
 ##  - Meta-progression definitions, purchases and derived bonuses.
@@ -28,6 +28,9 @@ const DEFAULT_NAME := "Survivor"
 const DEFAULT_SUIT_COLOR := Color(0.22, 0.5, 0.66, 1.0)
 const DEFAULT_VISOR := "standard"
 const VISOR_STYLES: Array[String] = ["standard", "split", "halo", "veteran"]
+## Chassis (robot body/frame) customization. Default for legacy profiles/rosters.
+const DEFAULT_CHASSIS := "recon"
+const CHASSIS_IDS: Array[String] = ["recon", "bulwark", "searcher"]
 const META_IDS: Array[String] = ["vitality", "battery", "stamina"]
 const META_COSTS: Array[int] = [40, 80, 140]
 const META_MAX_LEVEL := 3
@@ -47,7 +50,9 @@ const ENET_THROTTLE_DECELERATION := 0
 const MIN_HOST_PORT := 1024
 const MAX_PORT := 65535
 
-## Local profile: {uuid, name, suit_color: Color, visor: String, core_data: int, meta_upgrades: Dictionary}
+## Local profile: {uuid, name, suit_color: Color, visor: String, chassis: String, intro_seen: bool, core_data: int, meta_upgrades: Dictionary}
+## intro_seen is local UI state (first-launch intro cutscene); it is persisted per
+## profile and exposed via has_seen_intro()/mark_intro_seen(), never sent in the roster.
 var profile: Dictionary = {}
 ## Profile file location. Production uses user://profile.cfg; tests may point this
 ## at a temporary file before calling _load_or_create_profile().
@@ -192,7 +197,8 @@ func host_game(port: int = GameConfig.DEFAULT_PORT, max_clients: int = GameConfi
 		str(profile.get("name", DEFAULT_NAME)),
 		profile.get("suit_color", DEFAULT_SUIT_COLOR),
 		str(profile.get("visor", DEFAULT_VISOR)),
-		true
+		true,
+		profile.get("chassis", DEFAULT_CHASSIS)
 	)
 	host_started.emit()
 	roster_updated.emit(get_players())
@@ -463,11 +469,12 @@ func get_local_info() -> Dictionary:
 		"name": str(profile.get("name", DEFAULT_NAME)),
 		"suit_color": _sanitize_color(profile.get("suit_color", DEFAULT_SUIT_COLOR), DEFAULT_SUIT_COLOR),
 		"visor": _sanitize_visor(profile.get("visor", DEFAULT_VISOR)),
+		"chassis": _sanitize_chassis(profile.get("chassis", DEFAULT_CHASSIS)),
 		"alive": alive,
 	}
 
 
-## Deep copy of the roster: peer_id(int) -> {peer_id, uuid, name, suit_color, visor, alive}.
+## Deep copy of the roster: peer_id(int) -> {peer_id, uuid, name, suit_color, visor, chassis, alive}.
 func get_players() -> Dictionary:
 	return _players.duplicate(true)
 
@@ -506,7 +513,7 @@ func _broadcast_roster() -> void:
 	rpc("_sync_roster", get_players())
 
 
-func _make_roster_entry(peer_id: int, uuid: String, name_str: String, suit_color: Variant, visor: String, alive: bool) -> Dictionary:
+func _make_roster_entry(peer_id: int, uuid: String, name_str: String, suit_color: Variant, visor: String, alive: bool, chassis: Variant = DEFAULT_CHASSIS) -> Dictionary:
 	var clean_name: String = _sanitize_name(name_str)
 	if clean_name.is_empty():
 		clean_name = "Survivor %d" % peer_id
@@ -521,6 +528,7 @@ func _make_roster_entry(peer_id: int, uuid: String, name_str: String, suit_color
 		"name": clean_name,
 		"suit_color": _sanitize_color(suit_color, DEFAULT_SUIT_COLOR),
 		"visor": _sanitize_visor(visor),
+		"chassis": _sanitize_chassis(chassis),
 		"alive": alive,
 	}
 
@@ -560,6 +568,7 @@ func _register_player(info: Dictionary) -> void:
 		"name": clean_name,
 		"suit_color": _sanitize_color(info.get("suit_color", DEFAULT_SUIT_COLOR), DEFAULT_SUIT_COLOR),
 		"visor": _sanitize_visor(info.get("visor", DEFAULT_VISOR)),
+		"chassis": _sanitize_chassis(info.get("chassis", DEFAULT_CHASSIS)),
 		"alive": true,   # forced: clients can never register as dead
 	}
 	_broadcast_roster()
@@ -584,6 +593,8 @@ func _request_profile_update(patch: Dictionary) -> void:
 		entry["suit_color"] = clean["suit_color"]
 	if clean.has("visor"):
 		entry["visor"] = clean["visor"]
+	if clean.has("chassis"):
+		entry["chassis"] = clean["chassis"]
 	_players[sender] = entry
 	_broadcast_roster()
 	roster_updated.emit(get_players())
@@ -622,7 +633,8 @@ func _sanitize_roster(raw: Dictionary) -> Dictionary:
 			str(entry.get("name", "")),
 			entry.get("suit_color", DEFAULT_SUIT_COLOR),
 			str(entry.get("visor", DEFAULT_VISOR)),
-			bool(entry.get("alive", true))
+			bool(entry.get("alive", true)),
+			entry.get("chassis", DEFAULT_CHASSIS)
 		)
 	return out
 
@@ -631,7 +643,7 @@ func _sanitize_roster(raw: Dictionary) -> Dictionary:
 # Profile API
 # ===========================================================================
 
-## Applies name/suit_color/visor changes to the local profile, persists
+## Applies name/suit_color/visor/chassis changes to the local profile, persists
 ## user://profile.cfg, emits profile_updated and broadcasts the change when online
 ## (host updates its own roster entry and rebroadcasts; clients ask the host via
 ## _request_profile_update). Invalid or empty fields are ignored.
@@ -646,6 +658,8 @@ func update_profile(patch: Dictionary) -> void:
 		profile["suit_color"] = clean["suit_color"]
 	if clean.has("visor"):
 		profile["visor"] = clean["visor"]
+	if clean.has("chassis"):
+		profile["chassis"] = clean["chassis"]
 	_save_profile()
 	profile_updated.emit(profile.duplicate(true))
 	if is_host():
@@ -657,6 +671,8 @@ func update_profile(patch: Dictionary) -> void:
 				me["suit_color"] = clean["suit_color"]
 			if clean.has("visor"):
 				me["visor"] = clean["visor"]
+			if clean.has("chassis"):
+				me["chassis"] = clean["chassis"]
 			_players[1] = me
 			_broadcast_roster()
 			roster_updated.emit(get_players())
@@ -670,12 +686,67 @@ func get_profile() -> Dictionary:
 	return profile.duplicate(true)
 
 
+## Whether the first-launch intro cutscene has been seen and acknowledged.
+## Local UI state only; missing/invalid stored values read as false.
+func has_seen_intro() -> bool:
+	_ensure_profile()
+	var raw: Variant = profile.get("intro_seen", false)
+	return raw is bool and bool(raw)
+
+
+## Marks the first-launch intro cutscene as seen and persists user://profile.cfg.
+## Idempotent: emits profile_updated only when the flag actually changes. This is
+## local UI state, so no roster entry is modified or broadcast.
+func mark_intro_seen() -> void:
+	_ensure_profile()
+	if has_seen_intro():
+		return
+	profile["intro_seen"] = true
+	_save_profile()
+	profile_updated.emit(profile.duplicate(true))
+
+
 ## Valid visor style ids: ["standard", "split", "halo", "veteran"].
 func get_visor_styles() -> Array[String]:
 	var out: Array[String] = []
 	for style in VISOR_STYLES:
 		out.append(style)
 	return out
+
+
+## All selectable chassis (robot body/frame) styles in display order:
+## [{id, name, desc}, ...]. Copies are safe to mutate.
+func get_chassis_styles() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for id in CHASSIS_IDS:
+		var def: Dictionary = get_chassis_def(id)
+		if not def.is_empty():
+			out.append(def)
+	return out
+
+
+## Definition of one chassis style ({id, name, desc}), or {} for an unknown id.
+func get_chassis_def(id: String) -> Dictionary:
+	match id:
+		"recon":
+			return {
+				"id": "recon",
+				"name": "Recon Mk I",
+				"desc": "Standard autonomous recon frame — balanced armor, recorder pack and optics.",
+			}
+		"bulwark":
+			return {
+				"id": "bulwark",
+				"name": "Bulwark Mk II",
+				"desc": "Heavy siege-frame chassis — thicker armor plating and a reinforced recorder pack.",
+			}
+		"searcher":
+			return {
+				"id": "searcher",
+				"name": "Searcher Mk III",
+				"desc": "Long-range scout frame — lighter limbs, tall antenna array and extended optics.",
+			}
+	return {}
 
 
 func _ensure_profile() -> void:
@@ -690,6 +761,8 @@ func _load_or_create_profile() -> void:
 	var name_str: String = DEFAULT_NAME
 	var color: Color = DEFAULT_SUIT_COLOR
 	var visor_str: String = DEFAULT_VISOR
+	var chassis_str: String = DEFAULT_CHASSIS
+	var intro_seen: bool = false
 	var core: int = 0
 	var meta: Dictionary = {}
 	for id in META_IDS:
@@ -701,6 +774,13 @@ func _load_or_create_profile() -> void:
 			name_str = loaded_name
 		color = _sanitize_color(cfg.get_value(PROFILE_SECTION, "suit_color", DEFAULT_SUIT_COLOR), DEFAULT_SUIT_COLOR)
 		visor_str = _sanitize_visor(cfg.get_value(PROFILE_SECTION, "visor", DEFAULT_VISOR))
+		# Migration: profiles written before chassis customization default to "recon";
+		# unknown/invalid ids also fall back to the default.
+		chassis_str = _sanitize_chassis(cfg.get_value(PROFILE_SECTION, "chassis", DEFAULT_CHASSIS))
+		# Migration: profiles written before the intro flag default to false;
+		# missing/invalid (non-bool) values also read as false.
+		var raw_intro: Variant = cfg.get_value(PROFILE_SECTION, "intro_seen", false)
+		intro_seen = raw_intro is bool and bool(raw_intro)
 		core = clampi(_to_int(cfg.get_value(PROFILE_SECTION, "core_data", 0), 0), 0, MAX_CORE_DATA)
 		for id in META_IDS:
 			meta[id] = clampi(_to_int(cfg.get_value(PROFILE_SECTION, "meta_" + id, 0), 0), 0, META_MAX_LEVEL)
@@ -711,6 +791,8 @@ func _load_or_create_profile() -> void:
 		"name": name_str,
 		"suit_color": color,
 		"visor": visor_str,
+		"chassis": chassis_str,
+		"intro_seen": intro_seen,
 		"core_data": core,
 		"meta_upgrades": meta,
 	}
@@ -732,6 +814,11 @@ func _save_profile() -> bool:
 	profile["suit_color"] = color
 	var visor_str: String = _sanitize_visor(profile.get("visor", DEFAULT_VISOR))
 	profile["visor"] = visor_str
+	var chassis_str: String = _sanitize_chassis(profile.get("chassis", DEFAULT_CHASSIS))
+	profile["chassis"] = chassis_str
+	var raw_intro: Variant = profile.get("intro_seen", false)
+	var intro_seen: bool = raw_intro is bool and bool(raw_intro)
+	profile["intro_seen"] = intro_seen
 	var core: int = clampi(_to_int(profile.get("core_data", 0), 0), 0, MAX_CORE_DATA)
 	profile["core_data"] = core
 	var meta_raw: Variant = profile.get("meta_upgrades", {})
@@ -746,6 +833,8 @@ func _save_profile() -> bool:
 	cfg.set_value(PROFILE_SECTION, "name", name_str)
 	cfg.set_value(PROFILE_SECTION, "suit_color", color.to_html(true))
 	cfg.set_value(PROFILE_SECTION, "visor", visor_str)
+	cfg.set_value(PROFILE_SECTION, "chassis", chassis_str)
+	cfg.set_value(PROFILE_SECTION, "intro_seen", intro_seen)
 	cfg.set_value(PROFILE_SECTION, "core_data", core)
 	for id in META_IDS:
 		cfg.set_value(PROFILE_SECTION, "meta_" + id, int(meta_out[id]))
@@ -992,7 +1081,17 @@ static func _sanitize_visor(raw: Variant) -> String:
 	return DEFAULT_VISOR
 
 
-## Returns only the valid name/suit_color/visor entries from a profile patch.
+## Chassis id sanitizer: valid ids pass through, everything else falls back to
+## DEFAULT_CHASSIS ("recon"). Used for profile load/save and roster entries.
+static func _sanitize_chassis(raw: Variant) -> String:
+	if raw is String or raw is StringName:
+		var s: String = str(raw)
+		if CHASSIS_IDS.has(s):
+			return s
+	return DEFAULT_CHASSIS
+
+
+## Returns only the valid name/suit_color/visor/chassis entries from a profile patch.
 func _sanitize_profile_patch(patch: Dictionary) -> Dictionary:
 	var clean: Dictionary = {}
 	if patch.has("name"):
@@ -1013,4 +1112,10 @@ func _sanitize_profile_patch(patch: Dictionary) -> Dictionary:
 			var visor_str: String = str(raw_visor)
 			if VISOR_STYLES.has(visor_str):
 				clean["visor"] = visor_str
+	if patch.has("chassis"):
+		var raw_chassis: Variant = patch["chassis"]
+		if raw_chassis is String or raw_chassis is StringName:
+			var chassis_str: String = str(raw_chassis)
+			if CHASSIS_IDS.has(chassis_str):
+				clean["chassis"] = chassis_str
 	return clean

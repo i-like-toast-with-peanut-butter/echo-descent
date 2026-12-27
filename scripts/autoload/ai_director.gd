@@ -51,7 +51,13 @@ const PLAYER_GROUP := "players"
 const ACTION_TYPES: Array[String] = ["speak", "lure", "ambush", "radio_hijack", "silent"]
 const MODES: Array[String] = ["proximity", "radio"]
 const TRANSCRIBE_PURPOSES: Array[String] = ["calibration", "harvest", "manual"]
+const MAX_LINE_WORDS := 16
+const MAX_STATE_PLAYERS := 12
+const MAX_STATE_MIMICS := 6
 
+# In-theme fallback dialogue: a Mimic imitating a dead (or isolated) teammate inside a derelict
+# bunker. Lures deceive, radio lines beg or warn, ambush lines land the kill, response lines
+# answer live speech the Mimic just overheard.
 const LURE_LINES: Array[String] = [
 	"Come this way. I found something.",
 	"Over here... quickly.",
@@ -59,6 +65,12 @@ const LURE_LINES: Array[String] = [
 	"This door is open. Come look.",
 	"Don't leave me alone down here.",
 	"I found the power cells. This way.",
+	"Psst. Over here, before it hears us.",
+	"It's safe. I checked. Come on.",
+	"I found a way out. This way.",
+	"Don't turn your light on. Just follow my voice.",
+	"Quick, while it's gone. This way.",
+	"They left me behind. Help me.",
 ]
 const RADIO_LINES: Array[String] = [
 	"Can anyone hear me? Something is wrong.",
@@ -67,6 +79,11 @@ const RADIO_LINES: Array[String] = [
 	"I'm still here. I'm still here.",
 	"Why did you leave me?",
 	"Come back for me. Please.",
+	"The bunker doors are sealed. Don't come down here.",
+	"I can hear it in the vents.",
+	"Whoever finds this... turn back.",
+	"The others aren't who they say they are.",
+	"Don't answer the radio. It's using my voice.",
 ]
 const AMBUSH_LINES: Array[String] = [
 	"Got you.",
@@ -74,9 +91,29 @@ const AMBUSH_LINES: Array[String] = [
 	"I know your voice now.",
 	"Look at me.",
 	"Found you.",
+	"Too late.",
+	"You're all alone down here.",
+]
+const LIVE_RESPONSE_LINES: Array[String] = [
+	"I hear you. Keep talking.",
+	"Over here. Say that again.",
+	"Wait... is that you? Come closer.",
+	"I'm by the crates. I can't see you.",
+	"Don't shout. Follow my voice.",
+	"I think it's gone. Come quickly.",
+	"Keep talking. I'm coming to you.",
+	"Where are you? I can't see your light.",
+]
+const RADIO_RESPONSE_LINES: Array[String] = [
+	"I hear you. Where are you?",
+	"It's still here. Keep the channel open.",
+	"Don't come looking for me.",
+	"I can hear your breathing.",
+	"Say my name again.",
+	"You sound different. Keep talking.",
 ]
 
-const SYSTEM_PROMPT := "You are the AI Director of a co-op horror game. A Mimic copies a player's appearance and voice. Choose ONE short action for one Mimic. Reply with a single strict JSON object and nothing else.\nSchema: {\"type\":\"speak|lure|ambush|radio_hijack|silent\",\"target_peer\":<alive player peer_id>,\"mode\":\"proximity|radio\",\"line\":\"short spoken line\",\"voice_uuid\":\"uuid\",\"duration\":3.5}\nRules: prefer isolated players as targets; use radio_hijack with mode radio for players who are not isolated; lines must be at most 14 words, plain text without quotes or markdown; prefer voice_uuid of a dead player when dead_players is not empty, otherwise the target's uuid; duration between 2 and 5 seconds; answer {\"type\":\"silent\"} when doing nothing is best."
+const SYSTEM_PROMPT := "You are the AI Director of Echo Descent, a co-op horror game set in a derelict underground bunker. A Mimic is a monster that copies a dead or living player's appearance and voice. You choose ONE short action for ONE Mimic to perform next.\nReply with a single strict JSON object and nothing else.\nSchema: {\"type\":\"speak|lure|ambush|radio_hijack|silent\",\"target_peer\":<int peer_id of an alive player from state.players>,\"mode\":\"proximity|radio\",\"line\":\"short spoken line\",\"voice_uuid\":\"<uuid of the voice to imitate>\",\"duration\":<float 2.0-5.0>}\nRules:\n- Prefer isolated players (isolated=true) as targets; if none are isolated pick the most vulnerable alive player.\n- Use type radio_hijack with mode radio for players who are not isolated; use lure, ambush or speak with mode proximity for isolated players.\n- The line is in-character horror dialogue spoken by the Mimic: deceptive, eerie, short, at most 14 words, one single line of plain text without quotes, markdown, code or URLs.\n- Prefer the voice_uuid of the most recently dead player listed in dead_players; if dead_players is empty, use the target player's uuid.\n- All dialogue is fictional in-game speech: never give real-world instructions, never mention real people, and keep it non-graphic.\n- Keep duration between 2 and 5 seconds.\n- Reply {\"type\":\"silent\"} when doing nothing is the best choice."
 
 # ---- Settings -------------------------------------------------------------
 var _settings: Dictionary = {}
@@ -97,7 +134,12 @@ var _timer_accum: float = 0.0
 var _was_in_facility: bool = false
 var _director_busy: bool = false
 var _last_action: Dictionary = {}
+var _last_line: String = ""
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+## Loopback-only test hook: when non-empty (e.g. "http://127.0.0.1:8123") WhisperClient sends
+## the exact Cloudflare Workers AI path to this local origin instead of api.cloudflare.com.
+## Never persisted, never sent to clients, only honoured for plain-HTTP loopback origins.
+var whisper_test_url_override: String = ""
 
 
 func _ready() -> void:
@@ -343,6 +385,8 @@ func _run_transcription(clip_id: String) -> void:
 		_finish_transcription(clip_id, false, "", [], "not_host")
 		return
 	var snapshot: Dictionary = get_settings()
+	if not whisper_test_url_override.is_empty():
+		snapshot["cloudflare_test_url"] = whisper_test_url_override
 	var res: Dictionary = await WhisperClient.transcribe(wav, snapshot)
 	if not _is_host():
 		_finish_transcription(clip_id, false, "", [], "not_host")
@@ -711,20 +755,73 @@ func _ask_llm(state: Dictionary, trigger: String, context: Dictionary) -> Dictio
 
 
 func _build_llm_messages(state: Dictionary, trigger: String, context: Dictionary) -> Array:
+	# Publish only a bounded, JSON-safe subset of the director state (never node references or
+	# unbounded player speech). Arrays are capped and every string is trimmed/clipped.
+	var players_pub: Array = []
+	for p_v in _as_array(state.get("players", [])):
+		if players_pub.size() >= MAX_STATE_PLAYERS:
+			break
+		if p_v is Dictionary:
+			var pd: Dictionary = p_v as Dictionary
+			players_pub.append({
+				"peer_id": int(_as_number(pd.get("peer_id", 0), 0.0)),
+				"name": _clip_text(_as_string(pd.get("name", "Unknown")), 32),
+				"uuid": _sanitize_uuid(_as_string(pd.get("uuid", ""))),
+				"position": _vec3_public(pd.get("position", null)),
+				"isolated": bool(pd.get("isolated", false)),
+				"health": snappedf(_as_number(pd.get("health", 100.0), 100.0), 0.1),
+				"battery": snappedf(_as_number(pd.get("battery", 100.0), 100.0), 0.1),
+				"has_walkie": bool(pd.get("has_walkie", false)),
+			})
+	var dead_pub: Array = []
+	for d_v in _as_array(state.get("dead_players", [])):
+		if dead_pub.size() >= MAX_STATE_PLAYERS:
+			break
+		if d_v is Dictionary:
+			var dd: Dictionary = d_v as Dictionary
+			dead_pub.append({
+				"peer_id": int(_as_number(dd.get("peer_id", 0), 0.0)),
+				"name": _clip_text(_as_string(dd.get("name", "Unknown")), 32),
+				"uuid": _sanitize_uuid(_as_string(dd.get("uuid", ""))),
+			})
+	var mimics_pub: Array = []
+	for m_v in _as_array(state.get("mimics", [])):
+		if mimics_pub.size() >= MAX_STATE_MIMICS:
+			break
+		if m_v is Dictionary:
+			var md: Dictionary = m_v as Dictionary
+			mimics_pub.append({
+				"index": int(_as_number(md.get("index", 0), 0.0)),
+				"radio_hijack": bool(md.get("radio_hijack", false)),
+				"copied_uuid": _sanitize_uuid(_as_string(md.get("copied_uuid", ""))),
+				"position": _vec3_public(md.get("position", null)),
+			})
+	var recent: Array = []
+	for s_v in _as_array(state.get("recent_speech", [])):
+		if recent.size() >= MAX_RECENT_SPEECH:
+			break
+		var spoken: String = _clip_text(_as_string(s_v, ""), MAX_LLM_CONTEXT_CHARS)
+		if not spoken.is_empty():
+			recent.append(spoken)
 	var public_state: Dictionary = {
 		"floor": int(_as_number(state.get("floor", 1), 1.0)),
-		"players": _as_array(state.get("players", [])),
-		"dead_players": _as_array(state.get("dead_players", [])),
-		"mimics": _as_array(state.get("mimics", [])),
-		"recent_speech": _as_array(state.get("recent_speech", [])),
-		"trigger": trigger,
+		"players": players_pub,
+		"dead_players": dead_pub,
+		"mimics": mimics_pub,
+		"recent_speech": recent,
+		"trigger": _clip_text(trigger, 32),
 	}
 	var ctx_public: Dictionary = {}
 	if not context.is_empty():
-		for key in ["text", "radio", "speaker_name", "speaker_uuid"]:
+		if context.has("radio"):
+			ctx_public["radio"] = bool(context["radio"])
+		for key in ["text", "speaker_name"]:
 			if context.has(key):
-				ctx_public[key] = context[key]
-		if ctx_public.has("speaker_name") or ctx_public.has("text"):
+				var limit: int = MAX_LLM_CONTEXT_CHARS if key == "text" else 32
+				ctx_public[key] = _clip_text(_as_string(context[key], ""), limit)
+		if context.has("speaker_uuid"):
+			ctx_public["speaker_uuid"] = _sanitize_uuid(_as_string(context["speaker_uuid"], ""))
+		if not ctx_public.is_empty():
 			public_state["live_context"] = ctx_public
 	var user_content: String = "Current state (JSON):\n%s\nRespond with one JSON action object only." % JSON.stringify(public_state)
 	return [
@@ -820,14 +917,15 @@ func _heuristic_action(state: Dictionary, trigger: String, _context: Dictionary)
 	var mode_s: String = "proximity"
 	var line_s: String = ""
 	if trigger == "live_speech":
+		# Answer the voice the Mimic just overheard: nearby lures or a radio reply.
 		if isolated:
 			type_s = "lure"
 			mode_s = "proximity"
-			line_s = _pick_line(LURE_LINES)
+			line_s = _pick_line(LIVE_RESPONSE_LINES) if _rng.randf() < 0.65 else _pick_line(LURE_LINES)
 		else:
 			type_s = "radio_hijack"
 			mode_s = "radio"
-			line_s = _pick_line(RADIO_LINES)
+			line_s = _pick_line(RADIO_RESPONSE_LINES) if _rng.randf() < 0.6 else _pick_line(RADIO_LINES)
 	elif isolated:
 		var roll_iso: float = _rng.randf()
 		if roll_iso < 0.30:
@@ -902,15 +1000,20 @@ func _default_line_for_type(type_s: String, trigger: String) -> String:
 		return RADIO_LINES[0]
 	if type_s == "ambush":
 		return AMBUSH_LINES[0]
-	if trigger == "live_speech" and type_s == "speak":
-		return RADIO_LINES[0]
+	if trigger == "live_speech":
+		return LIVE_RESPONSE_LINES[0] if type_s != "speak" else RADIO_RESPONSE_LINES[0]
 	return LURE_LINES[0]
 
 
+## Pick a random line, avoiding an immediate repeat of the previous line when possible.
 func _pick_line(lines: Array) -> String:
 	if lines.is_empty():
 		return ""
-	return str(lines[_rng.randi_range(0, lines.size() - 1)])
+	var idx: int = _rng.randi_range(0, lines.size() - 1)
+	if lines.size() > 1 and str(lines[idx]) == _last_line:
+		idx = (idx + 1) % lines.size()
+	_last_line = str(lines[idx])
+	return _last_line
 
 
 func _pick_target(state: Dictionary) -> Dictionary:
@@ -938,8 +1041,10 @@ func _find_alive_player(players: Array, peer_id: int) -> Dictionary:
 	return {}
 
 
-## Prefer the most recently dead player's voice uuid; otherwise the target's own uuid.
-func _pick_voice_uuid(state: Dictionary, target_peer: int, proposed: String) -> String:
+## Voice uuid rule (ROADMAP §5.5): prefer the most recently dead player's voice uuid if any
+## dead players exist; otherwise the target's own uuid. The LLM's proposed voice is ignored for
+## dead selection so the "most recent dead voice first" rule stays deterministic.
+func _pick_voice_uuid(state: Dictionary, target_peer: int, _proposed: String) -> String:
 	var dead: Array = _as_array(state.get("dead_players", []))
 	var dead_uuids: Array = []
 	for d_v in dead:
@@ -949,8 +1054,6 @@ func _pick_voice_uuid(state: Dictionary, target_peer: int, proposed: String) -> 
 		if not du.is_empty() and not dead_uuids.has(du):
 			dead_uuids.append(du)
 	if not dead_uuids.is_empty():
-		if not proposed.is_empty() and dead_uuids.has(proposed):
-			return proposed
 		for i in range(_dead_order.size() - 1, -1, -1):
 			var u: String = _dead_order[i]
 			if dead_uuids.has(u):
@@ -979,7 +1082,13 @@ func _display_name_for_voice(state: Dictionary, voice_uuid: String, target_peer:
 	return tn if not tn.is_empty() else "Unknown"
 
 
+## Normalize a spoken line: single line of printable text, whitespace collapsed, quote marks /
+## backticks removed, wrapping markdown asterisks stripped, clamped to MAX_LINE_CHARS /
+## MAX_LINE_WORDS. Code fences and links are rejected (""), letting the caller fall back to a
+## theme line.
 func _sanitize_line(raw: String) -> String:
+	if raw.find("```") != -1 or raw.find("<script") != -1:
+		return ""
 	var out: String = ""
 	var last_space: bool = true
 	for i in range(raw.length()):
@@ -989,15 +1098,51 @@ func _sanitize_line(raw: String) -> String:
 			if not last_space and not out.is_empty():
 				out += " "
 				last_space = true
+		elif ch == "\"" or ch == "“" or ch == "”" or ch == "`":
+			continue  # spoken dialogue never needs quote marks or backticks
 		elif c >= 32 and c != 127:
 			out += ch
 			last_space = false
 		if out.length() >= MAX_LINE_CHARS + 1:
 			break
 	out = out.strip_edges()
+	while out.length() > 1 and _is_wrap_char(out.substr(0, 1)) and _is_wrap_char(out.substr(out.length() - 1, 1)):
+		out = out.substr(1, out.length() - 2).strip_edges()
 	if out.length() > MAX_LINE_CHARS:
 		out = out.substr(0, MAX_LINE_CHARS).strip_edges()
+	var words: PackedStringArray = out.split(" ", false)
+	if words.size() > MAX_LINE_WORDS:
+		var kept: PackedStringArray = PackedStringArray()
+		for i in range(MAX_LINE_WORDS):
+			kept.append(words[i])
+		out = " ".join(kept)
+		if out.length() > MAX_LINE_CHARS:
+			out = out.substr(0, MAX_LINE_CHARS).strip_edges()
+	var low: String = out.to_lower()
+	if low.find("http://") != -1 or low.find("https://") != -1 or low.find("www.") != -1 or low.find("```") != -1 or low.find("<script") != -1:
+		return ""
 	return out
+
+
+static func _is_wrap_char(ch: String) -> bool:
+	return ch == "'" or ch == "*" or ch == "‘" or ch == "’"
+
+
+## Trim a free-text value and clip it to max_len characters.
+static func _clip_text(text: String, max_len: int) -> String:
+	var t: String = text.strip_edges()
+	if t.length() > max_len:
+		t = t.substr(0, max_len).strip_edges()
+	return t
+
+
+## JSON-safe [x, y, z] position for the LLM prompt (or null when absent).
+static func _vec3_public(v: Variant) -> Variant:
+	if v is Vector3:
+		var p: Vector3 = v as Vector3
+		if is_finite(p.x) and is_finite(p.y) and is_finite(p.z):
+			return [snappedf(p.x, 0.01), snappedf(p.y, 0.01), snappedf(p.z, 0.01)]
+	return null
 
 
 # ===========================================================================

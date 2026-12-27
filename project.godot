@@ -26,6 +26,7 @@ VoicePool="*res://scripts/autoload/voice_pool_manager.gd"
 AIDirector="*res://scripts/autoload/ai_director.gd"
 SaveManager="*res://scripts/autoload/save_manager.gd"
 GameSession="*res://scripts/core/game_session.gd"
+IntroCutscene="*res://scripts/ui/intro_cutscene.gd"
 
 [display]
 

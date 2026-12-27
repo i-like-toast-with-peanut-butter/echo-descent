@@ -3,11 +3,19 @@ extends SceneTree
 ## Standalone:  godot --headless --path . -s res://tests/test_voice.gd
 ## Callable:    load("res://tests/test_voice.gd").new().run_all()   (sync suite)
 ##
+## Standalone adds an async section that runs the real AIDirector / VoicePool / WhisperClient /
+## LLMClient / VoiceCloneProvider / AudioSplicer code paths against an in-process loopback
+## mock HTTP server (Whisper transcription + queue, LLM decision + validation, hybrid
+## splice/reuse/TTS/subtitle-only voice pipeline, live gating recheck, Airlock deferred harvest,
+## timer gating and host-only no-network guards). No external network is ever contacted; the
+## mock test uses loopback sockets only and skips cleanly when no loopback port is available.
+##
 ## Covers: AudioSplicer (full match, substring match, word splice, clamps, malformed input),
-## WavUtils roundtrip (when available), VoiceCloneProvider payload/WAV decoding helpers,
-## WhisperClient / LLMClient offline error paths + response parsers (no network calls),
-## AIDirector settings merge/sanitize/persist/corrupt-file handling, VoicePool local storage,
-## manifest persistence/reload, pending harvest, generated clips, transcripts.
+## WavUtils roundtrip (when available), VoiceCloneProvider payload/WAV decoding helpers and
+## fast-fail preflight, WhisperClient / LLMClient offline error paths + response parsers,
+## AIDirector settings merge/sanitize/persist/corrupt-file handling, AIDirector prompt /
+## validation / heuristic logic, VoicePool local storage, manifest persistence/reload, pending
+## harvest, generated clips, transcripts and transfer cleanup.
 ## Real host_settings.cfg / existing voice_pool data are backed up and restored.
 
 const SETTINGS_PATH := "user://host_settings.cfg"
@@ -18,7 +26,7 @@ var _failed: int = 0
 var _failures: Array[String] = []
 var _extra_nodes: Array[Node] = []
 var _suite_markers: int = 0
-const SUITE_SECTIONS := 4
+var _suite_expected: int = 5
 
 
 class Probe extends RefCounted:
@@ -30,17 +38,242 @@ class Probe extends RefCounted:
 		last_args = [a, b, c]
 
 
+class HistoryProbe extends RefCounted:
+	var calls: Array = []
+
+	func on_sig(a = null, b = null, c = null) -> void:
+		calls.append([a, b, c])
+
+
+## Minimal non-blocking loopback HTTP server for the committed mock tests. Requests are parsed
+## into {method, path, headers: {lower-case name: value}, body}; routes match by path substring.
+class MockWebServer extends Node:
+	var server: TCPServer = TCPServer.new()
+	var port: int = 0
+	var routes: Array = []
+	var requests: Array = []
+	var conns: Array = []
+	var held: int = 0
+	var max_held: int = 0
+	var total_requests: int = 0
+
+	func start(first_port: int, span: int = 140) -> bool:
+		for p in range(first_port, first_port + span):
+			if server.listen(p, "127.0.0.1") == OK:
+				port = p
+				return true
+		return false
+
+	func stop() -> void:
+		server.stop()
+		for c_v in conns:
+			var c: Dictionary = c_v as Dictionary
+			var conn: StreamPeerTCP = c["conn"] as StreamPeerTCP
+			if conn != null:
+				conn.disconnect_from_host()
+		conns.clear()
+
+	func set_route(match: String, status: int, content_type: String, body: PackedByteArray, delay_ms: int = 0) -> void:
+		for r_v in routes:
+			var r: Dictionary = r_v as Dictionary
+			if str(r.get("match", "")) == match:
+				r["status"] = status
+				r["content_type"] = content_type
+				r["body"] = body
+				r["delay_ms"] = delay_ms
+				return
+		routes.append({"match": match, "status": status, "content_type": content_type, "body": body, "delay_ms": delay_ms})
+
+	func requests_for(match: String) -> Array:
+		var out: Array = []
+		for r_v in requests:
+			var r: Dictionary = r_v as Dictionary
+			if str(r.get("path", "")).find(match) != -1:
+				out.append(r)
+		return out
+
+	func count(match: String) -> int:
+		return requests_for(match).size()
+
+	func last(match: String) -> Dictionary:
+		var rs: Array = requests_for(match)
+		if rs.is_empty():
+			return {}
+		return rs[rs.size() - 1] as Dictionary
+
+	func _pick(path: String) -> Dictionary:
+		for r_v in routes:
+			var r: Dictionary = r_v as Dictionary
+			if path.find(str(r.get("match", ""))) != -1:
+				return r
+		return {}
+
+	func _parse_request(data: PackedByteArray) -> Dictionary:
+		var head_end: int = _find_seq(data, "\r\n\r\n".to_utf8_buffer(), 0)
+		if head_end == -1:
+			return {}
+		var head: String = data.slice(0, head_end).get_string_from_utf8()
+		var lines: PackedStringArray = head.split("\r\n")
+		if lines.is_empty():
+			return {}
+		var first: PackedStringArray = lines[0].split(" ")
+		var method: String = str(first[0]) if first.size() > 0 else ""
+		var path: String = str(first[1]) if first.size() > 1 else ""
+		var headers: Dictionary = {}
+		for i in range(1, lines.size()):
+			var line: String = lines[i]
+			var colon: int = line.find(":")
+			if colon > 0:
+				headers[line.substr(0, colon).strip_edges().to_lower()] = line.substr(colon + 1).strip_edges()
+		var body: PackedByteArray = PackedByteArray()
+		var body_start: int = head_end + 4
+		if body_start < data.size():
+			body = data.slice(body_start, data.size())
+		return {"method": method, "path": path, "headers": headers, "body": body}
+
+	func _complete(data: PackedByteArray) -> bool:
+		var he: int = _find_seq(data, "\r\n\r\n".to_utf8_buffer(), 0)
+		if he == -1:
+			return false
+		var head: String = data.slice(0, he).get_string_from_utf8()
+		var cl: int = 0
+		for line in head.split("\r\n"):
+			if line.to_lower().begins_with("content-length:"):
+				cl = int(line.substr(15).strip_edges())
+		return data.size() >= he + 4 + cl
+
+	func _find_seq(data: PackedByteArray, needle: PackedByteArray, from: int) -> int:
+		if needle.is_empty() or data.size() < needle.size():
+			return -1
+		var first: int = needle[0]
+		var last_i: int = data.size() - needle.size()
+		for i in range(maxi(0, from), last_i + 1):
+			if data[i] == first:
+				var ok: bool = true
+				for j in range(1, needle.size()):
+					if data[i + j] != needle[j]:
+						ok = false
+						break
+				if ok:
+					return i
+		return -1
+
+	func _process(_delta: float) -> void:
+		var now: int = Time.get_ticks_msec()
+		while server.is_connection_available():
+			var nc: StreamPeerTCP = server.take_connection()
+			if nc != null:
+				conns.append({"conn": nc, "data": PackedByteArray(), "complete": false, "out": PackedByteArray(), "sent": false, "respond_at": 0, "sent_at": 0, "dead": false})
+		for c_v in conns:
+			var c: Dictionary = c_v as Dictionary
+			if bool(c["dead"]):
+				continue
+			var conn: StreamPeerTCP = c["conn"] as StreamPeerTCP
+			conn.poll()
+			if conn.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+				# Preflight probes connect and disconnect immediately without sending a request.
+				if not bool(c["complete"]):
+					c["dead"] = true
+				continue
+			var avail: int = conn.get_available_bytes()
+			if avail > 0:
+				var chunk: Array = conn.get_partial_data(avail)
+				if int(chunk[0]) == OK:
+					var d: PackedByteArray = c["data"] as PackedByteArray
+					d.append_array(chunk[1] as PackedByteArray)
+					c["data"] = d
+			if not bool(c["complete"]):
+				var cur: PackedByteArray = c["data"] as PackedByteArray
+				if _complete(cur):
+					var req: Dictionary = _parse_request(cur)
+					requests.append(req)
+					total_requests += 1
+					var route: Dictionary = _pick(str(req.get("path", "")))
+					var status: int = int(route.get("status", 404))
+					var body: PackedByteArray = route.get("body", PackedByteArray()) as PackedByteArray
+					var ctype: String = str(route.get("content_type", "application/json"))
+					var head_out: String = "HTTP/1.1 %d X\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % [status, ctype, body.size()]
+					var out: PackedByteArray = head_out.to_utf8_buffer()
+					out.append_array(body)
+					c["out"] = out
+					c["complete"] = true
+					c["respond_at"] = now + int(route.get("delay_ms", 0))
+					held += 1
+					if held > max_held:
+						max_held = held
+			if bool(c["complete"]) and not bool(c["sent"]) and now >= int(c["respond_at"]):
+				# Response is only written once the simulated provider delay elapsed; `held`
+				# therefore tracks concurrently open provider requests.
+				conn.put_data(c["out"] as PackedByteArray)
+				c["sent"] = true
+				c["sent_at"] = now
+				held = maxi(0, held - 1)
+			elif bool(c["sent"]) and now >= int(c["sent_at"]) + 30:
+				conn.disconnect_from_host()
+				c["dead"] = true
+				c["data"] = PackedByteArray()
+				c["out"] = PackedByteArray()
+		var kept: Array = []
+		for c_v in conns:
+			if not bool((c_v as Dictionary)["dead"]):
+				kept.append(c_v)
+		conns = kept
+
+
+## Counts HTTPRequest nodes under /root on every frame (host-only no-network assertions).
+class NetWatch extends Node:
+	var max_http: int = 0
+	var total_http: int = 0
+
+	func reset() -> void:
+		max_http = 0
+		total_http = 0
+
+	func _process(_delta: float) -> void:
+		var n: int = 0
+		for c in get_tree().root.get_children():
+			if c is HTTPRequest:
+				n += 1
+		if n > max_http:
+			max_http = n
+		total_http += n
+
+
+class TestMimic extends Node3D:
+	var mimic_hearing_range: float = 10.0
+	var radio_hijack: bool = false
+	var active: bool = true
+	var copied_uuid: String = ""
+	var actions: Array = []
+
+	func is_active() -> bool:
+		return active
+
+	func is_radio_hijacking() -> bool:
+		return radio_hijack
+
+	func receive_director_action(action: Dictionary) -> void:
+		actions.append({"t": Time.get_ticks_msec(), "action": action.duplicate(true)})
+
+
+class TestPlayer extends Node3D:
+	var peer_id: int = 0
+
+
 func _initialize() -> void:
 	_reset_counts()
+	_suite_expected = 6
 	_test_audio_splicer()
 	await _test_voice_clients_async()
+	_test_director_logic_pure()
 	_test_settings()
 	_test_voice_pool()
+	await _test_director_mock_async()
 	_cleanup_extra_nodes()
-	if _suite_markers < SUITE_SECTIONS:
+	if _suite_markers < _suite_expected:
 		# A runtime script error inside a section aborts that function silently; never let that
 		# look like a green run.
-		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, SUITE_SECTIONS])
+		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, _suite_expected])
 	print("")
 	print("test_voice: %d passed, %d failed" % [_passed, _failed])
 	for msg in _failures:
@@ -49,17 +282,19 @@ func _initialize() -> void:
 
 
 ## Synchronous suite (safe to call from tests/test_runner.gd). The awaited offline checks of
-## WhisperClient.transcribe / LLMClient.complete / VoiceCloneProvider.synthesize (which are
-## coroutines) run only in the standalone _initialize() pass.
+## WhisperClient.transcribe / LLMClient.complete / VoiceCloneProvider.synthesize and the async
+## mock-HTTP director section run only in the standalone _initialize() pass.
 func run_all() -> bool:
 	_reset_counts()
+	_suite_expected = 5
 	_test_audio_splicer()
 	_test_voice_clients_sync()
+	_test_director_logic_pure()
 	_test_settings()
 	_test_voice_pool()
 	_cleanup_extra_nodes()
-	if _suite_markers < SUITE_SECTIONS:
-		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, SUITE_SECTIONS])
+	if _suite_markers < _suite_expected:
+		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, _suite_expected])
 	return _failed == 0
 
 
@@ -68,6 +303,7 @@ func _reset_counts() -> void:
 	_failed = 0
 	_failures.clear()
 	_suite_markers = 0
+	_suite_expected = 5
 
 
 func get_failures() -> Array[String]:
@@ -410,6 +646,11 @@ func _test_voice_clients_sync() -> void:
 	var body: PackedByteArray = WhisperClient.build_multipart_body(fake_wav, boundary)
 	var body_text: String = body.get_string_from_utf8()
 	_check(body_text.find("filename=\"clip.wav\"") != -1, "Whisper multipart includes file field clip.wav")
+	# Endpoint construction: exact Cloudflare URL by default; only plain-HTTP loopback overrides
+	# (used by the mock tests) may redirect the same path.
+	_check(WhisperClient.build_request_url("acc123", {}) == "https://api.cloudflare.com/client/v4/accounts/acc123/ai/run/@cf/openai/whisper-large-v3-turbo", "Whisper production endpoint is exactly the Cloudflare Workers AI URL")
+	_check(WhisperClient.build_request_url("acc123", {"cloudflare_test_url": "http://127.0.0.1:9000"}) == "http://127.0.0.1:9000/client/v4/accounts/acc123/ai/run/@cf/openai/whisper-large-v3-turbo", "Whisper loopback test override keeps the exact Cloudflare path")
+	_check(WhisperClient.build_request_url("acc123", {"cloudflare_test_url": "http://10.0.0.5:9000"}) == "https://api.cloudflare.com/client/v4/accounts/acc123/ai/run/@cf/openai/whisper-large-v3-turbo" and WhisperClient.build_request_url("acc123", {"cloudflare_test_url": "https://evil.example"}) == "https://api.cloudflare.com/client/v4/accounts/acc123/ai/run/@cf/openai/whisper-large-v3-turbo", "Whisper test override ignores non-loopback / https URLs")
 	_check(body_text.find("Content-Type: audio/wav") != -1, "Whisper multipart file content type audio/wav")
 	_check(body_text.find("name=\"task\"\r\n\r\ntranscribe") != -1, "Whisper multipart includes task=transcribe")
 	_check(body_text.find("name=\"vad_filter\"\r\n\r\ntrue") != -1, "Whisper multipart includes vad_filter=true")
@@ -1103,3 +1344,942 @@ func _delete_dir_abs(abs_path: String) -> void:
 		else:
 			DirAccess.remove_absolute(child_abs)
 	DirAccess.remove_absolute(abs_path)
+
+
+# ===========================================================================
+# AIDirector prompt / validation / heuristic logic (pure, no network)
+# ===========================================================================
+
+func _mock_director_state() -> Dictionary:
+	return {
+		"floor": 4,
+		"players": [
+			{"peer_id": 1, "name": "Host", "uuid": "tvpm_host", "position": Vector3(0, 0, 0), "isolated": false, "health": 80.0, "battery": 60.0, "has_walkie": true},
+			{"peer_id": 2, "name": "Dana", "uuid": "tvpm_alive_dana", "position": Vector3(1, 0, 0), "isolated": false, "health": 100.0, "battery": 90.0, "has_walkie": true},
+			{"peer_id": 5, "name": "Kai", "uuid": "tvpm_alive_kai", "position": Vector3(40, 0, 0), "isolated": true, "health": 55.0, "battery": 20.0, "has_walkie": false},
+		],
+		"dead_players": [
+			{"peer_id": 3, "name": "Mira", "uuid": "tvpm_dead_mira"},
+			{"peer_id": 4, "name": "Cole", "uuid": "tvpm_dead_cole"},
+		],
+		"mimics": [{"index": 0, "radio_hijack": false, "copied_uuid": "tvpm_dead_mira", "position": Vector3(0, 0, 0)}],
+		"recent_speech": ["hello from the dark"],
+	}
+
+
+func _test_director_logic_pure() -> void:
+	_section("AIDirector logic — prompt, validation, heuristics, dead-voice rule")
+	var ai: Node = _get_or_make_autoload("AIDirector", "res://scripts/autoload/ai_director.gd")
+	_check(ai != null, "AIDirector available for logic tests")
+	if ai == null:
+		_suite_markers += 1
+		return
+	var ai_script: Script = load("res://scripts/autoload/ai_director.gd") as Script
+	var consts: Dictionary = {}
+	var raw_consts: Dictionary = ai_script.get_script_constant_map()
+	for k_v in raw_consts.keys():
+		consts[str(k_v)] = raw_consts[k_v]
+	var lure_lines: Array = consts.get("LURE_LINES", []) as Array
+	var radio_lines: Array = consts.get("RADIO_LINES", []) as Array
+	var ambush_lines: Array = consts.get("AMBUSH_LINES", []) as Array
+	var live_lines: Array = consts.get("LIVE_RESPONSE_LINES", []) as Array
+	var radio_resp_lines: Array = consts.get("RADIO_RESPONSE_LINES", []) as Array
+	_check(lure_lines.size() >= 12 and radio_lines.size() >= 11 and ambush_lines.size() >= 7 and live_lines.size() >= 8 and radio_resp_lines.size() >= 6, "fallback line pools expanded (lure/radio/ambush/live/radio-response)", "%d/%d/%d/%d/%d" % [lure_lines.size(), radio_lines.size(), ambush_lines.size(), live_lines.size(), radio_resp_lines.size()])
+	var sys_prompt: String = str(consts.get("SYSTEM_PROMPT", ""))
+	_check(sys_prompt.find("strict JSON") != -1 and sys_prompt.find("fictional") != -1 and sys_prompt.find("most recently dead") != -1 and sys_prompt.find("never give real-world instructions") != -1, "system prompt: strict JSON, most-recently-dead voice rule, fictional/real-world limits")
+
+	# --- _sanitize_line -----------------------------------------------------------------
+	_check(str(ai.call("_sanitize_line", "  Over here...   quickly.  ")) == "Over here... quickly.", "line sanitizer collapses whitespace")
+	_check(str(ai.call("_sanitize_line", "line one\nline two\t\tthree")) == "line one line two three", "line sanitizer flattens newlines/tabs")
+	_check(str(ai.call("_sanitize_line", "\"Come this way.\"")) == "Come this way.", "line sanitizer strips wrapping double quotes")
+	_check(str(ai.call("_sanitize_line", "**Over here**")) == "Over here", "line sanitizer strips wrapping markdown asterisks")
+	_check(str(ai.call("_sanitize_line", "`Look at me`")) == "Look at me", "line sanitizer strips wrapping backticks")
+	_check(str(ai.call("_sanitize_line", "Visit https://example.com now")) == "", "line sanitizer rejects URLs")
+	_check(str(ai.call("_sanitize_line", "```json {}```")) == "", "line sanitizer rejects code fences")
+	_check(str(ai.call("_sanitize_line", "I found the way out. This way.")) == "I found the way out. This way.", "line sanitizer keeps a normal in-theme line")
+	var many_words: PackedStringArray = PackedStringArray()
+	for i in range(40):
+		many_words.append("word%d" % i)
+	var capped: String = str(ai.call("_sanitize_line", " ".join(many_words)))
+	var capped_words: PackedStringArray = capped.split(" ", false)
+	_check(capped_words.size() == 16 and capped.length() <= 160, "line sanitizer clamps to 16 words / 160 chars", "%d words, %d chars" % [capped_words.size(), capped.length()])
+	var control: String = str(ai.call("_sanitize_line", "Hello\u0007 there\u0000 friend"))
+	_check(control == "Hello there friend", "line sanitizer strips control characters", control)
+
+	# --- _extract_json_object -----------------------------------------------------------
+	var j1: Dictionary = ai.call("_extract_json_object", "{\"type\":\"silent\"}") as Dictionary
+	_check(str(j1.get("type", "")) == "silent", "extract JSON plain object")
+	var j2: Dictionary = ai.call("_extract_json_object", "Sure! Here is my choice:\n```json\n{\"type\":\"lure\",\"line\":\"a } brace in string\"}\n```\nThanks") as Dictionary
+	_check(str(j2.get("type", "")) == "lure" and str(j2.get("line", "")) == "a } brace in string", "extract JSON from fenced prose with braces inside strings", str(j2))
+	_check((ai.call("_extract_json_object", "no json here") as Dictionary).is_empty(), "extract JSON returns {} when no object present")
+	_check((ai.call("_extract_json_object", "{\"type\":\"lure\"") as Dictionary).is_empty(), "extract JSON returns {} for unbalanced object")
+
+	# --- _validate_llm_action -----------------------------------------------------------
+	var v1: Dictionary = ai.call("_validate_llm_action", {"type": "lure", "target_peer": "5", "mode": "warp", "line": "  \"Come here\"  \n now ", "duration": "4.5", "voice_uuid": "tvpm_dead_cole", "extra": "ignored"}, "timer") as Dictionary
+	_check(str(v1.get("type", "")) == "lure" and int(v1.get("target_peer", 0)) == 5 and str(v1.get("mode", "")) == "proximity", "validate action: string target parsed, invalid mode defaulted to proximity", str(v1))
+	_check(str(v1.get("line", "")) == "Come here now" and is_equal_approx(float(v1.get("duration", 0.0)), 4.5), "validate action: line sanitized, string duration parsed", str(v1.get("line", "")))
+	_check(str(v1.get("voice_uuid", "")) == "tvpm_dead_cole" and not v1.has("extra"), "validate action: voice_uuid kept, unknown keys dropped")
+	var v2: Dictionary = ai.call("_validate_llm_action", {"type": "radio_hijack", "target_peer": 2, "mode": "proximity", "line": "Do not trust the lights.", "duration": 99}, "timer") as Dictionary
+	_check(str(v2.get("mode", "")) == "radio" and is_equal_approx(float(v2.get("duration", 0.0)), 5.5), "validate action: radio_hijack forces radio mode, duration clamped to 5.5")
+	var v3: Dictionary = ai.call("_validate_llm_action", {"type": "ambush", "target_peer": 2, "mode": "radio", "duration": 0.1}, "timer") as Dictionary
+	_check(is_equal_approx(float(v3.get("duration", 0.0)), 2.0) and ambush_lines.has(str(v3.get("line", ""))), "validate action: duration clamped to 2.0 and empty line gets a theme default", str(v3))
+	_check(str((ai.call("_validate_llm_action", {"type": "silent"}, "timer") as Dictionary).get("type", "")) == "silent", "validate action: silent accepted")
+	_check((ai.call("_validate_llm_action", {"type": "dance", "line": "x"}, "timer") as Dictionary).is_empty(), "validate action: unknown type rejected")
+	_check(str((ai.call("_validate_llm_action", {"type": "speak", "line": "Visit https://evil.example"}, "timer") as Dictionary).get("line", "")) != "Visit https://evil.example", "validate action: URL line replaced by theme default")
+	_check(str((ai.call("_validate_llm_action", {"type": "speak", "line": "x".repeat(400)}, "timer") as Dictionary).get("line", "")).length() <= 160, "validate action: overlong line clamped to 160 chars")
+
+	# --- _pick_target / heuristic pools -------------------------------------------------
+	var state: Dictionary = _mock_director_state()
+	var pick_counts: Dictionary = {}
+	for _i in range(25):
+		var t: Dictionary = ai.call("_pick_target", state) as Dictionary
+		var pid: int = int(t.get("peer_id", 0))
+		pick_counts[pid] = int(pick_counts.get(pid, 0)) + 1
+	_check(int(pick_counts.get(5, 0)) == 25, "_pick_target always prefers the isolated alive player", str(pick_counts))
+
+	var saved_dead_order: Variant = ai.get("_dead_order")
+	ai.set("_dead_order", ["tvpm_dead_cole", "tvpm_dead_mira"])
+	var h_types_iso: Dictionary = {}
+	var h_lines_iso: Dictionary = {}
+	var h_ok_iso: bool = true
+	var prev_line: String = ""
+	var repeat_ok: bool = true
+	for _i in range(60):
+		var ha: Dictionary = ai.call("_heuristic_action", state, "timer", {}) as Dictionary
+		var t_s: String = str(ha.get("type", ""))
+		var m_s: String = str(ha.get("mode", ""))
+		var l_s: String = str(ha.get("line", ""))
+		h_types_iso[t_s] = true
+		h_lines_iso[l_s] = true
+		if int(ha.get("target_peer", 0)) != 5 or m_s != "proximity":
+			h_ok_iso = false
+		if t_s == "ambush":
+			if not ambush_lines.has(l_s):
+				h_ok_iso = false
+		elif t_s == "lure":
+			if not lure_lines.has(l_s):
+				h_ok_iso = false
+		else:
+			h_ok_iso = false
+		if l_s == prev_line:
+			repeat_ok = false
+		prev_line = l_s
+	_check(h_ok_iso, "heuristic (isolated): only lure/ambush in proximity with theme lines, target = isolated player")
+	_check(h_types_iso.has("lure") and h_types_iso.has("ambush"), "heuristic mixes lure and ambush for isolated targets", str(h_types_iso.keys()))
+	_check(h_lines_iso.size() >= 6, "heuristic lines vary (>= 6 distinct over 60 picks)", str(h_lines_iso.size()))
+	_check(repeat_ok, "heuristic avoids immediate line repeats")
+
+	var state_group: Dictionary = state.duplicate(true)
+	for p_v in (state_group.get("players", []) as Array):
+		(p_v as Dictionary)["isolated"] = false
+	var h_ok_group: bool = true
+	var seen_modes: Dictionary = {}
+	for _i in range(80):
+		var ha2: Dictionary = ai.call("_heuristic_action", state_group, "timer", {}) as Dictionary
+		var t2: String = str(ha2.get("type", ""))
+		var m2: String = str(ha2.get("mode", ""))
+		var l2: String = str(ha2.get("line", ""))
+		seen_modes[m2] = int(seen_modes.get(m2, 0)) + 1
+		if t2 == "radio_hijack":
+			if m2 != "radio" or not radio_lines.has(l2):
+				h_ok_group = false
+		elif t2 == "speak":
+			if m2 != "proximity" or not lure_lines.has(l2):
+				h_ok_group = false
+		else:
+			h_ok_group = false
+	_check(h_ok_group and int(seen_modes.get("radio", 0)) > 0 and int(seen_modes.get("proximity", 0)) > 0, "heuristic (grouped): radio_hijack/radio or speak/proximity with themed lines", str(seen_modes))
+
+	var live_iso_ok: bool = true
+	var live_iso_lines: Dictionary = {}
+	for _i in range(40):
+		var hl: Dictionary = ai.call("_heuristic_action", state, "live_speech", {"text": "hello"}) as Dictionary
+		var tl: String = str(hl.get("type", ""))
+		var ll: String = str(hl.get("line", ""))
+		live_iso_lines[ll] = true
+		if tl != "lure" or str(hl.get("mode", "")) != "proximity" or not (live_lines.has(ll) or lure_lines.has(ll)):
+			live_iso_ok = false
+	_check(live_iso_ok and live_iso_lines.size() >= 5, "live_speech heuristic (isolated): lure/proximity answering with live-response or lure lines", str(live_iso_lines.size()))
+	var live_grp_ok: bool = true
+	var live_grp_lines: Dictionary = {}
+	for _i in range(40):
+		var hl2: Dictionary = ai.call("_heuristic_action", state_group, "live_speech", {"text": "hello"}) as Dictionary
+		var tl2: String = str(hl2.get("type", ""))
+		var ll2: String = str(hl2.get("line", ""))
+		live_grp_lines[ll2] = true
+		if tl2 != "radio_hijack" or str(hl2.get("mode", "")) != "radio" or not (radio_resp_lines.has(ll2) or radio_lines.has(ll2)):
+			live_grp_ok = false
+	_check(live_grp_ok and live_grp_lines.size() >= 5, "live_speech heuristic (grouped): radio_hijack/radio answering with radio-response or radio lines", str(live_grp_lines.size()))
+
+	# --- _finalize_action: dead-voice preference (most recent), target/mode/duration clamps
+	var state_no_dead: Dictionary = state.duplicate(true)
+	state_no_dead["dead_players"] = []
+	var fin_old_dead: Dictionary = ai.call("_finalize_action", {"type": "lure", "target_peer": 5, "mode": "proximity", "line": "Over here.", "voice_uuid": "tvpm_dead_cole", "duration": 3.0}, state) as Dictionary
+	_check(str(fin_old_dead.get("voice_uuid", "")) == "tvpm_dead_mira", "finalize: most recently dead voice (Mira) wins over LLM-proposed older dead voice", str(fin_old_dead.get("voice_uuid", "")))
+	_check(str(fin_old_dead.get("display_name", "")) == "Mira", "finalize: display_name follows the chosen dead voice owner")
+	var fin_no_dead: Dictionary = ai.call("_finalize_action", {"type": "speak", "target_peer": 5, "mode": "proximity", "line": "Where are you?", "voice_uuid": "tvpm_dead_cole", "duration": 3.0}, state_no_dead) as Dictionary
+	_check(str(fin_no_dead.get("voice_uuid", "")) == "tvpm_alive_kai" and str(fin_no_dead.get("display_name", "")) == "Kai", "finalize: no dead players → voice_uuid/display_name from target")
+	var fin_bad: Dictionary = ai.call("_finalize_action", {"type": "ambush", "target_peer": 999, "mode": "proximity", "line": "Got you.", "duration": 99.0}, state) as Dictionary
+	_check(int(fin_bad.get("target_peer", 0)) == 5 and is_equal_approx(float(fin_bad.get("duration", 0.0)), 5.5), "finalize: invalid target falls back to isolated alive player; duration clamped 5.5", str(fin_bad))
+	_check((ai.call("_finalize_action", {"type": "dance", "target_peer": 5}, state) as Dictionary).is_empty(), "finalize: invalid type rejected")
+	_check((ai.call("_finalize_action", {"type": "silent"}, state) as Dictionary).is_empty(), "finalize: silent is not finalized into a Mimic action")
+	var fin_safe: Dictionary = ai.call("_finalize_action", {"type": "speak", "target_peer": 2, "mode": "weird", "line": "Visit https://x.test", "duration": 0.0}, state) as Dictionary
+	_check(str(fin_safe.get("mode", "")) == "proximity" and str(fin_safe.get("line", "")) == str(lure_lines[0]) and is_equal_approx(float(fin_safe.get("duration", 0.0)), 3.5), "finalize: invalid mode / URL line / zero duration fall back safely", str(fin_safe))
+	ai.set("_dead_order", saved_dead_order)
+
+	# --- _build_llm_messages: bounded, JSON-safe prompt ---------------------------------
+	var big_state: Dictionary = state.duplicate(true)
+	var extra_recent: Array = []
+	for i in range(10):
+		extra_recent.append("spoken words %d %s" % [i, "x".repeat(500)])
+	big_state["recent_speech"] = extra_recent
+	var many_players: Array = []
+	for i in range(20):
+		many_players.append({"peer_id": i + 1, "name": "Name%d" % i, "uuid": "u%d" % i, "position": Vector3(i, 0, 0), "isolated": false, "health": 1.0, "battery": 1.0, "has_walkie": false, "_internal": "drop"})
+	big_state["players"] = many_players
+	var long_ctx: Dictionary = {"text": "z".repeat(2000), "speaker_name": "N".repeat(100), "speaker_uuid": "uuid_x", "radio": true, "position": Vector3(1, 2, 3)}
+	var msgs: Array = ai.call("_build_llm_messages", big_state, "live_speech", long_ctx) as Array
+	_check(msgs.size() == 2 and str((msgs[0] as Dictionary).get("role", "")) == "system" and str((msgs[1] as Dictionary).get("role", "")) == "user", "_build_llm_messages returns system + user messages")
+	var sys_text: String = str((msgs[0] as Dictionary).get("content", ""))
+	var usr_text: String = str((msgs[1] as Dictionary).get("content", ""))
+	_check(sys_text == sys_prompt and sys_text.find("JSON") != -1, "system message uses the strict JSON director prompt")
+	_check(usr_text.find("_mimic_nodes") == -1 and usr_text.find("_internal") == -1, "user message excludes internal node/state keys")
+	var st: Dictionary = _m_state_from_user_content(usr_text)
+	_check(not st.is_empty(), "user message embeds parseable state JSON")
+	var st_players: Array = st.get("players", []) as Array
+	var st_recent: Array = st.get("recent_speech", []) as Array
+	var st_ctx: Dictionary = st.get("live_context", {}) as Dictionary
+	_check(st_players.size() == 12 and (st.get("dead_players", []) as Array).size() == 2 and (st.get("mimics", []) as Array).size() == 1, "prompt bounds players (12) and keeps dead players + mimics", "%d/%d/%d" % [st_players.size(), (st.get("dead_players", []) as Array).size(), (st.get("mimics", []) as Array).size()])
+	_check(st_recent.size() == 4 and str(st_recent[0]).length() <= 300 and str(st_recent[3]).length() <= 300, "prompt bounds recent_speech to 4 entries x 300 chars", "%d / %d" % [st_recent.size(), str(st_recent[0]).length() if st_recent.size() > 0 else -1])
+	_check(str(st_ctx.get("text", "")).length() == 300 and str(st_ctx.get("speaker_name", "")).length() == 32 and bool(st_ctx.get("radio", false)) == true, "prompt bounds live_context text/speaker_name and keeps radio flag", "%d/%d" % [str(st_ctx.get("text", "")).length(), str(st_ctx.get("speaker_name", "")).length()])
+	_check(usr_text.length() < 6000, "prompt user message stays compact", str(usr_text.length()))
+	_suite_markers += 1
+
+
+# ===========================================================================
+# AIDirector mock-HTTP end-to-end (loopback mock server, no external network)
+# ===========================================================================
+
+func _mock_pump(pred: Callable, timeout_sec: float) -> bool:
+	var deadline: int = Time.get_ticks_msec() + int(timeout_sec * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		if bool(pred.call()):
+			return true
+		await process_frame
+	return bool(pred.call())
+
+
+func _mock_wait(sec: float) -> void:
+	var deadline: int = Time.get_ticks_msec() + int(sec * 1000.0)
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+
+
+func _mock_bytes_contain(hay: PackedByteArray, needle_text: String) -> bool:
+	var nd: PackedByteArray = needle_text.to_utf8_buffer()
+	if nd.is_empty() or hay.size() < nd.size():
+		return false
+	var first: int = nd[0]
+	var limit: int = hay.size() - nd.size()
+	for i in range(limit + 1):
+		if hay[i] == first:
+			var ok: bool = true
+			for j in range(1, nd.size()):
+				if hay[i + j] != nd[j]:
+					ok = false
+					break
+			if ok:
+				return true
+	return false
+
+
+func _mock_llm_raw(content: String) -> PackedByteArray:
+	return JSON.stringify({"id": "mock-chatcmpl", "object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}]}).to_utf8_buffer()
+
+
+func _mock_llm_action(action: Dictionary) -> PackedByteArray:
+	return _mock_llm_raw(JSON.stringify(action))
+
+
+func _mock_whisper_body(text: String, segments: Array = []) -> PackedByteArray:
+	var result: Dictionary = {"text": text}
+	if not segments.is_empty():
+		result["segments"] = segments
+	return JSON.stringify({"success": true, "result": result, "errors": [], "messages": []}).to_utf8_buffer()
+
+
+func _mock_parse_json(text: String) -> Variant:
+	var parser: JSON = JSON.new()
+	if parser.parse(text) != OK:
+		return null
+	return parser.data
+
+
+func _m_state_from_user_content(content: String) -> Dictionary:
+	var first_nl: int = content.find("\n")
+	var last_mark: int = content.rfind("\nRespond")
+	if first_nl == -1 or last_mark == -1 or last_mark <= first_nl:
+		return {}
+	var parsed_v: Variant = _mock_parse_json(content.substr(first_nl + 1, last_mark - first_nl - 1))
+	if parsed_v is Dictionary:
+		return parsed_v as Dictionary
+	return {}
+
+
+func _mock_req_json(req: Dictionary) -> Dictionary:
+	var body_v: Variant = req.get("body", null)
+	if not (body_v is PackedByteArray):
+		return {}
+	var parsed_v: Variant = _mock_parse_json((body_v as PackedByteArray).get_string_from_utf8())
+	if parsed_v is Dictionary:
+		return parsed_v as Dictionary
+	return {}
+
+
+func _mock_count_http_requests() -> int:
+	var n: int = 0
+	for c in root.get_children():
+		if c is HTTPRequest:
+			n += 1
+	return n
+
+
+func _has_call(probe: HistoryProbe, arg_index: int, value: Variant) -> bool:
+	for c_v in probe.calls:
+		var c: Array = c_v as Array
+		if arg_index < c.size() and c[arg_index] == value:
+			return true
+	return false
+
+
+func _mock_all_transcribed(vp: Node, ids: Array) -> bool:
+	for id_v in ids:
+		var m: Dictionary = vp.call("get_clip_meta", str(id_v)) as Dictionary
+		if m.is_empty() or not bool(m.get("transcribed", false)):
+			return false
+	return true
+
+
+func _vp_samples(vp: Node, clip_id: String) -> PackedFloat32Array:
+	var v: Variant = vp.call("get_clip_samples", clip_id)
+	if v is PackedFloat32Array:
+		return v as PackedFloat32Array
+	return PackedFloat32Array()
+
+
+func _vp_clip_count(vp: Node, uuid: String) -> int:
+	return (vp.call("get_clips_for_uuid", uuid) as Array).size()
+
+
+func _submit_live_and_find(vp: Node, uuid: String, seen: Dictionary, wav: PackedByteArray, meta: Dictionary) -> Dictionary:
+	vp.call("submit_live_snippet", wav, meta)
+	var found: Dictionary = {}
+	for c_v in (vp.call("get_clips_for_uuid", uuid) as Array):
+		var c: Dictionary = c_v as Dictionary
+		var cid: String = str(c.get("clip_id", ""))
+		if str(c.get("purpose", "")) == "live" and not seen.has(cid):
+			found = c
+			seen[cid] = true
+	return found
+
+
+func _mock_teardown(ctx: Dictionary) -> void:
+	var ai: Node = ctx.get("ai", null)
+	var vp: Node = ctx.get("vp", null)
+	var nm: Node = ctx.get("nm", null)
+	var gs: Node = ctx.get("gs", null)
+	var mock: MockWebServer = ctx.get("mock", null)
+	var watch: NetWatch = ctx.get("watch", null)
+	if vp != null:
+		for pair_v in (ctx.get("vp_connections", []) as Array):
+			var pair: Array = pair_v as Array
+			var cb: Callable = Callable(pair[0], str(pair[1]))
+			if vp.is_connected(str(pair[2]), cb):
+				vp.disconnect(str(pair[2]), cb)
+	if ai != null:
+		for pair_v in (ctx.get("ai_connections", []) as Array):
+			var pair2: Array = pair_v as Array
+			var cb2: Callable = Callable(pair2[0], str(pair2[1]))
+			if ai.is_connected(str(pair2[2]), cb2):
+				ai.disconnect(str(pair2[2]), cb2)
+	for n_v in (ctx.get("nodes", []) as Array):
+		if n_v is Node and is_instance_valid(n_v as Node):
+			var nd: Node = n_v as Node
+			if nd.get_parent() != null:
+				nd.get_parent().remove_child(nd)
+			nd.free()
+	if gs != null:
+		gs.set("phase", ctx.get("gs_phase", "menu"))
+		gs.set("run_active", ctx.get("gs_run", false))
+		gs.set("floor_depth", ctx.get("gs_floor", 0))
+		gs.set("scene_id", ctx.get("gs_scene", "main_menu"))
+		gs.set("player_nodes", ctx.get("gs_pnodes", {}))
+	if nm != null:
+		if bool(nm.call("is_online")):
+			nm.call("leave_game")
+		await process_frame
+		nm.set("_players", ctx.get("players_before", {}))
+	if vp != null:
+		for uuid_v in (ctx.get("cleanup_uuids", []) as Array):
+			_delete_dir_abs(ProjectSettings.globalize_path("user://voice_pool/%s" % str(uuid_v)))
+		vp.set("_local_uuid_override", ctx.get("prev_override", ""))
+		vp.call("_load_manifests_from_disk")
+		var cache_v: Variant = vp.get("_decoded_cache")
+		if cache_v is Dictionary:
+			(cache_v as Dictionary).clear()
+		for k in ["_uploads", "_downloads", "_outbox", "_clip_requests"]:
+			var d_v: Variant = vp.get(k)
+			if d_v is Dictionary:
+				(d_v as Dictionary).clear()
+		vp.set("_pending_uuid", "__mock_reset__")
+		vp.call("_ensure_pending_loaded")
+	if ai != null:
+		(ai.get("_transcribe_queue") as Array).clear()
+		for k2 in ["_transcribe_enqueued", "_transcribe_inflight", "_transcribe_retries", "_live_pending"]:
+			var d2: Variant = ai.get(k2)
+			if d2 is Dictionary:
+				(d2 as Dictionary).clear()
+		(ai.get("_deferred_harvest") as Array).clear()
+		(ai.get("_recent_speech") as Array).clear()
+		(ai.get("_dead_order") as Array).clear()
+		ai.set("_last_action", {})
+		ai.set("_last_line", "")
+		ai.set("_timer_accum", 0.0)
+		ai.set("_was_in_facility", false)
+		ai.set("_director_busy", false)
+		ai.set("whisper_test_url_override", ctx.get("prev_whisper_override", ""))
+		var cfg_abs: String = ProjectSettings.globalize_path(SETTINGS_PATH)
+		if bool(ctx.get("had_cfg", false)):
+			var f: FileAccess = FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
+			if f != null:
+				f.store_string(str(ctx.get("cfg_backup", "")))
+				f.close()
+		elif FileAccess.file_exists(SETTINGS_PATH):
+			DirAccess.remove_absolute(cfg_abs)
+		ai.call("load_settings")
+	if mock != null and is_instance_valid(mock):
+		mock.stop()
+		if mock.get_parent() != null:
+			mock.get_parent().remove_child(mock)
+		mock.free()
+	if watch != null and is_instance_valid(watch):
+		if watch.get_parent() != null:
+			watch.get_parent().remove_child(watch)
+		watch.free()
+
+
+func _test_director_mock_async() -> void:
+	_section("AIDirector mock-HTTP end-to-end (loopback mock server, no external network)")
+	var nm: Node = _get_or_make_autoload("NetworkManager", "res://scripts/autoload/network_manager.gd")
+	var vp: Node = _get_or_make_autoload("VoicePool", "res://scripts/autoload/voice_pool_manager.gd")
+	var ai: Node = _get_or_make_autoload("AIDirector", "res://scripts/autoload/ai_director.gd")
+	var gs: Node = _get_or_make_autoload("GameSession", "res://scripts/core/game_session.gd")
+	if nm == null or vp == null or ai == null or gs == null:
+		print("  [SKIP] AIDirector mock test: autoloads unavailable in this context")
+		_suite_markers += 1
+		return
+	var mock: MockWebServer = MockWebServer.new()
+	mock.name = "_MockWebServer"
+	root.add_child(mock)
+	if not mock.start(18650):
+		print("  [SKIP] AIDirector mock test: no loopback TCP port available for the mock server")
+		root.remove_child(mock)
+		mock.free()
+		_suite_markers += 1
+		return
+	var watch: NetWatch = NetWatch.new()
+	watch.name = "_NetWatch"
+	root.add_child(watch)
+	var ticks: int = int(Time.get_ticks_usec()) & 0xffffff
+	var host_uuid: String = "tvpm_host_%d" % ticks
+	var dead_recent: String = "tvpm_mira_%d" % ticks
+	var dead_older: String = "tvpm_cole_%d" % ticks
+	var alive_dana: String = "tvpm_dana_%d" % ticks
+	var alive_kai: String = "tvpm_kai_%d" % ticks
+	var had_cfg: bool = FileAccess.file_exists(SETTINGS_PATH)
+	var prev_override_v: Variant = vp.get("_local_uuid_override")
+	var prev_whisper_v: Variant = ai.get("whisper_test_url_override")
+	var players_before_v: Variant = nm.get("_players")
+	var ctx: Dictionary = {
+		"nm": nm, "vp": vp, "ai": ai, "gs": gs, "mock": mock, "watch": watch,
+		"had_cfg": had_cfg,
+		"cfg_backup": FileAccess.get_file_as_string(SETTINGS_PATH) if had_cfg else "",
+		"prev_override": prev_override_v if prev_override_v is String else "",
+		"prev_whisper_override": prev_whisper_v if prev_whisper_v is String else "",
+		"players_before": (players_before_v as Dictionary).duplicate(true) if players_before_v is Dictionary else {},
+		"gs_phase": gs.get("phase"), "gs_run": gs.get("run_active"), "gs_floor": gs.get("floor_depth"), "gs_scene": gs.get("scene_id"), "gs_pnodes": gs.get("player_nodes"),
+		"cleanup_uuids": [host_uuid, dead_recent, dead_older, alive_dana, alive_kai],
+		"nodes": [], "vp_connections": [], "ai_connections": [],
+	}
+	# --- world + mock routes + host lobby ------------------------------------------------
+	vp.set("_local_uuid_override", host_uuid)
+	# Isolate in-memory manifests for this test: only the clips created below exist until
+	# _mock_teardown() reloads the user's real manifests from disk again.
+	(vp.get("_manifests") as Dictionary).clear()
+	(vp.get("_clip_index") as Dictionary).clear()
+	var dc_v: Variant = vp.get("_decoded_cache")
+	if dc_v is Dictionary:
+		(dc_v as Dictionary).clear()
+	var hosted: bool = false
+	for p in range(28790, 28840):
+		var hv: Variant = nm.call("host_game", p)
+		if hv is bool and (hv as bool):
+			hosted = true
+			print("  [INFO] mock director test: host port=%d, mock HTTP port=%d" % [p, mock.port])
+			break
+		await process_frame
+	if not hosted:
+		print("  [SKIP] AIDirector mock test: no loopback port available for a local host")
+		await _mock_teardown(ctx)
+		_suite_markers += 1
+		return
+	_check(bool(nm.call("is_host")) and bool(vp.call("is_host")), "host_game started a local host (no clients) for host-only director paths")
+	await process_frame
+	var roster: Dictionary = nm.get("_players") as Dictionary
+	roster[1] = {"peer_id": 1, "uuid": host_uuid, "name": "Host", "suit_color": Color(0.3, 0.5, 0.8), "visor": "standard", "alive": true}
+	roster[2] = {"peer_id": 2, "uuid": alive_dana, "name": "Dana", "suit_color": Color(0.8, 0.4, 0.3), "visor": "standard", "alive": true}
+	roster[3] = {"peer_id": 3, "uuid": dead_recent, "name": "Mira", "suit_color": Color(0.4, 0.7, 0.4), "visor": "split", "alive": true}
+	roster[4] = {"peer_id": 4, "uuid": dead_older, "name": "Cole", "suit_color": Color(0.6, 0.6, 0.2), "visor": "halo", "alive": true}
+	roster[5] = {"peer_id": 5, "uuid": alive_kai, "name": "Kai", "suit_color": Color(0.5, 0.3, 0.7), "visor": "standard", "alive": true}
+	nm.set("_players", roster)
+	var p1: TestPlayer = TestPlayer.new()
+	p1.name = "_MockP1"
+	p1.peer_id = 1
+	root.add_child(p1)
+	p1.global_position = Vector3(0, 0, 0)
+	var p2: TestPlayer = TestPlayer.new()
+	p2.name = "_MockP2"
+	p2.peer_id = 2
+	root.add_child(p2)
+	p2.global_position = Vector3(1, 0, 0)
+	var p5: TestPlayer = TestPlayer.new()
+	p5.name = "_MockP5"
+	p5.peer_id = 5
+	root.add_child(p5)
+	p5.global_position = Vector3(40, 0, 0)
+	var mimic: TestMimic = TestMimic.new()
+	mimic.name = "_MockMimic"
+	mimic.add_to_group("mimics")
+	mimic.mimic_hearing_range = 10.0
+	mimic.copied_uuid = dead_recent
+	mimic.radio_hijack = false
+	mimic.active = true
+	root.add_child(mimic)
+	mimic.global_position = Vector3(0, 0, 0)
+	(ctx["nodes"] as Array).append_array([p1, p2, p5, mimic])
+	gs.set("player_nodes", {1: p1, 2: p2, 5: p5})
+	gs.set("phase", "facility")
+	gs.set("scene_id", "facility")
+	gs.set("floor_depth", 3)
+	gs.set("run_active", false)
+	# Death order: Cole dies first, then Mira (most recent).
+	ai.call("_build_director_state")
+	(roster[4] as Dictionary)["alive"] = false
+	ai.call("_build_director_state")
+	(roster[3] as Dictionary)["alive"] = false
+	var st_dead: Dictionary = ai.call("_build_director_state") as Dictionary
+	_check((ai.get("_dead_order") as Array) == [dead_older, dead_recent], "death order tracked oldest→most recent (Cole then Mira)", str(ai.get("_dead_order")))
+	var st_players: Array = st_dead.get("players", []) as Array
+	_check(st_players.size() == 3 and (st_dead.get("dead_players", []) as Array).size() == 2 and (st_dead.get("mimics", []) as Array).size() == 1, "director state: 3 alive, 2 dead, 1 active Mimic", "%d/%d/%d" % [st_players.size(), (st_dead.get("dead_players", []) as Array).size(), (st_dead.get("mimics", []) as Array).size()])
+	var iso_ok: bool = false
+	for p_v in st_players:
+		if int((p_v as Dictionary).get("peer_id", 0)) == 5:
+			iso_ok = bool((p_v as Dictionary).get("isolated", false))
+	_check(iso_ok, "state marks Kai (40 m away from the others) as isolated")
+
+	var whisper_match: String = "/ai/run/@cf/openai/whisper-large-v3-turbo"
+	mock.set_route(whisper_match, 200, "application/json", _mock_whisper_body("help me i found the power cells", [{"start": 0.0, "end": 0.45, "text": "help me"}, {"start": 0.45, "end": 1.0, "text": "i found the power cells"}]), 250)
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "silent"}), 0)
+	mock.set_route("/synthesize", 200, "audio/wav", _make_wav_bytes(0.4), 0)
+	var tdone_probe: HistoryProbe = HistoryProbe.new()
+	var tfail_probe: HistoryProbe = HistoryProbe.new()
+	var tprobe: HistoryProbe = HistoryProbe.new()
+	ai.connect("transcription_done", Callable(tdone_probe, "on_sig"))
+	ai.connect("transcription_failed", Callable(tfail_probe, "on_sig"))
+	vp.connect("clip_transcribed", Callable(tprobe, "on_sig"))
+	(ctx["ai_connections"] as Array).append_array([[tdone_probe, "on_sig", "transcription_done"], [tfail_probe, "on_sig", "transcription_failed"]])
+	(ctx["vp_connections"] as Array).append([tprobe, "on_sig", "clip_transcribed"])
+	ai.set("whisper_test_url_override", "http://127.0.0.1:%d" % mock.port)
+	var saved_ok: bool = bool(ai.call("save_settings", {
+		"cloudflare_account_id": "acc_mock_1", "cloudflare_api_token": "tok_mock_1", "whisper_enabled": true,
+		"llm_endpoint_url": "http://127.0.0.1:%d/v1" % mock.port, "llm_api_key": "llm_key_mock", "llm_model": "mock-model", "llm_enabled": true,
+		"tts_provider": "local_http", "tts_url": "http://127.0.0.1:%d" % mock.port, "tts_api_key": "", "tts_model": "f5-tts", "tts_timeout_sec": 12.0,
+		"director_enabled": true, "director_interval_sec": 3.0,
+	}))
+	_check(saved_ok and bool(ai.call("is_whisper_configured")) and bool(ai.call("is_llm_configured")), "mock director settings saved (Whisper + LLM + TTS endpoints on loopback mock)")
+
+	# ======================= A. Whisper transcription + queue ============================
+	var cal: Dictionary = vp.call("register_calibration_clip", _make_samples(0.5, 190.0)) as Dictionary
+	var cal_id: String = str(cal.get("clip_id", ""))
+	var cal_done: bool = await _mock_pump(func() -> bool: return bool((vp.call("get_clip_meta", cal_id) as Dictionary).get("transcribed", false)), 4.0)
+	var cal_meta: Dictionary = vp.call("get_clip_meta", cal_id) as Dictionary
+	_check(cal_done and str(cal_meta.get("text", "")) == "help me i found the power cells" and (cal_meta.get("segments", []) as Array).size() == 2 and bool(cal_meta.get("transcribed", false)), "calibration clip queued → transcribed through mock Whisper with segments", str(cal_meta.get("text", "")))
+	var cal_segs: Array = cal_meta.get("segments", []) as Array
+	if cal_segs.size() == 2:
+		var s0: Dictionary = cal_segs[0] as Dictionary
+		var s1: Dictionary = cal_segs[1] as Dictionary
+		_check(is_equal_approx(float(s0.get("start", -1.0)), 0.0) and is_equal_approx(float(s0.get("end", -1.0)), 0.45) and str(s1.get("text", "")) == "i found the power cells", "Whisper segment timing/text preserved (start/end/text)", str(cal_segs))
+	_check(FileAccess.file_exists("user://voice_pool/%s/manifest.json" % host_uuid) and FileAccess.get_file_as_string("user://voice_pool/%s/manifest.json" % host_uuid).find("help me i found the power cells") != -1, "transcript persisted to manifest.json on disk")
+	_check(_has_call(tdone_probe, 0, cal_id) and _has_call(tdone_probe, 1, true), "transcription_done(cal_id, true) emitted")
+	_check(_has_call(tprobe, 0, cal_id) and _has_call(tprobe, 1, "help me i found the power cells"), "clip_transcribed carries clip id + transcript text")
+	var wreq: Dictionary = mock.last(whisper_match)
+	var wheaders: Dictionary = wreq.get("headers", {}) as Dictionary
+	_check(str(wreq.get("method", "")) == "POST" and str(wreq.get("path", "")) == "/client/v4/accounts/acc_mock_1/ai/run/@cf/openai/whisper-large-v3-turbo", "Whisper POST hits the exact Cloudflare account path (mock origin)", str(wreq.get("path", "")))
+	_check(str(wheaders.get("authorization", "")) == "Bearer tok_mock_1", "Whisper Authorization: Bearer <token> header sent", str(wheaders.get("authorization", "")))
+	var wct: String = str(wheaders.get("content-type", ""))
+	_check(wct.begins_with("multipart/form-data; boundary=") and wct.length() > 40, "Whisper multipart Content-Type with boundary", wct)
+	var wbody: PackedByteArray = wreq.get("body", PackedByteArray()) as PackedByteArray
+	var wboundary: String = wct.substr(wct.find("boundary=") + 9)
+	_check(_mock_bytes_contain(wbody, "--" + wboundary + "\r\n") and _mock_bytes_contain(wbody, "--" + wboundary + "--\r\n"), "Whisper multipart body uses the declared boundary")
+	_check(_mock_bytes_contain(wbody, "Content-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF"), "Whisper multipart file field clip.wav (audio/wav) with raw WAV bytes")
+	_check(_mock_bytes_contain(wbody, "Content-Disposition: form-data; name=\"task\"\r\n\r\ntranscribe\r\n") and _mock_bytes_contain(wbody, "Content-Disposition: form-data; name=\"vad_filter\"\r\n\r\ntrue\r\n"), "Whisper multipart includes task=transcribe and vad_filter=true")
+
+	# Queue: 3 clips created in one frame → at most 2 Whisper requests in flight.
+	mock.set_route(whisper_match, 200, "application/json", _mock_whisper_body("help me i found the power cells", [{"start": 0.0, "end": 0.45, "text": "help me"}, {"start": 0.45, "end": 0.5, "text": "i found the power cells"}]), 400)
+	await _mock_pump(func() -> bool: return mock.held == 0, 1.0)
+	mock.max_held = 0
+	var whisper_before: int = mock.count(whisper_match)
+	var qids: Array = []
+	for i in range(3):
+		var qm: Dictionary = vp.call("add_local_clip", _make_samples(0.3, 180.0 + float(i) * 15.0), {"purpose": "manual"}, "immediate") as Dictionary
+		qids.append(str(qm.get("clip_id", "")))
+	ai.call("queue_transcription", str(qids[0]))  # duplicate while queued/in-flight → must be ignored
+	var q_done: bool = await _mock_pump(Callable(self, "_mock_all_transcribed").bind(vp, qids), 5.0)
+	_check(q_done, "3 clips queued in one frame all transcribed by mock Whisper", str(qids))
+	_check(mock.max_held == 2, "transcription queue keeps at most 2 Whisper requests in flight", str(mock.max_held))
+	_check(mock.count(whisper_match) == whisper_before + 3, "duplicate queue_transcription ignored (exactly 3 Whisper requests)", "%d → %d" % [whisper_before, mock.count(whisper_match)])
+	_check((ai.get("_transcribe_inflight") as Dictionary).is_empty() and (ai.get("_transcribe_queue") as Array).is_empty() and (ai.get("_transcribe_enqueued") as Dictionary).is_empty(), "transcription queue drained after batch")
+
+	# Whisper HTTP 500: retried once after ~1 s, then graceful failure.
+	mock.set_route(whisper_match, 500, "application/json", JSON.stringify({"success": false, "errors": [{"message": "mock upstream error"}]}).to_utf8_buffer(), 0)
+	var whisper_before_500: int = mock.count(whisper_match)
+	var tfail_before: int = tfail_probe.calls.size()
+	var fail_clip: Dictionary = vp.call("add_local_clip", _make_samples(0.3, 210.0), {"purpose": "manual"}, "immediate") as Dictionary
+	var fail_id: String = str(fail_clip.get("clip_id", ""))
+	var failed_seen: bool = await _mock_pump(func() -> bool: return _has_call(tfail_probe, 0, fail_id), 4.0)
+	var fail_meta: Dictionary = vp.call("get_clip_meta", fail_id) as Dictionary
+	_check(failed_seen and tfail_probe.calls.size() == tfail_before + 1 and not bool(fail_meta.get("transcribed", true)), "Whisper HTTP 500 → transcription_failed emitted, clip stays untranscribed")
+	_check(mock.count(whisper_match) == whisper_before_500 + 2, "Whisper HTTP error retried exactly once (2 requests total)", "%d → %d" % [whisper_before_500, mock.count(whisper_match)])
+	_check(_has_call(tdone_probe, 0, fail_id) and _has_call(tdone_probe, 1, false), "transcription_done(clip_id, false) emitted after retry exhaustion")
+	_check(not (ai.get("_transcribe_enqueued") as Dictionary).has(fail_id) and (ai.get("_transcribe_inflight") as Dictionary).is_empty(), "queue clean after retry exhaustion")
+	mock.set_route(whisper_match, 200, "application/json", _mock_whisper_body("come out come out", [{"start": 0.0, "end": 0.5, "text": "come out"}, {"start": 0.5, "end": 1.0, "text": "come out"}]), 0)
+
+	# ======================= B. LLM decision + hybrid voice pipeline ======================
+	# B1: LLM action with a new line → coverage 0 → TTS mock WAV → generated clip (+0.35 s grace).
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "lure", "target_peer": 5, "mode": "proximity", "line": "the lights are lying to you", "voice_uuid": dead_older, "duration": 3.0, "extra_hint": "ignore me"}), 0)
+	var llm_before_1: int = mock.count("/chat/completions")
+	var tts_before_1: int = mock.count("/synthesize")
+	var acts_b1: int = mimic.actions.size()
+	var t1: int = Time.get_ticks_msec()
+	ai.call("request_director_action", "timer", {})
+	var b1_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_b1 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var dt_tts: int = Time.get_ticks_msec() - t1
+	_check(b1_done and mimic.actions.size() == acts_b1 + 1, "LLM action delivered to Mimic (TTS success path)", str(mimic.actions.size()))
+	var act1: Dictionary = (mimic.actions[acts_b1] as Dictionary).get("action", {}) as Dictionary if b1_done else {}
+	var clip1: String = str(act1.get("clip_id", ""))
+	_check(str(act1.get("type", "")) == "lure" and int(act1.get("target_peer", 0)) == 5 and str(act1.get("mode", "")) == "proximity" and is_equal_approx(float(act1.get("duration", 0.0)), 3.0), "LLM action validated/forwarded (type/target/mode/duration)", str(act1))
+	_check(str(act1.get("line", "")) == "the lights are lying to you" and str(act1.get("voice_uuid", "")) == dead_recent and str(act1.get("display_name", "")) == "Mira", "LLM line kept; voice overridden to most recent dead voice (Mira) + display_name", str(act1.get("voice_uuid", "")))
+	_check(not act1.has("extra_hint"), "unknown LLM keys are not forwarded to the Mimic")
+	_check(dt_tts >= 340 and dt_tts < 2500, "generated clip waits ~0.35 s grace before Mimic delivery", "%d ms" % dt_tts)
+	_check(mock.count("/chat/completions") == llm_before_1 + 1 and mock.count("/synthesize") == tts_before_1 + 1, "one LLM request + one TTS request for B1")
+	var llm_req: Dictionary = mock.last("/chat/completions")
+	var llm_headers: Dictionary = llm_req.get("headers", {}) as Dictionary
+	_check(str(llm_req.get("method", "")) == "POST" and str(llm_req.get("path", "")) == "/v1/chat/completions" and str(llm_headers.get("authorization", "")) == "Bearer llm_key_mock", "LLM POST /v1/chat/completions with Bearer key", str(llm_req.get("path", "")))
+	var llm_body: Dictionary = _mock_req_json(llm_req)
+	_check(str(llm_body.get("model", "")) == "mock-model" and is_equal_approx(float(llm_body.get("temperature", 0.0)), 0.8) and int(llm_body.get("max_tokens", 0)) == 300, "LLM body model/temperature 0.8/max_tokens 300", str(llm_body.keys()))
+	var llm_msgs: Array = llm_body.get("messages", []) as Array
+	_check(llm_msgs.size() == 2 and str((llm_msgs[0] as Dictionary).get("role", "")) == "system" and str((llm_msgs[1] as Dictionary).get("role", "")) == "user", "LLM request carries system + user messages")
+	var llm_user: String = str((llm_msgs[1] as Dictionary).get("content", "")) if llm_msgs.size() >= 2 else ""
+	var llm_state: Dictionary = _m_state_from_user_content(llm_user)
+	_check((llm_state.get("players", []) as Array).size() == 3 and (llm_state.get("dead_players", []) as Array).size() == 2 and (llm_state.get("mimics", []) as Array).size() == 1 and int(llm_state.get("floor", 0)) == 3, "LLM user state: floor 3, 3 alive, 2 dead, 1 mimic", str(llm_state.keys()))
+	_check(llm_user.find("Kai") != -1 and llm_user.find("Mira") != -1 and llm_user.find("_mimic_nodes") == -1, "LLM prompt includes roster names and excludes internal keys")
+	var tts_req: Dictionary = mock.last("/synthesize")
+	_check(str(tts_req.get("path", "")) == "/synthesize" and not (tts_req.get("headers", {}) as Dictionary).has("authorization"), "local_http TTS POST /synthesize without Authorization when key empty")
+	var tts_body: Dictionary = _mock_req_json(tts_req)
+	_check(str(tts_body.get("text", "")) == "the lights are lying to you" and str(tts_body.get("voice_id", "")) == dead_recent and str(tts_body.get("format", "")) == "wav", "TTS request body: text, voice_id = dead voice, format wav", str(tts_body.keys()))
+	var clip1_meta: Dictionary = vp.call("get_clip_meta", clip1) as Dictionary
+	_check(clip1 != "" and str(clip1_meta.get("uuid", "")) == dead_recent and str(clip1_meta.get("source", "")) == "generated" and str(clip1_meta.get("purpose", "")) == "generated" and str(clip1_meta.get("text", "")) == "the lights are lying to you" and bool(clip1_meta.get("transcribed", false)), "TTS clip persisted permanently (source generated, purpose generated, text, dead uuid)", str(clip1_meta.get("source", "")))
+	_check((clip1_meta.get("segments", []) as Array).size() == 6 and is_equal_approx(float(clip1_meta.get("duration", 0.0)), 0.4), "generated clip has 6 synthetic word segments over 0.4 s", "%d segs / %.2f s" % [(clip1_meta.get("segments", []) as Array).size(), float(clip1_meta.get("duration", 0.0))])
+	_check(FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [dead_recent, clip1]) and _vp_samples(vp, clip1).size() == 6400, "generated TTS clip WAV stored + decodes to 6400 samples", str(_vp_samples(vp, clip1).size()))
+	_check(FileAccess.file_exists("user://voice_pool/%s/manifest.json" % dead_recent) and FileAccess.get_file_as_string("user://voice_pool/%s/manifest.json" % dead_recent).find(clip1) != -1, "generated clip listed in dead-voice manifest.json")
+	var last_a1: Dictionary = ai.call("get_last_action") as Dictionary
+	_check(str(last_a1.get("clip_id", "")) == clip1 and int(last_a1.get("target_peer", 0)) == 5, "get_last_action returns the delivered action")
+
+	# B2: exact pooled transcript → full_clip_id reuse, no TTS, no grace delay.
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "lure", "target_peer": 5, "mode": "proximity", "line": "The lights are lying to you!", "voice_uuid": alive_kai, "duration": 3.0}), 0)
+	var acts_b2: int = mimic.actions.size()
+	var tts_before_2: int = mock.count("/synthesize")
+	var t2: int = Time.get_ticks_msec()
+	ai.call("request_director_action", "timer", {})
+	var b2_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_b2 + 1 and not bool(ai.get("_director_busy")), 4.0)
+	var dt_reuse: int = Time.get_ticks_msec() - t2
+	var act2: Dictionary = (mimic.actions[acts_b2] as Dictionary).get("action", {}) as Dictionary if b2_done else {}
+	_check(b2_done and str(act2.get("clip_id", "")) == clip1 and dt_reuse < 300, "pooled transcript exact match reuses existing clip instantly (no grace delay)", "clip=%s dt=%d ms" % [str(act2.get("clip_id", "")), dt_reuse])
+	_check(mock.count("/synthesize") == tts_before_2 and _vp_clip_count(vp, dead_recent) == 1, "full-clip reuse makes no TTS call and creates no new clip")
+	_check(str(act2.get("voice_uuid", "")) == dead_recent and str(act2.get("display_name", "")) == "Mira", "full-clip reuse keeps most recent dead voice (not target/LLM voice)")
+
+	# B3: reordered words (not a transcript substring) → AudioSplicer word splice creates a clip.
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "ambush", "target_peer": 5, "mode": "proximity", "line": "lying lights are the", "voice_uuid": dead_recent, "duration": 2.5}), 0)
+	var acts_b3: int = mimic.actions.size()
+	var tts_before_3: int = mock.count("/synthesize")
+	var t3: int = Time.get_ticks_msec()
+	ai.call("request_director_action", "timer", {})
+	var b3_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_b3 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var dt_splice: int = Time.get_ticks_msec() - t3
+	var act3: Dictionary = (mimic.actions[acts_b3] as Dictionary).get("action", {}) as Dictionary if b3_done else {}
+	var clip2: String = str(act3.get("clip_id", ""))
+	var clip2_meta: Dictionary = vp.call("get_clip_meta", clip2) as Dictionary
+	_check(b3_done and clip2 != "" and clip2 != clip1 and mock.count("/synthesize") == tts_before_3, "word splice creates a new clip without TTS", "clip=%s tts_delta=%d" % [clip2, mock.count("/synthesize") - tts_before_3])
+	_check(str(clip2_meta.get("source", "")) == "spliced" and str(clip2_meta.get("purpose", "")) == "generated" and str(clip2_meta.get("uuid", "")) == dead_recent and str(clip2_meta.get("text", "")) == "lying lights are the" and (clip2_meta.get("segments", []) as Array).size() == 4, "spliced clip metadata: source spliced, purpose generated, text, 4 synthetic segments", str(clip2_meta.get("source", "")))
+	_check(dt_splice >= 340 and dt_splice < 2500, "spliced clip also waits ~0.35 s grace before Mimic delivery", "%d ms" % dt_splice)
+	_check(str(act3.get("type", "")) == "ambush" and is_equal_approx(float(act3.get("duration", 0.0)), 2.5) and _vp_samples(vp, clip2).size() >= 4 * 960 + 3 * 640, "spliced clip audio has >= 4 min-length words + 3 gaps", str(_vp_samples(vp, clip2).size()))
+
+	# B4: coverage 0 → TTS fallback creates another generated clip.
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "speak", "target_peer": 2, "mode": "proximity", "line": "xylophone zebra quantum", "duration": 3.0}), 0)
+	var acts_b4: int = mimic.actions.size()
+	var tts_before_4: int = mock.count("/synthesize")
+	ai.call("request_director_action", "timer", {})
+	var b4_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_b4 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var act4: Dictionary = (mimic.actions[acts_b4] as Dictionary).get("action", {}) as Dictionary if b4_done else {}
+	var clip3: String = str(act4.get("clip_id", ""))
+	var clip3_meta: Dictionary = vp.call("get_clip_meta", clip3) as Dictionary
+	_check(b4_done and clip3 != "" and clip3 != clip1 and clip3 != clip2 and mock.count("/synthesize") == tts_before_4 + 1, "coverage < 0.6 falls back to TTS and persists a new clip")
+	_check(str(clip3_meta.get("source", "")) == "generated" and str(clip3_meta.get("text", "")) == "xylophone zebra quantum" and str(clip3_meta.get("uuid", "")) == dead_recent, "TTS fallback clip stored as generated with line text under dead voice uuid")
+
+	# B5: TTS endpoint refused → fast-fail → subtitle-only action (clip_id "") well under timeout.
+	var closed_tts: int = _reserve_then_close_port()
+	_check(closed_tts > 0, "reserved closed loopback port for the refused-TTS action", str(closed_tts))
+	ai.call("save_settings", {"tts_url": "http://127.0.0.1:%d" % closed_tts})
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "radio_hijack", "target_peer": 2, "mode": "radio", "line": "midnight corridor whispers", "duration": 3.5}), 0)
+	var acts_b5: int = mimic.actions.size()
+	var tts_before_5: int = mock.count("/synthesize")
+	var clips_before_5: int = _vp_clip_count(vp, dead_recent)
+	var t5: int = Time.get_ticks_msec()
+	ai.call("request_director_action", "timer", {})
+	var b5_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_b5 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var dt_refused: int = Time.get_ticks_msec() - t5
+	var act5: Dictionary = (mimic.actions[acts_b5] as Dictionary).get("action", {}) as Dictionary if b5_done else {}
+	_check(b5_done and str(act5.get("clip_id", "")) == "" and str(act5.get("line", "")) == "midnight corridor whispers", "refused TTS → subtitle-only action with clip_id \"\" and full line", str(act5.get("clip_id", "")))
+	_check(dt_refused < 1500, "refused TTS fast-fails the whole director action (< 1.5 s, not the 12 s timeout)", "%d ms" % dt_refused)
+	_check(mock.count("/synthesize") == tts_before_5 and _vp_clip_count(vp, dead_recent) == clips_before_5, "refused TTS creates no clip and hits the mock TTS zero times")
+	_check(str(act5.get("mode", "")) == "radio" and str(act5.get("type", "")) == "radio_hijack" and str(act5.get("display_name", "")) == "Mira", "subtitle-only action keeps type/mode/display_name")
+	ai.call("save_settings", {"tts_url": "http://127.0.0.1:%d" % mock.port})
+
+	# B6: overlapping triggers → one LLM request at a time; LLM "silent" → no Mimic action.
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_raw(JSON.stringify({"type": "silent"})), 300)
+	var llm_before_6: int = mock.count("/chat/completions")
+	var acts_b6: int = mimic.actions.size()
+	ai.call("request_director_action", "timer", {})
+	ai.call("request_director_action", "timer", {})
+	ai.call("request_director_action", "live_speech", {"text": "overlap"})
+	var b6_done: bool = await _mock_pump(func() -> bool: return not bool(ai.get("_director_busy")) and mock.count("/chat/completions") > llm_before_6, 4.0)
+	await _mock_wait(0.15)
+	_check(b6_done and mock.count("/chat/completions") == llm_before_6 + 1, "overlapping triggers issue exactly one LLM request (no overlap)", "%d → %d" % [llm_before_6, mock.count("/chat/completions")])
+	_check(mimic.actions.size() == acts_b6, "LLM {\"type\":\"silent\"} produces no Mimic action")
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_raw(JSON.stringify({"type": "silent"})), 0)
+
+	# B7: LLM returns non-JSON prose → heuristic fallback.
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_raw("I cannot output JSON right now, sorry!"), 0)
+	var llm_before_7: int = mock.count("/chat/completions")
+	var acts_b7: int = mimic.actions.size()
+	ai.call("request_director_action", "timer", {})
+	var b7_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_b7 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var act7: Dictionary = (mimic.actions[acts_b7] as Dictionary).get("action", {}) as Dictionary if b7_done else {}
+	_check(b7_done and mock.count("/chat/completions") == llm_before_7 + 1, "invalid LLM reply still yields a delivered fallback action")
+	_check(["speak", "lure", "ambush", "radio_hijack"].has(str(act7.get("type", ""))) and int(act7.get("target_peer", 0)) == 5 and str(act7.get("voice_uuid", "")) == dead_recent and str(act7.get("display_name", "")) == "Mira", "heuristic fallback picks isolated player (Kai) + most recent dead voice (Mira)", str(act7))
+	var act7_line: String = str(act7.get("line", ""))
+	_check(act7_line != "" and act7_line.split(" ", false).size() <= 16 and act7_line.length() <= 160, "heuristic fallback line is a bounded in-theme line", act7_line)
+
+	# B8: LLM HTTP 500 → heuristic fallback.
+	mock.set_route("/chat/completions", 500, "application/json", JSON.stringify({"error": {"message": "mock upstream failure"}}).to_utf8_buffer(), 0)
+	var llm_before_8: int = mock.count("/chat/completions")
+	var acts_b8: int = mimic.actions.size()
+	ai.call("request_director_action", "timer", {})
+	var b8_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_b8 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var act8: Dictionary = (mimic.actions[acts_b8] as Dictionary).get("action", {}) as Dictionary if b8_done else {}
+	_check(b8_done and mock.count("/chat/completions") == llm_before_8 + 1 and int(act8.get("target_peer", 0)) == 5 and str(act8.get("voice_uuid", "")) == dead_recent, "LLM HTTP 500 → heuristic fallback delivered (isolated target + dead voice)", str(act8))
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "silent"}), 0)
+
+	# ======================= C. Live gating recheck =====================================
+	var live_gate_action: Dictionary = {"type": "radio_hijack", "target_peer": 2, "mode": "radio", "line": "the lights are lying to you", "duration": 3.0}
+	mock.set_route(whisper_match, 200, "application/json", _mock_whisper_body("come out come out", [{"start": 0.0, "end": 0.15, "text": "come out"}, {"start": 0.15, "end": 0.3, "text": "come out"}]), 0)
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action(live_gate_action), 0)
+	var live_seen: Dictionary = {}
+	# C1: far snippet, radio=false, no hijack → not gated → deferred, no live response.
+	var whisper_before_c1: int = mock.count(whisper_match)
+	var live1: Dictionary = _submit_live_and_find(vp, host_uuid, live_seen, _make_wav_bytes(0.3), {"purpose": "live", "speaker_uuid": host_uuid, "speaker_name": "Host", "radio": false, "position": Vector3(30, 0, 30)})
+	var c1_id: String = str(live1.get("clip_id", ""))
+	_check(c1_id != "" and str(live1.get("purpose", "")) == "live" and str(live1.get("text", "")) == "" and not bool(live1.get("transcribed", true)), "live snippet saved as untranscribed live clip", c1_id)
+	var c1_leak: bool = false
+	for rk in ["radio", "position", "speaker_name", "speaker_uuid"]:
+		if live1.has(rk):
+			c1_leak = true
+	_check(not c1_leak, "host strips runtime gating meta before persisting live clip", str(live1.keys()))
+	var llm_before_c1: int = mock.count("/chat/completions")
+	var acts_before_c1: int = mimic.actions.size()
+	await _mock_wait(0.5)
+	_check(mimic.actions.size() == acts_before_c1 and mock.count("/chat/completions") == llm_before_c1 and mock.count(whisper_match) == whisper_before_c1, "far snippet (30,30) from a Mimic with 10 m hearing → no live response, no transcription")
+	_check((ai.get("_deferred_harvest") as Array).has(c1_id) and not (ai.get("_live_pending") as Dictionary).has(c1_id), "non-gated live clip deferred to Airlock harvest", str(ai.get("_deferred_harvest")))
+
+	# C2: near snippet (3 m) → gated live → Whisper → live director action.
+	var whisper_before_c2: int = mock.count(whisper_match)
+	var llm_before_c2: int = mock.count("/chat/completions")
+	var acts_before_c2: int = mimic.actions.size()
+	var live2: Dictionary = _submit_live_and_find(vp, host_uuid, live_seen, _make_wav_bytes(0.3), {"purpose": "live", "speaker_uuid": host_uuid, "speaker_name": "Host", "radio": false, "position": Vector3(3, 0, 0)})
+	var c2_id: String = str(live2.get("clip_id", ""))
+	var c2_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_before_c2 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var c2_meta: Dictionary = vp.call("get_clip_meta", c2_id) as Dictionary
+	_check(c2_done and c2_id != "" and c2_id != c1_id, "near snippet (3 m from active Mimic) is gated live and drives a director action")
+	_check(str(c2_meta.get("text", "")) == "come out come out" and bool(c2_meta.get("transcribed", false)) and (c2_meta.get("segments", []) as Array).size() == 2, "gated live clip transcribed through mock Whisper (2 segments)", str(c2_meta.get("text", "")))
+	_check(mock.count(whisper_match) == whisper_before_c2 + 1 and mock.count("/chat/completions") == llm_before_c2 + 1, "one Whisper request + one LLM request for the gated live snippet")
+	_check(not (ai.get("_deferred_harvest") as Array).has(c2_id) and not (ai.get("_live_pending") as Dictionary).has(c2_id), "gated live clip leaves pending/deferred state after handling")
+	var llm_body_c2: Dictionary = _mock_req_json(mock.last("/chat/completions"))
+	var msgs_c2: Array = llm_body_c2.get("messages", []) as Array
+	var state_c2: Dictionary = _m_state_from_user_content(str((msgs_c2[1] as Dictionary).get("content", ""))) if msgs_c2.size() >= 2 else {}
+	var ctx_c2: Dictionary = state_c2.get("live_context", {}) as Dictionary
+	var recent_c2: Array = state_c2.get("recent_speech", []) as Array
+	_check(str(state_c2.get("trigger", "")) == "live_speech" and str(ctx_c2.get("text", "")) == "come out come out" and bool(ctx_c2.get("radio", false)) == false and str(ctx_c2.get("speaker_name", "")) == "Host", "LLM live context carries transcript, radio=false, speaker name, trigger=live_speech", str(ctx_c2))
+	_check(recent_c2.size() >= 1 and str(recent_c2[recent_c2.size() - 1]) == "come out come out", "recent_speech records the live transcript", str(recent_c2))
+	var act_c2: Dictionary = (mimic.actions[acts_before_c2] as Dictionary).get("action", {}) as Dictionary
+	_check(str(act_c2.get("clip_id", "")) == clip1 and str(act_c2.get("voice_uuid", "")) == dead_recent, "live-driven action reuses pooled clip + most recent dead voice", str(act_c2.get("clip_id", "")))
+
+	# C3: radio PTT + hijacking Mimic → gated live regardless of distance.
+	mimic.radio_hijack = true
+	mock.set_route(whisper_match, 200, "application/json", _mock_whisper_body("anyone out there", [{"start": 0.0, "end": 1.0, "text": "anyone out there"}]), 0)
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "radio_hijack", "target_peer": 2, "mode": "radio", "line": "the lights are lying to you", "duration": 3.5}), 0)
+	var whisper_before_c3: int = mock.count(whisper_match)
+	var llm_before_c3: int = mock.count("/chat/completions")
+	var acts_before_c3: int = mimic.actions.size()
+	var live3: Dictionary = _submit_live_and_find(vp, host_uuid, live_seen, _make_wav_bytes(0.3), {"purpose": "live", "speaker_uuid": host_uuid, "speaker_name": "Host", "radio": true, "position": Vector3(500, 0, 500)})
+	var c3_id: String = str(live3.get("clip_id", ""))
+	var c3_done: bool = await _mock_pump(func() -> bool: return mimic.actions.size() >= acts_before_c3 + 1 and not bool(ai.get("_director_busy")), 5.0)
+	var c3_meta: Dictionary = vp.call("get_clip_meta", c3_id) as Dictionary
+	var llm_body_c3: Dictionary = _mock_req_json(mock.last("/chat/completions"))
+	var msgs_c3: Array = llm_body_c3.get("messages", []) as Array
+	var state_c3: Dictionary = _m_state_from_user_content(str((msgs_c3[1] as Dictionary).get("content", ""))) if msgs_c3.size() >= 2 else {}
+	var ctx_c3: Dictionary = state_c3.get("live_context", {}) as Dictionary
+	_check(c3_done and mock.count(whisper_match) == whisper_before_c3 + 1 and mock.count("/chat/completions") == llm_before_c3 + 1 and str(c3_meta.get("text", "")) == "anyone out there", "radio snippet + hijacking Mimic is gated live even 700 m away (transcribed)")
+	_check(bool(ctx_c3.get("radio", false)) == true and str(ctx_c3.get("text", "")) == "anyone out there" and str(state_c3.get("trigger", "")) == "live_speech", "LLM live context marks radio=true with the radio transcript", str(ctx_c3))
+	var act_c3: Dictionary = (mimic.actions[acts_before_c3] as Dictionary).get("action", {}) as Dictionary
+	_check(str(act_c3.get("mode", "")) == "radio" and str(act_c3.get("voice_uuid", "")) == dead_recent and str(act_c3.get("display_name", "")) == "Mira", "radio-hijack action delivered with dead voice + radio mode", str(act_c3))
+
+	# C4: radio=false (walkie off / no PTT) far snippet is NOT gated even while a Mimic hijacks.
+	var whisper_before_c4: int = mock.count(whisper_match)
+	var llm_before_c4: int = mock.count("/chat/completions")
+	var acts_before_c4: int = mimic.actions.size()
+	var live4: Dictionary = _submit_live_and_find(vp, host_uuid, live_seen, _make_wav_bytes(0.3), {"purpose": "live", "speaker_uuid": host_uuid, "speaker_name": "Host", "radio": false, "position": Vector3(500, 0, 500)})
+	var c4_id: String = str(live4.get("clip_id", ""))
+	await _mock_wait(0.5)
+	_check(mimic.actions.size() == acts_before_c4 and mock.count("/chat/completions") == llm_before_c4 and mock.count(whisper_match) == whisper_before_c4, "radio=false (walkie off / no PTT) far snippet is not gated even while a Mimic hijacks the radio")
+	_check((ai.get("_deferred_harvest") as Array).has(c4_id) and not bool((vp.call("get_clip_meta", c4_id) as Dictionary).get("transcribed", true)), "radio=false far snippet stays untranscribed and deferred")
+
+	# C5: inactive Mimic gates nothing; restore mimic, check deferred set.
+	mimic.active = false
+	var whisper_before_c5: int = mock.count(whisper_match)
+	var acts_before_c5: int = mimic.actions.size()
+	var live5: Dictionary = _submit_live_and_find(vp, host_uuid, live_seen, _make_wav_bytes(0.3), {"purpose": "live", "speaker_uuid": host_uuid, "speaker_name": "Host", "radio": true, "position": Vector3(1, 0, 0)})
+	var c5_id: String = str(live5.get("clip_id", ""))
+	await _mock_wait(0.5)
+	_check(mimic.actions.size() == acts_before_c5 and mock.count(whisper_match) == whisper_before_c5 and (ai.get("_deferred_harvest") as Array).has(c5_id), "inactive Mimic gates nothing (radio=true, 1 m away) → deferred")
+	mimic.active = true
+	mimic.radio_hijack = false
+	var deferred_now: Array = ai.get("_deferred_harvest") as Array
+	_check(deferred_now.size() == 3 and deferred_now.has(c1_id) and deferred_now.has(c4_id) and deferred_now.has(c5_id) and not deferred_now.has(c2_id) and not deferred_now.has(c3_id), "deferred harvest holds exactly the 3 non-gated live clips", str(deferred_now))
+
+	# ======================= D. Airlock deferred-harvest batch transcription ===========
+	mock.set_route(whisper_match, 200, "application/json", _mock_whisper_body("airlock batch transcript", [{"start": 0.0, "end": 0.5, "text": "airlock batch transcript"}]), 0)
+	var pend: Dictionary = vp.call("stage_harvest_clip", _make_samples(0.3, 150.0), {"speaker_name": "Host"}) as Dictionary
+	var pend_id: String = str(pend.get("clip_id", ""))
+	_check(pend_id != "" and int(vp.call("get_pending_count")) == 1, "pending harvest clip staged before the Airlock")
+	var eligible_ids: Array = []
+	for c_v in (vp.call("get_all_clips") as Array):
+		var c: Dictionary = c_v as Dictionary
+		if not bool(c.get("transcribed", false)) and ["calibration", "live", "harvest", "manual"].has(str(c.get("purpose", ""))):
+			eligible_ids.append(str(c.get("clip_id", "")))
+	_check(eligible_ids.size() == 4, "4 untranscribed eligible clips before Airlock (3 deferred live + 1 failed-Whisper clip)", str(eligible_ids.size()))
+	var whisper_before_air: int = mock.count(whisper_match)
+	var acts_before_air: int = mimic.actions.size()
+	var llm_before_air: int = mock.count("/chat/completions")
+	vp.call("begin_airlock_harvest")
+	var all_to_check: Array = eligible_ids.duplicate()
+	all_to_check.append(pend_id)
+	var air_done: bool = await _mock_pump(Callable(self, "_mock_all_transcribed").bind(vp, all_to_check), 8.0)
+	_check(air_done and int(vp.call("get_pending_count")) == 0, "begin_airlock_harvest transcribed deferred live clips + staged pending harvest clip", str(air_done))
+	_check(mock.count(whisper_match) == whisper_before_air + eligible_ids.size() + 1, "Airlock batch issued one Whisper request per eligible clip", "%d → %d (expected +%d)" % [whisper_before_air, mock.count(whisper_match), eligible_ids.size() + 1])
+	var air_ok: bool = true
+	for cid_v in all_to_check:
+		var m: Dictionary = vp.call("get_clip_meta", str(cid_v)) as Dictionary
+		if str(m.get("text", "")) != "airlock batch transcript" or not bool(m.get("transcribed", false)):
+			air_ok = false
+	_check(air_ok, "all deferred/pending clips now carry the Airlock transcript")
+	_check((ai.get("_deferred_harvest") as Array).is_empty() and (ai.get("_live_pending") as Dictionary).is_empty() and (ai.get("_transcribe_queue") as Array).is_empty() and (ai.get("_transcribe_inflight") as Dictionary).is_empty(), "AIDirector deferred/queue state empty after the Airlock batch")
+	_check(mimic.actions.size() == acts_before_air and mock.count("/chat/completions") == llm_before_air, "Airlock batch transcription does not trigger live Mimic speech")
+	var pend_meta: Dictionary = vp.call("get_clip_meta", pend_id) as Dictionary
+	_check(str(pend_meta.get("purpose", "")) == "harvest" and str(pend_meta.get("uuid", "")) == host_uuid and FileAccess.file_exists("user://voice_pool/%s/%s.wav" % [host_uuid, pend_id]) and FileAccess.get_file_as_string("user://voice_pool/%s/manifest.json" % host_uuid).find("airlock batch transcript") != -1, "pending harvest clip promoted to host manifest with WAV + transcript on disk")
+	_check(tprobe.calls.size() >= 4, "clip_transcribed emitted for Airlock batch clips", str(tprobe.calls.size()))
+
+	# ======================= E. Timer gating =============================================
+	mock.set_route("/chat/completions", 200, "application/json", _mock_llm_action({"type": "silent"}), 0)
+	var llm_before_t: int = mock.count("/chat/completions")
+	ai.call("_process", 10.0)
+	await _mock_wait(0.2)
+	_check(mock.count("/chat/completions") == llm_before_t, "director timer inactive while GameSession.run_active is false")
+	gs.set("run_active", true)
+	ai.call("_process", 1.0)
+	await _mock_wait(0.15)
+	_check(mock.count("/chat/completions") == llm_before_t, "director timer below director_interval_sec does not fire")
+	ai.call("_process", 2.5)
+	var timer_fired: bool = await _mock_pump(func() -> bool: return mock.count("/chat/completions") == llm_before_t + 1, 3.0)
+	_check(timer_fired, "director timer fires once the interval is reached in facility (host + run_active)")
+	await _mock_pump(func() -> bool: return not bool(ai.get("_director_busy")), 2.0)
+	var llm_after_t: int = mock.count("/chat/completions")
+	gs.set("phase", "hub")
+	ai.call("_process", 10.0)
+	await _mock_wait(0.25)
+	_check(mock.count("/chat/completions") == llm_after_t, "director timer does not run outside phase == facility")
+	gs.set("phase", "facility")
+	gs.set("run_active", false)
+	ai.call("_process", 10.0)
+	await _mock_wait(0.2)
+	_check(mock.count("/chat/completions") == llm_after_t, "director timer stops again when run_active becomes false")
+
+	# ======================= F. Host-only guard (non-host does nothing) =================
+	gs.set("phase", "menu")
+	gs.set("scene_id", "main_menu")
+	gs.set("run_active", false)
+	nm.call("leave_game")
+	await process_frame
+	await process_frame
+	_check(not bool(nm.call("is_host")) and not bool(nm.call("is_online")), "host lobby left → NetworkManager reports non-host")
+	watch.reset()
+	var req_before_h: int = mock.total_requests
+	var llm_h: int = mock.count("/chat/completions")
+	var whisper_h: int = mock.count(whisper_match)
+	var tts_h: int = mock.count("/synthesize")
+	var acts_h: int = mimic.actions.size()
+	var last_h: String = JSON.stringify(ai.call("get_last_action"))
+	var cfg_h: String = FileAccess.get_file_as_string(SETTINGS_PATH) if FileAccess.file_exists(SETTINGS_PATH) else ""
+	var local_clip: Dictionary = vp.call("add_local_clip", _make_samples(0.25, 170.0), {"purpose": "manual"}, "immediate") as Dictionary
+	var local_id: String = str(local_clip.get("clip_id", ""))
+	_check(local_id != "" and bool(ai.call("is_whisper_configured")) and bool(ai.call("is_llm_configured")), "non-host still reads local settings (configured=true) and stores local clips")
+	ai.call("load_settings")
+	ai.call("get_settings")
+	ai.call("is_whisper_configured")
+	ai.call("is_llm_configured")
+	ai.call("queue_transcription", local_id)
+	ai.call("request_director_action", "timer", {})
+	ai.call("ingest_live_snippet", {"clip_id": "c_nonhost_probe"}, _make_wav_bytes(0.2), {"radio": true, "position": Vector3(0, 0, 0)})
+	gs.set("phase", "facility")
+	gs.set("run_active", true)
+	ai.call("_process", 50.0)
+	await _mock_wait(0.8)
+	gs.set("run_active", false)
+	_check(mock.total_requests == req_before_h and mock.count("/chat/completions") == llm_h and mock.count(whisper_match) == whisper_h and mock.count("/synthesize") == tts_h, "non-host: zero HTTP requests to the Whisper / LLM / TTS mocks", "request delta=%d" % (mock.total_requests - req_before_h))
+	_check(watch.max_http == 0 and watch.total_http == 0 and _mock_count_http_requests() == 0, "non-host: no HTTPRequest node created on any frame", "max=%d total=%d" % [watch.max_http, watch.total_http])
+	_check(mimic.actions.size() == acts_h and JSON.stringify(ai.call("get_last_action")) == last_h, "non-host: no director action / Mimic delivery")
+	_check(not bool((vp.call("get_clip_meta", local_id) as Dictionary).get("transcribed", true)), "non-host: local clip stays untranscribed (queue_transcription ignored)")
+	_check((ai.get("_transcribe_enqueued") as Dictionary).is_empty() and (ai.get("_transcribe_inflight") as Dictionary).is_empty() and (ai.get("_transcribe_queue") as Array).is_empty() and (ai.get("_live_pending") as Dictionary).is_empty() and not bool(ai.get("_director_busy")), "non-host: AIDirector queues / pending / busy untouched")
+	_check((FileAccess.get_file_as_string(SETTINGS_PATH) if FileAccess.file_exists(SETTINGS_PATH) else "") == cfg_h, "non-host: settings reads never rewrite host_settings.cfg")
+
+	await _mock_teardown(ctx)
+	_suite_markers += 1

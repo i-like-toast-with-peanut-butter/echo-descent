@@ -7,7 +7,7 @@ extends Control
 signal closed
 
 const SETTINGS_PATH := "user://host_settings.cfg"
-const INFO_TEXT := "Host only — stored locally in user://host_settings.cfg. Clients never receive keys."
+const INFO_TEXT := "Host only — keys stay in user://host_settings.cfg and are never sent to clients. No keys? The heuristic Director and subtitle-only Mimic lines still work; Whisper, LLM and TTS are optional extras."
 const TTS_PROVIDERS: Array[String] = ["local_http", "openai"]
 
 const DEFAULT_SETTINGS := {
@@ -75,6 +75,7 @@ var _status_llm_badge: PanelContainer = null
 var _status_llm_label: Label = null
 var _status_tts_badge: PanelContainer = null
 var _status_tts_label: Label = null
+var _mode_summary_label: Label = null
 
 
 func _ready() -> void:
@@ -242,6 +243,12 @@ func _ensure_built() -> void:
 	status_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	status_row.add_child(status_note)
 
+	# Degraded-mode read-out: exactly what the SAVED configuration will do right now.
+	_mode_summary_label = _label("", 10, COL_FAINT, false, "mono")
+	_mode_summary_label.name = "ModeSummaryLabel"
+	_mode_summary_label.clip_text = true
+	root.add_child(_mode_summary_label)
+
 	# Scrollable form
 	_scroll = ScrollContainer.new()
 	_scroll.name = "FormScroll"
@@ -324,7 +331,7 @@ func _build_whisper_section() -> void:
 	var grid := _build_section(
 		_form_box,
 		"CLOUDFLARE WHISPER — SPEECH TO TEXT",
-		"Transcribes gated speech segments so the Director can hear what your squad says. Leave the token blank to disable transcription (subtitles still work).",
+		"Optional. With an account ID + API token (and Whisper enabled) gated squad speech is transcribed so the Director can react to it. Without keys nothing is uploaded: Mimics still act and every line still appears as a subtitle.",
 		COL_WHISPER
 	)
 	_acc_id_edit = _make_line_edit("Cloudflare account ID")
@@ -339,7 +346,7 @@ func _build_llm_section() -> void:
 	var grid := _build_section(
 		_form_box,
 		"LLM DIRECTOR — MIMIC REASONING",
-		"Any OpenAI-compatible chat completions endpoint. The Director decides when Mimics lure, ambush or hijack the radio. Without a key the built-in heuristic takes over.",
+		"Optional. Any OpenAI-compatible chat completions endpoint. With an endpoint + API key (and LLM enabled) the Director asks this model when Mimics lure, ambush or hijack the radio. Without keys the built-in heuristic picks those moments; Mimics and subtitles work the same.",
 		COL_LLM
 	)
 	_llm_url_edit = _make_line_edit("https://your-endpoint/v1")
@@ -375,7 +382,7 @@ func _build_tts_section() -> void:
 	var grid := _build_section(
 		_form_box,
 		"TTS VOICE CLONE — MIMIC SPEECH",
-		"Optional. When spliced clips cannot cover a line, the host asks this provider to synthesize it. Without one, Mimics speak through subtitles only.",
+		"Optional. When spliced/cached clips cannot cover a line, the host asks this provider to synthesize it. Without one — or when the endpoint is unreachable (the probe fails fast in ~0.5 s) — the line falls back to subtitles only.",
 		COL_TTS
 	)
 	_tts_provider_opt = OptionButton.new()
@@ -669,6 +676,43 @@ func _ai_flag(ai: Node, method: String, fallback: bool) -> bool:
 	return fallback
 
 
+## One-line read-out of what the SAVED configuration will actually do (purely local, no
+## network). Used under the status badges so degraded mode is explicit, e.g.
+## "ACTIVE  ·  DIRECTOR: HEURISTIC  ·  TRANSCRIPTION: OFF  ·  TTS: OFF  ·  SUBTITLES ALWAYS ON".
+func get_mode_summary() -> String:
+	var ai: Node = _autoload_node("AIDirector")
+	var s: Dictionary = _current_settings()
+	var whisper_enabled: bool = _bool_val(s, "whisper_enabled")
+	var director_enabled: bool = _bool_val(s, "director_enabled")
+	var llm_enabled: bool = _bool_val(s, "llm_enabled")
+	var fallback_whisper_ok: bool = _str_val(s, "cloudflare_account_id") != "" and _str_val(s, "cloudflare_api_token") != ""
+	var fallback_llm_ok: bool = _str_val(s, "llm_endpoint_url") != "" and _str_val(s, "llm_api_key") != ""
+	var whisper_ok: bool = _ai_flag(ai, "is_whisper_configured", fallback_whisper_ok)
+	var llm_ok: bool = _ai_flag(ai, "is_llm_configured", fallback_llm_ok)
+	var director_txt: String = "DIRECTOR: HEURISTIC"
+	if not director_enabled:
+		director_txt = "DIRECTOR: OFF"
+	elif llm_ok and llm_enabled:
+		director_txt = "DIRECTOR: LLM"
+	var trans_txt: String = "TRANSCRIPTION: OFF"
+	if whisper_ok and whisper_enabled:
+		trans_txt = "TRANSCRIPTION: WHISPER"
+	elif whisper_ok:
+		trans_txt = "TRANSCRIPTION: OFF (SAVED)"
+	var provider: String = _str_val(s, "tts_provider")
+	var tts_url: String = _str_val(s, "tts_url")
+	var tts_key: String = _str_val(s, "tts_api_key")
+	var tts_txt: String = "TTS: OFF"
+	if provider == "openai":
+		if tts_url != "" and tts_key != "":
+			tts_txt = "TTS: OPENAI"
+		elif tts_url != "" or tts_key != "":
+			tts_txt = "TTS: OPENAI (KEY NEEDED)"
+	elif tts_url != "":
+		tts_txt = "TTS: LOCAL HTTP"
+	return "ACTIVE  ·  %s  ·  %s  ·  %s  ·  SUBTITLES ALWAYS ON" % [director_txt, trans_txt, tts_txt]
+
+
 ## Refreshes the three status badges from the SAVED AIDirector settings (what the
 ## next Whisper / LLM / TTS call will actually use). Unsaved edits do not count
 ## until SAVE SETTINGS is pressed. Purely local reads; never performs a request.
@@ -688,27 +732,27 @@ func _update_status_badges() -> void:
 	# --- Whisper ---
 	if whisper_ok and whisper_enabled:
 		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER CONFIGURED", COL_OK,
-			"Cloudflare account ID and API token are saved and Whisper is enabled. Gated speech is transcribed on this host.")
+			"Cloudflare account ID and API token are saved and Whisper is enabled. Gated speech is transcribed on this host; every line still appears as a subtitle.")
 	elif whisper_ok and not whisper_enabled:
 		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER SAVED · DISABLED", COL_WARN,
-			"Cloudflare credentials are saved, but 'Whisper enabled' is off. Live speech-to-text is skipped.")
+			"Cloudflare credentials are saved, but 'Whisper enabled' is off. Live speech-to-text is skipped: the heuristic Director runs and subtitles still cover every line.")
 	else:
 		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER NOT CONFIGURED", COL_MUTED,
-			"No Cloudflare account ID / API token saved. Live transcription is skipped and Mimics fall back to spliced clips and subtitles.")
+			"No Cloudflare account ID / API token saved. Nothing is uploaded and live transcription is skipped: Mimics fall back to spliced/cached clips and subtitles still cover every line.")
 
 	# --- LLM Director ---
 	if not director_enabled:
 		_paint_badge(_status_llm_badge, _status_llm_label, "DIRECTOR DISABLED", COL_MUTED,
-			"'Director enabled' is off in the saved configuration: Mimics receive no new AI directives.")
+			"'Director enabled' is off in the saved configuration: Mimics receive no new AI directives. Subtitles still show every Mimic line.")
 	elif llm_ok and llm_enabled:
 		_paint_badge(_status_llm_badge, _status_llm_label, "LLM CONFIGURED", COL_OK,
-			"Endpoint and API key are saved and the LLM is enabled. The Director asks this endpoint for Mimic actions.")
+			"Endpoint and API key are saved and the LLM is enabled. The Director asks this endpoint for Mimic actions; subtitles still mirror every line.")
 	elif llm_ok and not llm_enabled:
 		_paint_badge(_status_llm_badge, _status_llm_label, "LLM SAVED · HEURISTIC MODE", COL_WARN,
-			"LLM credentials are saved, but 'LLM enabled' is off. The built-in heuristic picks lures, ambushes and radio hijacks.")
+			"LLM credentials are saved, but 'LLM enabled' is off. The built-in heuristic picks lures, ambushes and radio hijacks; subtitles still cover every line.")
 	else:
 		_paint_badge(_status_llm_badge, _status_llm_label, "LLM NOT CONFIGURED · HEURISTIC", COL_WARN,
-			"No endpoint / API key saved. The built-in heuristic line picker runs instead — Mimics still act.")
+			"No endpoint / API key saved. The built-in heuristic line picker runs instead — Mimics still act and every line still appears as a subtitle.")
 
 	# --- TTS voice clone ---
 	var provider: String = _str_val(s, "tts_provider")
@@ -717,16 +761,18 @@ func _update_status_badges() -> void:
 	if provider == "openai":
 		if tts_url != "" and tts_key != "":
 			_paint_badge(_status_tts_badge, _status_tts_label, "TTS OPENAI CONFIGURED", COL_OK,
-				"OpenAI-compatible TTS endpoint and API key are saved. Used only when spliced clips cannot cover a line.")
+				"OpenAI-compatible TTS endpoint and API key are saved. Used only when spliced/cached clips cannot cover a line; failures fall back to subtitles.")
 		else:
 			_paint_badge(_status_tts_badge, _status_tts_label, "TTS OPENAI · KEY NEEDED", COL_WARN,
-				"Provider is openai but the URL or API key is blank. Without them Mimics speak through spliced clips or subtitles only.")
+				"Provider is openai but the URL or API key is blank. Without them Mimics speak through spliced/cached clips and subtitles only.")
 	elif tts_url != "":
 		_paint_badge(_status_tts_badge, _status_tts_label, "TTS LOCAL HTTP", COL_ACCENT,
-			"Local HTTP TTS endpoint saved (%s). Used only when spliced clips cannot cover a line." % tts_url)
+			"Local HTTP TTS endpoint saved (%s). Used only when spliced/cached clips cannot cover a line; if the server is unreachable the probe fails fast (~0.5 s) and the line falls back to subtitles." % tts_url)
 	else:
 		_paint_badge(_status_tts_badge, _status_tts_label, "TTS NOT CONFIGURED", COL_MUTED,
-			"No TTS endpoint saved. Mimics speak through spliced/cached clips or subtitles only.")
+			"No TTS endpoint saved. Nothing is synthesized: Mimics speak through spliced/cached clips and subtitles only.")
+	if _mode_summary_label != null:
+		_mode_summary_label.text = get_mode_summary()
 
 
 # ---------------------------------------------------------------------------

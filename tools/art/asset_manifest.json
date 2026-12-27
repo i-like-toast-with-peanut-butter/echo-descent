@@ -1233,66 +1233,43 @@
   "fp_hand_l": {
    "id": "fp_hand_l",
    "file": "assets/models/fp_hand_l.glb",
-   "tris": 3734,
-   "verts": 1965,
+   "tris": 5064,
+   "verts": 2674,
    "objects": [
     {
      "name": "FP_HandL",
-     "tris": 2054,
-     "verts": 1079,
+     "tris": 2856,
+     "verts": 1516,
      "pivot_godot": [
       0.0,
       0.0,
       -0.0
      ],
      "materials": [
+      "M_Amber",
+      "M_Bare",
       "M_Rubber",
       "M_Rust_Dark",
       "M_Steel_Dark",
-      "M_Steel_Light"
+      "M_Steel_Light",
+      "Suit_Base",
+      "Suit_Dark"
      ],
      "bounds_godot_min": [
-      -0.141,
-      -0.087,
-      -0.077
+      -0.15,
+      -0.085,
+      -0.076
      ],
      "bounds_godot_max": [
       0.066,
-      0.084,
-      0.086
+      0.09,
+      0.081
      ]
     },
     {
      "name": "FP_Cuff",
-     "tris": 488,
-     "verts": 258,
-     "pivot_godot": [
-      -0.06,
-      -0.06,
-      0.082
-     ],
-     "materials": [
-      "M_Amber",
-      "M_Rubber",
-      "M_Rust",
-      "M_Steel_Dark",
-      "M_Steel_Light"
-     ],
-     "bounds_godot_min": [
-      -0.131,
-      -0.138,
-      0.032
-     ],
-     "bounds_godot_max": [
-      -0.007,
-      -0.01,
-      0.166
-     ]
-    },
-    {
-     "name": "FP_Sleeve",
-     "tris": 1192,
-     "verts": 628,
+     "tris": 660,
+     "verts": 344,
      "pivot_godot": [
       -0.06,
       -0.06,
@@ -1301,127 +1278,135 @@
      "materials": [
       "M_Amber",
       "M_Bare",
+      "M_Gunmetal_Light",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      -0.132,
+      -0.15,
+      0.036
+     ],
+     "bounds_godot_max": [
+      -0.004,
+      -0.005,
+      0.185
+     ]
+    },
+    {
+     "name": "FP_Sleeve",
+     "tris": 1548,
+     "verts": 814,
+     "pivot_godot": [
+      -0.06,
+      -0.06,
+      0.082
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
       "M_Khaki",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
-      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
       "Suit_Base"
      ],
      "bounds_godot_min": [
-      -0.186,
-      -0.291,
-      0.117
+      -0.191,
+      -0.298,
+      0.12
      ],
      "bounds_godot_max": [
-      -0.011,
+      -0.015,
       -0.022,
-      0.491
+      0.501
      ]
     }
    ],
    "materials": [
+    "M_Amber",
+    "M_Bare",
     "M_Rubber",
     "M_Rust_Dark",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Amber",
+    "Suit_Base",
+    "Suit_Dark",
+    "M_Gunmetal_Light",
     "M_Rust",
-    "M_Bare",
-    "M_Khaki",
-    "M_Steel",
-    "Suit_Base"
+    "M_Gunmetal",
+    "M_Khaki"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "viewmodel",
-    "description": "First-person left support hand viewmodel (optional companion to fp_hand_r): worn rubber glove cupping an implied handle from below-left around the origin, armoured back, cuff + olive canvas sleeve with gauntlet plate, amber band, khaki wrap. ~0.25 x 0.21 x 0.50 m, forearm toward +Z.",
+    "description": "First-person left robot support gripper (optional companion to fp_hand_r): steel articulated fingers/thumb cupping an implied handle from below-left, painted cast back-of-hand plate, wrist servo/gear cuff, ribbed rubber flex bellows, olive armour forearm with gunmetal gauntlet plate, faded amber band, khaki webbing strap, hydraulic rod/hose. ~0.25 x 0.38 x 0.57 m, forearm toward +Z.",
     "notes": "Origin = support grip centre (sits under/left of the held item axis). Camera-space suggestion for two-handed holds: (-0.16, -0.26, -0.52) with yaw ~ +0.20 rad. Nodes: FP_HandL (pivot origin), FP_Cuff + FP_Sleeve (pivot wrist Godot (-0.060, -0.060, 0.082))."
    },
-   "size_bytes": 104820,
+   "size_bytes": 157856,
    "bounds_godot": {
     "min": [
-     -0.186,
-     -0.291,
-     -0.077
+     -0.191,
+     -0.298,
+     -0.076
     ],
     "max": [
      0.066,
-     0.084,
-     0.491
+     0.09,
+     0.501
     ],
     "size": [
-     0.252,
-     0.375,
-     0.568
+     0.257,
+     0.388,
+     0.577
     ]
    }
   },
   "fp_hand_r": {
    "id": "fp_hand_r",
    "file": "assets/models/fp_hand_r.glb",
-   "tris": 3778,
-   "verts": 1989,
+   "tris": 5064,
+   "verts": 2674,
    "objects": [
     {
      "name": "FP_HandR",
-     "tris": 2098,
-     "verts": 1103,
+     "tris": 2856,
+     "verts": 1516,
      "pivot_godot": [
       0.0,
       0.0,
       -0.0
      ],
      "materials": [
+      "M_Amber",
+      "M_Bare",
       "M_Rubber",
       "M_Rust_Dark",
       "M_Steel_Dark",
-      "M_Steel_Light"
+      "M_Steel_Light",
+      "Suit_Base",
+      "Suit_Dark"
      ],
      "bounds_godot_min": [
       -0.069,
-      -0.08,
-      -0.077
+      -0.083,
+      -0.076
      ],
      "bounds_godot_max": [
-      0.128,
-      0.086,
-      0.09
+      0.139,
+      0.09,
+      0.085
      ]
     },
     {
      "name": "FP_Cuff",
-     "tris": 488,
-     "verts": 258,
-     "pivot_godot": [
-      0.058,
-      -0.035,
-      0.082
-     ],
-     "materials": [
-      "M_Amber",
-      "M_Rubber",
-      "M_Rust",
-      "M_Steel_Dark",
-      "M_Steel_Light"
-     ],
-     "bounds_godot_min": [
-      0.005,
-      -0.114,
-      0.032
-     ],
-     "bounds_godot_max": [
-      0.128,
-      0.015,
-      0.166
-     ]
-    },
-    {
-     "name": "FP_Sleeve",
-     "tris": 1192,
-     "verts": 628,
+     "tris": 660,
+     "verts": 344,
      "pivot_godot": [
       0.058,
       -0.035,
@@ -1430,61 +1415,92 @@
      "materials": [
       "M_Amber",
       "M_Bare",
+      "M_Gunmetal_Light",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      0.002,
+      -0.126,
+      0.036
+     ],
+     "bounds_godot_max": [
+      0.129,
+      0.018,
+      0.185
+     ]
+    },
+    {
+     "name": "FP_Sleeve",
+     "tris": 1548,
+     "verts": 814,
+     "pivot_godot": [
+      0.058,
+      -0.035,
+      0.082
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
       "M_Khaki",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
-      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
       "Suit_Base"
      ],
      "bounds_godot_min": [
-      0.006,
-      -0.279,
-      0.115
+      0.009,
+      -0.286,
+      0.119
      ],
      "bounds_godot_max": [
-      0.174,
-      0.0,
-      0.487
+      0.179,
+      -0.002,
+      0.497
      ]
     }
    ],
    "materials": [
+    "M_Amber",
+    "M_Bare",
     "M_Rubber",
     "M_Rust_Dark",
     "M_Steel_Dark",
     "M_Steel_Light",
-    "M_Amber",
+    "Suit_Base",
+    "Suit_Dark",
+    "M_Gunmetal_Light",
     "M_Rust",
-    "M_Bare",
-    "M_Khaki",
-    "M_Steel",
-    "Suit_Base"
+    "M_Gunmetal",
+    "M_Khaki"
    ],
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "viewmodel",
-    "description": "First-person right hand viewmodel: worn rubber bunker glove gripping an implied handle through the origin (bore r~0.034 along Godot Z), armoured finger backs + knuckle bar, steel cuff, olive canvas sleeve with armoured gauntlet plate, faded amber band, khaki wrap, rust/grime. ~0.25 x 0.21 x 0.50 m, forearm toward +Z.",
-    "notes": "Origin = palm/grip centre (held item grip goes here; item long axis ~Godot Z pointing -Z). Camera-space suggestion: (0.24, -0.24, -0.38), slight inward yaw ~ +0.16 rad about Y. Nodes: FP_HandR (pivot origin), FP_Cuff + FP_Sleeve (pivot wrist Godot (0.058, -0.035, 0.082)). Suit_Base sleeve is tintable with ArtLibrary.tint_operator; no emissive materials."
+    "description": "First-person right robot manipulator hand: chunky articulated steel gripper fingers + thumb wrapping the grip bore, painted cast back-of-hand armour plate, rubber grip pad, wrist servo/gear cuff, ribbed rubber flex bellows, olive armour forearm with gunmetal gauntlet plate, faded amber band, khaki webbing strap, hydraulic rod/hose, rust/grime. ~0.25 x 0.37 x 0.56 m, forearm toward +Z.",
+    "notes": "Origin = palm/grip centre (held item grip goes here; item long axis ~Godot Z pointing -Z). Camera-space suggestion: (0.24, -0.24, -0.38), slight inward yaw ~ +0.16 rad about Y. Nodes: FP_HandR (pivot origin), FP_Cuff + FP_Sleeve (pivot wrist Godot (0.058, -0.035, 0.082)). Suit_Base armour is tintable with ArtLibrary.tint_operator / VM_HAND_PALETTE; no emissive materials."
    },
-   "size_bytes": 107388,
+   "size_bytes": 157836,
    "bounds_godot": {
     "min": [
      -0.069,
-     -0.279,
-     -0.077
+     -0.286,
+     -0.076
     ],
     "max": [
-     0.174,
-     0.086,
-     0.487
+     0.179,
+     0.09,
+     0.497
     ],
     "size": [
-     0.243,
-     0.366,
-     0.564
+     0.249,
+     0.376,
+     0.573
     ]
    }
   },
@@ -2925,13 +2941,13 @@
   "operator_body": {
    "id": "operator_body",
    "file": "assets/models/operator_body.glb",
-   "tris": 16506,
-   "verts": 8909,
+   "tris": 21896,
+   "verts": 12344,
    "objects": [
     {
      "name": "operator_leg_l",
-     "tris": 1364,
-     "verts": 752,
+     "tris": 2316,
+     "verts": 1294,
      "pivot_godot": [
       -0.115,
       0.93,
@@ -2947,24 +2963,25 @@
       "M_Rust_Dark",
       "M_Steel_Dark",
       "M_Steel_Light",
+      "M_White",
       "Suit_Base",
       "Suit_Dark"
      ],
      "bounds_godot_min": [
-      -0.266,
+      -0.253,
       0.0,
-      -0.218
+      -0.248
      ],
      "bounds_godot_max": [
       -0.003,
       1.013,
-      0.117
+      0.134
      ]
     },
     {
      "name": "operator_leg_r",
-     "tris": 1364,
-     "verts": 752,
+     "tris": 2316,
+     "verts": 1294,
      "pivot_godot": [
       0.115,
       0.93,
@@ -2980,24 +2997,25 @@
       "M_Rust_Dark",
       "M_Steel_Dark",
       "M_Steel_Light",
+      "M_White",
       "Suit_Base",
       "Suit_Dark"
      ],
      "bounds_godot_min": [
-      0.015,
+      0.008,
       0.0,
-      -0.218
+      -0.248
      ],
      "bounds_godot_max": [
-      0.266,
+      0.253,
       1.013,
-      0.117
+      0.134
      ]
     },
     {
      "name": "operator_pelvis",
-     "tris": 900,
-     "verts": 496,
+     "tris": 1132,
+     "verts": 634,
      "pivot_godot": [
       0.0,
       0.95,
@@ -3005,7 +3023,9 @@
      ],
      "materials": [
       "M_Amber",
-      "M_Blanket",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Khaki",
       "M_Moss_Dark",
       "M_Rubber",
       "M_Rust",
@@ -3013,24 +3033,26 @@
       "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light",
+      "M_Teal_Paint",
+      "M_White",
       "Suit_Base",
       "Suit_Dark"
      ],
      "bounds_godot_min": [
-      -0.263,
-      0.769,
-      -0.184
+      -0.261,
+      0.821,
+      -0.167
      ],
      "bounds_godot_max": [
-      0.289,
-      1.082,
-      0.147
+      0.282,
+      1.125,
+      0.143
      ]
     },
     {
      "name": "operator_torso",
-     "tris": 2300,
-     "verts": 1240,
+     "tris": 2968,
+     "verts": 1666,
      "pivot_godot": [
       0.0,
       1.06,
@@ -3041,7 +3063,10 @@
       "E_Cyan",
       "M_Amber",
       "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
       "M_Khaki",
+      "M_Lichen",
       "M_Moss_Dark",
       "M_Rubber",
       "M_Rust",
@@ -3049,56 +3074,65 @@
       "M_Steel_Dark",
       "M_Steel_Light",
       "M_Teal_Paint",
+      "M_White",
       "Suit_Base",
       "Suit_Dark"
      ],
      "bounds_godot_min": [
-      -0.38,
-      1.055,
-      -0.214
+      -0.373,
+      1.04,
+      -0.213
      ],
      "bounds_godot_max": [
-      0.38,
-      1.635,
-      0.2
+      0.373,
+      1.656,
+      0.218
      ]
     },
     {
      "name": "operator_helmet",
-     "tris": 1868,
-     "verts": 998,
+     "tris": 2288,
+     "verts": 1308,
      "pivot_godot": [
       0.0,
       1.6,
       -0.0
      ],
      "materials": [
+      "E_Amber",
       "E_Cyan",
       "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Khaki",
       "M_Lichen",
+      "M_Moss_Dark",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "Suit_Base"
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
      ],
      "bounds_godot_min": [
-      -0.23,
-      1.514,
-      -0.201
+      -0.25,
+      1.53,
+      -0.194
      ],
      "bounds_godot_max": [
-      0.23,
-      1.892,
-      0.235
+      0.251,
+      1.968,
+      0.241
      ]
     },
     {
      "name": "operator_backpack",
-     "tris": 2448,
-     "verts": 1312,
+     "tris": 3104,
+     "verts": 1798,
      "pivot_godot": [
       0.0,
       1.33,
@@ -3108,34 +3142,39 @@
       "E_Amber",
       "E_Cyan",
       "M_Amber",
-      "M_Burlap",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Khaki",
       "M_Lichen",
       "M_Moss_Dark",
+      "M_Olive_Drab",
+      "M_RedPaint",
       "M_Rubber",
       "M_Rust",
       "M_Rust_Dark",
-      "M_Steel",
+      "M_Sheet",
       "M_Steel_Dark",
       "M_Steel_Light",
-      "Suit_Base",
-      "Suit_Dark"
+      "M_White",
+      "Suit_Base"
      ],
      "bounds_godot_min": [
-      -0.282,
-      1.15,
-      0.139
+      -0.313,
+      1.111,
+      -0.195
      ],
      "bounds_godot_max": [
-      0.282,
-      2.09,
-      0.43
+      0.313,
+      2.023,
+      0.485
      ]
     },
     {
      "name": "operator_arm_l",
-     "tris": 1116,
-     "verts": 606,
+     "tris": 2232,
+     "verts": 1262,
      "pivot_godot": [
       -0.315,
       1.505,
@@ -3145,30 +3184,32 @@
       "E_Cyan",
       "M_Amber",
       "M_Bare",
+      "M_Gunmetal",
       "M_Khaki",
       "M_Moss_Dark",
       "M_Rubber",
       "M_Rust",
       "M_Steel_Dark",
       "M_Steel_Light",
+      "M_White",
       "Suit_Base",
       "Suit_Dark"
      ],
      "bounds_godot_min": [
-      -0.516,
-      0.744,
-      -0.123
+      -0.53,
+      0.682,
+      -0.131
      ],
      "bounds_godot_max": [
-      -0.212,
-      1.645,
-      0.12
+      -0.247,
+      1.636,
+      0.115
      ]
     },
     {
      "name": "operator_arm_r",
-     "tris": 1028,
-     "verts": 558,
+     "tris": 2164,
+     "verts": 1222,
      "pivot_godot": [
       0.315,
       1.505,
@@ -3183,126 +3224,145 @@
       "M_Rust",
       "M_Steel_Dark",
       "M_Steel_Light",
+      "M_White",
       "Suit_Base",
       "Suit_Dark"
      ],
      "bounds_godot_min": [
-      0.212,
-      0.744,
-      -0.123
+      0.247,
+      0.682,
+      -0.131
      ],
      "bounds_godot_max": [
-      0.487,
-      1.645,
-      0.12
+      0.508,
+      1.636,
+      0.115
      ]
     },
     {
      "name": "operator_visor_standard",
-     "tris": 340,
-     "verts": 186,
+     "tris": 464,
+     "verts": 256,
      "pivot_godot": [
       0.0,
       1.683,
       -0.152
      ],
      "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
       "M_Steel_Dark",
       "M_Steel_Light",
       "VisorGlow"
      ],
      "bounds_godot_min": [
-      -0.153,
-      1.6,
-      -0.202
+      -0.084,
+      1.599,
+      -0.257
      ],
      "bounds_godot_max": [
-      0.153,
-      1.772,
-      -0.116
+      0.084,
+      1.78,
+      -0.17
      ]
     },
     {
      "name": "operator_visor_split",
-     "tris": 424,
-     "verts": 228,
+     "tris": 580,
+     "verts": 328,
      "pivot_godot": [
       0.0,
       1.683,
       -0.152
      ],
      "materials": [
+      "M_Amber",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
       "M_Steel_Dark",
       "M_Steel_Light",
       "VisorGlow_A",
       "VisorGlow_B"
      ],
      "bounds_godot_min": [
-      -0.158,
-      1.596,
-      -0.203
+      -0.145,
+      1.594,
+      -0.245
      ],
      "bounds_godot_max": [
-      0.158,
-      1.832,
-      -0.117
+      0.145,
+      1.808,
+      -0.155
      ]
     },
     {
      "name": "operator_visor_halo",
-     "tris": 948,
-     "verts": 492,
+     "tris": 432,
+     "verts": 240,
      "pivot_godot": [
       0.0,
       1.683,
       -0.152
      ],
      "materials": [
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Steel_Dark",
       "M_Steel_Light",
       "VisorGlow"
      ],
      "bounds_godot_min": [
-      -0.219,
-      1.61,
-      -0.218
+      -0.214,
+      1.605,
+      -0.24
      ],
      "bounds_godot_max": [
-      0.219,
-      1.958,
-      0.218
+      0.214,
+      2.003,
+      0.253
      ]
     },
     {
      "name": "operator_visor_veteran",
-     "tris": 472,
-     "verts": 258,
+     "tris": 872,
+     "verts": 484,
      "pivot_godot": [
       0.0,
       1.683,
       -0.152
      ],
      "materials": [
+      "M_Amber",
+      "M_Bare",
       "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
       "M_Steel_Dark",
       "M_Steel_Light",
       "VisorGlow"
      ],
      "bounds_godot_min": [
-      -0.178,
-      1.572,
-      -0.218
+      -0.18,
+      1.57,
+      -0.243
      ],
      "bounds_godot_max": [
-      0.178,
-      1.805,
-      -0.098
+      0.18,
+      1.807,
+      -0.117
      ]
     },
     {
      "name": "operator_chest_lamp",
-     "tris": 1934,
-     "verts": 1031,
+     "tris": 1028,
+     "verts": 558,
      "pivot_godot": [
       0.0,
       1.37,
@@ -3314,22 +3374,22 @@
       "LampLens",
       "M_Amber",
       "M_Bare",
-      "M_Khaki",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
       "M_Rubber",
       "M_Rust",
-      "M_Steel",
       "M_Steel_Dark",
       "M_Steel_Light"
      ],
      "bounds_godot_min": [
-      -0.086,
-      1.136,
-      -0.458
+      -0.1,
+      1.172,
+      -0.239
      ],
      "bounds_godot_max": [
-      0.122,
-      1.48,
-      -0.056
+      0.1,
+      1.468,
+      -0.112
      ]
     }
    ],
@@ -3343,16 +3403,21 @@
     "M_Rust_Dark",
     "M_Steel_Dark",
     "M_Steel_Light",
+    "M_White",
     "Suit_Base",
     "Suit_Dark",
-    "M_Blanket",
+    "M_Gunmetal",
     "M_Steel",
+    "M_Teal_Paint",
     "E_Amber",
     "E_Cyan",
-    "M_Teal_Paint",
     "M_Black",
     "M_Lichen",
-    "M_Burlap",
+    "M_DarkGlass",
+    "M_Gunmetal_Light",
+    "M_Olive_Drab",
+    "M_RedPaint",
+    "M_Sheet",
     "VisorGlow",
     "VisorGlow_A",
     "VisorGlow_B",
@@ -3362,26 +3427,1058 @@
    "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
    "meta": {
     "category": "character",
-    "description": "Hero operator exo-suit (PlayerAvatar / Mimic). 13 named part nodes; worn olive-grey Suit_Base / Suit_Dark (runtime tintable); visor glow via VisorGlow / VisorGlow_A / VisorGlow_B; primary chest-mounted flashlight node operator_chest_lamp.",
-    "height_m": 1.88,
-    "notes": "Root origin between feet. Part pivots: hips, shoulders, neck, visor socket, pack mount, chest lamp mount (Godot 0.0, 1.37, -0.19). Chest lamp lens local (Godot) (0.0, 0.0, -0.25) -> rest-pose root space (0.0, 1.37, -0.44), facing -Z. Facing -Z in Godot. Antenna tip reaches Godot y=2.09."
+    "description": "Old autonomous recon robot (PlayerAvatar / Mimic): chipped olive-drab / gunmetal painted steel armour plates (runtime-tintable Suit_Base primary, Suit_Dark secondary) over an exposed mechanical endoskeleton (servo joints, ribbed rubber bellows, hydraulic pistons, cables, gripper hands, treaded boots). 13 named part nodes. Old sensor-head with dark face glass and four optic variants (VisorGlow / VisorGlow_A / VisorGlow_B). Prominent old military field-recorder/radio transmitter backpack (reels, meter, cartridge slot, whip antenna, stencils). Recessed circular caged chest headlamp node operator_chest_lamp.",
+    "height_m": 1.9,
+    "notes": "Root origin between feet. Story: autonomous recon robots sent into the derelict lab/bunker to gather and transmit data before failing. Part pivots unchanged: hips, shoulders, neck, visor socket, pack mount, chest lamp mount (Godot 0.0, 1.37, -0.19). Chest lamp lens front centre local (Godot) (0.0, 0.0, -0.035) -> rest-pose root space (0.0, 1.37, -0.225), facing -Z; caged assembly protrudes ~4 cm in front of the chest plate (z ~ -0.196). Facing -Z in Godot. Antenna tip reaches Godot y ~ 2.02."
    },
-   "size_bytes": 706400,
+   "size_bytes": 844580,
    "bounds_godot": {
     "min": [
-     -0.516,
+     -0.53,
      0.0,
-     -0.458
+     -0.257
     ],
     "max": [
-     0.487,
-     2.09,
+     0.508,
+     2.023,
+     0.485
+    ],
+    "size": [
+     1.038,
+     2.023,
+     0.742
+    ]
+   }
+  },
+  "operator_body_bulwark": {
+   "id": "operator_body_bulwark",
+   "file": "assets/models/operator_body_bulwark.glb",
+   "tris": 24792,
+   "verts": 14030,
+   "objects": [
+    {
+     "name": "operator_visor_standard",
+     "tris": 464,
+     "verts": 256,
+     "pivot_godot": [
+      0.0,
+      1.6896,
+      -0.1672
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow"
+     ],
+     "bounds_godot_min": [
+      -0.096,
+      1.599,
+      -0.283
+     ],
+     "bounds_godot_max": [
+      0.096,
+      1.795,
+      -0.187
+     ]
+    },
+    {
+     "name": "operator_visor_split",
+     "tris": 580,
+     "verts": 328,
+     "pivot_godot": [
+      0.0,
+      1.6896,
+      -0.1672
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow_A",
+      "VisorGlow_B"
+     ],
+     "bounds_godot_min": [
+      -0.165,
+      1.594,
+      -0.269
+     ],
+     "bounds_godot_max": [
+      0.165,
+      1.825,
+      -0.171
+     ]
+    },
+    {
+     "name": "operator_visor_halo",
+     "tris": 432,
+     "verts": 240,
+     "pivot_godot": [
+      0.0,
+      1.6896,
+      -0.1672
+     ],
+     "materials": [
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow"
+     ],
+     "bounds_godot_min": [
+      -0.244,
+      1.605,
+      -0.264
+     ],
+     "bounds_godot_max": [
+      0.244,
+      2.036,
+      0.278
+     ]
+    },
+    {
+     "name": "operator_visor_veteran",
+     "tris": 872,
+     "verts": 484,
+     "pivot_godot": [
+      0.0,
+      1.6896,
+      -0.1672
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow"
+     ],
+     "bounds_godot_min": [
+      -0.205,
+      1.568,
+      -0.267
+     ],
+     "bounds_godot_max": [
+      0.205,
+      1.824,
+      -0.129
+     ]
+    },
+    {
+     "name": "operator_chest_lamp",
+     "tris": 1028,
+     "verts": 558,
+     "pivot_godot": [
+      0.0,
+      1.37,
+      -0.19
+     ],
+     "materials": [
+      "E_Cyan",
+      "E_Warm",
+      "LampLens",
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      -0.1,
+      1.172,
+      -0.239
+     ],
+     "bounds_godot_max": [
+      0.1,
+      1.468,
+      -0.112
+     ]
+    },
+    {
+     "name": "operator_torso",
+     "tris": 3380,
+     "verts": 1898,
+     "pivot_godot": [
+      0.0,
+      1.06,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Lichen",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_Teal_Paint",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.47,
+      1.04,
+      -0.219
+     ],
+     "bounds_godot_max": [
+      0.47,
+      1.656,
+      0.224
+     ]
+    },
+    {
+     "name": "operator_pelvis",
+     "tris": 1392,
+     "verts": 786,
+     "pivot_godot": [
+      0.0,
+      0.95,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_Teal_Paint",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.318,
+      0.821,
+      -0.174
+     ],
+     "bounds_godot_max": [
+      0.344,
+      1.125,
+      0.149
+     ]
+    },
+    {
+     "name": "operator_leg_l",
+     "tris": 2712,
+     "verts": 1526,
+     "pivot_godot": [
+      -0.145,
+      0.93,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.327,
+      0.0,
+      -0.305
+     ],
+     "bounds_godot_max": [
+      -0.007,
+      1.013,
+      0.17
+     ]
+    },
+    {
+     "name": "operator_leg_r",
+     "tris": 2712,
+     "verts": 1526,
+     "pivot_godot": [
+      0.145,
+      0.93,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      0.007,
+      0.0,
+      -0.305
+     ],
+     "bounds_godot_max": [
+      0.327,
+      1.013,
+      0.17
+     ]
+    },
+    {
+     "name": "operator_arm_l",
+     "tris": 2492,
+     "verts": 1414,
+     "pivot_godot": [
+      -0.4,
+      1.505,
+      -0.0
+     ],
+     "materials": [
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.663,
+      0.682,
+      -0.163
+     ],
+     "bounds_godot_max": [
+      -0.322,
+      1.767,
+      0.163
+     ]
+    },
+    {
+     "name": "operator_arm_r",
+     "tris": 2424,
+     "verts": 1374,
+     "pivot_godot": [
+      0.4,
+      1.505,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      0.322,
+      0.682,
+      -0.163
+     ],
+     "bounds_godot_max": [
+      0.663,
+      1.767,
+      0.163
+     ]
+    },
+    {
+     "name": "operator_helmet",
+     "tris": 2576,
+     "verts": 1476,
+     "pivot_godot": [
+      0.0,
+      1.6,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Lichen",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.285,
+      1.525,
+      -0.255
+     ],
+     "bounds_godot_max": [
+      0.286,
+      1.997,
+      0.265
+     ]
+    },
+    {
+     "name": "operator_backpack",
+     "tris": 3728,
+     "verts": 2164,
+     "pivot_godot": [
+      0.0,
+      1.33,
+      0.15
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Lichen",
+      "M_Moss_Dark",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Sheet",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base"
+     ],
+     "bounds_godot_min": [
+      -0.397,
+      1.098,
+      -0.236
+     ],
+     "bounds_godot_max": [
+      0.397,
+      2.078,
+      0.525
+     ]
+    }
+   ],
+   "materials": [
+    "M_Amber",
+    "M_Bare",
+    "M_Black",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
+    "M_Rust",
+    "M_Steel_Dark",
+    "M_Steel_Light",
+    "VisorGlow",
+    "VisorGlow_A",
+    "VisorGlow_B",
+    "E_Cyan",
+    "E_Warm",
+    "LampLens",
+    "M_Rubber",
+    "E_Amber",
+    "M_Khaki",
+    "M_Lichen",
+    "M_Moss_Dark",
+    "M_Rust_Dark",
+    "M_Teal_Paint",
+    "M_White",
+    "Suit_Base",
+    "Suit_Dark",
+    "M_Steel",
+    "M_DarkGlass",
+    "M_Olive_Drab",
+    "M_RedPaint",
+    "M_Sheet"
+   ],
+   "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
+   "meta": {
+    "category": "character",
+    "description": "Bulwark Mk II: heavy siege/recon operator robot variant (same 13 part nodes and chest lamp pivot/lens as recon). Broader layered breastplate/gorget + collar armour, big layered shoulder pauldrons with hazard stripe, reinforced forearm slabs, heavy thigh/shin slabs + knee blocks, heavy tread boots with extended soles/toe plates, larger boxier armoured sensor head with all four optic variants, bigger reinforced field-recorder pack (scaled-up twin reels, guard rails/bars, aux canister, second whip antenna, heavier webbing straps). Chipped olive-drab/gunmetal steel, rust/moss/tape, exposed servos/hydraulics.",
+    "height_m": 2.04,
+    "notes": "Root origin between feet; faces -Z in Godot. Same 13 part node names as recon. operator_chest_lamp pivot (0, 1.37, -0.19), lens local (0, 0, -0.035) = rest (0, 1.37, -0.225) - identical to recon. Hip pivots \u00b10.145, shoulder pivots \u00b10.400, visor pivot (0, 1.6896, -0.1672); all other pivots match recon."
+   },
+   "size_bytes": 987096,
+   "bounds_godot": {
+    "min": [
+     -0.663,
+     0.0,
+     -0.305
+    ],
+    "max": [
+     0.663,
+     2.078,
+     0.525
+    ],
+    "size": [
+     1.326,
+     2.078,
+     0.83
+    ]
+   }
+  },
+  "operator_body_searcher": {
+   "id": "operator_body_searcher",
+   "file": "assets/models/operator_body_searcher.glb",
+   "tris": 22732,
+   "verts": 12796,
+   "objects": [
+    {
+     "name": "operator_visor_standard",
+     "tris": 464,
+     "verts": 256,
+     "pivot_godot": [
+      0.0,
+      1.6905,
+      -0.1444
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow"
+     ],
+     "bounds_godot_min": [
+      -0.072,
+      1.599,
+      -0.244
+     ],
+     "bounds_godot_max": [
+      0.072,
+      1.796,
+      -0.161
+     ]
+    },
+    {
+     "name": "operator_visor_split",
+     "tris": 580,
+     "verts": 328,
+     "pivot_godot": [
+      0.0,
+      1.6905,
+      -0.1444
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow_A",
+      "VisorGlow_B"
+     ],
+     "bounds_godot_min": [
+      -0.125,
+      1.593,
+      -0.233
+     ],
+     "bounds_godot_max": [
+      0.125,
+      1.827,
+      -0.148
+     ]
+    },
+    {
+     "name": "operator_visor_halo",
+     "tris": 432,
+     "verts": 240,
+     "pivot_godot": [
+      0.0,
+      1.6905,
+      -0.1444
+     ],
+     "materials": [
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow"
+     ],
+     "bounds_godot_min": [
+      -0.184,
+      1.605,
+      -0.228
+     ],
+     "bounds_godot_max": [
+      0.184,
+      2.04,
+      0.24
+     ]
+    },
+    {
+     "name": "operator_visor_veteran",
+     "tris": 872,
+     "verts": 484,
+     "pivot_godot": [
+      0.0,
+      1.6905,
+      -0.1444
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "VisorGlow"
+     ],
+     "bounds_godot_min": [
+      -0.155,
+      1.567,
+      -0.23
+     ],
+     "bounds_godot_max": [
+      0.155,
+      1.826,
+      -0.111
+     ]
+    },
+    {
+     "name": "operator_chest_lamp",
+     "tris": 1028,
+     "verts": 558,
+     "pivot_godot": [
+      0.0,
+      1.37,
+      -0.19
+     ],
+     "materials": [
+      "E_Cyan",
+      "E_Warm",
+      "LampLens",
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light"
+     ],
+     "bounds_godot_min": [
+      -0.1,
+      1.172,
+      -0.239
+     ],
+     "bounds_godot_max": [
+      0.1,
+      1.468,
+      -0.112
+     ]
+    },
+    {
+     "name": "operator_torso",
+     "tris": 3360,
+     "verts": 1874,
+     "pivot_godot": [
+      0.0,
+      1.06,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Lichen",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_Teal_Paint",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.291,
+      1.039,
+      -0.213
+     ],
+     "bounds_godot_max": [
+      0.291,
+      1.674,
+      0.218
+     ]
+    },
+    {
+     "name": "operator_pelvis",
+     "tris": 1264,
+     "verts": 706,
+     "pivot_godot": [
+      0.0,
+      0.95,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_Teal_Paint",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.224,
+      0.821,
+      -0.161
+     ],
+     "bounds_godot_max": [
+      0.242,
+      1.125,
+      0.137
+     ]
+    },
+    {
+     "name": "operator_leg_l",
+     "tris": 2448,
+     "verts": 1368,
+     "pivot_godot": [
+      -0.115,
+      0.93,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.231,
+      0.0,
+      -0.213
+     ],
+     "bounds_godot_max": [
+      -0.021,
+      1.013,
+      0.116
+     ]
+    },
+    {
+     "name": "operator_leg_r",
+     "tris": 2448,
+     "verts": 1368,
+     "pivot_godot": [
+      0.115,
+      0.93,
+      -0.0
+     ],
+     "materials": [
+      "M_Amber",
+      "M_Bare",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      0.025,
+      0.0,
+      -0.213
+     ],
+     "bounds_godot_max": [
+      0.231,
+      1.013,
+      0.116
+     ]
+    },
+    {
+     "name": "operator_arm_l",
+     "tris": 2496,
+     "verts": 1408,
+     "pivot_godot": [
+      -0.27,
+      1.505,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.448,
+      0.682,
+      -0.11
+     ],
+     "bounds_godot_max": [
+      -0.214,
+      1.654,
+      0.095
+     ]
+    },
+    {
+     "name": "operator_arm_r",
+     "tris": 2428,
+     "verts": 1368,
+     "pivot_godot": [
+      0.27,
+      1.505,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "M_Amber",
+      "M_Bare",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      0.214,
+      0.682,
+      -0.11
+     ],
+     "bounds_godot_max": [
+      0.448,
+      1.654,
+      0.095
+     ]
+    },
+    {
+     "name": "operator_helmet",
+     "tris": 2520,
+     "verts": 1444,
+     "pivot_godot": [
+      0.0,
+      1.6,
+      -0.0
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Khaki",
+      "M_Lichen",
+      "M_Moss_Dark",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base",
+      "Suit_Dark"
+     ],
+     "bounds_godot_min": [
+      -0.215,
+      1.524,
+      -0.184
+     ],
+     "bounds_godot_max": [
+      0.216,
+      2.093,
+      0.229
+     ]
+    },
+    {
+     "name": "operator_backpack",
+     "tris": 2392,
+     "verts": 1394,
+     "pivot_godot": [
+      0.0,
+      1.33,
+      0.15
+     ],
+     "materials": [
+      "E_Amber",
+      "E_Cyan",
+      "M_Amber",
+      "M_Bare",
+      "M_Black",
+      "M_DarkGlass",
+      "M_Gunmetal",
+      "M_Gunmetal_Light",
+      "M_Khaki",
+      "M_Lichen",
+      "M_Moss_Dark",
+      "M_Olive_Drab",
+      "M_RedPaint",
+      "M_Rubber",
+      "M_Rust",
+      "M_Rust_Dark",
+      "M_Sheet",
+      "M_Steel_Dark",
+      "M_Steel_Light",
+      "M_White",
+      "Suit_Base"
+     ],
+     "bounds_godot_min": [
+      -0.218,
+      1.185,
+      -0.197
+     ],
+     "bounds_godot_max": [
+      0.233,
+      2.138,
+      0.43
+     ]
+    }
+   ],
+   "materials": [
+    "M_Amber",
+    "M_Bare",
+    "M_Black",
+    "M_Gunmetal",
+    "M_Gunmetal_Light",
+    "M_Rust",
+    "M_Steel_Dark",
+    "M_Steel_Light",
+    "VisorGlow",
+    "VisorGlow_A",
+    "VisorGlow_B",
+    "E_Cyan",
+    "E_Warm",
+    "LampLens",
+    "M_Rubber",
+    "E_Amber",
+    "M_Khaki",
+    "M_Lichen",
+    "M_Moss_Dark",
+    "M_Rust_Dark",
+    "M_Teal_Paint",
+    "M_White",
+    "Suit_Base",
+    "Suit_Dark",
+    "M_Steel",
+    "M_DarkGlass",
+    "M_Olive_Drab",
+    "M_RedPaint",
+    "M_Sheet"
+   ],
+   "origin": "pivot of top-level nodes; see objects[].pivot (Godot coords)",
+   "meta": {
+    "category": "character",
+    "description": "Searcher Mk III: lean long-range scout operator robot variant (same 13 part nodes and chest lamp pivot/lens as recon). Narrower torso/pelvis/limbs with slimmer armor plates and exposed joint/cable/sensor details (leg fins + ankle sensors, forearm scanner + wrist sensor, shoulder caps), taller slimmer sensor head with roof mast + rangefinder and all four optic variants, lightweight single-reel recorder/transmitter pack with extra sensor canister and long range whip antenna. Chipped olive-drab/gunmetal steel, rust/moss/tape.",
+    "height_m": 2.0,
+    "notes": "Root origin between feet; faces -Z in Godot. Same 13 part node names as recon. operator_chest_lamp pivot (0, 1.37, -0.19), lens local (0, 0, -0.035) = rest (0, 1.37, -0.225) - identical to recon. Hip pivots \u00b10.115 (same), shoulder pivots \u00b10.270, visor pivot (0, 1.6905, -0.1444); other pivots match recon. Antenna tip reaches Godot y ~ 2.14."
+   },
+   "size_bytes": 879972,
+   "bounds_godot": {
+    "min": [
+     -0.448,
+     0.0,
+     -0.244
+    ],
+    "max": [
+     0.448,
+     2.138,
      0.43
     ],
     "size": [
-     1.003,
-     2.09,
-     0.888
+     0.895,
+     2.138,
+     0.674
     ]
    }
   },

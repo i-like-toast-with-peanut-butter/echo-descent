@@ -126,6 +126,7 @@ var _capture_bus_index: int = -1
 var _mic_player: AudioStreamPlayer = null
 var _mic_player_started: bool = false
 var _live_capture_active: bool = false
+var _scene_root_was_active: bool = false
 
 # Streaming mono resampler (capture mix rate -> 16 kHz).
 var _rs_pos: float = 0.0
@@ -194,6 +195,7 @@ var _stat_chunks_played_prox: int = 0
 var _stat_chunks_played_radio: int = 0
 var _stat_radio_unheard: int = 0
 var _stat_radio_clips_gated: int = 0
+var _stat_radio_chunks_purged: int = 0
 var _stat_chunks_audio_pushed: int = 0
 var _stat_audio_frames_pushed: int = 0
 var _stat_audio_frames_dropped: int = 0
@@ -229,6 +231,9 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	# Leaving gameplay (main menu / scene transition) first drops stale capture, radio and
+	# receiver state so nothing leaks across scenes before any queued chunk is dispatched.
+	_update_scene_state()
 	# Pace outgoing voice chunks (1 per frame, 2 when catching up) so bursts never
 	# flood ENet's unreliable channel; real capture is ~1 chunk per frame at 50+ fps.
 	_drain_tx_queue()
@@ -520,19 +525,69 @@ func _refresh_mic_availability(force_emit: bool = false) -> void:
 		mic_status_changed.emit(available, message)
 
 
-## True when the live capture pipeline should consume the microphone: usable mic plus
-## either an active network session or a loaded gameplay scene (not in the main menu).
+## True when the live capture pipeline should consume the microphone: usable mic plus a
+## loaded gameplay scene (GameSession.current_scene_root). No capture in the main menu,
+## while a client waits for the hub, or between scenes.
 func _should_run_live_capture() -> bool:
 	if _is_headless() or not mic_available or not mic_enabled or _calibrating:
 		return false
-	if _is_online():
-		return true
-	var gs: Node = _game_session()
-	if gs != null:
-		var root_v: Variant = gs.get("current_scene_root")
-		if root_v is Node and is_instance_valid(root_v):
-			return true
-	return false
+	return _current_scene_root() != null
+
+
+## Tracks gameplay-scene presence. When the scene root disappears (return to menu or a
+## scene transition), _on_left_gameplay_scene() stops transmission, purges queued chunks,
+## frees receivers and resets the capture/segmenter state so nothing carries over.
+func _update_scene_state() -> void:
+	var root: Node = _current_scene_root()
+	if root != null:
+		_scene_root_was_active = true
+		return
+	if _scene_root_was_active or _radio_transmitting or _radio_requested or not _tx_queue.is_empty() or _live_capture_active:
+		_on_left_gameplay_scene()
+	_scene_root_was_active = false
+
+
+## Drops every piece of per-scene voice state: local player context, effective/requested
+## radio transmit (emitting radio_state_changed(false) if it was active), queued chunks,
+## radio/proximity receivers, resampler, frame accumulator, segmenter and mic stream.
+func _on_left_gameplay_scene() -> void:
+	_local_context_set = false
+	_radio_requested = false
+	if _radio_transmitting:
+		_radio_transmitting = false
+		radio_state_changed.emit(false)
+	_purge_queued_radio()
+	if not _tx_queue.is_empty():
+		_stat_chunks_tx_dropped += _tx_queue.size()
+		_tx_queue.clear()
+	_cleanup_receivers()
+	_reset_resampler()
+	_acc16k = PackedFloat32Array()
+	_reset_segmenter()
+	_vad_hangover_frames = 0
+	_voice_noise_counter = VOICE_NOISE_INTERVAL_FRAMES
+	_live_capture_active = false
+	if _mic_player != null and is_instance_valid(_mic_player):
+		_stop_mic_player()
+
+
+## Removes not-yet-dispatched radio chunks from the outgoing pacing queue (effective PTT
+## stopped: walkie OFF/unequipped, death, or released key). Queued proximity chunks of
+## the same speaker keep flowing. Counts radio_chunks_purged.
+func _purge_queued_radio() -> void:
+	if _tx_queue.is_empty():
+		return
+	var kept: Array[Dictionary] = []
+	var purged: int = 0
+	for item in _tx_queue:
+		var ch: int = int(item.get("channel", CHANNEL_PROXIMITY))
+		if ch == CHANNEL_RADIO:
+			purged += 1
+		else:
+			kept.append(item)
+	if purged > 0:
+		_tx_queue = kept
+		_stat_radio_chunks_purged += purged
 
 
 ## Keeps the single shared microphone player in sync with the desired capture state.
@@ -684,6 +739,9 @@ func _apply_radio_state() -> void:
 	if _radio_transmitting == want:
 		return
 	_radio_transmitting = want
+	if not want:
+		# Stop sending immediately: drop radio chunks still waiting in the pacing queue.
+		_purge_queued_radio()
 	radio_state_changed.emit(_radio_transmitting)
 
 
@@ -1247,6 +1305,8 @@ func simulate_capture_16k(samples: PackedFloat32Array, as_radio: bool = false) -
 ##  radio_unheard          radio frames dropped unheard because the walkie cannot receive
 ##                         (OFF / not carried / dead); also counted in chunks_dropped
 ##  radio_clips_gated      play_radio_clip() calls skipped because the walkie cannot receive
+##  radio_chunks_purged    queued radio chunks discarded when effective PTT stopped (walkie
+##                         OFF/unequipped, death, released key) before they reached the network
 ##  chunks_audio_pushed    non-headless: chunks that pushed at least one frame into a generator
 ##  audio_frames_pushed    non-headless: PCM frames pushed into generators
 ##  audio_frames_dropped   non-headless: PCM frames dropped because the generator buffer was full
@@ -1288,6 +1348,7 @@ func get_voip_stats() -> Dictionary:
 		"chunks_played_radio": _stat_chunks_played_radio,
 		"radio_unheard": _stat_radio_unheard,
 		"radio_clips_gated": _stat_radio_clips_gated,
+		"radio_chunks_purged": _stat_radio_chunks_purged,
 		"chunks_audio_pushed": _stat_chunks_audio_pushed,
 		"audio_frames_pushed": _stat_audio_frames_pushed,
 		"audio_frames_dropped": _stat_audio_frames_dropped,
@@ -1333,6 +1394,7 @@ func reset_voip_stats() -> void:
 	_stat_chunks_played_radio = 0
 	_stat_radio_unheard = 0
 	_stat_radio_clips_gated = 0
+	_stat_radio_chunks_purged = 0
 	_stat_chunks_audio_pushed = 0
 	_stat_audio_frames_pushed = 0
 	_stat_audio_frames_dropped = 0

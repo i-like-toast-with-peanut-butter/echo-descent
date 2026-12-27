@@ -9,9 +9,46 @@ extends RefCounted
 ## transcribe(wav_bytes, settings) -> {ok: bool, text: String, segments: Array, error: String}
 ##   segments: [{start: float, end: float, text: String}]
 
-const API_URL_TEMPLATE := "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/openai/whisper-large-v3-turbo"
+const API_HOST := "https://api.cloudflare.com"
+const API_PATH_TEMPLATE := "/client/v4/accounts/%s/ai/run/@cf/openai/whisper-large-v3-turbo"
+const API_URL_TEMPLATE := API_HOST + API_PATH_TEMPLATE
 const TIMEOUT_SEC := 15.0
 const MAX_RESPONSE_CHARS := 200000
+
+
+## Build the request URL. Production always uses the exact Cloudflare Workers AI endpoint
+## (https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/openai/whisper-large-v3-turbo).
+## Tests may pass settings["cloudflare_test_url"] = "http://127.0.0.1:<port>" (plain-HTTP
+## loopback origin ONLY) to redirect the same path at a local mock server.
+static func build_request_url(account_id: String, settings: Dictionary) -> String:
+	var path: String = API_PATH_TEMPLATE % account_id.uri_encode()
+	var origin: String = _loopback_origin(_setting_string(settings, "cloudflare_test_url"))
+	if not origin.is_empty():
+		return origin + path
+	return API_HOST + path
+
+
+## Returns "http://host[:port]" when raw is a plain-HTTP loopback origin, else "".
+static func _loopback_origin(raw: String) -> String:
+	var u: String = raw.strip_edges()
+	if not u.begins_with("http://"):
+		return ""
+	var rest: String = u.substr(7)
+	var slash: int = rest.find("/")
+	var authority: String = rest if slash == -1 else rest.substr(0, slash)
+	if authority.is_empty():
+		return ""
+	if authority.find("@") != -1 or authority.find("?") != -1 or authority.find("#") != -1:
+		return ""
+	var host: String = authority
+	if not authority.begins_with("["):
+		var colon: int = authority.rfind(":")
+		if colon != -1:
+			host = authority.substr(0, colon)
+	var host_l: String = host.to_lower()
+	if host_l != "127.0.0.1" and host_l != "localhost" and host_l != "[::1]":
+		return ""
+	return "http://" + authority
 
 
 ## POST a 16 kHz mono WAV to Cloudflare Whisper. Always returns the full result dictionary.
@@ -26,7 +63,7 @@ static func transcribe(wav_bytes: PackedByteArray, settings: Dictionary) -> Dict
 	if tree == null or tree.root == null:
 		return _failure("Scene tree unavailable")
 
-	var url: String = API_URL_TEMPLATE % account_id.uri_encode()
+	var url: String = build_request_url(account_id, settings)
 	var boundary: String = "----EchoDescentWhisperBoundary%d" % (int(Time.get_ticks_usec()) & 0x7fffffff)
 	var body: PackedByteArray = build_multipart_body(wav_bytes, boundary)
 	var headers: PackedStringArray = PackedStringArray([

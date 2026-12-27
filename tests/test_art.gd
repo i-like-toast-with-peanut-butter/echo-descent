@@ -29,6 +29,8 @@ const OPERATOR_PARTS: Array[String] = [
 # id -> [min_size(Vector3), max_size(Vector3)] in Godot metres (X width, Y height, Z depth incl. dressing/puddles)
 const SIZE_RANGES := {
 	"operator_body": [Vector3(0.85, 1.8, 0.5), Vector3(1.2, 2.2, 1.0)],
+	"operator_body_bulwark": [Vector3(1.22, 1.98, 0.65), Vector3(1.40, 2.12, 0.98)],
+	"operator_body_searcher": [Vector3(0.82, 2.04, 0.58), Vector3(0.98, 2.22, 0.85)],
 	"fp_hand_r": [Vector3(0.2, 0.3, 0.45), Vector3(0.34, 0.48, 0.66)],
 	"fp_hand_l": [Vector3(0.2, 0.3, 0.45), Vector3(0.34, 0.5, 0.66)],
 	"enemy_listener": [Vector3(0.85, 1.9, 0.6), Vector3(1.4, 2.3, 1.1)],
@@ -74,6 +76,7 @@ static func run_all() -> Dictionary:
 	test_models_load_and_budget()
 	test_dimensions()
 	test_operator_parts_and_tinting()
+	test_operator_chassis_variants()
 	test_material_instance_isolation()
 	test_fp_hand_viewmodels()
 	test_named_enemy_and_kit_nodes()
@@ -83,6 +86,7 @@ static func run_all() -> Dictionary:
 	test_icons_fonts_and_theme()
 	test_shaders()
 	test_atmosphere_helpers()
+	test_audio_pack()
 	test_repo_hygiene_and_sizes()
 	var failures_copy: Array[String] = []
 	for f in _failures:
@@ -100,9 +104,9 @@ static func run_all_failures() -> Array[String]:
 
 static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
-		"test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
+		"test_operator_chassis_variants", "test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
 		"test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
-		"test_icons_fonts_and_theme", "test_shaders", "test_atmosphere_helpers", "test_repo_hygiene_and_sizes"]
+		"test_icons_fonts_and_theme", "test_shaders", "test_atmosphere_helpers", "test_audio_pack", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -191,14 +195,22 @@ static func _read_u32_be(bytes: PackedByteArray, off: int) -> int:
 	return (bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]
 
 
+static func _read_u16_le(bytes: PackedByteArray, off: int) -> int:
+	return bytes[off] | (bytes[off + 1] << 8)
+
+
+static func _read_u32_le(bytes: PackedByteArray, off: int) -> int:
+	return bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)
+
+
 # ---------------------------------------------------------------------------
 # 1. Library API / fail-soft behaviour
 # ---------------------------------------------------------------------------
 
 static func test_library_api() -> void:
 	var ids := ArtLibrary.model_ids()
-	_check("ArtLibrary.model_ids has 42 assets", ids.size() == 42)
-	for required in ["operator_body", "enemy_listener", "enemy_lurker", "terminal_hub", "terminal_vending",
+	_check("ArtLibrary.model_ids has 44 assets", ids.size() == 44)
+	for required in ["operator_body", "operator_body_bulwark", "operator_body_searcher", "enemy_listener", "enemy_lurker", "terminal_hub", "terminal_vending",
 			"console_coop", "supply_cache", "elevator_arch", "blast_door", "override_panel", "lab_tank",
 			"hub_signal_dish", "hub_generator", "hub_console_bank", "hero_reactor_turbine",
 			"hero_culture_tank_broken", "fp_hand_r", "fp_hand_l", "item_flashlight", "item_power_cell",
@@ -236,7 +248,8 @@ static func test_models_load_and_budget() -> void:
 		var meshes := _mesh_instances(node)
 		_check("%s has mesh instances" % id, meshes.size() > 0)
 		var tris := ArtLibrary.count_triangles(node)
-		_check("%s triangle budget sane (%d)" % [id, tris], tris >= 300 and tris <= 22000)
+		var tri_cap := 26000 if (id == "operator_body_bulwark" or id == "operator_body_searcher") else 22000
+		_check("%s triangle budget sane (%d <= %d)" % [id, tris, tri_cap], tris >= 300 and tris <= tri_cap)
 		var mats := _material_base_names(node)
 		_check("%s has materials" % id, mats.size() >= 1)
 		# every material is a self-contained StandardMaterial3D (no missing external refs)
@@ -347,27 +360,53 @@ static func test_operator_parts_and_tinting() -> void:
 		var lamp := parts["operator_chest_lamp"] as Node3D
 		_check("chest lamp pivot at centre chest mount", lamp.position.distance_to(Vector3(0.0, 1.37, -0.19)) < 0.02)
 		var lb := _bounds(lamp)
-		_check("chest lamp sits on front chest at y 1.30-1.45 (min y=%.2f max y=%.2f)" % [lb.position.y, lb.end.y], lb.position.y < 1.32 and lb.end.y > 1.42 and lb.end.y < 1.55)
-		_check("chest lamp lens protrudes forward past torso front (lens plane z=-0.44, brow to -0.458)", lb.position.z <= -0.42 and lb.position.z >= -0.47 and lb.end.z > -0.12)
-		_check("chest lamp geometry centred on x=0 (x %.3f..%.3f)" % [lb.position.x, lb.end.x], lb.position.x > -0.11 and lb.end.x < 0.14 and lb.position.x < -0.06 and lb.end.x > 0.09)
+		_check("chest lamp sits on front chest at y 1.17-1.47 (min y=%.2f max y=%.2f)" % [lb.position.y, lb.end.y], lb.position.y > 1.12 and lb.position.y < 1.32 and lb.end.y > 1.42 and lb.end.y < 1.55)
+		# flush recessed caged headlamp: chest plate front sits at z ~ -0.196; guard/lens ~ 4-4.3 cm proud, no long barrel
+		_check("chest lamp is flush recessed (< 5 cm proud of chest plate z=-0.196; front z=%.3f)" % lb.position.z, lb.position.z <= -0.215 and lb.position.z >= -0.255 and lb.end.z > -0.16)
+		_check("chest lamp geometry centred on x=0 (x %.3f..%.3f)" % [lb.position.x, lb.end.x], lb.position.x > -0.115 and lb.end.x < 0.115 and lb.position.x < -0.06 and lb.end.x > 0.06)
 		_check("ArtLibrary.chest_lamp_node returns chest lamp", ArtLibrary.chest_lamp_node(av) == lamp)
-		_check("ArtLibrary.chest_lamp_lens_local == (0,0,-0.25)", ArtLibrary.chest_lamp_lens_local(av).distance_to(Vector3(0.0, 0.0, -0.25)) < 0.0001)
+		_check("ArtLibrary.chest_lamp_lens_local == (0,0,-0.035)", ArtLibrary.chest_lamp_lens_local(av).distance_to(Vector3(0.0, 0.0, -0.035)) < 0.0001)
 		var lens_world := lamp.transform * ArtLibrary.chest_lamp_lens_local(av)
-		_check("chest lamp lens rest-pose world == (0, 1.37, -0.44) (got %s)" % str(lens_world), lens_world.distance_to(Vector3(0.0, 1.37, -0.44)) < 0.005)
-		_check("ArtLibrary.CHEST_LAMP_LENS_LOCAL constant", ArtLibrary.CHEST_LAMP_LENS_LOCAL.is_equal_approx(Vector3(0.0, 0.0, -0.25)))
-		_check("ArtLibrary.CHEST_LAMP_LENS_REST_LOCAL constant", ArtLibrary.CHEST_LAMP_LENS_REST_LOCAL.is_equal_approx(Vector3(0.0, 1.37, -0.44)))
-		_check("chest lamp node material set has LampLens + E_Warm + M_Steel_Dark + M_Rubber", _material_base_names(lamp).has("LampLens") and _material_base_names(lamp).has("E_Warm") and _material_base_names(lamp).has("M_Steel_Dark") and _material_base_names(lamp).has("M_Rubber"))
+		_check("chest lamp lens rest-pose world == (0, 1.37, -0.225) (got %s)" % str(lens_world), lens_world.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.005)
+		_check("ArtLibrary.CHEST_LAMP_LENS_LOCAL constant", ArtLibrary.CHEST_LAMP_LENS_LOCAL.is_equal_approx(Vector3(0.0, 0.0, -0.035)))
+		_check("ArtLibrary.CHEST_LAMP_LENS_REST_LOCAL constant", ArtLibrary.CHEST_LAMP_LENS_REST_LOCAL.is_equal_approx(Vector3(0.0, 1.37, -0.225)))
+		var lamp_mats := _material_base_names(lamp)
+		_check("chest lamp node material set has LampLens + E_Warm + E_Cyan + M_Steel_Dark + M_Rubber + M_Steel_Light + M_Gunmetal_Light + M_Amber",
+			lamp_mats.has("LampLens") and lamp_mats.has("E_Warm") and lamp_mats.has("E_Cyan") and lamp_mats.has("M_Steel_Dark") and lamp_mats.has("M_Rubber") and lamp_mats.has("M_Steel_Light") and lamp_mats.has("M_Gunmetal_Light") and lamp_mats.has("M_Amber"))
 		# attach a SpotLight3D through the helper
 		var spot := SpotLight3D.new()
 		spot.spot_range = 12.0
 		spot.spot_angle = 28.0
 		var attached := ArtLibrary.attach_chest_flashlight(av, spot)
-		_check("attach_chest_flashlight parents light to the chest lamp at the lens", attached and spot.get_parent() == lamp and spot.position.distance_to(Vector3(0.0, 0.0, -0.25)) < 0.001 and spot.rotation.is_zero_approx())
+		_check("attach_chest_flashlight parents light to the chest lamp at the lens", attached and spot.get_parent() == lamp and spot.position.distance_to(Vector3(0.0, 0.0, -0.035)) < 0.001 and spot.rotation.is_zero_approx())
 		# moving/rotating the lamp carries the light (follows torso lean/turn)
-		lamp.rotation.x = 0.2
-		_check("attached light follows chest lamp transform", (lamp.transform * spot.position).distance_to(Vector3(0.0, 1.37, -0.44)) > 0.01)
+		lamp.rotation.x = 0.35
+		_check("attached light follows chest lamp transform", (lamp.transform * spot.position).distance_to(Vector3(0.0, 1.37, -0.225)) > 0.01)
 		lamp.rotation.x = 0.0
 		spot.free()
+
+	# --- old autonomous recon robot identity: heavy painted steel, exposed mechanics, recorder pack ---
+	var av_mats := _material_base_names(av)
+	for req_m in ["Suit_Base", "Suit_Dark", "M_Steel_Light", "M_Steel", "M_Steel_Dark", "M_Khaki", "M_Amber", "M_Teal_Paint", "M_Bare", "M_Rubber",
+			"M_Gunmetal", "M_Gunmetal_Light", "M_Olive_Drab", "M_DarkGlass", "M_Rust", "M_Rust_Dark", "M_Moss_Dark", "M_Lichen"]:
+		_check("robot operator material %s" % req_m, av_mats.has(req_m))
+	if parts.has("operator_backpack"):
+		var pack := parts["operator_backpack"] as Node3D
+		var pb := _bounds(pack)
+		# recorder pack stays a prominent rear unit: reels/meter panel +77 cm wide, rear face ~0.485 behind origin, antenna to ~2.02 m
+		_check("recorder backpack is prominent (x %.2f..%.2f, z %.2f..%.2f, top %.2f)" % [pb.position.x, pb.end.x, pb.position.z, pb.end.z, pb.end.y],
+			pb.end.x - pb.position.x > 0.58 and pb.end.z > 0.40 and pb.end.y > 1.95)
+		_check("recorder backpack holds reels/meter/antenna materials", _material_base_names(pack).has("M_Olive_Drab") and _material_base_names(pack).has("M_Khaki") and _material_base_names(pack).has("M_Sheet") and _material_base_names(pack).has("M_Amber"))
+	if parts.has("operator_visor_standard"):
+		_check("standard visor uses single VisorGlow optic", _material_base_names(parts["operator_visor_standard"] as Node3D).has("VisorGlow"))
+		_check("standard robot optic is a round lens (front z < -0.24)", _bounds(parts["operator_visor_standard"] as Node3D).position.z < -0.24)
+	if parts.has("operator_visor_split"):
+		var spm := _material_base_names(parts["operator_visor_split"] as Node3D)
+		_check("split visor uses twin VisorGlow_A + VisorGlow_B optics", spm.has("VisorGlow_A") and spm.has("VisorGlow_B"))
+	if parts.has("operator_visor_halo"):
+		_check("halo visor uses VisorGlow slit + halo ring", _material_base_names(parts["operator_visor_halo"] as Node3D).has("VisorGlow"))
+	if parts.has("operator_visor_veteran"):
+		_check("veteran visor uses clustered VisorGlow optics", _material_base_names(parts["operator_visor_veteran"] as Node3D).has("VisorGlow"))
 
 	# suit materials exist and carry the neutral olive-grey default
 	var suit := ArtMaterials.find_material(av, "Suit_Base")
@@ -402,6 +441,131 @@ static func test_operator_parts_and_tinting() -> void:
 	var va := ArtMaterials.find_material(av, "VisorGlow_A")
 	_check("split visor A uses amber glow", va is StandardMaterial3D and (va as StandardMaterial3D).emission_enabled and (va as StandardMaterial3D).emission.r > (va as StandardMaterial3D).emission.b)
 	av.free()
+
+
+# ---------------------------------------------------------------------------
+# 4a. Operator robot chassis variants: Bulwark Mk II (heavy) / Searcher Mk III (scout)
+# ---------------------------------------------------------------------------
+
+static func test_operator_chassis_variants() -> void:
+	_check("OPERATOR_BODY_VARIANTS has recon/bulwark/searcher", ArtLibrary.OPERATOR_BODY_VARIANTS.size() == 3
+		and ArtLibrary.OPERATOR_BODY_VARIANTS.get("recon", "") == "operator_body"
+		and ArtLibrary.OPERATOR_BODY_VARIANTS.get("bulwark", "") == "operator_body_bulwark"
+		and ArtLibrary.OPERATOR_BODY_VARIANTS.get("searcher", "") == "operator_body_searcher")
+	_check("operator_model_id recon -> operator_body", ArtLibrary.operator_model_id("recon") == "operator_body")
+	_check("operator_model_id bulwark -> operator_body_bulwark", ArtLibrary.operator_model_id("bulwark") == "operator_body_bulwark")
+	_check("operator_model_id searcher (case/space insensitive)", ArtLibrary.operator_model_id("  SEARCHER ") == "operator_body_searcher")
+	_check("operator_model_id accepts full model id", ArtLibrary.operator_model_id("operator_body_bulwark") == "operator_body_bulwark")
+	_check("operator_model_id unknown -> recon", ArtLibrary.operator_model_id("definitely_not_a_chassis") == "operator_body" and ArtLibrary.operator_model_id("") == "operator_body")
+	var ids := ArtLibrary.model_ids()
+	_check("model_ids lists both variants (44 total)", ids.size() == 44 and ids.has("operator_body_bulwark") and ids.has("operator_body_searcher"))
+	var vm_b := ArtLibrary.operator_model("bulwark")
+	_check("operator_model('bulwark') loads bulwark GLB", vm_b != null and str(vm_b.name) == "operator_body_bulwark")
+	if vm_b != null:
+		vm_b.free()
+	var vm_u := ArtLibrary.operator_model("unknown_chassis")
+	_check("operator_model(unknown) falls back to recon GLB", vm_u != null and str(vm_u.name) == "operator_body")
+	if vm_u != null:
+		vm_u.free()
+	var specs: Array = [
+		{"chassis": "recon", "id": "operator_body", "leg_x": 0.115, "arm_x": 0.315, "visor": Vector3(0.0, 1.683, -0.152)},
+		{"chassis": "bulwark", "id": "operator_body_bulwark", "leg_x": 0.145, "arm_x": 0.400, "visor": Vector3(0.0, 1.6896, -0.1672)},
+		{"chassis": "searcher", "id": "operator_body_searcher", "leg_x": 0.115, "arm_x": 0.270, "visor": Vector3(0.0, 1.6905, -0.1444)},
+	]
+	for spec_v in specs:
+		var spec: Dictionary = spec_v
+		var ch: String = str(spec["chassis"])
+		var node := ArtLibrary.operator_model(ch)
+		_check("chassis %s loads" % ch, node != null)
+		if node == null:
+			continue
+		_check("chassis %s GLB id/root name" % ch, str(node.name) == str(spec["id"]))
+		var parts := ArtLibrary.extract_parts(node, OPERATOR_PARTS)
+		var all_parts := true
+		for pname in OPERATOR_PARTS:
+			if not parts.has(pname):
+				all_parts = false
+				_check("%s has part %s" % [ch, pname], false)
+		if all_parts:
+			_check("%s exposes all 13 operator part nodes" % ch, true)
+		if parts.has("operator_chest_lamp"):
+			var lamp := parts["operator_chest_lamp"] as Node3D
+			_check("%s chest lamp pivot identical (0, 1.37, -0.19)" % ch, lamp.position.distance_to(Vector3(0.0, 1.37, -0.19)) < 0.0005)
+			_check("%s chest lamp lens local identical (0, 0, -0.035)" % ch, ArtLibrary.chest_lamp_lens_local(node).distance_to(Vector3(0.0, 0.0, -0.035)) < 0.0005)
+			var lens_w := lamp.transform * ArtLibrary.chest_lamp_lens_local(node)
+			_check("%s chest lamp lens rest identical (0, 1.37, -0.225)" % ch, lens_w.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.005)
+			var lb := _bounds(lamp)
+			_check("%s chest lamp stays flush/caged (front z=%.3f)" % [ch, lb.position.z], lb.position.z <= -0.215 and lb.position.z >= -0.255 and lb.end.z > -0.16)
+			var lmats := _material_base_names(lamp)
+			_check("%s chest lamp materials LampLens + E_Warm + E_Cyan + M_Steel_Dark + M_Rubber" % ch,
+				lmats.has("LampLens") and lmats.has("E_Warm") and lmats.has("E_Cyan") and lmats.has("M_Steel_Dark") and lmats.has("M_Rubber"))
+			var spot := SpotLight3D.new()
+			spot.spot_range = 12.0
+			spot.spot_angle = 28.0
+			var attached := ArtLibrary.attach_chest_flashlight(node, spot)
+			_check("%s attach_chest_flashlight parents light at lens local (0,0,-0.035)" % ch, attached and spot.get_parent() == lamp and spot.position.distance_to(Vector3(0.0, 0.0, -0.035)) < 0.001)
+			spot.free()
+		var leg_x: float = float(spec["leg_x"])
+		var arm_x: float = float(spec["arm_x"])
+		var visor_p: Vector3 = spec["visor"] as Vector3
+		_check("%s torso pivot (0,1.06,0)" % ch, (parts["operator_torso"] as Node3D).position.distance_to(Vector3(0.0, 1.06, 0.0)) < 0.01)
+		_check("%s pelvis pivot (0,0.95,0)" % ch, (parts["operator_pelvis"] as Node3D).position.distance_to(Vector3(0.0, 0.95, 0.0)) < 0.01)
+		_check("%s helmet pivot (0,1.60,0)" % ch, (parts["operator_helmet"] as Node3D).position.distance_to(Vector3(0.0, 1.60, 0.0)) < 0.01)
+		_check("%s backpack pivot (0,1.33,0.15)" % ch, (parts["operator_backpack"] as Node3D).position.distance_to(Vector3(0.0, 1.33, 0.15)) < 0.01)
+		_check("%s hip pivots ±%.3f" % [ch, leg_x], (parts["operator_leg_l"] as Node3D).position.distance_to(Vector3(-leg_x, 0.93, 0.0)) < 0.01 and (parts["operator_leg_r"] as Node3D).position.distance_to(Vector3(leg_x, 0.93, 0.0)) < 0.01)
+		_check("%s shoulder pivots ±%.3f" % [ch, arm_x], (parts["operator_arm_l"] as Node3D).position.distance_to(Vector3(-arm_x, 1.505, 0.0)) < 0.01 and (parts["operator_arm_r"] as Node3D).position.distance_to(Vector3(arm_x, 1.505, 0.0)) < 0.01)
+		for vn in ["operator_visor_standard", "operator_visor_split", "operator_visor_halo", "operator_visor_veteran"]:
+			_check("%s %s pivot at face socket" % [ch, vn], (parts[vn] as Node3D).position.distance_to(visor_p) < 0.01)
+		var mats := _material_base_names(node)
+		for req_m in ["Suit_Base", "Suit_Dark", "LampLens", "E_Warm", "E_Cyan", "VisorGlow", "VisorGlow_A", "VisorGlow_B", "M_Gunmetal", "M_Gunmetal_Light", "M_Steel", "M_Steel_Light", "M_Steel_Dark", "M_Rubber", "M_Amber", "M_Khaki", "M_Olive_Drab", "M_Bare"]:
+			_check("%s material %s" % [ch, req_m], mats.has(req_m))
+		if parts.has("operator_backpack"):
+			var pack := parts["operator_backpack"] as Node3D
+			var pb := _bounds(pack)
+			_check("%s recorder pack rear prominent (end z %.2f > 0.40, top %.2f)" % [ch, pb.end.z, pb.end.y], pb.end.z > 0.40 and pb.end.y > 1.93)
+			var pm := _material_base_names(pack)
+			_check("%s recorder pack details (Olive_Drab/Sheet/Amber/Khaki)" % ch, pm.has("M_Olive_Drab") and pm.has("M_Sheet") and pm.has("M_Amber") and pm.has("M_Khaki"))
+		# configure_operator by Node3D works on every variant (parts by name, instance-local tint/visor)
+		var col := Color(0.25, 0.42, 0.55)
+		var conf := ArtLibrary.configure_operator(node, col, "split")
+		_check("%s configure_operator returns parts" % ch, conf.has("operator_torso") and conf.has("operator_chest_lamp") and conf.has("operator_visor_split"))
+		var sb := ArtMaterials.find_material(node, "Suit_Base") as StandardMaterial3D
+		_check("%s Suit_Base tinted by configure_operator" % ch, sb != null and sb.albedo_color.is_equal_approx(col))
+		for style in ["standard", "split", "halo", "veteran"]:
+			ArtLibrary.set_operator_visor(node, style)
+			var vis_count := 0
+			var vis_name := ""
+			for vn2 in ["operator_visor_standard", "operator_visor_split", "operator_visor_halo", "operator_visor_veteran"]:
+				var vnode := ArtLibrary.find_part(node, vn2)
+				if vnode != null and vnode.visible:
+					vis_count += 1
+					vis_name = vn2
+			_check("%s visor style '%s' shows exactly one" % [ch, style], vis_count == 1 and vis_name == "operator_visor_" + style)
+		node.free()
+	# distinct silhouettes: bulwark 1.25-1.35 x 2.00-2.08, searcher 0.85-0.95 x 2.05-2.15
+	for pair in [["bulwark", 1.25, 1.35, 2.00, 2.08], ["searcher", 0.85, 0.95, 2.05, 2.15]]:
+		var nd := ArtLibrary.operator_model(str(pair[0]))
+		if nd != null:
+			var bb := _bounds(nd)
+			_check("%s silhouette width %.2f in [%.2f, %.2f]" % [pair[0], bb.size.x, pair[1], pair[2]], bb.size.x >= float(pair[1]) and bb.size.x <= float(pair[2]))
+			_check("%s silhouette height %.2f in [%.2f, %.2f]" % [pair[0], bb.size.y, pair[3], pair[4]], bb.size.y >= float(pair[3]) and bb.size.y <= float(pair[4]))
+			nd.free()
+	# configure_operator also accepts a chassis key string (creates a fresh instance returned via _root)
+	var conf_s := ArtLibrary.configure_operator("searcher", Color(0.3, 0.3, 0.2), "halo")
+	_check("configure_operator(chassis string) returns parts + _root", conf_s.has("_root") and conf_s.has("operator_torso") and conf_s.has("operator_visor_halo"))
+	if conf_s.has("_root") and conf_s["_root"] is Node3D:
+		var sr := conf_s["_root"] as Node3D
+		_check("configure_operator('searcher') instance is searcher GLB", str(sr.name) == "operator_body_searcher")
+		sr.free()
+	# variant preview sheet
+	var pv := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_chassis_variants.png")
+	_check("chassis variants preview exists: assets/previews/preview_chassis_variants.png", FileAccess.file_exists(pv))
+	if FileAccess.file_exists(pv):
+		var pb := FileAccess.get_file_as_bytes(pv)
+		var pw := _read_u32_be(pb, 16)
+		var ph := _read_u32_be(pb, 20)
+		_check("preview_chassis_variants resolution sane (%dx%d)" % [pw, ph], pw >= 800 and pw <= 1600 and ph >= 450 and ph <= 1000)
+		_check("preview_chassis_variants size sane (%.2f MB)" % (pb.size() / 1048576.0), pb.size() > 50000 and pb.size() < 1.8 * 1048576.0)
 
 
 # ---------------------------------------------------------------------------
@@ -547,6 +711,15 @@ static func test_fp_hand_viewmodels() -> void:
 		var ph := _read_u32_be(pb, 20)
 		_check("preview_fp_view resolution sane (%dx%d, <=1600 wide)" % [pw, ph], pw >= 800 and pw <= 1600 and ph >= 450 and ph <= 1000)
 		_check("preview_fp_view size sane (%.2f MB)" % (pb.size() / 1048576.0), pb.size() > 50000 and pb.size() < 1.8 * 1048576.0)
+	# robot recorder-backpack hero preview (rear three-quarter view)
+	var back_prev := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_operator_back.png")
+	_check("robot backpack preview exists: assets/previews/preview_operator_back.png", FileAccess.file_exists(back_prev))
+	if FileAccess.file_exists(back_prev):
+		var bb := FileAccess.get_file_as_bytes(back_prev)
+		var bw := _read_u32_be(bb, 16)
+		var bh := _read_u32_be(bb, 20)
+		_check("preview_operator_back resolution sane (%dx%d, <=1600 wide)" % [bw, bh], bw >= 800 and bw <= 1600 and bh >= 450 and bh <= 1000)
+		_check("preview_operator_back size sane (%.2f MB)" % (bb.size() / 1048576.0), bb.size() > 50000 and bb.size() < 1.8 * 1048576.0)
 
 
 static func _mesh_local_vertices(mi: MeshInstance3D) -> PackedVector3Array:
@@ -1019,6 +1192,146 @@ static func test_atmosphere_helpers() -> void:
 
 
 # ---------------------------------------------------------------------------
+# 9b. Procedural boot / intro audio pack (assets/audio/*.wav + ArtAudio)
+# ---------------------------------------------------------------------------
+
+const AUDIO_DIR := "res://assets/audio/"
+
+static func test_audio_pack() -> void:
+	var specs: Array = [
+		{"id": "boot_relay_click", "lo": 0.15, "hi": 0.25, "loop": false},
+		{"id": "boot_psu_hum", "lo": 3.5, "hi": 4.0, "loop": true},
+		{"id": "boot_fan_spinup", "lo": 2.2, "hi": 2.8, "loop": false},
+		{"id": "boot_drive_seek", "lo": 1.2, "hi": 1.6, "loop": false},
+		{"id": "boot_tape_rewind", "lo": 1.3, "hi": 1.8, "loop": false},
+		{"id": "boot_post_beep", "lo": 0.12, "hi": 0.2, "loop": false},
+		{"id": "boot_crt_degauss", "lo": 1.0, "hi": 1.4, "loop": false},
+		{"id": "boot_static_bed", "lo": 3.0, "hi": 4.0, "loop": true},
+		{"id": "boot_uplink_chirp", "lo": 0.7, "hi": 1.1, "loop": false},
+		{"id": "boot_servo_stand", "lo": 2.8, "hi": 3.3, "loop": false},
+	]
+	var total_bytes := 0
+	for sv in specs:
+		var spec: Dictionary = sv
+		var id: String = str(spec["id"])
+		var path := AUDIO_DIR + id + ".wav"
+		_check("audio file exists: %s" % path, FileAccess.file_exists(path))
+		if not FileAccess.file_exists(path):
+			continue
+		var b := FileAccess.get_file_as_bytes(path)
+		total_bytes += b.size()
+		_check("%s size lean (%.1f KB <= 350 KB)" % [id, b.size() / 1024.0], b.size() > 2000 and b.size() <= 350 * 1024)
+		# RIFF / WAVE header
+		_check("%s RIFF/WAVE header" % id, b.size() >= 44 and b.slice(0, 4).get_string_from_ascii() == "RIFF" and b.slice(8, 12).get_string_from_ascii() == "WAVE")
+		_check("%s RIFF size matches file" % id, _read_u32_le(b, 4) == b.size() - 8)
+		# walk chunks for fmt + data
+		var pos := 12
+		var fmt_ok := false
+		var data_off := -1
+		var data_len := 0
+		var ch := 0
+		var bits := 0
+		var rate := 0
+		var fmt_tag := 0
+		while pos + 8 <= b.size():
+			var cid := b.slice(pos, pos + 4).get_string_from_ascii()
+			var csize := _read_u32_le(b, pos + 4)
+			if cid == "fmt " and csize >= 16 and pos + 24 <= b.size():
+				fmt_tag = _read_u16_le(b, pos + 8)
+				ch = _read_u16_le(b, pos + 10)
+				rate = _read_u32_le(b, pos + 12)
+				bits = _read_u16_le(b, pos + 22)
+				fmt_ok = true
+			elif cid == "data":
+				data_off = pos + 8
+				data_len = mini(csize, b.size() - data_off)
+				break
+			pos += 8 + csize + (csize & 1)
+		_check("%s has fmt + data chunks" % id, fmt_ok and data_off >= 0 and data_len > 0)
+		_check("%s is PCM16 mono 22050 Hz" % id, fmt_tag == 1 and ch == 1 and bits == 16 and rate == 22050)
+		var nsamp := data_len / 2
+		var dur := float(nsamp) / float(maxi(rate, 1))
+		_check("%s duration %.3fs in [%.2f, %.2f]" % [id, dur, spec["lo"], spec["hi"]], dur >= float(spec["lo"]) - 0.001 and dur <= float(spec["hi"]) + 0.001)
+		# sample stats: peak / RMS / clipping / edge fades
+		var peak := 0
+		var sumsq := 0.0
+		var clipped := 0
+		for i in nsamp:
+			var v := _read_u16_le(b, data_off + i * 2)
+			if v > 32767:
+				v -= 65536
+			var av := absi(v)
+			if av > peak:
+				peak = av
+			if av >= 32767:
+				clipped += 1
+			sumsq += float(v) * float(v)
+		var peak_db := 20.0 * log(maxf(float(peak) / 32768.0, 1e-6)) / log(10.0)
+		var rms := sqrt(sumsq / float(maxi(nsamp, 1))) / 32768.0
+		var rms_db := 20.0 * log(maxf(rms, 1e-6)) / log(10.0)
+		_check("%s peak %.2f dBFS within [-6.5, -1.0]" % [id, peak_db], peak_db <= -1.0 and peak_db >= -6.5)
+		_check("%s RMS %.1f dBFS audible, not painful (> -28, < -4)" % [id, rms_db], rms_db > -28.0 and rms_db < -4.0)
+		_check("%s no clipped samples" % id, clipped == 0)
+		var first := _read_u16_le(b, data_off)
+		var last := _read_u16_le(b, data_off + (nsamp - 2) * 2) if nsamp >= 2 else 0
+		if first > 32767:
+			first -= 65536
+		if last > 32767:
+			last -= 65536
+		_check("%s click-free faded edges (first %d, last %d)" % [id, first, last], absi(first) <= 64 and absi(last) <= 64)
+		_check("%s loop-safe flag matches ArtAudio" % id, bool(spec["loop"]) == ArtAudio.is_loop_safe(id))
+		var st := ArtAudio.stream(id)
+		_check("%s ArtAudio.stream returns AudioStream" % id, st != null and st is AudioStream)
+		_check("%s ArtAudio.has_sound true" % id, ArtAudio.has_sound(id))
+	_check("audio pack total lean (%.1f KB < 1.2 MB)" % (total_bytes / 1024.0), total_bytes > 200 * 1024 and total_bytes < 1200 * 1024)
+
+	# ArtAudio ids / aliases / missing / WAV properties
+	var ids := ArtAudio.ids()
+	_check("ArtAudio.ids has 10 sounds", ids.size() == 10 and ids.has("boot_relay_click") and ids.has("boot_servo_stand"))
+	_check("ArtAudio.LOOP_SAFE_IDS has psu_hum + static_bed", ArtAudio.LOOP_SAFE_IDS.size() == 2 and ArtAudio.is_loop_safe("psu_hum") and ArtAudio.is_loop_safe("boot_static_bed") and not ArtAudio.is_loop_safe("boot_post_beep"))
+	_check("ArtAudio short aliases resolve to full streams", ArtAudio.stream("relay_click") == ArtAudio.stream("boot_relay_click") and ArtAudio.stream("psu_hum") == ArtAudio.stream("boot_psu_hum") and ArtAudio.stream("servo_stand") == ArtAudio.stream("boot_servo_stand"))
+	_check("ArtAudio accepts .wav / res:// paths", ArtAudio.stream("boot_uplink_chirp.wav") == ArtAudio.stream("boot_uplink_chirp") and ArtAudio.stream("res://assets/audio/boot_post_beep.wav") == ArtAudio.stream("boot_post_beep"))
+	_check("ArtAudio unknown / missing id -> null stream", ArtAudio.stream("not_a_real_sound") == null and not ArtAudio.has_sound("not_a_real_sound") and ArtAudio.stream("") == null and ArtAudio.has_sound("") == false)
+	var w := ArtAudio.stream("boot_psu_hum") as AudioStreamWAV
+	_check("boot_psu_hum loads as AudioStreamWAV 16-bit mono 22050 Hz", w != null and w.mix_rate == 22050 and not w.stereo and w.format == AudioStreamWAV.FORMAT_16_BITS)
+	var w2 := ArtAudio.stream("boot_static_bed") as AudioStreamWAV
+	_check("boot_static_bed loads as AudioStreamWAV", w2 != null and w2.mix_rate == 22050)
+
+	# play helpers: null parent / invalid id safe, orphan (not in tree) parent configures without play()
+	_check("play_one_shot(null, id) safe -> null", ArtAudio.play_one_shot(null, "boot_relay_click") == null)
+	_check("play_loop(null, id) safe -> null", ArtAudio.play_loop(null, "boot_psu_hum") == null)
+	var orphan := Node.new()
+	var p1 := ArtAudio.play_one_shot(orphan, "relay_click", -3.0, 0.95)
+	_check("play_one_shot creates configured AudioStreamPlayer on orphan parent", p1 != null and p1 is AudioStreamPlayer and p1.get_parent() == orphan and p1.stream == ArtAudio.stream("boot_relay_click") and is_equal_approx(p1.volume_db, -3.0) and is_equal_approx(p1.pitch_scale, 0.95) and not p1.playing)
+	_check("play_one_shot connects finished -> queue_free", p1 != null and p1.is_connected("finished", Callable(p1, "queue_free")))
+	var misses := ArtAudio.play_one_shot(orphan, "still_not_a_sound")
+	_check("play_one_shot missing id adds no child", misses == null and orphan.get_child_count() == 1)
+	var pl := ArtAudio.play_loop(orphan, "psu_hum", -8.0, 0.5)
+	var plw: AudioStreamWAV = null
+	if pl != null:
+		plw = pl.stream as AudioStreamWAV
+	_check("play_loop creates player with LOOP_FORWARD duplicate over full length", pl != null and pl.get_parent() == orphan and plw != null and plw.loop_mode == AudioStreamWAV.LOOP_FORWARD and plw.loop_begin == 0 and plw.loop_end == int(round(w.get_length() * float(w.mix_rate))) and not pl.playing)
+	_check("play_loop does not mutate cached one-shot stream loop flags", w != null and w.loop_mode == AudioStreamWAV.LOOP_DISABLED)
+	_check("play_loop missing id safe -> null", ArtAudio.play_loop(orphan, "nope") == null and orphan.get_child_count() == 2)
+	# headless-safe even without adding to a tree: no errors were raised above; free via parent
+	orphan.free()
+	_check("audio artifacts present in repo docs/tool", FileAccess.file_exists("res://tools/art/build_audio.py") and FileAccess.file_exists("res://scripts/art/audio_library.gd"))
+	_check("no forbidden temp files under assets/audio", DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(AUDIO_DIR)))
+	if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(AUDIO_DIR)):
+		var adir := DirAccess.open(ProjectSettings.globalize_path(AUDIO_DIR))
+		var wav_count := 0
+		if adir != null:
+			adir.list_dir_begin()
+			var fn := adir.get_next()
+			while fn != "":
+				if fn.ends_with(".wav"):
+					wav_count += 1
+				fn = adir.get_next()
+			adir.list_dir_end()
+		_check("assets/audio holds exactly 10 WAVs (found %d)" % wav_count, wav_count == 10)
+
+
+# ---------------------------------------------------------------------------
 # 10. Repo hygiene: manifest, sizes, previews, no binaries
 # ---------------------------------------------------------------------------
 
@@ -1041,7 +1354,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 		var fp := ProjectSettings.globalize_path(MODELS_DIR + id + ".glb")
 		if FileAccess.file_exists(fp):
 			models_bytes += _file_size(fp)
-	_check("models total size reasonable (%.1f MB < 8.5 MB)" % (models_bytes / 1048576.0), models_bytes > 2000000 and models_bytes < 8.5 * 1048576.0)
+	_check("models total size reasonable (%.1f MB < 11.0 MB)" % (models_bytes / 1048576.0), models_bytes > 2000000 and models_bytes < 11.0 * 1048576.0)
 	var icons_bytes := 0
 	for ic in EXPECTED_ICONS:
 		icons_bytes += _file_size(ProjectSettings.globalize_path(ICONS_DIR + "icon_" + ic + ".svg"))
@@ -1086,7 +1399,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 					_check("preview %s size sane (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 1.7 * 1048576.0)
 			fn = dir.get_next()
 		dir.list_dir_end()
-	_check("has %d studio preview images (8-11 expected)" % preview_count, preview_count >= 8 and preview_count <= 11)
+	_check("has %d studio preview images (8-12 expected)" % preview_count, preview_count >= 8 and preview_count <= 12)
 	_check("has %d integration review images (6-8 expected)" % integration_count, integration_count >= 6 and integration_count <= 8)
 	# no blender binaries / caches / zips committed inside the repo art folders
 	var bad := _find_forbidden_files("res://tools/art", [".blend", ".blend1", ".zip", ".exe", ".pyc", ".blend@"])

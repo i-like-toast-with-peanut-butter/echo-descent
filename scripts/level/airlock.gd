@@ -503,7 +503,7 @@ func _build_exit_hatch() -> void:
 		var bl := _add_light(_world_root, Vector3(sx, 2.62, z_wall + 0.72), COL_WAITING, 0.5, 3.4, "BeaconLight", 1.8)
 		_beacons.append(bl)
 	# Door stencil above the hatch.
-	_add_label(_world_root, "LIFT HATCH 01  ·  SEALED", Vector3(0, 3.32, z_wall + 0.14), 0.0, 34, 0.0058, Color(0.72, 0.68, 0.56, 1.0), 12, "HatchSign")
+	_add_label(_world_root, "RECON DEPLOYMENT HATCH  ·  SEALED", Vector3(0, 3.32, z_wall + 0.14), 0.0, 34, 0.0058, Color(0.72, 0.68, 0.56, 1.0), 12, "HatchSign")
 
 
 # ---------------------------------------------------------------------------
@@ -637,12 +637,16 @@ func _build_set_dressing() -> void:
 
 func _build_status_panel() -> void:
 	var z := ROOM_HALF_Z - 0.07
-	_add_box(_world_root, "StatusPanelBack", Vector3(0, 2.98, z), Vector3(11.6, 0.92, 0.1), _panel_mat, false)
-	_add_box(_world_root, "StatusPanelEdgeTop", Vector3(0, 3.46, z - 0.07), Vector3(11.7, 0.04, 0.04), _status_glow_mat, false)
-	_add_box(_world_root, "StatusPanelEdgeBottom", Vector3(0, 2.5, z - 0.07), Vector3(11.7, 0.04, 0.04), _status_glow_mat, false)
-	_status_label = _add_label(_world_root, "AIRLOCK  ·  FLOOR 1\nSTAND BY", Vector3(0, 2.98, z - 0.1), PI, 56, 0.0062, Color(0.74, 0.86, 0.78, 1.0), 16, "StatusLabel")
+	# Autonomous-unit debrief / uplink board: compact 9 m panel with smaller type so the two-line
+	# status stays inside the frame from the south-east camera angles.
+	_add_box(_world_root, "StatusPanelBack", Vector3(0, 2.95, z), Vector3(9.0, 0.9, 0.1), _panel_mat, false)
+	_add_box(_world_root, "StatusPanelEdgeTop", Vector3(0, 3.43, z - 0.07), Vector3(9.1, 0.04, 0.04), _status_glow_mat, false)
+	_add_box(_world_root, "StatusPanelEdgeBottom", Vector3(0, 2.47, z - 0.07), Vector3(9.1, 0.04, 0.04), _status_glow_mat, false)
+	_status_label = _add_label(_world_root, "SURFACE COMMAND DATA UPLINK  ·  FLOOR 1\nSTAND BY", Vector3(0, 2.95, z - 0.1), PI, 40, 0.0052, Color(0.74, 0.86, 0.78, 1.0), 14, "StatusLabel")
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_last_status_text = _status_label.text
+	# Small debrief stencil under the board: record / transmit, then deploy the next recon cycle.
+	_add_label(_world_root, "RECORD  ·  TRANSMIT  ·  DEPLOY NEXT RECON CYCLE", Vector3(0, 2.22, z - 0.1), PI, 28, 0.0048, Color(0.56, 0.64, 0.58, 1.0), 10, "UplinkNote")
 	# Faint teal wash so the panel reads from the pod grid.
 	_add_light(_world_root, Vector3(0, 2.6, 3.75), Color(0.30, 0.62, 0.56), 0.42, 3.6, "StatusWash", 1.8)
 
@@ -722,17 +726,17 @@ func _update_status_label() -> void:
 	var line2 := ""
 	var color := Color(0.74, 0.86, 0.78, 1.0)
 	if countdown > 0.0:
-		line2 = "DEPARTING IN %.1f s  ·  STAND CLEAR OF THE HATCH" % countdown
+		line2 = "DEPARTING IN %.1f s  ·  NEXT RECON CYCLE  ·  CLEAR THE HATCH" % countdown
 		color = Color(0.56, 0.86, 0.56, 1.0)
 	elif override_used:
-		line2 = "HOST OVERRIDE ENGAGED  ·  DESCENDING"
+		line2 = "COMMAND OVERRIDE  ·  DEPLOYING NEXT RECON CYCLE"
 		color = Color(0.92, 0.72, 0.40, 1.0)
 	elif total > 0 and all_ready:
-		line2 = "ALL SURVIVORS READY"
+		line2 = "ALL UNITS READY  ·  UPLINK COMPLETE"
 		color = Color(0.56, 0.86, 0.56, 1.0)
 	else:
-		line2 = "READY-CHECK  %d / %d  ·  WAITING FOR CREW" % [ready_count, total]
-	var text := "AIRLOCK  ·  FLOOR %d\n%s" % [maxi(1, GameSession.floor_depth), line2]
+		line2 = "READY-CHECK  %d / %d  ·  AWAITING UNIT READY" % [ready_count, total]
+	var text := "SURFACE COMMAND DATA UPLINK  ·  FLOOR %d\n%s" % [maxi(1, GameSession.floor_depth), line2]
 	if text != _last_status_text:
 		_last_status_text = text
 		_status_label.text = text

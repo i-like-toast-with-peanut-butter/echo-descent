@@ -396,6 +396,6 @@ static func get_bestiary_entry() -> Dictionary:
 	return {
 		"name": "Laser Tripwire",
 		"category": "trap",
-		"lore": "A thin red line strung at chest height between two emitter posts. It looks almost decorative until it lances through your suit and screams an alarm across the whole floor.",
+		"lore": "A thin red line strung at chest height between two emitter posts. It looks almost decorative until it lances through your chassis armor and screams an alarm across the whole floor.",
 		"survival_tips": tips,
 	}

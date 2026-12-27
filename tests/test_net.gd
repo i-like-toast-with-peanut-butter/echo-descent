@@ -461,6 +461,9 @@ static func run_profile_tests() -> Array[String]:
 	_check(str(prof.get("name", "")) != "", "profile: default name should be non-empty", errors)
 	_check(prof.get("suit_color", null) is Color, "profile: suit_color should be a Color", errors)
 	_check(["standard", "split", "halo", "veteran"].has(str(prof.get("visor", ""))), "profile: default visor should be a valid style", errors)
+	_check(str(prof.get("chassis", "")) == "recon", "profile: default chassis should be 'recon' (got '%s')" % str(prof.get("chassis", "")), errors)
+	_check(not bool(nm.call("has_seen_intro")), "profile: has_seen_intro() should default to false on a fresh profile", errors)
+	_check(prof.get("intro_seen", null) is bool and bool(prof.get("intro_seen", true)) == false, "profile: default intro_seen should be boolean false (got %s)" % str(prof.get("intro_seen", null)), errors)
 	_check(int(prof.get("core_data", -1)) == 0, "profile: new profile core_data should be 0", errors)
 	var meta: Dictionary = prof.get("meta_upgrades", {})
 	_check(meta.size() == 3 and int(meta.get("vitality", -1)) == 0 and int(meta.get("battery", -1)) == 0 and int(meta.get("stamina", -1)) == 0, "profile: new meta_upgrades should be {vitality:0, battery:0, stamina:0}", errors)
@@ -469,8 +472,11 @@ static func run_profile_tests() -> Array[String]:
 	var cfg := ConfigFile.new()
 	var load_err: int = cfg.load(temp_path)
 	_check(load_err == OK and cfg.has_section("profile"), "profile: cfg file should contain [profile]", errors)
-	for key in ["uuid", "name", "suit_color", "visor", "core_data", "meta_vitality", "meta_battery", "meta_stamina"]:
+	for key in ["uuid", "name", "suit_color", "visor", "chassis", "intro_seen", "core_data", "meta_vitality", "meta_battery", "meta_stamina"]:
 		_check(cfg.has_section_key("profile", key), "profile: cfg missing key '%s'" % key, errors)
+	_check(str(cfg.get_value("profile", "chassis", "")) == "recon", "profile: cfg chassis should be saved as 'recon' by default (got '%s')" % str(cfg.get_value("profile", "chassis", "")), errors)
+	var cfg_intro: Variant = cfg.get_value("profile", "intro_seen", null)
+	_check(cfg_intro is bool and bool(cfg_intro) == false, "profile: cfg intro_seen should be saved as boolean false by default (got %s)" % str(cfg_intro), errors)
 	var cfg_color: Variant = cfg.get_value("profile", "suit_color", "")
 	_check(cfg_color is String and (cfg_color as String).length() == 8, "profile: suit_color should be stored as 8-digit html rgba (got '%s')" % str(cfg_color), errors)
 
@@ -501,9 +507,10 @@ static func run_profile_tests() -> Array[String]:
 	_check(updated_count[0] == 1, "profile: update_profile should emit profile_updated once (got %d)" % updated_count[0], errors)
 
 	# Invalid / empty fields are ignored and emit nothing.
-	nm.call("update_profile", {"name": "", "visor": "bogus", "suit_color": "not-a-color", "uuid": "hacked", "core_data": 999999, "meta_upgrades": {"vitality": 3}})
+	nm.call("update_profile", {"name": "", "visor": "bogus", "chassis": "tank", "suit_color": "not-a-color", "uuid": "hacked", "core_data": 999999, "meta_upgrades": {"vitality": 3}})
 	prof = nm.get("profile")
 	_check(str(prof.get("visor", "")) == "halo", "profile: invalid visor should be ignored", errors)
+	_check(str(prof.get("chassis", "")) == "recon", "profile: invalid chassis should be ignored (current 'recon' kept, got '%s')" % str(prof.get("chassis", "")), errors)
 	_check(str(prof.get("name", "")) == stored_name, "profile: empty name should be ignored", errors)
 	_check(str(prof.get("uuid", "")) == uuid, "profile: update_profile must not change uuid", errors)
 	_check(int(prof.get("core_data", -1)) == 0, "profile: update_profile must not change core_data", errors)
@@ -514,8 +521,15 @@ static func run_profile_tests() -> Array[String]:
 	nm.call("update_profile", {"suit_color": "336699ff"})
 	var html_color: Color = (nm.get("profile") as Dictionary).get("suit_color", Color.BLACK)
 	_check(absf(html_color.r - 0.2) < 0.01 and absf(html_color.g - 0.4) < 0.01 and absf(html_color.b - 0.6) < 0.01, "profile: html string suit_color should be accepted", errors)
-	nm.call("update_profile", {"name": "Nova", "visor": "veteran", "suit_color": Color(0.2, 0.4, 0.6, 1.0)})
+	nm.call("update_profile", {"name": "Nova", "visor": "veteran", "chassis": "searcher", "suit_color": Color(0.2, 0.4, 0.6, 1.0)})
 	_check(updated_count[0] == 3, "profile: valid patches should each emit profile_updated (got %d)" % updated_count[0], errors)
+	_check(str((nm.get("profile") as Dictionary).get("chassis", "")) == "searcher", "profile: chassis update should apply (got '%s')" % str((nm.get("profile") as Dictionary).get("chassis", "")), errors)
+	# Non-string / mixed-case / wrong-type chassis values are rejected by the patch sanitizer.
+	var bad_chassis_mixed: Dictionary = nm.call("_sanitize_profile_patch", {"chassis": "Bulwark"})
+	_check(bad_chassis_mixed.is_empty(), "profile: chassis id is case-sensitive and must be an exact allowed id (got %s)" % str(bad_chassis_mixed), errors)
+	var bad_chassis_int: Dictionary = nm.call("_sanitize_profile_patch", {"chassis": 7})
+	_check(bad_chassis_int.is_empty(), "profile: non-string chassis must be ignored", errors)
+	_check(nm.call("_sanitize_profile_patch", {"chassis": "bulwark"}) == {"chassis": "bulwark"}, "profile: valid chassis patch should pass through sanitizer", errors)
 
 	# Persistence of the updated profile.
 	var nm_reload: Node = nm_script.new()
@@ -525,19 +539,145 @@ static func run_profile_tests() -> Array[String]:
 	_check(str(reloaded.get("uuid", "")) == uuid, "profile: uuid should persist after updates", errors)
 	_check(str(reloaded.get("name", "")) == "Nova", "profile: updated name should persist (got '%s')" % str(reloaded.get("name", "")), errors)
 	_check(str(reloaded.get("visor", "")) == "veteran", "profile: updated visor should persist", errors)
+	_check(str(reloaded.get("chassis", "")) == "searcher", "profile: updated chassis should persist (got '%s')" % str(reloaded.get("chassis", "")), errors)
 	var reloaded_color: Color = reloaded.get("suit_color", Color.BLACK)
 	_check(absf(reloaded_color.r - 0.2) < 0.01 and absf(reloaded_color.g - 0.4) < 0.01 and absf(reloaded_color.b - 0.6) < 0.01, "profile: updated suit_color should persist", errors)
+	var persisted_cfg := ConfigFile.new()
+	_check(persisted_cfg.load(temp_path) == OK and str(persisted_cfg.get_value("profile", "chassis", "")) == "searcher", "profile: cfg [profile] chassis should hold the persisted id", errors)
 	nm_reload.free()
+
+	# --- First-launch intro flag (intro_seen) ----------------------------------
+	_check(not bool(nm.call("has_seen_intro")), "intro: has_seen_intro() should still be false before marking", errors)
+	_check(nm.get("profile").get("intro_seen", null) is bool and bool(nm.get("profile").get("intro_seen", true)) == false, "intro: profile.intro_seen should be false before marking", errors)
+	var intro_updates: Array = []
+	var on_intro_profile: Callable = func(p: Dictionary) -> void: intro_updates.append(p.duplicate(true))
+	nm.connect("profile_updated", on_intro_profile)
+	nm.call("mark_intro_seen")
+	_check(bool(nm.call("has_seen_intro")), "intro: mark_intro_seen() should flip has_seen_intro() to true", errors)
+	_check(intro_updates.size() == 1, "intro: mark_intro_seen() should emit profile_updated exactly once on change (got %d)" % intro_updates.size(), errors)
+	if intro_updates.size() >= 1:
+		_check(bool((intro_updates[0] as Dictionary).get("intro_seen", false)), "intro: profile_updated payload should carry intro_seen=true", errors)
+	var intro_cfg := ConfigFile.new()
+	_check(intro_cfg.load(temp_path) == OK and intro_cfg.get_value("profile", "intro_seen", null) is bool and bool(intro_cfg.get_value("profile", "intro_seen", false)) == true, "intro: mark_intro_seen() should persist intro_seen=true to cfg", errors)
+	_check(intro_cfg.load(temp_path) == OK and str(intro_cfg.get_value("profile", "chassis", "")) == "searcher" and int(intro_cfg.get_value("profile", "core_data", -1)) == 0, "intro: marking intro must preserve other persisted profile fields", errors)
+	# Idempotent: a second call neither changes state nor emits profile_updated.
+	nm.call("mark_intro_seen")
+	nm.call("mark_intro_seen")
+	_check(intro_updates.size() == 1, "intro: repeated mark_intro_seen() must not emit profile_updated again (got %d)" % intro_updates.size(), errors)
+	_check(bool(nm.call("has_seen_intro")), "intro: has_seen_intro() should stay true after repeated calls", errors)
+	# Roundtrip: a new instance loading the same cfg reports intro seen.
+	var nm_intro: Node = nm_script.new()
+	nm_intro.set("profile_path", temp_path)
+	_check(bool(nm_intro.call("has_seen_intro")), "intro: new instance should lazily load intro_seen=true", errors)
+	_check(str((nm_intro.call("get_profile") as Dictionary).get("chassis", "")) == "searcher" and str((nm_intro.call("get_profile") as Dictionary).get("name", "")) == "Nova", "intro: reloaded profile should keep chassis/name", errors)
+	nm_intro.call("_load_or_create_profile")
+	_check(bool(nm_intro.call("has_seen_intro")), "intro: explicit reload should keep intro_seen=true", errors)
+	nm_intro.free()
+	# Other profile updates (color/name/visor/chassis) must not reset intro_seen.
+	nm.call("update_profile", {"suit_color": Color(0.1, 0.2, 0.3, 1.0), "chassis": "bulwark", "name": "IntroKeeper"})
+	_check(bool(nm.call("has_seen_intro")), "intro: update_profile(color/chassis/name) must not reset intro_seen", errors)
+	var intro_cfg2 := ConfigFile.new()
+	_check(intro_cfg2.load(temp_path) == OK and bool(intro_cfg2.get_value("profile", "intro_seen", false)) and str(intro_cfg2.get_value("profile", "chassis", "")) == "bulwark" and str(intro_cfg2.get_value("profile", "name", "")) == "IntroKeeper", "intro: update_profile should persist changes while keeping intro_seen=true", errors)
+	_check((nm.call("get_profile") as Dictionary).get("intro_seen", false) == true, "intro: get_profile() should include intro_seen=true", errors)
+	var intro_copy: Dictionary = nm.call("get_profile")
+	intro_copy["intro_seen"] = false
+	_check(bool(nm.call("has_seen_intro")), "intro: mutating get_profile() copy must not reset intro_seen", errors)
+	# Invalid-only patch emits nothing and does not touch intro_seen.
+	var intro_ev_before: int = intro_updates.size()
+	nm.call("update_profile", {"chassis": "nope"})
+	_check(intro_updates.size() == intro_ev_before and bool(nm.call("has_seen_intro")), "intro: invalid profile patch should leave intro_seen and signal count unchanged", errors)
+	# Roster entries do not expose the local-only intro flag.
+	var intro_roster_entry: Dictionary = nm.call("_make_roster_entry", 1, uuid, "Nova", Color(0.2, 0.4, 0.6, 1.0), "veteran", true, "searcher")
+	_check(not intro_roster_entry.has("intro_seen"), "intro: roster entries must not include local-only intro_seen", errors)
+	_check(not (nm.call("get_local_info") as Dictionary).has("intro_seen"), "intro: get_local_info()/register payload must not include local-only intro_seen", errors)
+	# External bad type in the profile dict is normalized back to false on save/load.
+	(nm.get("profile") as Dictionary)["intro_seen"] = "yes"
+	_check(not bool(nm.call("has_seen_intro")), "intro: non-bool intro_seen should read as false", errors)
+	nm.call("_save_profile")
+	var intro_cfg3 := ConfigFile.new()
+	_check(intro_cfg3.load(temp_path) == OK and intro_cfg3.get_value("profile", "intro_seen", null) is bool and bool(intro_cfg3.get_value("profile", "intro_seen", true)) == false, "intro: non-bool intro_seen should be normalized to boolean false in cfg", errors)
+	nm.call("mark_intro_seen")
+	_check(bool(nm.call("has_seen_intro")) and intro_updates.size() == intro_ev_before + 1, "intro: mark_intro_seen() after normalization should flip false->true and emit once", errors)
+	nm.disconnect("profile_updated", on_intro_profile)
+	# Restore the main test profile to the expected state for later sections.
+	nm.call("update_profile", {"name": "Nova", "suit_color": Color(0.2, 0.4, 0.6, 1.0), "visor": "veteran", "chassis": "searcher"})
 
 	# --- Offline API surface ---------------------------------------------------
 	_check(not bool(nm.call("is_host")), "profile: detached NetworkManager is_host() should be false", errors)
 	_check(not bool(nm.call("is_online")), "profile: detached NetworkManager is_online() should be false", errors)
 	_check(int(nm.call("get_local_peer_id")) == 1, "profile: offline get_local_peer_id() should be 1", errors)
 	var local_info: Dictionary = nm.call("get_local_info")
-	_check(int(local_info.get("peer_id", 0)) == 1 and str(local_info.get("uuid", "")) == uuid and str(local_info.get("name", "")) == "Nova" and bool(local_info.get("alive", false)) and local_info.get("suit_color", null) is Color and str(local_info.get("visor", "")) == "veteran", "profile: get_local_info() shape/content mismatch", errors)
+	_check(int(local_info.get("peer_id", 0)) == 1 and str(local_info.get("uuid", "")) == uuid and str(local_info.get("name", "")) == "Nova" and bool(local_info.get("alive", false)) and local_info.get("suit_color", null) is Color and str(local_info.get("visor", "")) == "veteran" and str(local_info.get("chassis", "")) == "searcher", "profile: get_local_info() shape/content mismatch", errors)
 	_check((nm.call("get_players") as Dictionary).is_empty(), "profile: offline get_players() should be empty", errors)
 	_check((nm.call("get_player", 1) as Dictionary).is_empty(), "profile: offline get_player(1) should be empty", errors)
 	_check(nm.call("get_visor_styles") == ["standard", "split", "halo", "veteran"], "profile: get_visor_styles() mismatch", errors)
+	var prof_copy: Dictionary = nm.call("get_profile")
+	_check(str(prof_copy.get("chassis", "")) == "searcher", "profile: get_profile() should include chassis", errors)
+	prof_copy["chassis"] = "recon"
+	_check(str((nm.get("profile") as Dictionary).get("chassis", "")) == "searcher", "profile: mutating get_profile() copy must not change the live profile chassis", errors)
+
+	# --- Chassis catalog API -----------------------------------------------------
+	var consts: Dictionary = nm_script.get_script_constant_map()
+	_check(str(consts.get("DEFAULT_CHASSIS", "")) == "recon", "chassis: DEFAULT_CHASSIS constant should be 'recon' (got '%s')" % str(consts.get("DEFAULT_CHASSIS", "")), errors)
+	var const_ids: Variant = consts.get("CHASSIS_IDS", [])
+	_check(const_ids == ["recon", "bulwark", "searcher"], "chassis: CHASSIS_IDS constant should be ['recon','bulwark','searcher'] (got %s)" % str(const_ids), errors)
+	var styles: Array = nm.call("get_chassis_styles")
+	_check(styles.size() == 3, "chassis: get_chassis_styles() should return 3 entries (got %d)" % styles.size(), errors)
+	var expected_styles: Array = [
+		{"id": "recon", "name": "Recon Mk I", "desc": "Standard autonomous recon frame — balanced armor, recorder pack and optics."},
+		{"id": "bulwark", "name": "Bulwark Mk II", "desc": "Heavy siege-frame chassis — thicker armor plating and a reinforced recorder pack."},
+		{"id": "searcher", "name": "Searcher Mk III", "desc": "Long-range scout frame — lighter limbs, tall antenna array and extended optics."},
+	]
+	for i in mini(styles.size(), expected_styles.size()):
+		var st_entry: Dictionary = styles[i]
+		var exp_entry: Dictionary = expected_styles[i]
+		_check(str(st_entry.get("id", "")) == str(exp_entry.get("id", "")), "chassis: style[%d] id mismatch (got '%s')" % [i, str(st_entry.get("id", ""))], errors)
+		_check(str(st_entry.get("name", "")) == str(exp_entry.get("name", "")), "chassis: style[%d] name mismatch (got '%s')" % [i, str(st_entry.get("name", ""))], errors)
+		_check(str(st_entry.get("desc", "")) == str(exp_entry.get("desc", "")), "chassis: style[%d] desc mismatch (got '%s')" % [i, str(st_entry.get("desc", ""))], errors)
+		_check(st_entry.keys().size() == 3, "chassis: style[%d] should have exactly id/name/desc keys (got %s)" % [i, str(st_entry.keys())], errors)
+	var bulwark_def: Dictionary = nm.call("get_chassis_def", "bulwark")
+	_check(str(bulwark_def.get("id", "")) == "bulwark" and str(bulwark_def.get("name", "")) == "Bulwark Mk II" and str(bulwark_def.get("desc", "")).begins_with("Heavy siege-frame chassis"), "chassis: get_chassis_def('bulwark') mismatch (%s)" % str(bulwark_def), errors)
+	_check((nm.call("get_chassis_def", "nope") as Dictionary).is_empty(), "chassis: get_chassis_def(unknown) should be {}", errors)
+	# Returned catalog entries are fresh copies.
+	styles[0]["name"] = "Hacked"
+	styles.clear()
+	bulwark_def["name"] = "Hacked"
+	var styles_again: Array = nm.call("get_chassis_styles")
+	_check(styles_again.size() == 3 and str((styles_again[0] as Dictionary).get("name", "")) == "Recon Mk I", "chassis: get_chassis_styles() must return fresh copies", errors)
+	_check(str((nm.call("get_chassis_def", "bulwark") as Dictionary).get("name", "")) == "Bulwark Mk II", "chassis: get_chassis_def() must return a fresh copy", errors)
+
+	# --- Roster entries: chassis sanitize/default (old rosters without chassis) --
+	var raw_roster: Dictionary = {
+		1: {"peer_id": 1, "uuid": "u1", "name": "One", "suit_color": Color(0.2, 0.4, 0.6, 1.0), "visor": "halo", "chassis": "bulwark", "alive": true},
+		2: {"peer_id": 2, "uuid": "u2", "name": "Two", "suit_color": Color(0.5, 0.5, 0.5, 1.0), "visor": "standard", "alive": true},
+		3: {"peer_id": 3, "uuid": "u3", "name": "Three", "suit_color": Color(0.5, 0.5, 0.5, 1.0), "visor": "split", "chassis": "mech", "alive": false},
+		4: {"peer_id": 4, "uuid": "u4", "name": "Four", "suit_color": Color(0.5, 0.5, 0.5, 1.0), "visor": "veteran", "chassis": 99, "alive": true},
+		5: {"peer_id": 5, "uuid": "u5", "name": "Five", "suit_color": Color(0.5, 0.5, 0.5, 1.0), "visor": "standard", "chassis": "searcher", "alive": true},
+	}
+	var clean_roster: Dictionary = nm.call("_sanitize_roster", raw_roster)
+	_check(clean_roster.size() == 5, "roster: _sanitize_roster should keep all 5 valid entries (got %d)" % clean_roster.size(), errors)
+	if clean_roster.has(1):
+		var r1: Dictionary = clean_roster[1]
+		_check(str(r1.get("chassis", "")) == "bulwark" and str(r1.get("visor", "")) == "halo", "roster: valid chassis 'bulwark' should be preserved through sanitize", errors)
+		_check(r1.keys().size() == 7 and r1.has("chassis") and r1.has("visor"), "roster: sanitized entry should have 7 keys incl. chassis (got %s)" % str(r1.keys()), errors)
+	if clean_roster.has(2):
+		var r2: Dictionary = clean_roster[2]
+		_check(str(r2.get("chassis", "")) == "recon", "roster: missing chassis (legacy roster) should default to 'recon' (got '%s')" % str(r2.get("chassis", "")), errors)
+	if clean_roster.has(3):
+		var r3: Dictionary = clean_roster[3]
+		_check(str(r3.get("chassis", "")) == "recon" and bool(r3.get("alive", true)) == false, "roster: invalid chassis 'mech' should fall back to 'recon' and keep alive flag", errors)
+	if clean_roster.has(4):
+		var r4: Dictionary = clean_roster[4]
+		_check(str(r4.get("chassis", "")) == "recon", "roster: non-string chassis should fall back to 'recon'", errors)
+	if clean_roster.has(5):
+		var r5: Dictionary = clean_roster[5]
+		_check(str(r5.get("chassis", "")) == "searcher", "roster: valid chassis 'searcher' should be preserved", errors)
+	var made_default: Dictionary = nm.call("_make_roster_entry", 6, "u6", "Six", Color(0.3, 0.3, 0.3, 1.0), "split", true)
+	_check(str(made_default.get("chassis", "")) == "recon" and made_default.keys().size() == 7, "roster: _make_roster_entry default chassis should be 'recon'", errors)
+	var made_bulwark: Dictionary = nm.call("_make_roster_entry", 7, "u7", "Seven", Color(0.3, 0.3, 0.3, 1.0), "split", true, "bulwark")
+	_check(str(made_bulwark.get("chassis", "")) == "bulwark", "roster: _make_roster_entry should keep a valid chassis argument", errors)
+	var made_invalid: Dictionary = nm.call("_make_roster_entry", 8, "u8", "Eight", Color(0.3, 0.3, 0.3, 1.0), "split", true, "tank")
+	_check(str(made_invalid.get("chassis", "")) == "recon", "roster: _make_roster_entry should sanitize an invalid chassis argument to 'recon'", errors)
 
 	# --- Meta upgrade definitions ----------------------------------------------
 	var defs: Array = nm.call("get_meta_upgrade_defs")
@@ -721,7 +861,7 @@ static func run_profile_tests() -> Array[String]:
 	nm_lazy.set("profile_path", temp_path)
 	_check(int(nm_lazy.call("get_core_data")) == core_final, "profile: first get_core_data() on a fresh instance should lazily load the persisted profile (got %d, expected %d)" % [int(nm_lazy.call("get_core_data")), core_final], errors)
 	var lazy_info: Dictionary = nm_lazy.call("get_local_info")
-	_check(str(lazy_info.get("name", "")) == "Nova" and str(lazy_info.get("visor", "")) == "veteran", "profile: lazily loaded profile should keep persisted name/visor (got '%s'/'%s')" % [str(lazy_info.get("name", "")), str(lazy_info.get("visor", ""))], errors)
+	_check(str(lazy_info.get("name", "")) == "Nova" and str(lazy_info.get("visor", "")) == "veteran" and str(lazy_info.get("chassis", "")) == "searcher", "profile: lazily loaded profile should keep persisted name/visor/chassis (got '%s'/'%s'/'%s')" % [str(lazy_info.get("name", "")), str(lazy_info.get("visor", "")), str(lazy_info.get("chassis", ""))], errors)
 	var lazy_defs: Array = nm_lazy.call("get_meta_upgrade_defs")
 	var lazy_def0: Dictionary = lazy_defs[0]
 	_check(str(lazy_def0.get("id", "")) == "vitality", "profile: meta defs should be available after lazy load", errors)
@@ -738,6 +878,38 @@ static func run_profile_tests() -> Array[String]:
 	_check(int((nm_after_spend.call("get_meta_upgrades") as Dictionary).get("battery", 0)) == 3, "meta: spending Core Data must not reset upgrade levels", errors)
 	nm_after_spend.free()
 
+	# Legacy profile written before chassis customization: no [profile] chassis key.
+	# Loading migrates it to default "recon" and persists the new key on save.
+	var legacy_path: String = "user://test_net_profile_legacy_%s.cfg" % suffix
+	var legacy_cfg := ConfigFile.new()
+	legacy_cfg.set_value("profile", "uuid", uuid)
+	legacy_cfg.set_value("profile", "name", "Legacy")
+	legacy_cfg.set_value("profile", "suit_color", Color(0.3, 0.5, 0.7, 1.0).to_html(true))
+	legacy_cfg.set_value("profile", "visor", "halo")
+	legacy_cfg.set_value("profile", "core_data", 42)
+	legacy_cfg.set_value("profile", "meta_vitality", 1)
+	legacy_cfg.set_value("profile", "meta_battery", 2)
+	legacy_cfg.set_value("profile", "meta_stamina", 0)
+	_check(not legacy_cfg.has_section_key("profile", "chassis"), "chassis: legacy fixture should not contain a chassis key", errors)
+	_check(not legacy_cfg.has_section_key("profile", "intro_seen"), "intro: legacy fixture should not contain an intro_seen key", errors)
+	legacy_cfg.save(legacy_path)
+	var nm_legacy: Node = nm_script.new()
+	nm_legacy.set("profile_path", legacy_path)
+	nm_legacy.call("_load_or_create_profile")
+	var legacy_prof: Dictionary = nm_legacy.get("profile")
+	_check(legacy_prof.has("chassis") and str(legacy_prof.get("chassis", "")) == "recon", "profile: legacy profile without chassis must migrate to default 'recon' (got %s)" % str(legacy_prof.get("chassis", "<missing>")), errors)
+	_check(str(legacy_prof.get("uuid", "")) == uuid and str(legacy_prof.get("name", "")) == "Legacy" and str(legacy_prof.get("visor", "")) == "halo" and int(legacy_prof.get("core_data", -1)) == 42, "profile: legacy migration should preserve other fields", errors)
+	_check(str(legacy_prof.get("chassis", "")) == str((nm_legacy.call("get_local_info") as Dictionary).get("chassis", "")), "profile: get_local_info after legacy migration should report 'recon'", errors)
+	_check(str((nm_legacy.call("get_profile") as Dictionary).get("chassis", "")) == "recon", "profile: get_profile after legacy migration should include chassis='recon'", errors)
+	var legacy_cfg_after := ConfigFile.new()
+	_check(legacy_cfg_after.load(legacy_path) == OK and str(legacy_cfg_after.get_value("profile", "chassis", "")) == "recon", "profile: legacy migration should persist chassis='recon' back to cfg", errors)
+	_check(not bool(nm_legacy.call("has_seen_intro")), "intro: legacy profile without intro_seen must migrate to has_seen_intro()=false", errors)
+	_check(legacy_prof.get("intro_seen", null) is bool and bool(legacy_prof.get("intro_seen", true)) == false, "intro: legacy profile should load intro_seen=false (got %s)" % str(legacy_prof.get("intro_seen", null)), errors)
+	_check(legacy_cfg_after.get_value("profile", "intro_seen", null) is bool and bool(legacy_cfg_after.get_value("profile", "intro_seen", true)) == false, "intro: legacy migration should persist intro_seen=false back to cfg", errors)
+	_check(str(legacy_prof.get("uuid", "")) == uuid and str(legacy_prof.get("name", "")) == "Legacy" and int(legacy_prof.get("core_data", -1)) == 42 and int((legacy_prof.get("meta_upgrades", {}) as Dictionary).get("battery", -1)) == 2, "intro: migration should preserve other legacy profile fields", errors)
+	nm_legacy.free()
+	_remove_file(legacy_path)
+
 	# Manually corrupted / out-of-range cfg values are clamped on load.
 	var clamp_path: String = "user://test_net_profile_clamp_%s.cfg" % suffix
 	var clamp_cfg := ConfigFile.new()
@@ -745,6 +917,8 @@ static func run_profile_tests() -> Array[String]:
 	clamp_cfg.set_value("profile", "name", "   ")
 	clamp_cfg.set_value("profile", "suit_color", "not-a-color")
 	clamp_cfg.set_value("profile", "visor", "bogus")
+	clamp_cfg.set_value("profile", "chassis", "mech")
+	clamp_cfg.set_value("profile", "intro_seen", "yes")
 	clamp_cfg.set_value("profile", "core_data", -500)
 	clamp_cfg.set_value("profile", "meta_vitality", 99)
 	clamp_cfg.set_value("profile", "meta_battery", -3)
@@ -758,6 +932,8 @@ static func run_profile_tests() -> Array[String]:
 	_check(_is_valid_uuid(str(clamp_prof.get("uuid", ""))), "profile: invalid cfg uuid should be sanitized", errors)
 	_check(str(clamp_prof.get("name", "")) != "", "profile: blank cfg name should fall back to a default", errors)
 	_check(str(clamp_prof.get("visor", "")) == "standard", "profile: bogus cfg visor should fall back to standard", errors)
+	_check(str(clamp_prof.get("chassis", "")) == "recon", "profile: bogus cfg chassis ('mech') should fall back to 'recon' (got '%s')" % str(clamp_prof.get("chassis", "")), errors)
+	_check(clamp_prof.get("intro_seen", null) is bool and bool(clamp_prof.get("intro_seen", true)) == false and not bool(nm_clamp.call("has_seen_intro")), "intro: non-bool cfg intro_seen ('yes') should fall back to false", errors)
 	_check(int(clamp_prof.get("core_data", -1)) == 0, "profile: negative cfg core_data should clamp to 0", errors)
 	_check(int(clamp_ups.get("vitality", 0)) == 3 and int(clamp_ups.get("battery", 0)) == 0 and int(clamp_ups.get("stamina", 0)) == 0, "profile: out-of-range cfg meta levels should clamp (got %s)" % str(clamp_ups), errors)
 	nm_clamp.free()
@@ -985,20 +1161,24 @@ static func run_solo_host_tests(nm: Node) -> Array[String]:
 	_check(players.size() == 1 and players.has(1), "live: solo host roster should contain exactly peer 1 (got %s)" % str(players.keys()), errors)
 	var me: Dictionary = nm.call("get_player", 1)
 	_check(not me.is_empty() and int(me.get("peer_id", 0)) == 1, "live: get_player(1) should return the host entry", errors)
-	for key in ["peer_id", "uuid", "name", "suit_color", "visor", "alive"]:
+	for key in ["peer_id", "uuid", "name", "suit_color", "visor", "chassis", "alive"]:
 		_check(me.has(key), "live: host roster entry missing key '%s'" % key, errors)
-	_check(me.keys().size() == 6, "live: host roster entry should have exactly the 6 contract keys (got %s)" % str(me.keys()), errors)
+	_check(me.keys().size() == 7, "live: host roster entry should have exactly the 7 contract keys incl. chassis (got %s)" % str(me.keys()), errors)
 	_check(bool(me.get("alive", false)), "live: host should be alive on registration", errors)
 	var prof: Dictionary = nm.get("profile")
 	_check(str(me.get("uuid", "")) == str(prof.get("uuid", "")), "live: host roster uuid should match the profile uuid", errors)
 	_check(str(me.get("name", "")) == str(prof.get("name", "")), "live: host roster name should match the profile name", errors)
 	_check(str(me.get("visor", "")) == str(prof.get("visor", "")), "live: host roster visor should match the profile visor", errors)
+	_check(str(me.get("chassis", "")) == str(prof.get("chassis", "")), "live: host roster chassis should match the profile chassis", errors)
+	_check(["recon", "bulwark", "searcher"].has(str(me.get("chassis", ""))), "live: host roster chassis should be a valid id (got '%s')" % str(me.get("chassis", "")), errors)
 	_check(me.get("suit_color", null) is Color and prof.get("suit_color", null) is Color, "live: host roster/profile suit_color should be Colors", errors)
 
 	var local_info: Dictionary = nm.call("get_local_info")
 	_check(int(local_info.get("peer_id", 0)) == 1 and bool(local_info.get("alive", false)), "live: get_local_info should report peer 1 alive", errors)
 	_check(str(local_info.get("uuid", "")) == str(me.get("uuid", "")), "live: get_local_info uuid should match the roster", errors)
 	_check(str(local_info.get("name", "")) == str(me.get("name", "")), "live: get_local_info name should match the roster", errors)
+	_check(str(local_info.get("chassis", "")) == str(me.get("chassis", "")), "live: get_local_info chassis should match the roster", errors)
+	_check(local_info.keys().size() == 7, "live: get_local_info should have exactly the 7 contract keys incl. chassis (got %s)" % str(local_info.keys()), errors)
 	_check((nm.call("get_player", 99) as Dictionary).is_empty(), "live: get_player(unknown) should be {}", errors)
 
 	# --- set_player_alive on the solo host --------------------------------------
@@ -1023,18 +1203,70 @@ static func run_solo_host_tests(nm: Node) -> Array[String]:
 	# Capture original strings first: update_profile mutates the profile dict in place.
 	var original_name: String = str(local_info.get("name", "Survivor"))
 	var original_visor: String = str(local_info.get("visor", "standard"))
+	var original_chassis: String = str(local_info.get("chassis", "recon"))
 	var original_color: Color = prof.get("suit_color", Color(0.22, 0.5, 0.66, 1.0))
 	var temp_name: String = "TestPilot" if original_name != "TestPilot" else "TestPilot2"
 	var temp_visor: String = "halo" if original_visor != "halo" else "split"
-	nm.call("update_profile", {"name": temp_name, "visor": temp_visor})
+	var temp_chassis: String = "bulwark" if original_chassis != "bulwark" else "searcher"
+	var roster_events: Array = []
+	var on_live_roster: Callable = func(r: Dictionary) -> void: roster_events.append(r)
+	nm.connect("roster_updated", on_live_roster)
+	nm.call("update_profile", {"name": temp_name, "visor": temp_visor, "chassis": temp_chassis})
 	var edited: Dictionary = nm.call("get_player", 1)
-	_check(str(edited.get("name", "")) == temp_name and str(edited.get("visor", "")) == temp_visor, "live: update_profile while hosting should update the host roster entry", errors)
-	_check(str((nm.get("profile") as Dictionary).get("name", "")) == temp_name, "live: update_profile should update the local profile", errors)
+	_check(str(edited.get("name", "")) == temp_name and str(edited.get("visor", "")) == temp_visor and str(edited.get("chassis", "")) == temp_chassis, "live: update_profile while hosting should update the host roster entry (incl. chassis)", errors)
+	_check(str((nm.get("profile") as Dictionary).get("name", "")) == temp_name and str((nm.get("profile") as Dictionary).get("chassis", "")) == temp_chassis, "live: update_profile should update the local profile (incl. chassis)", errors)
+	_check(roster_events.size() >= 1, "live: update_profile while hosting should emit roster_updated (host broadcast path)", errors)
+	if roster_events.size() >= 1:
+		var last_roster: Dictionary = roster_events[roster_events.size() - 1]
+		var broadcast_me: Dictionary = last_roster.get(1, {})
+		_check(str(broadcast_me.get("chassis", "")) == temp_chassis, "live: roster_updated broadcast should carry the updated chassis (got '%s')" % str(broadcast_me.get("chassis", "")), errors)
 	_check((nm.call("get_players") as Dictionary).size() == 1, "live: update_profile must not alter the roster size", errors)
 	_check(str(edited.get("uuid", "")) == str(me.get("uuid", "")), "live: update_profile must not alter the roster uuid", errors)
-	nm.call("update_profile", {"name": original_name, "visor": original_visor, "suit_color": original_color})
+	# Invalid chassis id through update_profile is ignored (roster/profile keep temp_chassis).
+	var ev_before_bad: int = roster_events.size()
+	nm.call("update_profile", {"chassis": "mech"})
+	_check(str((nm.call("get_player", 1) as Dictionary).get("chassis", "")) == temp_chassis and str((nm.get("profile") as Dictionary).get("chassis", "")) == temp_chassis, "live: invalid chassis update should be ignored", errors)
+	_check(roster_events.size() == ev_before_bad, "live: invalid-only update_profile should not emit roster_updated", errors)
+	# Chassis path persists to cfg.
+	var live_cfg := ConfigFile.new()
+	_check(live_cfg.load(str(nm.get("profile_path"))) == OK and str(live_cfg.get_value("profile", "chassis", "")) == temp_chassis, "live: update_profile chassis should persist to profile.cfg", errors)
+	nm.call("update_profile", {"name": original_name, "visor": original_visor, "chassis": original_chassis, "suit_color": original_color})
 	var restored: Dictionary = nm.call("get_player", 1)
-	_check(str(restored.get("name", "")) == original_name and str(restored.get("visor", "")) == original_visor, "live: restoring the profile should restore the host roster entry", errors)
+	_check(str(restored.get("name", "")) == original_name and str(restored.get("visor", "")) == original_visor and str(restored.get("chassis", "")) == original_chassis, "live: restoring the profile should restore the host roster entry (incl. chassis)", errors)
+	var cfg_restored := ConfigFile.new()
+	_check(cfg_restored.load(str(nm.get("profile_path"))) == OK and str(cfg_restored.get_value("profile", "chassis", "")) == original_chassis, "live: restored chassis should persist to profile.cfg", errors)
+	nm.disconnect("roster_updated", on_live_roster)
+
+	# --- First-launch intro flag while hosting: local-only, no roster broadcast ---
+	# The live section uses the real autoload profile; restore the original flag afterwards.
+	var intro_was_seen: bool = bool(nm.call("has_seen_intro"))
+	var live_cfg_path: String = str(nm.get("profile_path"))
+	_check(not (nm.call("get_player", 1) as Dictionary).has("intro_seen"), "live: host roster entry must not expose local-only intro_seen", errors)
+	var live_intro_events: Array = []
+	var on_live_intro: Callable = func(p: Dictionary) -> void: live_intro_events.append(p.get("intro_seen", null))
+	nm.connect("profile_updated", on_live_intro)
+	var live_roster_before: int = roster_count[0]
+	nm.call("mark_intro_seen")
+	_check(bool(nm.call("has_seen_intro")), "live: mark_intro_seen() should work while hosting", errors)
+	if intro_was_seen:
+		_check(live_intro_events.is_empty(), "live: mark_intro_seen() when already seen must not emit profile_updated", errors)
+	else:
+		_check(live_intro_events.size() == 1 and live_intro_events[0] == true, "live: mark_intro_seen() should emit profile_updated once with intro_seen=true when it changes", errors)
+	nm.call("mark_intro_seen")
+	_check(live_intro_events.size() == (0 if intro_was_seen else 1), "live: repeated mark_intro_seen() must not emit profile_updated again", errors)
+	_check(roster_count[0] == live_roster_before, "live: mark_intro_seen() must not emit roster_updated (no roster broadcast)", errors)
+	_check(not (nm.call("get_player", 1) as Dictionary).has("intro_seen"), "live: mark_intro_seen() must not add intro_seen to the host roster entry", errors)
+	_check((nm.call("get_players") as Dictionary).size() == 1, "live: mark_intro_seen() must not alter the roster", errors)
+	var live_intro_cfg := ConfigFile.new()
+	_check(live_intro_cfg.load(live_cfg_path) == OK and bool(live_intro_cfg.get_value("profile", "intro_seen", false)) == true, "live: mark_intro_seen() should persist intro_seen=true to cfg while hosting", errors)
+	nm.disconnect("profile_updated", on_live_intro)
+	if not intro_was_seen:
+		var restore_intro_cfg := ConfigFile.new()
+		if restore_intro_cfg.load(live_cfg_path) == OK:
+			restore_intro_cfg.set_value("profile", "intro_seen", false)
+			restore_intro_cfg.save(live_cfg_path)
+		nm.call("_load_or_create_profile")
+	_check(bool(nm.call("has_seen_intro")) == intro_was_seen, "live: original intro_seen state should be restored after the live check", errors)
 
 	# --- Meta API under the solo host: persisted immediately, balance restored ---
 	var core_before: int = int(nm.call("get_core_data"))
@@ -1988,6 +2220,7 @@ static func _test_walkie_gating(root: Window, errors: Array[String]) -> void:
 	svc.call("simulate_capture_16k", _silence_frames(10), false)
 	var st8: Dictionary = svc.call("get_voip_stats")
 	_check(int(st8.get("radio_chunks_sent", 0)) == int(st7.get("radio_chunks_sent", 0)) and int(st8.get("chunks_sent", 0)) == int(st7.get("chunks_sent", 0)), "walkie: OFF while PTT held must stop sending chunks immediately", errors)
+	_check(int(st8.get("radio_chunks_purged", -1)) == 10 and int(st8.get("tx_queue", -1)) == 18, "walkie: turning OFF while transmitting should purge 10 queued radio chunks and keep 18 queued proximity chunks (got purged %d, queue %d)" % [int(st8.get("radio_chunks_purged", -1)), int(st8.get("tx_queue", -1))], errors)
 	svc.call("set_walkie_state", true, true)
 	_check(bool(svc.call("is_radio_transmitting")) and events == [true, false, true], "walkie: turning back ON while PTT held should resume and emit radio_state_changed(true) (events %s)" % str(events), errors)
 	svc.call("simulate_capture_16k", _silence_frames(5), false)
@@ -2008,34 +2241,121 @@ static func _test_walkie_gating(root: Window, errors: Array[String]) -> void:
 	var st_rel: Dictionary = svc.call("get_voip_stats")
 	_check(not bool(st_rel.get("radio_transmitting", true)), "walkie: stats radio_transmitting should be false after releasing PTT", errors)
 
-	# --- Dead local player: no receive even with walkie ON + equipped ------------------
+	# --- Death mid-PTT: stops at once, purges queued radio chunks, gates receive ------
 	events.clear()
-	svc.call("set_local_player_context", 7, Vector3.ZERO, false, true)
-	_check(not bool(svc.call("_radio_receive_allowed")), "walkie: dead local context should disallow receive", errors)
+	svc.call("request_radio_transmit", true)   # ON + equipped + alive -> transmitting
+	_check(bool(svc.call("is_radio_transmitting")) and events == [true], "walkie: PTT on ON+equipped should transmit again (events %s)" % str(events), errors)
+	svc.call("simulate_capture_16k", _silence_frames(5), false)   # queue 5 radio chunks while transmitting
+	var st_dead0: Dictionary = svc.call("get_voip_stats")
+	_check(int(st_dead0.get("radio_chunks_sent", -1)) == 20 and int(st_dead0.get("tx_queue", -1)) == 23 and int(st_dead0.get("radio_chunks_purged", -1)) == 15, "walkie: pre-death state should be radio_sent=20, queue=23 (18 prox + 5 radio), purged=15 (got %d/%d/%d)" % [int(st_dead0.get("radio_chunks_sent", -1)), int(st_dead0.get("tx_queue", -1)), int(st_dead0.get("radio_chunks_purged", -1))], errors)
+	svc.call("set_local_player_context", 7, Vector3.ZERO, false, true)   # dies while PTT is held
+	_check(not bool(svc.call("is_radio_transmitting")) and events == [true, false], "walkie: dying mid-PTT should stop transmitting and emit radio_state_changed(false) once (events %s)" % str(events), errors)
 	var st11: Dictionary = svc.call("get_voip_stats")
+	_check(int(st11.get("radio_chunks_purged", -1)) == 20 and int(st11.get("tx_queue", -1)) == 18 and bool(st11.get("radio_requested", false)), "walkie: dying mid-PTT should purge 5 queued radio chunks (total 20), keep 18 proximity chunks and keep the request flag (got purged %d, queue %d, requested %s)" % [int(st11.get("radio_chunks_purged", -1)), int(st11.get("tx_queue", -1)), str(st11.get("radio_requested", null))], errors)
+	_check(int(st11.get("radio_chunks_sent", -1)) == 20, "walkie: radio_chunks_sent should stay 20 after the death purge (got %d)" % int(st11.get("radio_chunks_sent", -1)), errors)
+	_check(not bool(svc.call("_radio_receive_allowed")), "walkie: dead local context should disallow receive", errors)
 	svc.call("_handle_voice_delivery_from", 1, 1, chunk)
 	svc.call("play_radio_clip", clip, 900)
-	svc.call("request_radio_transmit", true)
+	svc.call("request_radio_transmit", true)   # dead + PTT: must not transmit or emit
 	svc.call("simulate_capture_16k", _silence_frames(5), false)
 	var st12: Dictionary = svc.call("get_voip_stats")
 	_check(int(st12.get("radio_unheard", 0)) - int(st11.get("radio_unheard", 0)) == 1 and int(st12.get("radio_clips_gated", 0)) - int(st11.get("radio_clips_gated", 0)) == 1, "walkie: dead context should gate radio delivery + play_radio_clip", errors)
-	_check(not bool(st12.get("radio_transmitting", true)) and int(st12.get("radio_chunks_sent", 0)) == int(st11.get("radio_chunks_sent", 0)) and events.is_empty(), "walkie: dead context must not transmit or emit radio_state_changed", errors)
+	_check(not bool(st12.get("radio_transmitting", true)) and int(st12.get("radio_chunks_sent", 0)) == int(st11.get("radio_chunks_sent", 0)) and events == [true, false], "walkie: dead context must not transmit or emit radio_state_changed while PTT is held (events %s)" % str(events), errors)
 
-	# --- Final tallies -----------------------------------------------------------------
+	# --- Final tallies (before the scene-leave test) ------------------------------------
 	var stf: Dictionary = svc.call("get_voip_stats")
 	_check(int(stf.get("radio_unheard", -1)) == 3, "walkie: total radio_unheard should be 3 (got %d)" % int(stf.get("radio_unheard", -1)), errors)
 	_check(int(stf.get("radio_clips_gated", -1)) == 2, "walkie: total radio_clips_gated should be 2 (got %d)" % int(stf.get("radio_clips_gated", -1)), errors)
 	_check(int(stf.get("chunks_played_radio", -1)) == 1, "walkie: total chunks_played_radio should be 1 (got %d)" % int(stf.get("chunks_played_radio", -1)), errors)
 	_check(int(stf.get("chunks_played_prox", -1)) == 1, "walkie: total chunks_played_prox should be 1 (got %d)" % int(stf.get("chunks_played_prox", -1)), errors)
 	_check(int(stf.get("chunks_audio_pushed", -1)) == 0, "walkie: headless run must not push audio frames", errors)
-	_check(int(stf.get("radio_chunks_sent", -1)) == 15 and int(stf.get("prox_chunks_sent", -1)) == 18, "walkie: total radio/prox chunks sent should be 15/18 (got %d/%d)" % [int(stf.get("radio_chunks_sent", -1)), int(stf.get("prox_chunks_sent", -1))], errors)
+	_check(int(stf.get("radio_chunks_purged", -1)) == 20, "walkie: total radio_chunks_purged should be 20 (got %d)" % int(stf.get("radio_chunks_purged", -1)), errors)
+	_check(int(stf.get("radio_chunks_sent", -1)) == 20 and int(stf.get("prox_chunks_sent", -1)) == 18, "walkie: total radio/prox chunks sent should be 20/18 (got %d/%d)" % [int(stf.get("radio_chunks_sent", -1)), int(stf.get("prox_chunks_sent", -1))], errors)
+
+	# --- Scene leave while transmitting: stops, purges queues, clears context/receivers --
+	svc.call("request_radio_transmit", false)
+	svc.call("set_local_player_context", 7, Vector3.ZERO, true, true)   # revive
+	svc.call("request_radio_transmit", true)                            # transmitting again (alive, ON, equipped)
+	events.clear()
+	_check(bool(svc.call("is_radio_transmitting")), "walkie: revived player on ON+equipped should transmit again", errors)
+	svc.call("simulate_capture_16k", _silence_frames(3), false)         # 3 radio chunks queued (queue 18 prox + 3 radio = 21)
+	var st_sc0: Dictionary = svc.call("get_voip_stats")
+	_check(int(st_sc0.get("tx_queue", -1)) == 21, "walkie: scene-leave setup should queue 21 chunks (got %d)" % int(st_sc0.get("tx_queue", -1)), errors)
+	gs.set("current_scene_root", null)                                  # gameplay scene unloaded (transition/menu)
+	svc.call("_update_scene_state")
+	var st_sc1: Dictionary = svc.call("get_voip_stats")
+	_check(not bool(svc.call("is_radio_transmitting")) and events == [false], "walkie: leaving the gameplay scene while transmitting should stop and emit radio_state_changed(false) once (events %s)" % str(events), errors)
+	_check(int(st_sc1.get("tx_queue", -1)) == 0, "walkie: leaving the gameplay scene should clear the outgoing queue (got %d)" % int(st_sc1.get("tx_queue", -1)), errors)
+	_check(int(st_sc1.get("radio_chunks_purged", -1)) == 23, "walkie: leaving the scene should purge the 3 queued radio chunks (total 23, got %d)" % int(st_sc1.get("radio_chunks_purged", -1)), errors)
+	_check(int(st_sc1.get("chunks_tx_dropped", -1)) - int(st_sc0.get("chunks_tx_dropped", -1)) == 18, "walkie: leaving the scene should drop the 18 queued proximity chunks via chunks_tx_dropped (got +%d)" % (int(st_sc1.get("chunks_tx_dropped", -1)) - int(st_sc0.get("chunks_tx_dropped", -1))), errors)
+	_check(not bool(st_sc1.get("radio_requested", true)) and not bool(st_sc1.get("radio_transmitting", true)), "walkie: scene leave should clear radio_requested/radio_transmitting stats", errors)
+	var ws_sc: Dictionary = svc.call("get_walkie_state")
+	_check(not bool(ws_sc.get("context_set", true)) and bool(svc.call("_radio_receive_allowed")), "walkie: scene leave should clear the local context (receive falls back to compat true)", errors)
+	var rx_prox_left: Dictionary = svc.get("_rx_prox")
+	var rx_radio_left: Dictionary = svc.get("_rx_radio")
+	_check(rx_prox_left.is_empty() and rx_radio_left.is_empty(), "walkie: scene leave should leave no receivers behind", errors)
+	events.clear()
+	svc.call("_update_scene_state")
+	_check(events.is_empty(), "walkie: repeated _update_scene_state without a scene should not emit again", errors)
 
 	# Restore a live ON+equipped context and confirm gating lifts again.
-	svc.call("request_radio_transmit", false)
+	gs.set("current_scene_root", scene_root)
 	svc.call("set_walkie_state", true, true)
 	svc.call("set_local_player_context", 7, Vector3.ZERO, true, true)
 	var ws_end: Dictionary = svc.call("get_walkie_state")
 	_check(bool(svc.call("_radio_receive_allowed")) and bool(ws_end.get("receive_allowed", false)), "walkie: restored ON + alive context should allow receive again", errors)
+
+	# --- Radio gating follows effective walkie transmit (ON + equipped + PTT) ----------
+	var holder := Node3D.new()
+	holder.name = "WalkieMimicHolder"
+	root.add_child(holder)
+	var mimic := FakeMimic.new()
+	mimic.name = "WalkieMimic"
+	mimic.mimic_hearing_range = 24.0
+	mimic.active = true
+	mimic.hijacking = true
+	holder.add_child(mimic)
+	mimic.global_position = Vector3(500, 0, 0)   # far out of earshot: only the hijack path can give live:radio
+	mimic.add_to_group("mimics")
+	svc.call("request_radio_transmit", true)
+	svc.call("set_walkie_state", true, true)
+	svc.call("_reset_segmenter")
+	svc.call("simulate_capture_16k", _tone_frames(10), false)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	var st_g0: Dictionary = svc.call("get_voip_stats")
+	_check(str(st_g0.get("last_gate", "")) == "live:radio" and vp.live_calls.size() == 1, "walkie: ON+equipped PTT + hijacking mimic should gate live:radio (gate %s, live calls %d)" % [str(st_g0.get("last_gate", "")), vp.live_calls.size()], errors)
+	var lmeta0: Dictionary = {}
+	if vp.live_calls.size() == 1:
+		lmeta0 = vp.live_calls[0].get("meta", {})
+	_check(vp.live_calls.size() == 1 and bool(lmeta0.get("radio", false)), "walkie: live:radio meta should carry radio=true", errors)
+	# Walkie OFF while PTT is still requested: speech is proximity only -> not radio-gated.
+	svc.call("set_walkie_state", false, true)
+	svc.call("_reset_segmenter")
+	var st_g1: Dictionary = svc.call("get_voip_stats")
+	svc.call("simulate_capture_16k", _tone_frames(10), false)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	var st_g2: Dictionary = svc.call("get_voip_stats")
+	_check(str(st_g2.get("last_gate", "")) == "harvest" and vp.live_calls.size() == 1 and vp.harvest_calls.size() == 2, "walkie: OFF + PTT requested + hijacking mimic must NOT gate live:radio (gate %s, live %d, harvest %d)" % [str(st_g2.get("last_gate", "")), vp.live_calls.size(), vp.harvest_calls.size()], errors)
+	_check(int(st_g2.get("radio_chunks_sent", 0)) == int(st_g1.get("radio_chunks_sent", 0)) and int(st_g2.get("prox_chunks_sent", 0)) - int(st_g1.get("prox_chunks_sent", 0)) == 18, "walkie: OFF radio-gating block should still send 18 proximity chunks (got +%d, radio +%d)" % [int(st_g2.get("prox_chunks_sent", 0)) - int(st_g1.get("prox_chunks_sent", 0)), int(st_g2.get("radio_chunks_sent", 0)) - int(st_g1.get("radio_chunks_sent", 0))], errors)
+	# ON but unequipped + PTT requested: same (no radio transmit, no live:radio).
+	svc.call("set_walkie_state", true, false)
+	svc.call("_reset_segmenter")
+	svc.call("simulate_capture_16k", _tone_frames(10), false)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	var st_g3: Dictionary = svc.call("get_voip_stats")
+	_check(str(st_g3.get("last_gate", "")) == "harvest" and vp.live_calls.size() == 1 and vp.harvest_calls.size() == 3, "walkie: ON+unequipped + PTT requested + hijacking mimic must NOT gate live:radio (gate %s, live %d, harvest %d)" % [str(st_g3.get("last_gate", "")), vp.live_calls.size(), vp.harvest_calls.size()], errors)
+	# simulate_capture_16k(as_radio=true) bypasses walkie gating even when OFF + unequipped.
+	svc.call("set_walkie_state", false, false)
+	svc.call("request_radio_transmit", false)
+	svc.call("_reset_segmenter")
+	var st_g4: Dictionary = svc.call("get_voip_stats")
+	svc.call("simulate_capture_16k", _tone_frames(10), true)
+	svc.call("simulate_capture_16k", _silence_frames(25), false)
+	var st_g5: Dictionary = svc.call("get_voip_stats")
+	_check(str(st_g5.get("last_gate", "")) == "live:radio" and vp.live_calls.size() == 2 and int(st_g5.get("radio_chunks_sent", 0)) - int(st_g4.get("radio_chunks_sent", 0)) == 10, "walkie: simulate as_radio=true must bypass walkie gating (gate %s, live calls %d, radio +%d)" % [str(st_g5.get("last_gate", "")), vp.live_calls.size(), int(st_g5.get("radio_chunks_sent", 0)) - int(st_g4.get("radio_chunks_sent", 0))], errors)
+	mimic.remove_from_group("mimics")
+	_free_test_node(mimic)
+	_free_test_node(holder)
 
 	if svc.is_connected("radio_state_changed", on_radio):
 		svc.disconnect("radio_state_changed", on_radio)

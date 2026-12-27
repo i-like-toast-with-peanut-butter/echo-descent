@@ -53,6 +53,8 @@ const INTERACT_RANGE := 2.8
 const DROP_DISTANCE := 1.2
 const DROP_HEIGHT := 0.5
 const DROP_MIN_Y := 0.35
+const GRANT_DROP_CHUNK := 10                # GameSession's drop RPC accepts at most 10 items per request
+const GRANT_DROP_RING_RADIUS := 0.30        # extra overflow chunks ring around the owner's feet
 const STUN_REACH := 2.4
 const STUN_CONE_DOT := 0.25
 const STUN_COOLDOWN := 1.0
@@ -131,6 +133,22 @@ const VM_ITEM_POSES := {
 }
 
 const DEFAULT_SUIT_COLOR := Color(0.34, 0.43, 0.49, 1.0)   # worn field grey-blue (matches PlayerAvatar)
+## Robot chassis keys (mirrors ArtLibrary.OPERATOR_BODY_VARIANTS / NetworkManager.CHASSIS_IDS).
+const CHASSIS_DEFAULT := "recon"
+const CHASSIS_STYLES: Array[String] = ["recon", "bulwark", "searcher"]
+
+# ---- Intro cutscene: local-player boot stand-up (first-launch reveal) ------------------------
+const BOOT_DEFAULT_DURATION := 3.2           # stand-up rise (s); the cutscene overlay fades over ~2.5 s
+const BOOT_SETTLE_TIME := 0.15               # short settle at standing height before control returns
+const BOOT_EYE_START := 0.30                 # camera/eye height above the avatar origin at the start (m)
+const BOOT_PITCH_START := 0.20               # rad: slight upward look while on the floor (settles to _pitch)
+const BOOT_ROLL_START := -0.10               # rad: slightly off-line servo roll at the start (settles to 0)
+const BOOT_SWAY_YAW := 0.03                  # servo sway (rad) during the rise, fading out at the top
+const BOOT_SWAY_PITCH := 0.018
+const BOOT_SWAY_FREQ := 2.6
+const BOOT_SWAY_FADE_START := 0.55           # rise fraction where the sway/stutter starts fading out
+const BOOT_STUTTER_AMP := 0.012              # tiny mechanical vertical stutter while rising (m)
+const BOOT_STUTTER_FREQ := 9.0
 const DEFAULT_KIT := [
 	{"id": "flashlight", "count": 1},
 	{"id": "walkie_talkie", "count": 1},
@@ -161,6 +179,16 @@ var walkie_on: bool = false
 var walkie_charge: float = 100.0
 var walkie_equipped: bool = false      # true only while the selected hotbar slot holds the walkie
 var walkie_report_count: int = 0       # debug/test counter: report_walkie_state calls made
+## Debug/test record of the last grant-overflow drop (empty until an overflow happens):
+## {"item_id", "requested", "dropped", "chunks", "positions": Array[Vector3], "routable"}.
+var last_grant_drop: Dictionary = {}
+var grant_drop_count: int = 0
+var last_grant_bank: Dictionary = {}   # last auto-banked currency grant {"kind", "amount"}
+
+# Boot stand-up (intro cutscene) state
+var _boot_t: float = 0.0
+var _boot_dur: float = BOOT_DEFAULT_DURATION
+var _boot_settle: float = 0.0
 
 var current_prompt: String = ""
 var motion_sensor_time: float = 0.0
@@ -169,6 +197,10 @@ var crouched: bool = false
 var sprinting: bool = false
 var suit_color: Color = DEFAULT_SUIT_COLOR
 var visor_style: String = "standard"
+var chassis: String = CHASSIS_DEFAULT
+## Intro cutscene hook state: true while the local player is playing the boot stand-up sequence
+## (movement / look / items / radio locked, camera rising from the floor to standing eye height).
+var boot_active: bool = false
 
 # ---- Runtime nodes --------------------------------------------------------
 var head: Node3D = null
@@ -204,6 +236,7 @@ var _camera_fx_active: bool = false
 var _halluc_sway_t: float = 0.0
 var _walkie_reported_charge: float = -1.0
 var _walkie_report_timer: float = 0.0
+var _walkie_last_carried: bool = false  # last reported carried state (drop / reacquire triggers a report)
 var _vm_walkie_led_on: int = -1
 var _vm_flashlight_lens_on: int = -1
 
@@ -270,10 +303,11 @@ func setup(p_peer_id: int, info: Dictionary, p_is_local: bool) -> void:
 	callsign = nm
 	suit_color = _to_color(_info.get("suit_color", DEFAULT_SUIT_COLOR), DEFAULT_SUIT_COLOR)
 	visor_style = str(_info.get("visor", "standard"))
+	chassis = _normalize_chassis(str(_info.get("chassis", CHASSIS_DEFAULT)))
 	if not is_local_player:
 		alive = bool(_info.get("alive", true))
 	if _built and avatar != null and is_instance_valid(avatar):
-		avatar.configure({"name": callsign, "suit_color": suit_color, "visor": visor_style})
+		avatar.configure({"name": callsign, "suit_color": suit_color, "visor": visor_style, "chassis": chassis})
 
 
 func _ready() -> void:
@@ -293,6 +327,7 @@ func _ready() -> void:
 		callsign = nm if nm != "" else "Operator"
 		suit_color = _to_color(_info.get("suit_color", DEFAULT_SUIT_COLOR), DEFAULT_SUIT_COLOR)
 		visor_style = str(_info.get("visor", "standard"))
+		chassis = _normalize_chassis(str(_info.get("chassis", CHASSIS_DEFAULT)))
 	_build_runtime()
 	_built = true
 	if is_local_player:
@@ -303,6 +338,9 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	if is_local_player:
+		boot_active = false
+		_boot_t = 0.0
+		_boot_settle = 0.0
 		_clear_viewmodel_ghost()
 		if has_node("/root/VoiceService") and VoiceService.has_method("request_radio_transmit"):
 			VoiceService.request_radio_transmit(false)
@@ -373,7 +411,7 @@ func _build_local_nodes() -> void:
 	# origin: the beam itself is owned by this controller and aimed with the camera pitch.
 	avatar = PlayerAvatar.new()
 	avatar.name = "Avatar"
-	avatar.configure({"name": callsign, "suit_color": suit_color, "visor": visor_style, "alive": true})
+	avatar.configure({"name": callsign, "suit_color": suit_color, "visor": visor_style, "chassis": chassis, "alive": true})
 	add_child(avatar)
 	avatar.set_external_flashlight(true)
 	avatar.set_first_person_view(true)
@@ -409,20 +447,14 @@ func _build_local_nodes() -> void:
 func _prepare_local_body_rendering(body: PlayerAvatar) -> void:
 	if body == null:
 		return
-	_set_render_layer_recursive(body, VM_RENDER_LAYER)
-
-
-func _set_render_layer_recursive(node: Node, layer_bit: int) -> void:
-	if node is GeometryInstance3D:
-		(node as GeometryInstance3D).layers = layer_bit
-	for c in node.get_children():
-		_set_render_layer_recursive(c, layer_bit)
+	# PlayerAvatar stores the layer too, so live chassis rebuilds put the fresh meshes back on it.
+	body.set_render_layer(VM_RENDER_LAYER)
 
 
 func _build_remote_avatar() -> void:
 	avatar = PlayerAvatar.new()
 	avatar.name = "Avatar"
-	avatar.configure({"name": callsign, "suit_color": suit_color, "visor": visor_style, "alive": alive})
+	avatar.configure({"name": callsign, "suit_color": suit_color, "visor": visor_style, "chassis": chassis, "alive": alive})
 	add_child(avatar)
 	avatar.set_first_person(false)
 	avatar.set_alive(alive)
@@ -463,15 +495,20 @@ func _initialize_local() -> void:
 	if has_node("/root/NetworkManager") and NetworkManager.has_signal("profile_updated"):
 		if not NetworkManager.profile_updated.is_connected(_on_profile_updated):
 			NetworkManager.profile_updated.connect(_on_profile_updated)
+	if has_node("/root/NetworkManager") and NetworkManager.has_signal("roster_updated"):
+		if not NetworkManager.roster_updated.is_connected(_on_roster_updated):
+			NetworkManager.roster_updated.connect(_on_roster_updated)
+	# Later Locker edits arrive through profile_updated; proxy roster edits through roster_updated /
+	# update_roster_info. The setup info already carries the current profile appearance.
 
 	if not _is_ui_blocked():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 	_sync_local_chest_light()
 	_update_viewmodel(0.0)
+	_report_walkie_state()
 	_update_radio()
 	_report_now()
-	_report_walkie_state()
 	stats_changed.emit()
 	# Online client: tell the host's proxy for this peer that our scene node is live.
 	if _net_online() and not _is_host():
@@ -480,6 +517,11 @@ func _initialize_local() -> void:
 
 func _initialize_remote() -> void:
 	set_process(false)
+	# Roster appearance changes (callsign / suit colour / visor / chassis) for this peer arrive via
+	# NetworkManager.roster_updated (and GameSession may call update_roster_info directly).
+	if has_node("/root/NetworkManager") and NetworkManager.has_signal("roster_updated"):
+		if not NetworkManager.roster_updated.is_connected(_on_roster_updated):
+			NetworkManager.roster_updated.connect(_on_roster_updated)
 	if avatar != null and is_instance_valid(avatar):
 		avatar.set_first_person(false)
 		avatar.set_alive(alive)
@@ -524,7 +566,9 @@ func apply_restore_state(state: Dictionary) -> void:
 	flashlight_on = false
 	radio_active = false
 	motion_sensor_time = 0.0
+	_stun_cooldown = 0.0
 	hallucination_time = 0.0
+	_reset_camera_effects()
 	_low_battery_warned = false
 	# Walkie-Talkie state survives airlock / floor transitions (saved state carries both fields).
 	walkie_charge = clampf(float(state.get("walkie_charge", WALKIE_MAX_CHARGE)), 0.0, WALKIE_MAX_CHARGE)
@@ -614,8 +658,88 @@ func _on_upgrades_changed(_upgrades: Dictionary) -> void:
 	_refresh_max_stats()
 
 
-func _on_profile_updated(_profile: Dictionary) -> void:
+func _on_profile_updated(profile: Dictionary) -> void:
 	_refresh_max_stats()
+	# Locker appearance edits (name / suit colour / visor / chassis) apply to the local robot
+	# immediately. Remote proxies are driven by roster_updated / update_roster_info instead.
+	if not is_local_player or not _built or profile == null or profile.is_empty():
+		return
+	update_roster_info(profile)
+
+
+func _on_roster_updated(roster: Dictionary) -> void:
+	# Local appearance follows profile_updated (the profile is the source of truth for this peer);
+	# roster broadcasts drive remote proxies only, so a lagging roster entry can never override a
+	# fresh local Locker choice.
+	if not _built or is_local_player or roster == null or roster.is_empty():
+		return
+	var entry: Variant = roster.get(peer_id, null)
+	if entry is Dictionary:
+		update_roster_info(entry as Dictionary)
+
+
+## Normalizes a robot chassis key (or model id); unknown / empty input falls back to "recon".
+func _normalize_chassis(raw: String) -> String:
+	var s: String = raw.strip_edges().to_lower()
+	if s.begins_with("operator_body"):
+		s = s.substr("operator_body".length()).trim_prefix("_")
+		if s == "":
+			return CHASSIS_DEFAULT
+	if CHASSIS_STYLES.has(s):
+		return s
+	return CHASSIS_DEFAULT
+
+
+## Applies a roster / profile appearance update to this player node - local player or remote proxy
+## - without touching gameplay state: `name`/`callsign`, `uuid`, `chassis`, `suit_color`, `visor`
+## (only present keys are applied; `peer_id`, when given, must match this node). The avatar is
+## reconfigured live (chassis swap rebuilds the robot model cleanly) and the nameplate/HUD refresh.
+## Called by NetworkManager signal handlers and by GameSession roster sync when available.
+func update_roster_info(info: Dictionary) -> void:
+	if info == null or info.is_empty() or not _built:
+		return
+	if info.has("peer_id"):
+		var pid: int = int(info.get("peer_id", peer_id))
+		if pid > 0 and pid != peer_id:
+			return   # roster entry for another peer
+	var appearance_changed := false
+	if info.has("uuid"):
+		var u: String = str(info.get("uuid", ""))
+		if u != "":
+			player_uuid = u
+	var nm_raw: Variant = info.get("name", info.get("callsign", null))
+	if nm_raw != null:
+		var nm: String = str(nm_raw).strip_edges()
+		if nm != "":
+			callsign = nm
+	if info.has("chassis"):
+		var c: String = _normalize_chassis(str(info.get("chassis", CHASSIS_DEFAULT)))
+		if c != chassis:
+			chassis = c
+			appearance_changed = true
+	if info.has("suit_color"):
+		var sc: Color = _to_color(info.get("suit_color", suit_color), suit_color)
+		if not sc.is_equal_approx(suit_color):
+			suit_color = sc
+			appearance_changed = true
+	if info.has("visor"):
+		var vs: String = str(info.get("visor", "standard")).strip_edges().to_lower()
+		if PlayerAvatar.VISOR_STYLES.has(vs) and vs != visor_style:
+			visor_style = vs
+			appearance_changed = true
+	# Keep `_info` in sync for anything that reads it later.
+	_info["name"] = callsign
+	_info["suit_color"] = suit_color
+	_info["visor"] = visor_style
+	_info["chassis"] = chassis
+	if player_uuid != "":
+		_info["uuid"] = player_uuid
+	if avatar != null and is_instance_valid(avatar):
+		avatar.apply_appearance({"name": callsign, "suit_color": suit_color, "visor": visor_style, "chassis": chassis})
+		if is_local_player:
+			# Live chassis rebuilds keep the FP layer / glow dome / lamp sync fresh.
+			_sync_local_chest_light()
+	stats_changed.emit()
 
 
 ## Recomputes maxima; preserves current ratios (so +max health at full HP heals the gain).
@@ -663,7 +787,7 @@ func _process(delta: float) -> void:
 		_refresh_max_stats()
 	_update_radio()
 	_update_scene_ready_ping(delta)
-	if alive and not _is_ui_blocked():
+	if alive and not _is_ui_blocked() and not boot_active:
 		_handle_action_input()
 	_sync_local_chest_light()
 	_update_viewmodel(delta)
@@ -676,7 +800,14 @@ func _physics_process(delta: float) -> void:
 		_stun_cooldown = maxf(0.0, _stun_cooldown - delta)
 		motion_sensor_time = maxf(0.0, motion_sensor_time - delta)
 		_update_walkie(delta)
-		if alive:
+		if boot_active and alive:
+			# Boot stand-up (intro cutscene): movement / jump / gravity input, interaction and
+			# footsteps are locked; the body stays planted while the camera rises.
+			velocity = Vector3.ZERO
+			_interact_target = null
+			_set_prompt("")
+			_update_stamina(delta)
+		elif alive:
 			_update_stamina(delta)
 			_update_movement(delta)
 			_update_flashlight_battery(delta)
@@ -700,6 +831,8 @@ func _physics_process(delta: float) -> void:
 
 
 func _handle_action_input() -> void:
+	if boot_active:
+		return
 	# Hotbar 1-4
 	var slot_actions: Array[String] = ["slot_1", "slot_2", "slot_3", "slot_4"]
 	for i in slot_actions.size():
@@ -747,6 +880,8 @@ func _unhandled_input(event: InputEvent) -> void:
 func apply_look_delta(relative: Vector2) -> void:
 	if not is_local_player:
 		return
+	if boot_active:
+		return   # look is locked during the boot stand-up
 	_yaw = wrapf(_yaw - relative.x * MOUSE_SENSITIVITY, -PI, PI)
 	_pitch = clampf(_pitch - relative.y * MOUSE_SENSITIVITY, -PITCH_LIMIT, PITCH_LIMIT)
 	rotation.y = _yaw
@@ -761,9 +896,127 @@ func apply_look_delta(relative: Vector2) -> void:
 func _update_head_and_camera(delta: float) -> void:
 	if head == null or not is_instance_valid(head):
 		return
+	if boot_active and is_local_player:
+		_update_boot_camera(delta)
+		return
 	var target_eye: float = CROUCH_EYE_HEIGHT if crouched else STAND_EYE_HEIGHT
 	head.position.y = lerpf(head.position.y, target_eye, clampf(delta * 14.0, 0.0, 1.0))
 	head.rotation.x = _pitch
+
+
+# ===========================================================================
+# Intro cutscene: boot stand-up (local player only)
+# ===========================================================================
+
+## Intro-cutscene hook (local player only; a safe no-op for remote proxies and dead players).
+## Starts the robot "boot stand-up": the eye/camera starts low near the floor (BOOT_EYE_START)
+## with a slight upward look + rolled-offline tilt and rises smoothly to standing eye height
+## (STAND_EYE_HEIGHT = 1.68 m relative) over `duration` seconds, plus a short settle
+## (BOOT_SETTLE_TIME). While booting: movement / jump / gravity input, look, hotbar switching,
+## flashlight F, item use / drop, interact and PTT/radio are locked, the interaction prompt is
+## suppressed, velocity is zeroed, the viewmodel hand/item is hidden (viewmodel_active false +
+## hand hidden) and the robot's first-person body stays visible. Normal control, viewmodel and
+## lamp logic resume automatically at completion. Calling it again restarts cleanly; death,
+## scene exit or `end_boot_standup()` restore everything immediately.
+func begin_boot_standup(duration: float = 3.2) -> void:
+	if not _built or not is_local_player or not alive:
+		return
+	if crouched:
+		_set_crouched(false)   # force stand for the boot (crouch is ignored while booting)
+	sprinting = false
+	velocity = Vector3.ZERO
+	_interact_target = null
+	_set_prompt("")
+	boot_active = true
+	_boot_t = 0.0
+	_boot_settle = 0.0
+	var d: float = BOOT_DEFAULT_DURATION
+	if is_finite(duration) and duration > 0.0:
+		d = duration
+	_boot_dur = clampf(d, 0.2, 30.0)
+	# Start on the floor with the slight "systems offline" tilt, hand hidden.
+	if head != null and is_instance_valid(head):
+		head.position.y = BOOT_EYE_START
+		head.rotation.x = _pitch + BOOT_PITCH_START
+		head.rotation.z = BOOT_ROLL_START
+	radio_active = false
+	_apply_boot_viewmodel_lock()
+	stats_changed.emit()
+
+
+## Ends the boot stand-up immediately (cutscene skip / abort): controls, eye height / pitch /
+## roll and the viewmodel return to normal at once. No-op when not booting.
+func end_boot_standup() -> void:
+	if not boot_active and _boot_settle <= 0.0:
+		return
+	_finish_boot_standup()
+
+
+## True while the local player is playing (or settling from) the boot stand-up sequence.
+func is_boot_sequence_active() -> bool:
+	return boot_active
+
+
+## Rise progress 0..1 of the boot stand-up (1.0 during the settle); 0.0 when not booting.
+func get_boot_progress() -> float:
+	if not boot_active:
+		return 0.0
+	return clampf(_boot_t / maxf(0.05, _boot_dur), 0.0, 1.0)
+
+
+func _apply_boot_viewmodel_lock() -> void:
+	if viewmodel_root != null and is_instance_valid(viewmodel_root):
+		viewmodel_root.visible = false
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_viewmodel_active(false)
+
+
+func _update_boot_camera(delta: float) -> void:
+	if head == null or not is_instance_valid(head):
+		return
+	_boot_t += delta
+	var raw: float = clampf(_boot_t / maxf(0.05, _boot_dur), 0.0, 1.0)
+	# Ease-out cubic rise from the floor to standing eye height.
+	var rise: float = 1.0 - pow(1.0 - raw, 3.0)
+	# Servo sway + faint mechanical stutter, fading out in the top part of the rise.
+	var env: float = 1.0 - smoothstep(BOOT_SWAY_FADE_START, 1.0, raw)
+	var sway_yaw: float = sin(_boot_t * BOOT_SWAY_FREQ) * BOOT_SWAY_YAW * env
+	var sway_pitch: float = sin(_boot_t * BOOT_SWAY_FREQ * 1.7 + 0.8) * BOOT_SWAY_PITCH * env
+	var stutter: float = absf(sin(_boot_t * BOOT_STUTTER_FREQ)) * BOOT_STUTTER_AMP * env
+	var eye_y: float = lerpf(BOOT_EYE_START, STAND_EYE_HEIGHT, rise) - stutter
+	var pitch_off: float = BOOT_PITCH_START * (1.0 - rise) + sway_pitch
+	var roll_off: float = BOOT_ROLL_START * (1.0 - rise)
+	head.position.y = clampf(eye_y, 0.05, STAND_EYE_HEIGHT)
+	head.position.x = sway_yaw * 0.08
+	head.rotation.x = _pitch + pitch_off
+	head.rotation.z = roll_off
+	head.rotation.y = sway_yaw
+	if raw >= 1.0:
+		# Rise finished: settle at the exact standing pose for BOOT_SETTLE_TIME, then release.
+		head.position.y = STAND_EYE_HEIGHT
+		head.position.x = 0.0
+		head.rotation.x = _pitch
+		head.rotation.z = 0.0
+		head.rotation.y = 0.0
+		_boot_settle += delta
+		if _boot_settle >= BOOT_SETTLE_TIME:
+			_finish_boot_standup()
+
+
+## Restores the normal camera / eye pose and viewmodel immediately and clears the boot flag.
+func _finish_boot_standup() -> void:
+	boot_active = false
+	_boot_t = 0.0
+	_boot_settle = 0.0
+	if head != null and is_instance_valid(head):
+		head.position.x = 0.0
+		head.position.y = CROUCH_EYE_HEIGHT if crouched else STAND_EYE_HEIGHT
+		head.rotation = Vector3(_pitch, 0.0, 0.0)
+	if is_local_player:
+		if viewmodel_root != null and is_instance_valid(viewmodel_root):
+			# Re-evaluate visibility right away (alive + item selected -> hand shows again).
+			_update_viewmodel(0.0)
+		_sync_local_chest_light()
 
 
 # ===========================================================================
@@ -907,8 +1160,8 @@ func _can_stand() -> bool:
 ## Toggles the chest-mounted flashlight (F key, or Left Click while the Flashlight item is
 ## selected). Works regardless of the selected hotbar slot while alive and not UI-blocked.
 func _toggle_flashlight() -> void:
-	if not is_local_player or not alive:
-		return
+	if not is_local_player or not alive or boot_active:
+		return   # F is locked during the boot stand-up
 	if not flashlight_on:
 		if flashlight_battery <= 0.0:
 			_notify("Flashlight battery is dead. Use a battery pack.")
@@ -962,6 +1215,17 @@ func is_flashlight_active() -> bool:
 	return flashlight_on and flashlight_battery > 0.0 and alive
 
 
+## HUD / network sync helper: health as a 0..1 ratio of the current max health.
+func get_health_ratio() -> float:
+	return clampf(health / maxf(1.0, max_health), 0.0, 1.0)
+
+
+## HUD / network sync helper: flashlight charge as a 0..1 ratio of the current max battery
+## (so meta Vitality-style / Halide Overcharge upgrades that change max_battery stay consistent).
+func get_battery_ratio() -> float:
+	return clampf(flashlight_battery / maxf(1.0, max_battery), 0.0, 1.0)
+
+
 func _update_flashlight_battery(delta: float) -> void:
 	if not is_local_player:
 		return
@@ -974,7 +1238,7 @@ func _update_flashlight_battery(delta: float) -> void:
 		_report_now()
 		return
 	flashlight_battery = maxf(0.0, flashlight_battery - BATTERY_DRAIN_PER_SEC * delta)
-	var ratio: float = flashlight_battery / maxf(1.0, max_battery)
+	var ratio: float = get_battery_ratio()
 	if ratio <= LOW_BATTERY_FRACTION and not _low_battery_warned:
 		_low_battery_warned = true
 		_notify("Flashlight battery low.")
@@ -1005,7 +1269,7 @@ func _on_inventory_slot_changed(_index: int, _item: Dictionary) -> void:
 
 ## Uses the currently selected hotbar slot (Left Click / use_item).
 func use_selected_item() -> void:
-	if not is_local_player or not alive or _is_ui_blocked():
+	if not is_local_player or not alive or _is_ui_blocked() or boot_active:
 		return
 	if inventory == null:
 		return
@@ -1099,7 +1363,7 @@ func _use_motion_sensor() -> void:
 ## Local use of the stun baton: stuns the nearest enemy in a 2.4 m forward cone
 ## (dot > 0.25) for 5 s. 1.0 s cooldown between swings.
 func request_stun_attack() -> void:
-	if not is_local_player or not alive:
+	if not is_local_player or not alive or boot_active:
 		return
 	if _stun_cooldown > 0.0:
 		return
@@ -1686,8 +1950,9 @@ func _update_viewmodel(delta: float) -> void:
 			_vm_anim_kind = "equip"
 			_vm_anim_t = 0.0
 			_vm_anim_dur = 0.2
-	# 2) Visibility: alive + an item equipped. The body right arm is replaced while the hand shows.
-	var show_vm: bool = alive and _vm_item_id != ""
+	# 2) Visibility: alive + an item equipped (never during the boot stand-up). The body right arm
+	# is replaced while the hand shows.
+	var show_vm: bool = alive and _vm_item_id != "" and not boot_active
 	if viewmodel_root.visible != show_vm:
 		viewmodel_root.visible = show_vm
 	if avatar != null and is_instance_valid(avatar):
@@ -1786,7 +2051,7 @@ func get_drop_position() -> Vector3:
 
 ## Drops the selected stack (G) as a networked WorldItem via GameSession (host spawns).
 func request_drop_selected() -> void:
-	if not is_local_player or not alive or _is_ui_blocked():
+	if not is_local_player or not alive or _is_ui_blocked() or boot_active:
 		return
 	if inventory == null:
 		return
@@ -1867,7 +2132,7 @@ func _set_prompt(text: String) -> void:
 
 
 func _try_interact() -> void:
-	if not is_local_player or not alive or _is_ui_blocked():
+	if not is_local_player or not alive or _is_ui_blocked() or boot_active:
 		return
 	if _interact_target == null or not is_instance_valid(_interact_target):
 		return
@@ -1952,7 +2217,7 @@ func toggle_walkie_power() -> void:
 ## Switches the player's radio ON/OFF. Turning it ON needs a carried Walkie-Talkie with charge.
 ## Notifications: ON -> monitoring hint; OFF -> "Walkie-Talkie OFF."; dead battery -> battery hint.
 func set_walkie_power(on: bool) -> void:
-	if not is_local_player:
+	if not is_local_player or boot_active:
 		return
 	if on:
 		if not alive or not has_walkie():
@@ -2009,6 +2274,7 @@ func _report_walkie_state() -> void:
 		return
 	_walkie_reported_charge = walkie_charge
 	_walkie_report_timer = 0.0
+	_walkie_last_carried = has_walkie()
 	walkie_report_count += 1
 	if not is_inside_tree():
 		return
@@ -2022,9 +2288,13 @@ func _update_radio() -> void:
 	if not is_local_player:
 		return
 	var has_w: bool = has_walkie()
+	# Dropping / re-picking the Walkie-Talkie flips what the host cache should hold, even though
+	# no charge drains while it is not carried -> report immediately on that transition.
+	if has_w != _walkie_last_carried:
+		_report_walkie_state()
 	walkie_equipped = is_walkie_equipped()
 	var want_radio: bool = false
-	if alive and has_w and walkie_on and walkie_charge > 0.0 and walkie_equipped and not _is_ui_blocked():
+	if alive and not boot_active and has_w and walkie_on and walkie_charge > 0.0 and walkie_equipped and not _is_ui_blocked():
 		if InputMap.has_action("radio_transmit"):
 			want_radio = Input.is_action_pressed("radio_transmit")
 	if want_radio != radio_active:
@@ -2164,12 +2434,15 @@ func _rpc_host_heal(amount: float) -> void:
 
 
 ## Owner only. Adds health up to the current max; dead players stay dead until restored.
+## Refreshes the maxima first (ratio-preserving) so a heal that races a suit-plating / meta
+## upgrade is always capped by – and applied on top of – the up-to-date max health.
 func heal_local(amount: float) -> void:
 	if not is_local_player or not alive:
 		return
 	var amt: float = maxf(0.0, amount)
 	if amt <= 0.0:
 		return
+	_refresh_max_stats()
 	var cap: float = get_max_health()
 	max_health = cap
 	health = clampf(health + amt, 0.0, cap)
@@ -2199,28 +2472,83 @@ func _rpc_grant_item(item_id: String, count: int) -> void:
 	_grant_item_local(item_id, count)
 
 
+## Applies a host-routed item grant on the owner. Auto-bank currencies go straight to the run
+## wallet (even if the receiver is down - team resources are never lost). Normal items go into the
+## inventory; anything that does not fit (or arrives while dead) is dropped at the owner's feet as
+## a networked WorldItem so no grant is ever silently lost. Only the un-added remainder is dropped,
+## so grants can never duplicate items either. "Inventory Full" stays the notice for a full pack.
 func _grant_item_local(item_id: String, count: int) -> void:
-	if not is_local_player or inventory == null or count <= 0:
+	if not is_local_player or count <= 0:
 		return
 	var meta: Dictionary = ItemDatabase.get_item(item_id)
 	if meta.is_empty():
 		return
-	if not alive:
-		return
 	if bool(meta.get("auto_bank", false)):
 		var kind := ItemDatabase.get_currency_kind(item_id)
 		if kind != "" and has_node("/root/GameSession"):
+			last_grant_bank = {"kind": kind, "amount": count}
 			GameSession.add_run_currency(kind, count)
+		stats_changed.emit()
 		return
-	var leftover: int = inventory.add_item(item_id, count)
+	var leftover: int = count
+	if alive and inventory != null:
+		leftover = inventory.add_item(item_id, count)
 	if leftover > 0:
-		_notify("Inventory Full")
+		if alive and inventory != null:
+			_notify("Inventory Full")
+		_drop_grant_leftover(item_id, leftover)
 	stats_changed.emit()
+
+
+## Drops grant overflow as networked WorldItems at the owner's feet through the host-authoritative
+## drop path (`GameSession.request_drop_item`: host spawns + replicates; an online client's request
+## is validated and spawned by the host). Large leftovers are chunked to the RPC's 10-per-drop
+## limit; extra chunks are spread on a small ring so they do not stack on one spot. Records the
+## attempt in `last_grant_drop` / `grant_drop_count` (tests / debug). Returns items queued.
+func _drop_grant_leftover(item_id: String, count: int) -> int:
+	if item_id == "" or count <= 0:
+		return 0
+	var routable: bool = is_inside_tree() and has_node("/root/GameSession") and GameSession.has_method("request_drop_item")
+	var positions: Array = []
+	var dropped: int = 0
+	var remaining: int = count
+	var chunk_index: int = 0
+	if routable:
+		while remaining > 0:
+			var chunk: int = mini(remaining, GRANT_DROP_CHUNK)
+			var pos: Vector3 = _grant_drop_position(chunk_index)
+			GameSession.request_drop_item(item_id, chunk, pos)
+			positions.append(pos)
+			dropped += chunk
+			remaining -= chunk
+			chunk_index += 1
+	last_grant_drop = {
+		"item_id": item_id,
+		"requested": count,
+		"dropped": dropped,
+		"chunks": chunk_index,
+		"positions": positions,
+		"routable": routable,
+	}
+	grant_drop_count += 1
+	return dropped
+
+
+## Drop position for grant overflow chunk `chunk_index` (0 = directly at the owner's feet).
+func _grant_drop_position(chunk_index: int = 0) -> Vector3:
+	var ang: float = float(chunk_index) * (TAU / 5.0) + 0.6
+	var radius: float = 0.0 if chunk_index <= 0 else GRANT_DROP_RING_RADIUS
+	return Vector3(
+		global_position.x + cos(ang) * radius,
+		maxf(global_position.y + DROP_HEIGHT, DROP_MIN_Y),
+		global_position.z + sin(ang) * radius
+	)
 
 
 func _die_local(source_name: String) -> void:
 	if not alive:
 		return
+	end_boot_standup()   # death during the boot cutscene restores camera/control immediately
 	alive = false
 	health = 0.0
 	flashlight_on = false
@@ -2317,8 +2645,8 @@ func _send_local_state() -> void:
 	if not is_local_player or not _net_online():
 		return
 	var flags: int = build_state_flags()
-	var hr: float = clampf(health / maxf(1.0, max_health), 0.0, 1.0)
-	var br: float = clampf(flashlight_battery / maxf(1.0, max_battery), 0.0, 1.0)
+	var hr: float = get_health_ratio()
+	var br: float = get_battery_ratio()
 	var pos: Vector3 = global_position
 	var yaw_val: float = _yaw
 	var pitch_val: float = _pitch

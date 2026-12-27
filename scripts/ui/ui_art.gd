@@ -108,6 +108,31 @@ void fragment() {
 }
 """
 
+# --- Borderless CRT phosphor message text (old-TV green letters, no boxes) -------------------
+const PHOSPHOR := Color(0.50, 0.96, 0.56, 1.0)          # readable phosphor green
+const PHOSPHOR_BRIGHT := Color(0.68, 1.0, 0.72, 1.0)    # typed/active line highlight
+const PHOSPHOR_DIM := Color(0.38, 0.68, 0.44, 0.96)     # speakers / secondary lines
+const PHOSPHOR_AMBER := Color(0.86, 0.70, 0.36, 0.96)   # command / alert prefix
+const PHOSPHOR_SHADOW := Color(0.004, 0.012, 0.006, 0.94)
+
+## Tiny UI-owned glyph shader: darkens alternate SCREEN rows across the glyph pixels only
+## (~10-14 %), adds a faint flicker and a slight phosphor gain. No box, no screen texture.
+const PHOSPHOR_GLYPH_SHADER_CODE := """shader_type canvas_item;
+render_mode unshaded, blend_mix;
+uniform float scan_dark : hint_range(0.0, 0.4) = 0.12;
+uniform float scan_period = 4.0;
+uniform float flicker : hint_range(0.0, 0.25) = 0.035;
+uniform float phosphor_gain : hint_range(0.8, 1.4) = 1.06;
+void fragment() {
+	vec4 base = texture(TEXTURE, UV) * COLOR;
+	float y = FRAGCOORD.y;
+	float band = smoothstep(0.35, 0.95, 0.5 + 0.5 * sin(y * 6.2831853 / max(scan_period, 1.0)));
+	float fl = 1.0 - flicker * (0.5 + 0.5 * sin(TIME * 27.0) * sin(TIME * 6.1));
+	float k = (1.0 - scan_dark * band) * fl;
+	COLOR = vec4(base.rgb * k * phosphor_gain, base.a);
+}
+"""
+
 static var _checked: bool = false
 static var _theme_script: Script = null
 static var _library_script: Script = null
@@ -117,6 +142,8 @@ static var _icon_cache: Dictionary = {}
 static var _icon_missing: Dictionary = {}
 static var _glass_shader: Shader = null
 static var _glass_shader_checked: bool = false
+static var _glyph_shader: Shader = null
+static var _glyph_shader_checked: bool = false
 
 
 # ===========================================================================
@@ -432,6 +459,55 @@ static func _get_glass_shader() -> Shader:
 	sh.code = CRT_GLASS_SHADER_CODE
 	_glass_shader = sh
 	return _glass_shader
+
+
+## The UI-owned glyph scanline shader (shared by every phosphor message Label), or null.
+static func _get_glyph_shader() -> Shader:
+	if _glyph_shader_checked:
+		return _glyph_shader
+	_glyph_shader_checked = true
+	var sh := Shader.new()
+	sh.code = PHOSPHOR_GLYPH_SHADER_CODE
+	_glyph_shader = sh
+	return _glyph_shader
+
+
+## Subtle old-TV scanline + faint flicker material for borderless green message glyphs.
+## Applied to Labels via `label.material = ...`; no box, no screen texture, headless-safe.
+static func phosphor_material(scan_dark: float = 0.12, scan_period: float = 4.0, flicker: float = 0.035) -> ShaderMaterial:
+	var sh: Shader = _get_glyph_shader()
+	if sh == null:
+		return null
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mat.set_shader_parameter("scan_dark", clampf(scan_dark, 0.0, 0.4))
+	mat.set_shader_parameter("scan_period", maxf(1.0, scan_period))
+	mat.set_shader_parameter("flicker", clampf(flicker, 0.0, 0.25))
+	mat.set_shader_parameter("phosphor_gain", 1.06)
+	return mat
+
+
+## Styles a Label as borderless phosphor-green CRT message text (green mono font, dark
+## outline/shadow for legibility over the 3D view, subtle glyph scanline material). No box.
+## Returns the label so calls can be chained.
+static func style_message_label(label: Label, font_size: int = 14, color: Color = PHOSPHOR, font_kind: String = "mono", wrap: bool = true) -> Label:
+	if label == null:
+		return null
+	label.add_theme_font_override("font", font(font_kind))
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", color)
+	# Dark outline + soft drop shadow keep green letters readable over the 3D scene (no plate).
+	label.add_theme_color_override("font_outline_color", PHOSPHOR_SHADOW)
+	label.add_theme_constant_override("outline_size", 5 if font_size >= 13 else 4)
+	label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.62))
+	label.add_theme_constant_override("shadow_offset_x", 1)
+	label.add_theme_constant_override("shadow_offset_y", 1)
+	label.add_theme_constant_override("shadow_outline_size", 2)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if wrap:
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.material = phosphor_material()
+	return label
 
 
 ## Hallucination post-process material (wave warp + chroma split + violet/moss bands), or null.

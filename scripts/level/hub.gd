@@ -22,7 +22,7 @@ const ART_ATMO_PATH := "res://scripts/art/atmosphere.gd"
 
 const TERMINAL_DEFS := [
 	{"type": "mic_calibration", "name": "Mic Calibration", "pos": Vector3(-11.4, 0.0, -5.2), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
-	{"type": "locker", "name": "Suit & Visor Locker", "pos": Vector3(-11.4, 0.0, 5.2), "accent": Color(0.92, 0.56, 0.20, 1.0), "pool": Color(0.86, 0.80, 0.64)},
+	{"type": "locker", "name": "Chassis & Optic Locker", "pos": Vector3(-11.4, 0.0, 5.2), "accent": Color(0.92, 0.56, 0.20, 1.0), "pool": Color(0.86, 0.80, 0.64)},
 	{"type": "meta_progression", "name": "Meta-Progression", "pos": Vector3(11.4, 0.0, -5.2), "accent": Color(0.92, 0.56, 0.20, 1.0), "pool": Color(0.86, 0.80, 0.64)},
 	{"type": "field_manual", "name": "Field Manual", "pos": Vector3(11.4, 0.0, 5.2), "accent": Color(0.22, 0.62, 0.44, 1.0), "pool": Color(0.70, 0.80, 0.70)},
 	{"type": "descent_elevator", "name": "Descent Elevator", "pos": Vector3(0.0, 0.0, -10.7), "accent": Color(0.95, 0.58, 0.24, 1.0), "pool": Color(0.86, 0.80, 0.64)},
@@ -684,14 +684,16 @@ func _build_signage() -> void:
 	_add_box(_world_root, "SignBacking", Vector3(0, 4.25, panel_z), Vector3(11.4, 2.2, 0.1), _make_mat(Color(0.035, 0.05, 0.06), 0.6, 0.4), false)
 	_add_box(_world_root, "SignEdgeTop", Vector3(0, 5.39, panel_z - 0.07), Vector3(11.6, 0.05, 0.05), _mats["glow_amber"], false)
 	_add_box(_world_root, "SignEdgeBottom", Vector3(0, 3.11, panel_z - 0.07), Vector3(11.6, 0.05, 0.05), _mats["glow_teal"], false)
-	_add_label(_world_root, "SURFACE COMMAND", Vector3(0, 4.74, panel_z - 0.1), PI, 92, 0.0062, Color(0.82, 0.80, 0.68, 1.0), 20, "SignTitle")
-	_add_label(_world_root, "STAGING HUB 07", Vector3(0, 4.06, panel_z - 0.1), PI, 56, 0.0056, Color(0.80, 0.62, 0.36, 1.0), 16, "SignSub")
-	_add_label(_world_root, "ECHO DESCENT  /  ALL TERMINALS ON STANDBY", Vector3(0, 3.5, panel_z - 0.1), PI, 38, 0.005, Color(0.52, 0.62, 0.56, 1.0), 12, "SignNote")
+	# Recon narrative: the staging hall is a Surface Command uplink where autonomous units are
+	# briefed, serviced and sent down; extraction is explicitly not part of the mission.
+	_add_label(_world_root, "SURFACE COMMAND — RECON UPLINK", Vector3(0, 4.74, panel_z - 0.1), PI, 70, 0.0058, Color(0.82, 0.80, 0.68, 1.0), 20, "SignTitle")
+	_add_label(_world_root, "AUTONOMOUS RECON UNIT STAGING", Vector3(0, 4.12, panel_z - 0.1), PI, 48, 0.0052, Color(0.80, 0.62, 0.36, 1.0), 16, "SignSub")
+	_add_label(_world_root, "RECORD  ·  TRANSMIT  ·  DO NOT EXPECT EXTRACTION", Vector3(0, 3.58, panel_z - 0.1), PI, 34, 0.005, Color(0.52, 0.62, 0.56, 1.0), 12, "SignNote")
 	# Wall section stencils: centred in the wall bay between roof trusses (z = -6.3, between the
 	# z = -8.4 and z = -4.2 frames) and shrunk so the mid-wall columns (z = 0), wall pipes
 	# (z = +/-9.4) and racks no longer cut through the lettering.
-	_add_label(_world_root, "CREW SERVICES", Vector3(-HALL_HALF_X + 0.12, 3.85, -6.3), PI * 0.5, 44, 0.0056, Color(0.48, 0.56, 0.48, 1.0), 14, "WallSignW")
-	_add_label(_world_root, "RUN SYSTEMS", Vector3(HALL_HALF_X - 0.12, 3.85, -6.3), -PI * 0.5, 44, 0.0056, Color(0.48, 0.56, 0.48, 1.0), 14, "WallSignE")
+	_add_label(_world_root, "UNIT SERVICE BAY", Vector3(-HALL_HALF_X + 0.12, 3.85, -6.3), PI * 0.5, 44, 0.0056, Color(0.48, 0.56, 0.48, 1.0), 14, "WallSignW")
+	_add_label(_world_root, "RECORDER SYSTEMS", Vector3(HALL_HALF_X - 0.12, 3.85, -6.3), -PI * 0.5, 44, 0.0056, Color(0.48, 0.56, 0.48, 1.0), 14, "WallSignE")
 	# Generator bay stencil on the east wall: north of the mid column, above the generator pair and
 	# below the wall pipes, so it is clear of every fixture.
 	_add_label(_world_root, "POWER BAY", Vector3(HALL_HALF_X - 0.12, 2.62, -1.25), -PI * 0.5, 34, 0.0052, Color(0.74, 0.60, 0.36, 1.0), 12, "GenSign")

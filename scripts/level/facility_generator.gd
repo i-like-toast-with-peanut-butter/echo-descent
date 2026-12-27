@@ -163,6 +163,8 @@ static func _light_entry(pos: Vector3, color: Color, energy: float, room_id: int
 
 func generate(seed_value: int, floor_num: int) -> Dictionary:
 	var floor_n: int = clampi(floor_num, 1, 999)
+	# Plan-time helpers that mirror geometry dressing (console desks, room RNG keys) read these.
+	_geo_plan = {"seed": seed_value, "floor": floor_n}
 	var rng := _make_rng(seed_value, floor_n)
 	var room_target: int = clampi(6 + floor_n * 2, 6, 20)
 	var half_floor: int = floori(float(floor_n) / 2.0)
@@ -282,9 +284,12 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 		hero_by_room[console_a] = "control_archive"
 		kind_pool.erase("control_archive")
 		hero_slots_left -= 1
+	# Console rooms never become landmark hero rooms: a console sits at its room's centre, so a
+	# reactor / specimen / storage hero there would bury it inside the keep-out island. (Console A
+	# still doubles as the centre-free control_archive on floors with >= 3 heroes.)
 	var hero_cand: Array = []
 	for i in range(1, room_count):
-		if not hero_by_room.has(i):
+		if not hero_by_room.has(i) and i != console_a and i != console_b:
 			hero_cand.append(i)
 	_shuffle(rng, hero_cand)
 	for k in mini(hero_slots_left, hero_cand.size()):
@@ -384,7 +389,7 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 		var kind: String = str(enemy_kinds[i])
 		var rid: int = enemy_pool[rng.randi_range(0, enemy_pool.size() - 1)]
 		var clr: Vector2 = _clearance(rooms[rid], "enemy")
-		var pos: Vector3 = _pick_point(rng, rooms[rid], clr.x, clr.y, [], 1.2)
+		var pos: Vector3 = _pick_point(rng, rooms[rid], clr.x, clr.y, [], 1.2, 0.55)
 		enemies.append({"kind": kind, "room": rid, "position": pos, "name": "Enemy_%03d" % i})
 
 	# -----------------------------------------------------------------------
@@ -453,7 +458,7 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 	for vi in vent_rooms.size():
 		var vrid: int = vent_rooms[vi]
 		var vclr: Vector2 = _clearance(rooms[vrid], "vent")
-		var vpos: Vector3 = _pick_point(rng, rooms[vrid], vclr.x, vclr.y, reserved_points, 1.6)
+		var vpos: Vector3 = _pick_point(rng, rooms[vrid], vclr.x, vclr.y, reserved_points, 1.6, 0.9)
 		reserved_points.append(vpos)
 		traps.append({
 			"kind": "vent",
@@ -533,7 +538,7 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 	for ci in cache_rooms.size():
 		var crid: int = cache_rooms[ci]
 		var cclr: Vector2 = _clearance(rooms[crid], "cache")
-		var cpos: Vector3 = _pick_point(rng, rooms[crid], cclr.x, cclr.y, occupied, 1.5)
+		var cpos: Vector3 = _pick_point(rng, rooms[crid], cclr.x, cclr.y, occupied, 1.5, 1.0)
 		occupied.append(cpos)
 		var contents: Array = []
 		contents.append({"item_id": "battery_pack", "count": 1})
@@ -549,29 +554,20 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 		caches.append({"room": crid, "position": cpos, "name": "Cache_%02d" % ci, "contents": contents})
 
 	# -----------------------------------------------------------------------
-	# 10. Hiding spots: 2 dark corners per room + occasional vent recess.
+	# 10. Hiding-spot specs: 2 seeded dark corners per room + occasional vent recess side.
+	#     Only the RNG draws happen here (same draw order as always); the specs are resolved into
+	#     validated points after props are placed, so spots never land in crates, hero set pieces,
+	#     keep-out islands, doorway lanes, pickups or each other.
 	# -----------------------------------------------------------------------
-	var hide_spots: Array = []
+	var hide_specs: Array = []
 	for room in rooms:
 		var rdict: Dictionary = room
-		var rc: Vector3 = rdict["center"]
-		var rsz: Vector2 = rdict["size"]
-		var rhx: float = rsz.x * 0.5
-		var rhz: float = rsz.y * 0.5
-		var cinset := 1.45
-		var corners: Array[Vector3] = [
-			Vector3(rc.x - (rhx - cinset), 0.0, rc.z - (rhz - cinset)),
-			Vector3(rc.x + (rhx - cinset), 0.0, rc.z - (rhz - cinset)),
-			Vector3(rc.x + (rhx - cinset), 0.0, rc.z + (rhz - cinset)),
-			Vector3(rc.x - (rhx - cinset), 0.0, rc.z + (rhz - cinset)),
-		]
 		var first_corner: int = rng.randi_range(0, 3)
-		hide_spots.append(corners[first_corner])
-		hide_spots.append(corners[(first_corner + 2) % 4])
+		var vent_side := ""
 		if rng.randf() < 0.42:
 			var door_sides: Array = []
 			for e in (rdict["edges"] as Array):
-				var ds: Vector3 = ((e as Dictionary)["door_self"] as Vector3) - rc
+				var ds: Vector3 = ((e as Dictionary)["door_self"] as Vector3) - (rdict["center"] as Vector3)
 				if absf(ds.x) > absf(ds.z):
 					door_sides.append("E" if ds.x > 0.0 else "W")
 				else:
@@ -581,18 +577,9 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 				if not door_sides.has(sd):
 					free_sides.append(sd)
 			if not free_sides.is_empty():
-				var pick_side: String = str(free_sides[rng.randi_range(0, free_sides.size() - 1)])
-				var inset := 0.95
-				var vent_pos := rc
-				if pick_side == "N":
-					vent_pos = Vector3(rc.x, 0.0, rc.z - (rhz - inset))
-				elif pick_side == "S":
-					vent_pos = Vector3(rc.x, 0.0, rc.z + (rhz - inset))
-				elif pick_side == "W":
-					vent_pos = Vector3(rc.x - (rhx - inset), 0.0, rc.z)
-				else:
-					vent_pos = Vector3(rc.x + (rhx - inset), 0.0, rc.z)
-				hide_spots.append(vent_pos)
+				vent_side = str(free_sides[rng.randi_range(0, free_sides.size() - 1)])
+		hide_specs.append({"room": int(rdict["id"]), "corner_first": first_corner, "vent_side": vent_side})
+	var hide_spots: Array = []
 
 	# -----------------------------------------------------------------------
 	# 11. Lighting plan (live practicals only; dead fixtures are geometry dressing).
@@ -605,6 +592,15 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 	# 12. Crates (standard rooms only; hero rooms are dressed by archetype).
 	# -----------------------------------------------------------------------
 	var props: Array = []
+	# Crates stay clear of loot / cache points (incl. the cache's probe teleport offset), walkie,
+	# enemies and gas vents.
+	var prop_avoid: Array = occupied.duplicate()
+	for ed_v in enemies:
+		prop_avoid.append((ed_v as Dictionary)["position"])
+	for tr_v in traps:
+		var trd: Dictionary = tr_v
+		if str(trd["kind"]) == "vent":
+			prop_avoid.append((trd["config"] as Dictionary)["position"])
 	for room in rooms:
 		var rdict2: Dictionary = room
 		if bool(rdict2.get("is_hero", false)):
@@ -635,11 +631,15 @@ func generate(seed_value: int, floor_num: int) -> Dictionary:
 					ppos = Vector3(pcenter.x - phx + wall_gap + crate_size.x * 0.5, crate_size.y * 0.5, pcenter.z + along)
 				else:  # east wall
 					ppos = Vector3(pcenter.x + phx - wall_gap - crate_size.x * 0.5, crate_size.y * 0.5, pcenter.z + along)
-				if not _prop_spot_ok(rdict2, ppos, crate_size, occupied, props):
+				if not _prop_spot_ok(rdict2, ppos, crate_size, prop_avoid, props):
 					continue
 				props.append({"pos": ppos, "size": crate_size, "room": int(rdict2["id"])})
 				placed += 1
 				break
+
+	# Resolve the hiding-spot specs now that crates exist (validated against walls, doorways,
+	# keep-out islands, crates, hero set-pieces, pickups, enemies and previously accepted spots).
+	hide_spots = _resolve_hide_spots(rooms, props, loot, caches, enemies, traps, hide_specs)
 
 	return {
 		"seed": seed_value,
@@ -704,28 +704,21 @@ func _clearance(room: Dictionary, kind: String) -> Vector2:
 
 func _place_loot(rng: RandomNumberGenerator, rooms: Array, loot: Array, occupied: Array, item_id: String, count: int, rid: int) -> void:
 	var clr: Vector2 = _clearance(rooms[rid], "loot")
-	var pos: Vector3 = _pick_point(rng, rooms[rid], clr.x, clr.y, occupied, 1.1)
+	var pos: Vector3 = _pick_point(rng, rooms[rid], clr.x, clr.y, occupied, 1.1, 0.55)
 	occupied.append(pos)
 	loot.append({"item_id": item_id, "count": count, "room": rid, "position": pos})
 
 
-func _pick_point(rng: RandomNumberGenerator, room: Dictionary, margin: float, avoid_center: float, avoid_points: Array, avoid_radius: float = 1.3) -> Vector3:
+func _pick_point(rng: RandomNumberGenerator, room: Dictionary, margin: float, avoid_center: float, avoid_points: Array, avoid_radius: float = 1.3, obs_pad: float = 0.5) -> Vector3:
 	var center: Vector3 = room["center"]
 	var sz: Vector2 = room["size"]
 	var limit_x: float = maxf(0.5, sz.x * 0.5 - margin)
 	var limit_z: float = maxf(0.5, sz.y * 0.5 - margin)
+	var fixed_obs: Array = _room_fixed_obstacles(room)
 	for _attempt in 16:
 		var px: float = center.x + rng.randf_range(-limit_x, limit_x)
 		var pz: float = center.z + rng.randf_range(-limit_z, limit_z)
-		if Vector2(px - center.x, pz - center.z).length() < avoid_center:
-			continue
-		var ok := true
-		for q in avoid_points:
-			var qv: Vector3 = q
-			if Vector2(px - qv.x, pz - qv.z).length() < avoid_radius:
-				ok = false
-				break
-		if ok:
+		if _point_ok_for_pick(px, pz, center, limit_x, limit_z, avoid_center, avoid_points, avoid_radius, fixed_obs, obs_pad):
 			return Vector3(px, 0.0, pz)
 	# Deterministic fallback: walk room-extreme offsets (diagonals first).
 	var dirs: Array = [
@@ -737,18 +730,40 @@ func _pick_point(rng: RandomNumberGenerator, room: Dictionary, margin: float, av
 		var d: Vector2 = dirs[(start_i + k) % dirs.size()]
 		var px2: float = center.x + d.x * limit_x * 0.92
 		var pz2: float = center.z + d.y * limit_z * 0.92
-		if Vector2(px2 - center.x, pz2 - center.z).length() < avoid_center:
-			continue
-		var ok2 := true
-		for q in avoid_points:
-			var qv2: Vector3 = q
-			if Vector2(px2 - qv2.x, pz2 - qv2.z).length() < avoid_radius:
-				ok2 = false
-				break
-		if ok2:
+		if _point_ok_for_pick(px2, pz2, center, limit_x, limit_z, avoid_center, avoid_points, avoid_radius, fixed_obs, obs_pad):
 			return Vector3(px2, 0.0, pz2)
+	# Deterministic 7x7 grid scan (covers tight hero rooms with big set pieces / wall props).
+	for gi in 7:
+		for gj in 7:
+			var fx: float = float(gi) / 6.0 * 2.0 - 1.0
+			var fz: float = float(gj) / 6.0 * 2.0 - 1.0
+			var gx: float = center.x + fx * limit_x * 0.94
+			var gz: float = center.z + fz * limit_z * 0.94
+			if _point_ok_for_pick(gx, gz, center, limit_x, limit_z, avoid_center, avoid_points, avoid_radius, fixed_obs, obs_pad):
+				return Vector3(gx, 0.0, gz)
 	var ang: float = rng.randf_range(0.0, TAU)
 	return Vector3(center.x + cos(ang) * limit_x, 0.0, center.z + sin(ang) * limit_z)
+
+
+## Clearance predicate shared by the random attempts, extreme fallbacks and grid scan of
+## `_pick_point`: inside the allowed box, away from the centre keep-out, the avoid list and the
+## room's fixed obstacles (hero set pieces, console desks/racks, start-room locker/crate).
+func _point_ok_for_pick(px: float, pz: float, center: Vector3, limit_x: float, limit_z: float, avoid_center: float, avoid_points: Array, avoid_radius: float, fixed_obs: Array, obs_pad: float) -> bool:
+	if absf(px - center.x) > limit_x + 0.001 or absf(pz - center.z) > limit_z + 0.001:
+		return false
+	if Vector2(px - center.x, pz - center.z).length() < avoid_center:
+		return false
+	for q in avoid_points:
+		var qv: Vector3 = q
+		if Vector2(px - qv.x, pz - qv.z).length() < avoid_radius:
+			return false
+	for ob_v in fixed_obs:
+		var ob: Dictionary = ob_v
+		var oc: Vector3 = ob["c"]
+		var oh: Vector2 = ob["h"]
+		if absf(px - center.x - oc.x) <= oh.x + obs_pad and absf(pz - center.z - oc.z) <= oh.y + obs_pad:
+			return false
+	return true
 
 
 func _prop_center_keep(room: Dictionary) -> float:
@@ -773,10 +788,11 @@ func _prop_spot_ok(room: Dictionary, pos: Vector3, size: Vector3, occupied: Arra
 		var door: Vector3 = ((e as Dictionary)["door_self"] as Vector3)
 		if absf(pos.x - door.x) < door_keep + hx_c and absf(pos.z - door.z) < door_keep + hz_c:
 			return false
-	# Keep loot / caches reachable (teleport spots beside them included).
+	# Keep loot / caches / enemies / vents clear of crates. 1.2 m covers the cache's probe
+	# teleport offset (+0.8, +0.8) plus player radius, and the enemy capsule radius.
 	for q in occupied:
 		var qv: Vector3 = q
-		if absf(qv.x - pos.x) < hx_c + 0.75 and absf(qv.z - pos.z) < hx_c + 0.75:
+		if absf(qv.x - pos.x) < hx_c + 1.2 and absf(qv.z - pos.z) < hz_c + 1.2:
 			return false
 	for p in props:
 		var pd: Dictionary = p
@@ -784,7 +800,326 @@ func _prop_spot_ok(room: Dictionary, pos: Vector3, size: Vector3, occupied: Arra
 		var psize: Vector3 = pd["size"]
 		if absf(ppos.x - pos.x) < (psize.x + size.x) * 0.5 + 0.25 and absf(ppos.z - pos.z) < (psize.z + size.z) * 0.5 + 0.25:
 			return false
+	# Never clip the room's own set dressing (start locker/crate, console desk/rack, hero pieces).
+	for ob_v in _room_fixed_obstacles(room):
+		var ob: Dictionary = ob_v
+		var oc: Vector3 = ob["c"]
+		var oh: Vector2 = ob["h"]
+		if absf(pos.x - center.x - oc.x) <= oh.x + hx_c + 0.15 and absf(pos.z - center.z - oc.z) <= oh.y + hz_c + 0.15:
+			return false
 	return true
+
+
+# ---------------------------------------------------------------------------
+# Hiding-spot resolution + fixed obstacle footprints (standard dressing + hero set pieces)
+# ---------------------------------------------------------------------------
+
+## Fixed blockers inside any room (relative to the room centre, xz AABB):
+##  - hero rooms: set-piece blockers + large wall props (see `_hero_hide_obstacles`);
+##  - start room: corner locker bank + corner crate;
+##  - console rooms: archive desk on the first doorway-free wall + opposite-corner server rack
+##    (mirrors `_build_standard_room`, including its local-RNG along-wall offset).
+## Used by pickup / cache / enemy / vent placement, crate placement and hide-spot validation.
+func _room_fixed_obstacles(room: Dictionary) -> Array:
+	if bool(room.get("is_hero", false)):
+		return _hero_hide_obstacles(room)
+	var out: Array = []
+	var sz: Vector2 = room["size"]
+	var hx: float = sz.x * 0.5
+	var hz: float = sz.y * 0.5
+	var rtype: String = str(room["type"])
+	if rtype == "start":
+		out.append({"c": Vector3(-hx + 0.56, 0.0, hz - 2.1), "h": Vector2(0.31, 0.6)})
+		out.append({"c": Vector3(hx - 1.15, 0.0, -hz + 1.15), "h": Vector2(0.55, 0.45)})
+	elif rtype == "console_a" or rtype == "console_b":
+		var doors: Dictionary = _room_doors(room)
+		var wall: String = _pick_doorless_side(doors, ["E", "W", "N", "S"])
+		if wall != "":
+			var rid: int = int(room["id"])
+			var lrng: RandomNumberGenerator = _local_rng("std:%d:%d:%d" % [int(_geo_plan.get("seed", 0)), int(_geo_plan.get("floor", 1)), rid])
+			var along: float = -lrng.randf_range(1.15, 1.5) if hx > 5.6 else 0.0
+			var inset: float = WALL_T * 0.5 + 0.62
+			var desk_rel := Vector3.ZERO
+			var desk_half := Vector2(0.5, 0.8)
+			match wall:
+				"N":
+					desk_rel = Vector3(along, 0.0, -hz + inset)
+					desk_half = Vector2(0.8, 0.5)
+				"S":
+					desk_rel = Vector3(along, 0.0, hz - inset)
+					desk_half = Vector2(0.8, 0.5)
+				"W":
+					desk_rel = Vector3(-hx + inset, 0.0, along)
+					desk_half = Vector2(0.5, 0.8)
+				_:
+					desk_rel = Vector3(hx - inset, 0.0, along)
+					desk_half = Vector2(0.5, 0.8)
+			out.append({"c": desk_rel, "h": desk_half})
+		var rack_rel: Vector3 = Vector3(-(hx - 0.85), 0.0, -(hz - 1.3)) if wall != "W" else Vector3(hx - 0.95, 0.0, -(hz - 1.3))
+		out.append({"c": rack_rel, "h": Vector2(0.45, 0.45)})
+	return out
+
+## Axis-aligned obstacles inside a hero room (collider blockers + large wall props), relative to
+## the room centre: [{ "c": Vector3(rel_x, 0, rel_z), "h": Vector2(half_x, half_z) }].
+## Mirrors the `_build_hero_*` geometry so hiding spots never resolve inside set dressing.
+func _hero_hide_obstacles(room: Dictionary) -> Array:
+	var out: Array = []
+	var arch: String = str(room.get("hero_archetype", ""))
+	var sz: Vector2 = room["size"]
+	var hx: float = sz.x * 0.5
+	var hz: float = sz.y * 0.5
+	match arch:
+		"lift_bay":
+			out.append({"c": Vector3(-hx + 1.88, 0.0, -hz + 1.2), "h": Vector2(1.3, 0.6)})    # crate stack A
+			out.append({"c": Vector3(hx - 1.3, 0.0, hz - 1.2), "h": Vector2(0.75, 0.6)})      # crate stack B
+			out.append({"c": Vector3(hx - 0.88, 0.0, 3.3), "h": Vector2(0.46, 0.5)})          # server rack
+			out.append({"c": Vector3(-hx + 0.56, 0.0, -3.4), "h": Vector2(0.3, 0.61)})       # locker bank
+			for bp in [Vector3(hx - 1.15, 0.0, -hz + 1.2), Vector3(hx - 1.95, 0.0, -hz + 1.12), Vector3(-hx + 1.25, 0.0, hz - 1.25)]:
+				out.append({"c": bp as Vector3, "h": Vector2(0.38, 0.38)})                     # barrels
+		"reactor_hall":
+			out.append({"c": Vector3(0.0, 0.0, 0.3), "h": Vector2(2.45, 2.65)})              # turbine plinth
+			for sx in [-1.0, 1.0]:
+				out.append({"c": Vector3(float(sx) * 6.2, 0.0, hz - 1.1), "h": Vector2(1.0, 0.63)})   # gensets
+			out.append({"c": Vector3(-hx + 1.6, 0.0, hz - 1.2), "h": Vector2(1.1, 0.6)})      # corner crate stack
+			out.append({"c": Vector3(hx - 1.15, 0.0, -hz + 1.2), "h": Vector2(0.5, 0.35)})    # rack
+			out.append({"c": Vector3(-hx + 1.25, 0.0, -hz + 1.25), "h": Vector2(0.55, 0.55)}) # corner crate
+			for bp2 in [Vector3(hx - 1.2, 0.0, hz - 1.2), Vector3(hx - 2.0, 0.0, hz - 1.25), Vector3(-hx + 1.2, 0.0, -2.6)]:
+				out.append({"c": bp2 as Vector3, "h": Vector2(0.38, 0.38)})                     # barrels
+		"specimen_chamber":
+			out.append({"c": Vector3(0.0, 0.0, -0.4), "h": Vector2(1.9, 2.05)})              # tank plinth
+			for tp in [Vector3(-hx + 1.45, 0.0, hz - 1.7), Vector3(hx - 1.45, 0.0, hz - 3.3), Vector3(-hx + 1.5, 0.0, -hz + 1.9)]:
+				out.append({"c": tp as Vector3, "h": Vector2(0.45, 0.53)})                      # small culture tanks
+			out.append({"c": Vector3(hx - 1.2, 0.0, -hz + 1.2), "h": Vector2(0.63, 0.6)})     # corner crate stack
+			out.append({"c": Vector3(-hx + 0.7, 0.0, hz - 0.75), "h": Vector2(0.35, 0.35)})   # pipe elbow
+			out.append({"c": Vector3(hx - 0.75, 0.0, -hz + 0.7), "h": Vector2(0.35, 0.35)})   # pipe elbow
+		"collapsed_storage":
+			out.append({"c": Vector3(-1.85, 0.0, -1.05), "h": Vector2(1.475, 1.125)})        # collapsed stack A
+			out.append({"c": Vector3(2.15, 0.0, 1.05), "h": Vector2(1.2, 0.9)})              # collapsed stack B
+			out.append({"c": Vector3(3.05, 0.0, -1.55), "h": Vector2(0.6, 0.6)})              # stray crate B1
+			out.append({"c": Vector3(2.3, 0.0, -1.7), "h": Vector2(0.6, 0.6)})                # stray crate B2
+			out.append({"c": Vector3(-hx + 1.05, 0.0, -hz + 0.72), "h": Vector2(0.61, 0.31)}) # lockers
+			out.append({"c": Vector3(hx - 1.05, 0.0, -hz + 0.72), "h": Vector2(0.61, 0.31)})
+			out.append({"c": Vector3(-(hx - 2.6), 0.0, hz - 1.12), "h": Vector2(1.0, 0.5)})  # bunks
+			out.append({"c": Vector3(hx - 2.6, 0.0, hz - 1.12), "h": Vector2(1.0, 0.5)})
+			out.append({"c": Vector3(-4.4, 0.0, 3.4), "h": Vector2(1.75, 1.05)})             # fallen beam (visual)
+			out.append({"c": Vector3(0.4, 0.0, 2.7), "h": Vector2(0.9, 0.8)})                 # debris slab (visual)
+			for bp3 in [Vector3(-hx + 1.3, 0.0, 2.1), Vector3(-hx + 1.22, 0.0, 2.95), Vector3(hx - 1.35, 0.0, hz - 1.35), Vector3(0.95, 0.0, 3.05)]:
+				out.append({"c": bp3 as Vector3, "h": Vector2(0.38, 0.38)})                     # barrels + stray crate
+		"control_archive":
+			var doors: Dictionary = _room_doors(room)
+			var back: String = _pick_doorless_side(doors, ["N", "S", "W", "E"])
+			if back == "":
+				out.append({"c": Vector3(hx - 3.5, 0.0, hz - 3.5), "h": Vector2(1.15, 1.15)})
+			else:
+				var center_dir := Vector3.ZERO
+				var along_axis := Vector3.RIGHT
+				var wall_dist_face := 0.0
+				var half_along_face := 0.0
+				var near_x := true
+				match back:
+					"N":
+						center_dir = Vector3(0.0, 0.0, 1.0)
+						along_axis = Vector3(1.0, 0.0, 0.0)
+						wall_dist_face = hz - WALL_T * 0.5
+						half_along_face = hx - WALL_T * 0.5
+						near_x = false
+					"S":
+						center_dir = Vector3(0.0, 0.0, -1.0)
+						along_axis = Vector3(1.0, 0.0, 0.0)
+						wall_dist_face = hz - WALL_T * 0.5
+						half_along_face = hx - WALL_T * 0.5
+						near_x = false
+					"W":
+						center_dir = Vector3(1.0, 0.0, 0.0)
+						along_axis = Vector3(0.0, 0.0, 1.0)
+						wall_dist_face = hx - WALL_T * 0.5
+						half_along_face = hz - WALL_T * 0.5
+						near_x = true
+					_:
+						center_dir = Vector3(-1.0, 0.0, 0.0)
+						along_axis = Vector3(0.0, 0.0, 1.0)
+						wall_dist_face = hx - WALL_T * 0.5
+						half_along_face = hz - WALL_T * 0.5
+						near_x = true
+				var wall_face: Vector3 = -center_dir * wall_dist_face
+				out.append({"c": wall_face + center_dir * 0.86, "h": Vector2(0.51, 1.3) if near_x else Vector2(1.3, 0.51)})   # CRT bank
+				for sd in [-1.0, 1.0]:
+					out.append({"c": wall_face + along_axis * (float(sd) * 2.3) + center_dir * 0.68, "h": Vector2(0.46, 0.78) if near_x else Vector2(0.78, 0.46)})   # desks
+				for sd2 in [-1.0, 1.0]:
+					out.append({"c": wall_face + along_axis * (float(sd2) * (half_along_face - 0.64)) + center_dir * 0.56, "h": Vector2(0.46, 0.48) if near_x else Vector2(0.48, 0.46)})   # relay racks
+				var opp_side := "S"
+				match back:
+					"N":
+						opp_side = "S"
+					"S":
+						opp_side = "N"
+					"W":
+						opp_side = "E"
+					_:
+						opp_side = "W"
+				if not bool(doors[opp_side]):
+					out.append({"c": center_dir * (wall_dist_face - 0.44), "h": Vector2(0.33, 0.62) if near_x else Vector2(0.62, 0.33)})   # locker bank
+	return out
+
+
+## Ordered hiding-spot candidates for a room.
+##  - "corner": the four 1.45 m-inset corners starting at `pref` (0..3), then wall-band points at
+##    1.45 m and 2.35 m inset, so a blocked corner falls back to the nearest clear wall position.
+##  - "vent": the seeded doorway-free side's recess (0.95 m inset) at the side centre first, then
+##    adjacent positions along that side and the other sides; corners are appended as a last resort.
+func _hide_candidates(room: Dictionary, kind: String, pref: Variant) -> Array:
+	var c: Vector3 = room["center"]
+	var sz: Vector2 = room["size"]
+	var hx: float = sz.x * 0.5
+	var hz: float = sz.y * 0.5
+	var corners: Array = [
+		Vector3(c.x - (hx - 1.45), 0.0, c.z - (hz - 1.45)),
+		Vector3(c.x + (hx - 1.45), 0.0, c.z - (hz - 1.45)),
+		Vector3(c.x + (hx - 1.45), 0.0, c.z + (hz - 1.45)),
+		Vector3(c.x - (hx - 1.45), 0.0, c.z + (hz - 1.45)),
+	]
+	var out: Array = []
+	if kind == "corner":
+		var p0: int = int(pref)
+		for k in 4:
+			out.append(corners[(p0 + k) % 4])
+		for inset_v in [1.45, 2.35]:
+			var inset: float = float(inset_v)
+			var lx: float = maxf(0.6, hx - inset)
+			var lz: float = maxf(0.6, hz - inset)
+			for fx in [-0.55, 0.0, 0.55]:
+				out.append(Vector3(c.x + float(fx) * lx, 0.0, c.z - lz))
+				out.append(Vector3(c.x + float(fx) * lx, 0.0, c.z + lz))
+			for fz in [-0.55, 0.0, 0.55]:
+				out.append(Vector3(c.x - lx, 0.0, c.z + float(fz) * lz))
+				out.append(Vector3(c.x + lx, 0.0, c.z + float(fz) * lz))
+		return out
+	var side: String = str(pref)
+	var order: Array = [side]
+	for sd_v in SIDES:
+		if str(sd_v) != side:
+			order.append(sd_v)
+	for inset2_v in [0.95, 1.45]:
+		var inset2: float = float(inset2_v)
+		for s2_v in order:
+			var s2: String = str(s2_v)
+			for off_v in [0.0, -2.2, 2.2, -3.8, 3.8]:
+				var off: float = float(off_v)
+				if s2 == "N":
+					if absf(off) <= hx - inset2 - 0.25:
+						out.append(Vector3(c.x + off, 0.0, c.z - (hz - inset2)))
+				elif s2 == "S":
+					if absf(off) <= hx - inset2 - 0.25:
+						out.append(Vector3(c.x + off, 0.0, c.z + (hz - inset2)))
+				elif s2 == "W":
+					if absf(off) <= hz - inset2 - 0.25:
+						out.append(Vector3(c.x - (hx - inset2), 0.0, c.z + off))
+				else:
+					if absf(off) <= hz - inset2 - 0.25:
+						out.append(Vector3(c.x + (hx - inset2), 0.0, c.z + off))
+	for cn in corners:
+		out.append(cn)
+	return out
+
+
+## True when `pos` is a valid Lurker hiding spot in `room`: inside the room with >= 0.85 m wall
+## clearance (Lurker capsule radius 0.4 m), outside the hero keep-out island, off doorway lanes,
+## clear of crates and fixed room obstacles by >= 0.6 m, and >= 1.1 / 1.3 m from pickups,
+## enemies and other hiding spots.
+func _hide_spot_ok(room: Dictionary, pos: Vector3, props: Array, fixed_obs: Array, avoid_pts: Array, accepted: Array) -> bool:
+	var c: Vector3 = room["center"]
+	var sz: Vector2 = room["size"]
+	var hx: float = sz.x * 0.5
+	var hz: float = sz.y * 0.5
+	var wall_d: float = minf(hx - absf(pos.x - c.x), hz - absf(pos.z - c.z))
+	if wall_d < 0.85:
+		return false
+	var keep: float = float(room.get("keep_out_radius", 0.0))
+	if keep > 0.01 and Vector2(pos.x - c.x, pos.z - c.z).length() < keep + 0.7:
+		return false
+	for e in (room["edges"] as Array):
+		var door: Vector3 = (e as Dictionary)["door_self"]
+		if Vector2(pos.x - door.x, pos.z - door.z).length() < 1.7:
+			return false
+	var rid: int = int(room["id"])
+	for p_v in props:
+		var p: Dictionary = p_v
+		if int(p["room"]) != rid:
+			continue
+		var ppos: Vector3 = p["pos"]
+		var ps: Vector3 = p["size"]
+		if absf(pos.x - ppos.x) <= ps.x * 0.5 + 0.6 and absf(pos.z - ppos.z) <= ps.z * 0.5 + 0.6:
+			return false
+	for ob_v in fixed_obs:
+		var ob: Dictionary = ob_v
+		var oc: Vector3 = ob["c"]
+		var oh: Vector2 = ob["h"]
+		if absf(pos.x - c.x - oc.x) <= oh.x + 0.6 and absf(pos.z - c.z - oc.z) <= oh.y + 0.6:
+			return false
+	for q_v in avoid_pts:
+		var q: Vector3 = q_v
+		if Vector2(pos.x - q.x, pos.z - q.z).length() < 1.1:
+			return false
+	for a_v in accepted:
+		var a: Vector3 = a_v
+		if Vector2(pos.x - a.x, pos.z - a.z).length() < 1.3:
+			return false
+	return true
+
+
+## Turns the seeded hiding-spot specs into validated points (2 per room + the occasional vent
+## recess). Reads no RNG, so plans stay deterministic and the rest of the RNG stream is untouched.
+func _resolve_hide_spots(rooms: Array, props: Array, loot: Array, caches: Array, enemies: Array, traps: Array, specs: Array) -> Array:
+	var avoid_pts: Array = []
+	for ld_v in loot:
+		avoid_pts.append((ld_v as Dictionary)["position"])
+	for cd_v in caches:
+		avoid_pts.append((cd_v as Dictionary)["position"])
+	for ed_v in enemies:
+		avoid_pts.append((ed_v as Dictionary)["position"])
+	for tr_v in traps:
+		var trd: Dictionary = tr_v
+		if str(trd["kind"]) == "vent":
+			avoid_pts.append((trd["config"] as Dictionary)["position"])
+	for r_v in rooms:
+		var rr: Dictionary = r_v
+		var rtype: String = str(rr["type"])
+		if rtype == "exit" or rtype == "console_a" or rtype == "console_b":
+			var rc0: Vector3 = rr["center"]
+			avoid_pts.append(Vector3(rc0.x, 0.0, rc0.z))
+	var out: Array = []
+	var accepted: Array = []
+	var obs_by_room: Dictionary = {}
+	for sp_v in specs:
+		var spec: Dictionary = sp_v
+		var rid: int = int(spec["room"])
+		var room: Dictionary = rooms[rid]
+		var first_corner: int = int(spec.get("corner_first", 0))
+		var vent_side: String = str(spec.get("vent_side", ""))
+		if not obs_by_room.has(rid):
+			obs_by_room[rid] = _room_fixed_obstacles(room)
+		var hero_obs: Array = obs_by_room[rid]
+		var jobs: Array = [["corner", first_corner], ["corner", (first_corner + 2) % 4]]
+		if vent_side != "":
+			jobs.append(["vent", vent_side])
+		for job_v in jobs:
+			var job: Array = job_v
+			var kind: String = str(job[0])
+			var cands: Array = _hide_candidates(room, kind, job[1])
+			if kind == "vent":
+				var extra: Array = _hide_candidates(room, "corner", first_corner)
+				cands.append_array(extra)
+			var picked := false
+			for cand_v in cands:
+				var cand: Vector3 = cand_v
+				if _hide_spot_ok(room, cand, props, hero_obs, avoid_pts, accepted):
+					out.append(cand)
+					accepted.append(cand)
+					picked = true
+					break
+			if not picked:
+				continue
+	return out
 
 
 # ---------------------------------------------------------------------------

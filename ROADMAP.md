@@ -756,6 +756,27 @@ func from_array(data: Array) -> void
 - **Verification**
   - [ ] Check suite passes; mocked director/whisper/splice unit tests pass; commit.
 
+### Milestone 4.5 — Recon Robot Story, Chassis Customization, Recovery Intro & CRT Message Stream
+**Goal:** deliver the user's robot story and customization requests in the same derelict-bunker / old-TV theme: players are autonomous recon robots left sealed in Bunker 07 and woken by Surface Command; instructions appear on their screen; first launch plays a Recovery Uplink cutscene; players customize chassis, optic face and paint; all transient messages are borderless green CRT letters typing one-by-one.
+- **ArtAndAssetsAgent**
+  - [x] Robot redesign of `operator_body` (old military recon robot, exposed servos, flush caged chest lamp, recorder/radio backpack with reels + whip antennas, four CRT optic styles) and robot gripper FP hands.
+  - [x] Chassis variants `operator_body_bulwark.glb` / `operator_body_searcher.glb` sharing part names, pivots, 13 parts and identical chest-lamp pivot/lens; `ArtLibrary` variant mapping; `preview_chassis_variants.png`.
+- **NetworkAndVOIPAgent**
+  - [x] `chassis` profile + roster field (recon/bulwark/searcher), migration/validation/catalog `get_chassis_styles`, host/client sync.
+  - [x] Persistent `intro_seen` profile flag with `has_seen_intro()` / `mark_intro_seen()`.
+- **GameplayAndInventoryAgent**
+  - [x] PlayerAvatar/Mimic/roster live chassis switching + appearance sync; robot FP body/hand/flush chest-lamp integration & tests.
+  - [x] `PlayerController.begin_boot_standup()` / `end_boot_standup()` / `is_boot_sequence_active()` camera stand-up hook, locked controls/viewmodel hidden, tests.
+  - [x] M4 edge-case fixes (leftover grants dropped, team heal/stats/walkie restore, gameplay suite 357+).
+- **UIAndSaveSystemAgent**
+  - [x] Story framing: Main Menu "RECON UNIT" / Surface Command text, HUD "SURFACE COMMAND // INSTRUCTION FEED" + unit OSD + command notification plates, death text, Locker "Chassis & Optic Locker" (Chassis / Face-Optics / Paint Job with 3 body previews), modal copy updates.
+  - [x] `scripts/ui/intro_cutscene.gd` autoload: first-launch Recovery Uplink cutscene (black → typed command lines → vision returns + stand-up hook → typed Recovery Team messages → Hub), skip, replay button in main menu, `--no-intro`/headless guards, tests/screenshots.
+  - [x] Borderless green CRT message stream: HUD notifications/Surface Command directives and subtitles as plain phosphor-green mono letters (no boxes/plates), subtle old-TV scanline/flicker on letters, one-by-one typewriter reveal with blinking cursor, sequential queue, hold/fade; intro cutscene lines use same raw style; tests/screenshots.
+- **LevelAndHubAgent**
+  - [x] Hub banner/stencils/airlock status copy for Surface Command / recon units / recorder systems / chassis locker; no clipping.
+- **Lead**
+  - [x] Register `IntroCutscene` autoload in `project.godot`; wire any GameSession callbacks; documentation/story/controls/README refresh; refreshes screenshot gallery; full verification & commit `Milestone 4.5: ...`.
+
 ### Milestone 5 â€” Meta-Progression, Save/Load Resume & Endless Scaling
 **Goal:** full roguelite loop: Core Data, meta perks, Research upgrades, scrap conversion, save slots, resume at Airlock, next floor, scaling.
 - **Lead**
@@ -797,6 +818,31 @@ func from_array(data: Array) -> void
   - [ ] Full layout polish, control help overlay, tooltips, error toasts, menu backgrounds, consistent panel styling, pause menu.
 - **Verification**
   - [ ] Check suite + boot smoke + visual sanity via windowed run if available; commit.
+
+### Milestone 6.5 — Complete Sound Design & Final Asset Completion Pass (No Placeholders Left)
+**Goal:** finish the game's presentation to a complete, cohesive standard: replace every remaining procedural/placeholder sound and visual asset with purpose-made assets, wire a full audio bed and SFX feedback layer, and remove leftover primitive fillers from normal play. All assets remain procedurally generated/source-controlled in-repo (no external downloads beyond already-bundled OFL fonts), headless-safe, and true to the derelict Cold-War bunker + old-TV/analog theme. A **placeholder audit** is part of the milestone exit criteria.
+- **ArtAndAssetsAgent**
+  - [ ] Expand `tools/art/build_audio.py` (or new generators) into a complete original sound pack under `assets/audio/`: footsteps (walk/sprint/crouch/metal/concrete, 4+ variations), land/jump-less gear shift, robot servo whirr, pickup/pop, item equip/switch, chest-lamp toggle click, flashlight hum, battery pack inject, stun baton swing/zap, motion sensor arm/ping, walkie power-on/off + PTT click/squelch, radio static loop, keycard swipe/read beep, power cell insert, console sync confirm/error, supply cache latch/open, elevator motor/arrival/door, blast-door slam/hydraulic open/hack progress/override, laser tripwire hum/alarm/cooldown, ghostly hallucination whisper bed, Mimic chassis creak/lunge, Listener sonar clicks/ear twitch/attack, Lurker skitter/hiss/attack, enemy hit/stun/death/power-down, robot chassis death/reboot, UI hover/click/confirm/error/typing tick/Open-Close CRT power.
+  - [ ] Zone ambience + sparse tension beds: Hub bunker hum (recorder/lift), Facility corridor ventilation/drips/distant metal groans/electrical buzz, hero-room low drones, Airlock pressurised hold hum/beacon ticks, chase/tension stinger and airlock relief bed; all subtle loops with clean loop points and sensible low volumes.
+  - [ ] `scripts/art/audio_library.gd` extended into the single audio registry (`stream(id)`, `play_one_shot(...)`, `play_loop(...)`, categories/volumes, loop-safe flags); update manifest/docs/previews. Optional final Blender polish where visible primitive/filler geometry remains (e.g., remaining placeholder props, improved VFX meshes for gas/sparks/dust, optional idle limb animation frames or procedural secondary motion guidance).
+  - [ ] `tests/test_art.gd`: every sound id exists, valid PCM WAV, duration/peak/RMS sanity, loops flagged, registry resolves all ids, docs match inventory.
+- **NetworkAndVOIPAgent**
+  - [ ] Hook radio/walkie SFX cues to VoiceService events: PTT key/unkey click, radio static burst on channel open, squelch on receive, walkie power toggle/dead-battery beep, radio hijack static swells; keep VOIP playback untouched, headless-safe; tests.
+- **GameplayAndInventoryAgent**
+  - [ ] Replace remaining procedural/absent player & item feedback with AudioLibrary cues: footsteps by surface/speed/crouch, viewmodel equip/swing/use per item, chest lamp toggle + low-battery flicker, battery pack inject, motion sensor arm/ping, keycard/power cell handling, robot hurt/stun/death/reboot, footstep-noise sync unchanged; ensure audio only local/owner-side (no duplicate remote sounds), add audio-event tests.
+- **LevelAndHubAgent**
+  - [ ] Wire zone ambience loops + positional SFX: Hub hum/terminal beeps/lift ready, corridor ambience and flickering lamp buzz, hero-room drones, Airlock hum/beacon/hatch; console/elevator/cache/security sounds; add/position AudioStreamPlayer3D/loop nodes with low volumes; dispose cleanly on scene change. Final visual polish for any remaining placeholder/filler geometry in Hub/Airlock/facility rooms.
+- **EnemiesAndTrapsAgent**
+  - [ ] Give Listener, Lurker, Mimic and all traps their own AudioLibrary cues (vocal/attack/hurt/stun/death, skitter/ear/sonar, blast door/laser/vent), positionally attenuated where appropriate and gated for host vs all peers as designed; remove old generic beeps. Replace any primitive fallback geometry that shows in normal play; verify bestiary text stays current.
+- **VoicePoolAndDirectorAgent**
+  - [ ] Ensure Director/Mimic speech events layer cleanly with the new SFX/ambience (no clipping/overpowering), optional radio-hijack squelch/click cue hooks (through VoiceService), keep voice pool playback unchanged; verify no client-side AI/external calls remain.
+- **UIAndSaveSystemAgent**
+  - [ ] Add subtle UI SFX via AudioLibrary: button hover/click, confirm/error, modal open/close CRT power chirp, typewriter tick for green messages/cutscene (rate-limited, quiet), ready-check confirm; volume balanced below gameplay; skip/finish stops cues. Replace any remaining drawn filler icons/previews with final assets; refresh styled windows/screens.
+- **Lead**
+  - [ ] Establish audio bus layout (`Master → Music/Ambience → SFX → Voice/Radio → UI`, limiter on Master) in `project.godot`/runtime setup; single AudioLibrary source of truth; avoid duplicate playback; headless-safe guards; volume defaults/settings if simple; update README/ART_DIRECTION audio matrix.
+  - [ ] **Placeholder audit:** scan levels/hub/airlock/enemies/traps/player/UI for remaining primitive fallback-only visuals or generic procedural beeps in normal play, log each and replace or explicitly accept with reason in `ART_DIRECTION.md`; refresh `assets/previews/` + `screenshots/index.html`; run full `tools/check.ps1` (test runner, art/audio tests, solo 102, MP 59/5, boot) and commit `Milestone 6.5: ...`.
+- **Verification**
+  - [ ] All art/audio tests green; full pipeline green; no missing SoundID calls in logs; audible sanity in windowed run (boot cutscene, hub, corridor, facility, airlock, combat); final screenshots/README reflect the completed presentation.
 
 ### Milestone 7 â€” Automated Verification, Hardening & Balance QA
 - **Lead**

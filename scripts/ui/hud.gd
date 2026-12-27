@@ -49,9 +49,17 @@ const HOTBAR_WIDTH := 150.0
 const HOTBAR_HEIGHT := 60.0
 const HALLUC_PEAK := 0.85
 const SUBTITLE_MAX_QUEUE := 8
-const NOTIFICATION_LIFETIME := 4.0
-const NOTIFICATION_FADE := 0.7
-const NOTIFICATION_MAX := 5
+const SUBTITLE_MAX_CHARS := 240       # overlong lines are trimmed at a word boundary
+const SUBTITLE_TYPE_CPS := 52.0       # typewriter reveal (chars/sec)
+const SUBTITLE_TAIL := 0.45           # extra hold after duration/typing completes
+const NOTIFICATION_MAX_CHARS := 190   # keeps wrapped toasts to <= 3 lines at 680 px
+const NOTIFICATION_QUEUE_MAX := 6     # waiting notifications (active one not counted)
+const NOTIFICATION_TYPE_CPS := 50.0   # typewriter reveal (chars/sec)
+const NOTIFICATION_HOLD := 3.6        # plain toast hold after typing completes
+const NOTIFICATION_HOLD_COMMAND := 5.4  # Surface Command directive hold after typing completes
+const MESSAGE_FADE := 0.3             # fade-out time for borderless messages
+const COMMAND_PREFIX := "SURFACE COMMAND:"
+const MESSAGE_CURSOR := "_"           # blinking text cursor while typing
 
 # --- UI nodes ---
 var _root: Control = null
@@ -65,6 +73,8 @@ var _crt_rect: ColorRect = null
 
 var _zone_label: Label = null
 var _objective_label: Label = null
+var _objective_row: HBoxContainer = null
+var _unit_osd_label: Label = null
 var _last_zone_text: String = ""
 
 var _research_label: Label = null
@@ -79,7 +89,7 @@ var _val_stamina: Label = null
 var _val_battery: Label = null
 var _bar_value_labels: Array[Label] = []
 
-var _subtitle_panel: PanelContainer = null
+var _subtitle_panel: VBoxContainer = null
 var _subtitle_speaker: Label = null
 var _subtitle_text: Label = null
 var _prompt_panel: PanelContainer = null
@@ -114,7 +124,15 @@ var _airlock_panel: PanelContainer = null
 var _airlock_label: Label = null
 
 var _notif_box: VBoxContainer = null
-var _notifs: Array[Dictionary] = []
+var _notif_feed: VBoxContainer = null
+var _notif_prefix_label: Label = null
+var _notif_body_label: Label = null
+var _notif_queue: Array[Dictionary] = []
+var _notif_active: Dictionary = {}
+var _notif_typed: float = 0.0
+var _notif_timer: float = 0.0
+var _notif_phase: String = "idle"      # idle | typing | holding | fading
+var _notif_clock: float = 0.0
 
 var _pause_overlay: Control = null
 var _pause_open: bool = false
@@ -125,6 +143,12 @@ var _bound_player: Node = null
 var _sub_queue: Array[Dictionary] = []
 var _sub_current: Dictionary = {}
 var _sub_timer: float = 0.0
+var _sub_typed: float = 0.0
+var _sub_fade: float = 0.0
+var _sub_phase: String = "idle"        # idle | typing | holding | fading
+var _last_scene_id: String = ""
+var _player_seen: bool = false          # a live local player has been bound at least once
+var _player_alive_prev: bool = true     # for clearing subtitles on the death transition
 var _halluc_timer: float = 0.0
 var _halluc_total: float = 0.0
 var _player_halluc: float = 0.0
@@ -205,36 +229,231 @@ func apply_hallucination(duration: float) -> void:
 	_halluc_total = maxf(_halluc_total, _halluc_timer)
 
 
+## Queues a borderless green subtitle line (FIFO, newest wins when the queue is full).
+## Lines are typed out character-by-character at SUBTITLE_TYPE_CPS, hold for
+## max(duration, time-to-type) + SUBTITLE_TAIL, then fade out over MESSAGE_FADE.
+## Empty text is ignored; duration clamps to 0.8..20 s; overlong lines are trimmed at a
+## word boundary (<= 240 chars) so the wrapped text always fits above the prompt/hotbar.
 func show_subtitle(speaker_name: String, text: String, duration: float = 3.5) -> void:
-	var clean: String = text.strip_edges()
+	var clean: String = _trim_subtitle_text(text)
 	if clean == "":
 		return
 	var dur: float = clampf(duration if duration > 0.0 else 3.5, 0.8, 20.0)
 	_sub_queue.append({"speaker": speaker_name, "text": clean, "duration": dur})
 	while _sub_queue.size() > SUBTITLE_MAX_QUEUE:
 		_sub_queue.pop_front()
-	if _sub_current.is_empty() and _sub_timer <= 0.0:
+	if _sub_phase == "idle" or (_sub_current.is_empty() and _sub_timer <= 0.0 and _sub_fade <= 0.0):
 		_show_next_subtitle()
 
 
+## Active subtitle + queue snapshot for tests / automation:
+## {speaker, text, typed, total, phase ("idle"|"typing"|"holding"|"fading"), remaining,
+##  queued, visible, cursor (bool), visible_text}.
+func get_subtitle_state() -> Dictionary:
+	var full: String = str(_sub_current.get("text", ""))
+	var typed: int = clampi(int(floor(_sub_typed)), 0, full.length())
+	return {
+		"speaker": str(_sub_current.get("speaker", "")),
+		"text": full,
+		"typed": typed,
+		"total": full.length(),
+		"phase": _sub_phase,
+		"remaining": maxf(0.0, _sub_timer),
+		"queued": _sub_queue.size(),
+		"visible": _subtitle_panel != null and _subtitle_panel.visible,
+		"cursor": _subtitle_cursor_visible(),
+		"visible_text": full.substr(0, typed),
+	}
+
+
+func _subtitle_cursor_visible() -> bool:
+	if _sub_phase != "typing":
+		return false
+	return fmod(_anim_clock, 0.9) < 0.55
+
+
+func _trim_subtitle_text(raw: String) -> String:
+	var clean: String = raw.strip_edges()
+	if clean.length() <= SUBTITLE_MAX_CHARS:
+		return clean
+	var cut: String = clean.substr(0, SUBTITLE_MAX_CHARS)
+	var sp: int = cut.rfind(" ")
+	if sp >= SUBTITLE_MAX_CHARS - 40 and sp > 0:
+		cut = cut.substr(0, sp)
+	return cut.strip_edges() + "…"
+
+
+## Clears the active subtitle and the whole queue immediately (death / scene changes).
+func _clear_all_subtitles() -> void:
+	_sub_queue.clear()
+	_sub_current = {}
+	_sub_timer = 0.0
+	_sub_typed = 0.0
+	_sub_fade = 0.0
+	_sub_phase = "idle"
+	_reset_subtitle_alpha()
+	if _subtitle_panel != null:
+		_subtitle_panel.visible = false
+	if _subtitle_text != null:
+		_subtitle_text.text = ""
+	if _subtitle_speaker != null:
+		_subtitle_speaker.text = ""
+		_subtitle_speaker.visible = false
+
+
+func _reset_subtitle_alpha() -> void:
+	if _subtitle_text != null:
+		_subtitle_text.modulate.a = 1.0
+	if _subtitle_speaker != null:
+		_subtitle_speaker.modulate.a = 1.0
+
+
+## Drops every active/queued subtitle and notification immediately. Used when the intro
+## cutscene hands the HUD back after hiding it (no stale directives from the hub load).
+func clear_transient_messages() -> void:
+	_clear_all_subtitles()
+	_clear_all_notifications()
+
+
+func _make_phosphor_label(text: String, font_size: int, color: Color, wrap: bool = true) -> Label:
+	var l := Label.new()
+	l.text = text
+	UIArt.style_message_label(l, font_size, color, "mono", wrap)
+	return l
+
+
+## Queues a borderless phosphor-green notification (no panel/box). Lines starting with
+## "SURFACE COMMAND:" are directives: a tiny amber-green "SURFACE COMMAND //" prefix line
+## over the bright green body. Messages are typed out one-by-one (NOTIFICATION_TYPE_CPS),
+## held (NOTIFICATION_HOLD / NOTIFICATION_HOLD_COMMAND after typing completes) and faded
+## over MESSAGE_FADE. Queued sequentially; the waiting queue caps at NOTIFICATION_QUEUE_MAX.
 func post_notification(text: String) -> void:
-	var clean: String = text.strip_edges()
+	var clean: String = _trim_notification_text(text)
 	if clean == "" or _notif_box == null:
 		return
-	var panel := PanelContainer.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	panel.add_theme_stylebox_override("panel", _sb(Color(0.055, 0.067, 0.055, 0.94), Color(UIArt.AMBER.r, UIArt.AMBER.g, UIArt.AMBER.b, 0.75), 1, 2, 14, 6, true))
-	var l := _label(clean, 13, COL_TEXT, false, "mono")
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	panel.add_child(l)
-	_notif_box.add_child(panel)
-	_notifs.append({"node": panel, "t": NOTIFICATION_LIFETIME})
-	while _notifs.size() > NOTIFICATION_MAX:
-		var old: Dictionary = _notifs.pop_front()
-		var old_node: Variant = old.get("node")
-		if old_node != null and is_instance_valid(old_node) and old_node is Node:
-			(old_node as Node).queue_free()
+	var is_command: bool = clean.to_upper().begins_with(COMMAND_PREFIX)
+	var body: String = clean.substr(COMMAND_PREFIX.length()).strip_edges() if is_command else clean
+	if body == "" and not is_command:
+		return
+	_notif_queue.append({"body": body, "is_command": is_command})
+	while _notif_queue.size() > NOTIFICATION_QUEUE_MAX:
+		_notif_queue.pop_front()
+	if _notif_phase == "idle":
+		_start_next_notification()
+
+
+## Active notification + queue snapshot for tests / automation:
+## {active, text, body, is_command, prefix, typed, total, phase, remaining, queued,
+##  cursor, visible_text}.
+func get_notification_state() -> Dictionary:
+	if _notif_phase == "idle" or _notif_active.is_empty():
+		return {
+			"active": false, "text": "", "body": "", "is_command": false, "prefix": "",
+			"typed": 0, "total": 0, "phase": "idle", "remaining": 0.0,
+			"queued": _notif_queue.size(), "cursor": false, "visible_text": "",
+		}
+	var full: String = str(_notif_active.get("text", ""))
+	var body: String = str(_notif_active.get("body", ""))
+	var typed: int = clampi(int(floor(_notif_typed)), 0, body.length())
+	return {
+		"active": true,
+		"text": full,
+		"body": body,
+		"is_command": bool(_notif_active.get("is_command", false)),
+		"prefix": str(_notif_active.get("prefix", "")),
+		"typed": typed,
+		"total": body.length(),
+		"phase": _notif_phase,
+		"remaining": maxf(0.0, _notif_timer),
+		"queued": _notif_queue.size(),
+		"cursor": _notif_cursor_visible(),
+		"visible_text": body.substr(0, typed),
+	}
+
+
+func _notif_cursor_visible() -> bool:
+	if _notif_phase != "typing":
+		return false
+	return fmod(_notif_clock, 0.9) < 0.55
+
+
+func _start_next_notification() -> void:
+	if _notif_queue.is_empty():
+		_notif_phase = "idle"
+		_notif_active = {}
+		_notif_typed = 0.0
+		_notif_timer = 0.0
+		if _notif_prefix_label != null:
+			_notif_prefix_label.visible = false
+		if _notif_body_label != null:
+			_notif_body_label.visible = false
+		return
+	var item: Dictionary = _notif_queue.pop_front()
+	var is_cmd: bool = bool(item.get("is_command", false))
+	var body: String = str(item.get("body", ""))
+	var prefix: String = "SURFACE COMMAND //" if is_cmd else ""
+	_notif_active = {
+		"text": (COMMAND_PREFIX + " " + body) if is_cmd else body,
+		"body": body,
+		"is_command": is_cmd,
+		"prefix": prefix,
+	}
+	_notif_typed = 0.0
+	_notif_timer = 0.0
+	_notif_clock = 0.0
+	_notif_phase = "typing"
+	if _notif_prefix_label != null:
+		_notif_prefix_label.text = prefix
+		_notif_prefix_label.visible = is_cmd
+	if _notif_body_label != null:
+		var bcol: Color = UIArt.PHOSPHOR_BRIGHT if is_cmd else UIArt.PHOSPHOR
+		_notif_body_label.add_theme_color_override("font_color", bcol)
+		_notif_body_label.add_theme_font_size_override("font_size", 14 if is_cmd else 13)
+		_notif_body_label.visible = true
+	_render_notification_text()
+
+
+func _render_notification_text() -> void:
+	if _notif_phase == "idle" or _notif_active.is_empty():
+		return
+	var body: String = str(_notif_active.get("body", ""))
+	var typed: int = clampi(int(floor(_notif_typed)), 0, body.length())
+	var txt: String = body.substr(0, typed)
+	if _notif_phase == "typing" and _notif_cursor_visible():
+		txt += MESSAGE_CURSOR
+	if _notif_body_label != null and _notif_body_label.text != txt:
+		_notif_body_label.text = txt
+	if _notif_body_label != null:
+		_notif_body_label.modulate.a = 1.0
+	if _notif_prefix_label != null:
+		_notif_prefix_label.modulate.a = 1.0
+
+
+func _clear_all_notifications() -> void:
+	_notif_queue.clear()
+	_notif_active = {}
+	_notif_typed = 0.0
+	_notif_timer = 0.0
+	_notif_phase = "idle"
+	if _notif_prefix_label != null:
+		_notif_prefix_label.text = ""
+		_notif_prefix_label.visible = false
+		_notif_prefix_label.modulate.a = 1.0
+	if _notif_body_label != null:
+		_notif_body_label.text = ""
+		_notif_body_label.visible = false
+		_notif_body_label.modulate.a = 1.0
+
+
+func _trim_notification_text(raw: String) -> String:
+	var clean: String = raw.strip_edges()
+	if clean.length() <= NOTIFICATION_MAX_CHARS:
+		return clean
+	var cut: String = clean.substr(0, NOTIFICATION_MAX_CHARS)
+	var sp: int = cut.rfind(" ")
+	if sp >= NOTIFICATION_MAX_CHARS - 30 and sp > 0:
+		cut = cut.substr(0, sp)
+	return cut.strip_edges() + "…"
 
 
 func flash_damage() -> void:
@@ -300,6 +519,11 @@ func _connect_session_signals() -> void:
 
 
 func _on_local_player_spawned(player: Node) -> void:
+	# New scene / new unit: never carry stale messages across the transition.
+	_clear_all_subtitles()
+	_clear_all_notifications()
+	_player_seen = player != null
+	_player_alive_prev = true
 	_bind_player(player)
 	_last_health = -1.0
 	_poll_state()
@@ -330,6 +554,10 @@ func _on_airlock_state_changed(_state: Dictionary) -> void:
 
 
 func _on_phase_changed(_phase: String) -> void:
+	# Phase changes coincide with scene transitions (hub -> facility -> airlock -> menu):
+	# drop any active/queued message so captions/directives never bleed into the next scene.
+	_clear_all_subtitles()
+	_clear_all_notifications()
 	_poll_state()
 
 
@@ -717,14 +945,31 @@ func _build_ui() -> void:
 	# 10) Airlock banner (top-center).
 	_build_airlock_banner()
 
-	# 11) Notifications (upper center, below the airlock banner).
+	# 11) Borderless phosphor-green notification feed (top-centre, clear below the top plates).
 	_notif_box = VBoxContainer.new()
 	_notif_box.name = "Notifications"
 	_notif_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_notif_box.alignment = BoxContainer.ALIGNMENT_BEGIN
 	_notif_box.add_theme_constant_override("separation", 5)
 	_root.add_child(_notif_box)
-	_anchor_rect(_notif_box, 0.5, 0.0, 0.5, 0.0, -320.0, 58.0, 320.0, 280.0, Control.GROW_DIRECTION_BOTH, Control.GROW_DIRECTION_END)
+	_anchor_rect(_notif_box, 0.5, 0.0, 0.5, 0.0, -340.0, 128.0, 340.0, 320.0, Control.GROW_DIRECTION_BOTH, Control.GROW_DIRECTION_END)
+	_notif_feed = VBoxContainer.new()
+	_notif_feed.name = "NotificationFeed"
+	_notif_feed.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_notif_feed.add_theme_constant_override("separation", 0)
+	_notif_feed.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_notif_box.add_child(_notif_feed)
+	_notif_prefix_label = _make_phosphor_label("", 10, UIArt.PHOSPHOR_AMBER, false)
+	_notif_prefix_label.name = "NotificationPrefix"
+	_notif_prefix_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notif_prefix_label.visible = false
+	_notif_feed.add_child(_notif_prefix_label)
+	_notif_body_label = _make_phosphor_label("", 13, UIArt.PHOSPHOR, true)
+	_notif_body_label.name = "NotificationText"
+	_notif_body_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notif_body_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_notif_body_label.visible = false
+	_notif_feed.add_child(_notif_body_label)
 
 	# 12) Crosshair.
 	_build_crosshair()
@@ -809,7 +1054,7 @@ func _build_death_overlay() -> void:
 	skull.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	box.add_child(skull)
 
-	var title := _label("SIGNAL LOST", 50, Color(0.86, 0.44, 0.30, 1.0), false, "display_bold")
+	var title := _label("UNIT LOST", 50, Color(0.86, 0.44, 0.30, 1.0), false, "display_bold")
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.8))
 	title.add_theme_constant_override("shadow_outline_size", 10)
@@ -817,7 +1062,7 @@ func _build_death_overlay() -> void:
 	title.add_theme_constant_override("shadow_offset_y", 2)
 	box.add_child(title)
 
-	var sub := _label("SPECTATING UNTIL AIRLOCK", 17, COL_MUTED, false, "mono")
+	var sub := _label("CHASSIS OFFLINE  ·  TELEMETRY ARCHIVED  ·  AWAITING RECOVERY AT AIRLOCK", 14, COL_MUTED, false, "mono")
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(sub)
 
@@ -826,11 +1071,11 @@ func _build_death_overlay() -> void:
 	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(gap)
 
-	var warn := _label("Dead players' voices may be used by the Mimic.", 15, Color(0.79, 0.83, 0.66, 1.0))
+	var warn := _label("Await recovery at the Airlock. Dead units' voices can still be used by the Mimic.", 15, Color(0.79, 0.83, 0.66, 1.0))
 	warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(warn)
 
-	var hint := _label("Your suit telemetry is down. The squad can still hear the things wearing your voice.", 12, COL_DIM)
+	var hint := _label("This chassis is down; the squad's recorders still hear the things wearing your voice.", 12, COL_DIM)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(hint)
 
@@ -850,6 +1095,23 @@ func _build_top_left() -> void:
 	box.add_theme_constant_override("separation", 3)
 	panel.add_child(box)
 
+	# Directive-feed kicker + this unit's OSD tag (the screen is the unit's instruction feed).
+	var krow := HBoxContainer.new()
+	krow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	krow.add_theme_constant_override("separation", 8)
+	box.add_child(krow)
+	var kicker := _label("SURFACE COMMAND // INSTRUCTION FEED", 9, Color(0.54, 0.68, 0.60, 0.85), false, "mono")
+	kicker.name = "DirectiveKicker"
+	kicker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	kicker.clip_text = true
+	kicker.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	krow.add_child(kicker)
+	_unit_osd_label = _label("UNIT RECON UNIT  ·  AUTONOMOUS", 9, Color(0.50, 0.62, 0.55, 0.60), false, "mono")
+	_unit_osd_label.name = "UnitOsdLabel"
+	_unit_osd_label.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_unit_osd_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	krow.add_child(_unit_osd_label)
+
 	var zrow := HBoxContainer.new()
 	zrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	zrow.add_theme_constant_override("separation", 8)
@@ -868,9 +1130,22 @@ func _build_top_left() -> void:
 	zone_osd.size_flags_horizontal = Control.SIZE_SHRINK_END
 	zrow.add_child(zone_osd)
 
-	_objective_label = _label("", 13, Color(0.78, 0.77, 0.69, 1.0), true)
+	# Directive body: the objective reads as an incoming instruction (amber feed stripe).
+	_objective_row = HBoxContainer.new()
+	_objective_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_objective_row.add_theme_constant_override("separation", 7)
+	box.add_child(_objective_row)
+	var stripe := ColorRect.new()
+	stripe.name = "DirectiveStripe"
+	stripe.color = Color(UIArt.AMBER.r, UIArt.AMBER.g, UIArt.AMBER.b, 0.78)
+	stripe.custom_minimum_size = Vector2(2, 0)
+	stripe.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stripe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_objective_row.add_child(stripe)
+	_objective_label = _label("", 13, Color(0.84, 0.82, 0.72, 1.0), true)
 	_objective_label.name = "ObjectiveLabel"
-	box.add_child(_objective_label)
+	_objective_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_objective_row.add_child(_objective_label)
 	_add_panel_trim(panel)
 
 
@@ -937,7 +1212,7 @@ func _build_bottom_left() -> void:
 	_val_stamina.add_theme_color_override("font_color", COL_STAMINA_TEXT)
 	_val_battery.add_theme_color_override("font_color", COL_BATTERY_TEXT)
 
-	var hint := _label("WASD move · Shift sprint · Ctrl crouch · F light · E interact · LMB use · G drop · 1–4 slots · V radio · Esc menu", 10, Color(0.56, 0.57, 0.50, 0.95), true, "mono")
+	var hint := _label("WASD move · Shift sprint · Ctrl crouch · F lamp · E interact · LMB use · G drop · 1–4 slots · V radio · Esc menu", 10, Color(0.56, 0.57, 0.50, 0.95), true, "mono")
 	hint.name = "ControlsHint"
 	box.add_child(hint)
 	_add_panel_trim(panel)
@@ -987,25 +1262,25 @@ func _build_bottom_center() -> void:
 	_root.add_child(col)
 	_anchor_rect(col, 0.5, 1.0, 0.5, 1.0, -320.0, -244.0, 320.0, -10.0, Control.GROW_DIRECTION_BOTH, Control.GROW_DIRECTION_BEGIN)
 
-	# Subtitles (dark bunker caption plate: speaker in mono amber, line in bone copy)
-	_subtitle_panel = PanelContainer.new()
+	# Subtitles: borderless phosphor-green CRT letters (dim speaker prefix line + typed body).
+	# No panel/stylebox/background - only plain mono text with a dark outline for legibility.
+	_subtitle_panel = VBoxContainer.new()
 	_subtitle_panel.name = "SubtitlePanel"
 	_subtitle_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_subtitle_panel.visible = false
-	_subtitle_panel.add_theme_stylebox_override("panel", _sb(Color(0.030, 0.036, 0.030, 0.88), Color(0.290, 0.306, 0.267, 0.55), 1, 2, 16, 8, true))
+	_subtitle_panel.add_theme_constant_override("separation", 1)
+	_subtitle_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_child(_subtitle_panel)
-	var sub_box := VBoxContainer.new()
-	sub_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	sub_box.add_theme_constant_override("separation", 2)
-	_subtitle_panel.add_child(sub_box)
-	_subtitle_speaker = _label("", 12, COL_ACCENT, false, "mono")
+	_subtitle_speaker = _make_phosphor_label("", 11, UIArt.PHOSPHOR_AMBER, false)
 	_subtitle_speaker.name = "SubtitleSpeaker"
 	_subtitle_speaker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub_box.add_child(_subtitle_speaker)
-	_subtitle_text = _label("", 16, Color(0.90, 0.88, 0.80, 1.0), true)
+	_subtitle_speaker.visible = false
+	_subtitle_panel.add_child(_subtitle_speaker)
+	_subtitle_text = _make_phosphor_label("", 17, UIArt.PHOSPHOR_BRIGHT, true)
 	_subtitle_text.name = "SubtitleText"
 	_subtitle_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub_box.add_child(_subtitle_text)
+	_subtitle_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_subtitle_panel.add_child(_subtitle_text)
 
 	# Interaction prompt (amber-keyed inset strip)
 	_prompt_panel = PanelContainer.new()
@@ -1490,13 +1765,46 @@ func _update_overlays(delta: float) -> void:
 
 
 func _update_subtitles(delta: float) -> void:
-	if _sub_timer > 0.0:
-		_sub_timer -= delta
-		if _sub_timer <= 0.0:
-			_sub_timer = 0.0
-			_show_next_subtitle()
-	elif _sub_current.is_empty() and not _sub_queue.is_empty():
-		_show_next_subtitle()
+	match _sub_phase:
+		"typing":
+			var full: String = str(_sub_current.get("text", ""))
+			_sub_typed += SUBTITLE_TYPE_CPS * delta
+			var total: int = full.length()
+			var typed_i: int = clampi(int(floor(_sub_typed)), 0, total)
+			var shown: String = full.substr(0, typed_i)
+			if _subtitle_cursor_visible():
+				shown += MESSAGE_CURSOR
+			if _subtitle_text != null and _subtitle_text.text != shown:
+				_subtitle_text.text = shown
+			if _sub_typed >= float(total):
+				_sub_typed = float(total)
+				_sub_phase = "holding"
+				# Hold = max(configured duration, time-to-type) + short tail, after typing completes.
+				var type_time: float = float(total) / maxf(SUBTITLE_TYPE_CPS, 1.0)
+				var dur: float = float(_sub_current.get("duration", 3.5))
+				_sub_timer = maxf(maxf(dur, type_time) + SUBTITLE_TAIL - type_time, 0.05)
+				if _subtitle_text != null:
+					_subtitle_text.text = full
+		"holding":
+			_sub_timer -= delta
+			if _sub_timer <= 0.0:
+				_sub_timer = 0.0
+				_sub_fade = MESSAGE_FADE
+				_sub_phase = "fading"
+		"fading":
+			_sub_fade -= delta
+			var a: float = clampf(_sub_fade / maxf(MESSAGE_FADE, 0.001), 0.0, 1.0)
+			if _subtitle_text != null:
+				_subtitle_text.modulate.a = a
+			if _subtitle_speaker != null:
+				_subtitle_speaker.modulate.a = a
+			if _sub_fade <= 0.0:
+				_sub_fade = 0.0
+				_reset_subtitle_alpha()
+				_show_next_subtitle()
+		_:
+			if not _sub_queue.is_empty():
+				_show_next_subtitle()
 
 
 func _show_next_subtitle() -> void:
@@ -1505,57 +1813,77 @@ func _show_next_subtitle() -> void:
 	if _sub_queue.is_empty():
 		_sub_current = {}
 		_sub_timer = 0.0
+		_sub_typed = 0.0
+		_sub_fade = 0.0
+		_sub_phase = "idle"
+		_reset_subtitle_alpha()
 		_subtitle_panel.visible = false
 		return
 	var item: Dictionary = _sub_queue.pop_front()
 	_sub_current = item
-	_sub_timer = float(item.get("duration", 3.5))
+	_sub_timer = 0.0
+	_sub_typed = 0.0
+	_sub_fade = 0.0
+	_sub_phase = "typing"
+	_reset_subtitle_alpha()
 	var speaker: String = str(item.get("speaker", "")).strip_edges()
-	if speaker == "":
-		_subtitle_speaker.text = ""
-		_subtitle_speaker.visible = false
-	else:
-		_subtitle_speaker.text = speaker.to_upper()
-		_subtitle_speaker.add_theme_color_override("font_color", _speaker_color(speaker))
-		_subtitle_speaker.visible = true
-	_subtitle_text.text = str(item.get("text", ""))
-	_subtitle_panel.visible = true
+	if _subtitle_speaker != null:
+		if speaker == "":
+			_subtitle_speaker.text = ""
+			_subtitle_speaker.visible = false
+		else:
+			_subtitle_speaker.text = speaker.to_upper() + " //"
+			_subtitle_speaker.add_theme_color_override("font_color", _speaker_color(speaker))
+			_subtitle_speaker.visible = true
+	if _subtitle_text != null:
+		_subtitle_text.text = MESSAGE_CURSOR if _subtitle_cursor_visible() else ""
+	if _subtitle_panel != null:
+		_subtitle_panel.visible = true
 
 
 func _speaker_color(speaker: String) -> Color:
+	# Dim accent prefix for borderless green subtitles (amber-gray / dim green family).
 	var key: String = speaker.strip_edges().to_lower()
 	if key == "":
-		return COL_ACCENT
+		return UIArt.PHOSPHOR_DIM
 	if key == "mimic" or key.find("mimic") >= 0 or key.find("static") >= 0 or key.find("unknown") >= 0 or key.find("???") >= 0:
-		return Color(0.88, 0.48, 0.32, 1.0)
+		return Color(0.84, 0.62, 0.36, 0.95)
 	if key.find("radio") >= 0 or key.find("intercom") >= 0:
-		return Color(0.93, 0.72, 0.40, 1.0)
+		return Color(0.82, 0.72, 0.42, 0.95)
 	if key.find("director") >= 0 or key.find("system") >= 0 or key.find("echo") >= 0 or key.find("pa") == 0:
-		return Color(0.62, 0.78, 0.70, 1.0)
-	# Muted bunker-appropriate speaker palette (bone, moss, amber, rust, teal, khaki).
-	var palette: Array[Color] = [
-		Color(0.82, 0.76, 0.62, 1.0), Color(0.64, 0.72, 0.48, 1.0), Color(0.88, 0.68, 0.36, 1.0),
-		Color(0.78, 0.50, 0.34, 1.0), Color(0.56, 0.72, 0.64, 1.0), Color(0.76, 0.70, 0.54, 1.0),
-	]
-	return palette[absi(hash(key)) % palette.size()]
+		return Color(0.48, 0.74, 0.56, 0.95)
+	return UIArt.PHOSPHOR_DIM
 
 
 func _update_notifications(delta: float) -> void:
-	var i: int = 0
-	while i < _notifs.size():
-		var entry: Dictionary = _notifs[i]
-		var t: float = float(entry.get("t", 0.0)) - delta
-		entry["t"] = t
-		_notifs[i] = entry
-		var node_v: Variant = entry.get("node")
-		if t <= 0.0 or node_v == null or not is_instance_valid(node_v):
-			if node_v != null and is_instance_valid(node_v) and node_v is Node:
-				(node_v as Node).queue_free()
-			_notifs.remove_at(i)
-			continue
-		if t < NOTIFICATION_FADE and node_v is CanvasItem:
-			(node_v as CanvasItem).modulate.a = clampf(t / NOTIFICATION_FADE, 0.0, 1.0)
-		i += 1
+	_notif_clock += delta
+	match _notif_phase:
+		"idle":
+			if not _notif_queue.is_empty():
+				_start_next_notification()
+		"typing":
+			var body: String = str(_notif_active.get("body", ""))
+			_notif_typed += NOTIFICATION_TYPE_CPS * delta
+			var total: int = body.length()
+			if _notif_typed >= float(total):
+				_notif_typed = float(total)
+				_notif_phase = "holding"
+				_notif_timer = NOTIFICATION_HOLD_COMMAND if bool(_notif_active.get("is_command", false)) else NOTIFICATION_HOLD
+			_render_notification_text()
+		"holding":
+			_notif_timer -= delta
+			if _notif_timer <= 0.0:
+				_notif_phase = "fading"
+				_notif_timer = MESSAGE_FADE
+		"fading":
+			_notif_timer -= delta
+			var a: float = clampf(_notif_timer / maxf(MESSAGE_FADE, 0.001), 0.0, 1.0)
+			if _notif_prefix_label != null:
+				_notif_prefix_label.modulate.a = a
+			if _notif_body_label != null:
+				_notif_body_label.modulate.a = a
+			if _notif_timer <= 0.0:
+				_start_next_notification()
 
 
 # ===========================================================================
@@ -1569,8 +1897,15 @@ func _poll_state() -> void:
 	if player != _bound_player:
 		_bind_player(player)
 	var scene_id: String = str(GameSession.scene_id)
+	# Scene transition: captions belong to the scene that raised them.
+	if scene_id != _last_scene_id:
+		if _last_scene_id != "":
+			_clear_all_subtitles()
+			_clear_all_notifications()
+		_last_scene_id = scene_id
 	_update_zone(scene_id)
 	_update_objective(scene_id)
+	_update_unit_osd()
 	_update_resources()
 	_update_player_state(player)
 	_update_hotbar(player)
@@ -1608,6 +1943,35 @@ func _update_objective(scene_id: String) -> void:
 	if _objective_label.text != obj:
 		_objective_label.text = obj
 	_objective_label.visible = obj != ""
+	if _objective_row != null:
+		_objective_row.visible = obj != ""
+
+
+## Callsign of the local recon unit (guarded reads; defaults to "RECON UNIT").
+func _local_callsign() -> String:
+	var nm: Node = get_node_or_null("/root/NetworkManager")
+	if nm != null:
+		if nm.has_method("get_local_info"):
+			var li: Variant = nm.call("get_local_info")
+			if typeof(li) == TYPE_DICTIONARY:
+				var n: String = str((li as Dictionary).get("name", "")).strip_edges()
+				if n != "":
+					return n
+		var pv: Variant = nm.get("profile")
+		if typeof(pv) == TYPE_DICTIONARY:
+			var n2: String = str((pv as Dictionary).get("name", "")).strip_edges()
+			if n2 != "":
+				return n2
+	return "RECON UNIT"
+
+
+## OSD unit tag on the directive plate: "UNIT <callsign>  ·  AUTONOMOUS".
+func _update_unit_osd() -> void:
+	if _unit_osd_label == null:
+		return
+	var txt: String = "UNIT %s  ·  AUTONOMOUS" % _local_callsign().to_upper()
+	if _unit_osd_label.text != txt:
+		_unit_osd_label.text = txt
 
 
 func _update_resources() -> void:
@@ -1685,6 +2049,11 @@ func _selected_slot_holds(player: Node, item_id: String) -> bool:
 
 func _update_player_state(player: Node) -> void:
 	if player == null:
+		# Local player disappeared (scene teardown / disconnect): drop stale captions.
+		if _player_seen:
+			_player_seen = false
+			_player_alive_prev = true
+			_clear_all_subtitles()
 		_death_overlay.visible = false
 		_set_bar(_bar_health, _val_health, 0.0, 100.0, "0 / 100")
 		_set_bar(_bar_stamina, _val_stamina, 0.0, 100.0, "0 / 100")
@@ -1706,6 +2075,11 @@ func _update_player_state(player: Node) -> void:
 		return
 
 	var alive: bool = _is_player_alive(player)
+	_player_seen = true
+	if not alive and _player_alive_prev:
+		# Death transition: clear the active caption + queue immediately.
+		_clear_all_subtitles()
+	_player_alive_prev = alive
 	_death_overlay.visible = not alive
 
 	var max_hp: float = _player_max(player, "max_health", "get_max_health", 100.0)
@@ -1714,17 +2088,31 @@ func _update_player_state(player: Node) -> void:
 	var st: float = clampf(_player_float(player, "stamina", max_st), 0.0, max_st)
 	var max_bat: float = _player_max(player, "max_battery", "get_max_battery", 100.0)
 	var bat: float = clampf(_player_float(player, "flashlight_battery", max_bat), 0.0, max_bat)
+	# Battery is always shown as a percentage of capacity (0..100 %), never raw charge:
+	# Halide Overcharge / meta battery raise max_battery above 100, so a raw 120/120 must
+	# read "100%". Prefer the player's own ratio helper, else derive it from bat / max_bat;
+	# the bar is driven from the same ratio so bar and label can never disagree.
+	var bat_ratio: float = -1.0
+	if player.has_method("get_battery_ratio"):
+		var br_v: Variant = player.call("get_battery_ratio")
+		if typeof(br_v) == TYPE_FLOAT or typeof(br_v) == TYPE_INT:
+			var br_f: float = float(br_v)
+			if is_finite(br_f):
+				bat_ratio = clampf(br_f, 0.0, 1.0)
+	if bat_ratio < 0.0:
+		bat_ratio = clampf(bat / maxf(max_bat, 0.001), 0.0, 1.0)
+	var bat_pct: int = clampi(int(round(bat_ratio * 100.0)), 0, 100)
 
 	_set_bar(_bar_health, _val_health, hp, max_hp, "%d / %d" % [int(ceil(hp)), int(round(max_hp))])
 	_set_bar(_bar_stamina, _val_stamina, st, max_st, "%d / %d" % [int(ceil(st)), int(round(max_st))])
-	_set_bar(_bar_battery, _val_battery, bat, max_bat, "%d%%" % int(round(bat)))
+	_set_bar(_bar_battery, _val_battery, bat_ratio * max_bat, max_bat, "%d%%" % bat_pct)
 
 	# Low-resource value label coloring (only touch theme when state flips).
 	var hp_low: bool = alive and max_hp > 0.0 and hp <= max_hp * 0.3
 	if hp_low != _hp_low_state:
 		_hp_low_state = hp_low
 		_val_health.add_theme_color_override("font_color", COL_DANGER if hp_low else COL_HEALTH_TEXT)
-	var bat_low: bool = alive and max_bat > 0.0 and bat <= max_bat * 0.2
+	var bat_low: bool = alive and bat_ratio <= 0.2
 	if bat_low != _bat_low_state:
 		_bat_low_state = bat_low
 		_val_battery.add_theme_color_override("font_color", COL_DANGER if bat_low else COL_BATTERY_TEXT)

@@ -333,7 +333,7 @@ def scene_characters():
     scatter_floor_dressing(
         puddles=[(-1.5, 0.7, 0.9, 0.45), (1.8, 0.3, 0.7, 0.4), (0.2, 1.0, 0.6, 0.3)],
         mosses=[(-2.8, 0.3, 0.6, 0.4, 0.16), (2.9, 0.9, 0.5, 0.4, 0.14), (0.0, -0.9, 0.5, 0.3, 0.1), (-0.1, 1.15, 0.4, 0.3, 0.09)])
-    # worn utilitarian suit variants: field grey-blue, olive drab, khaki/sand, oxide red-brown
+    # old autonomous recon robot chassis paint variants: field grey-blue, olive drab, khaki/sand, oxide red-brown
     variants = [
         ("standard", _tint_ops((0.26, 0.35, 0.40), (0.12, 0.16, 0.19))),
         ("split", _tint_ops((0.30, 0.31, 0.18), (0.14, 0.15, 0.09))),
@@ -352,6 +352,39 @@ def scene_characters():
     add_area("RimDimTop", (0.0, 1.2, 4.4), (0.0, 0.0, 1.0), (0.62, 0.68, 0.60), 55.0, 2.0)
     add_camera((0.0, 7.6, 1.4), (0.0, 0.0, 1.05), lens=42.0)
     render("preview_characters")
+
+
+def scene_operator_back():
+    """Rear three-quarter hero shot of the old recon robots: recorder / radio transmitter packs
+    (tape reels, signal meter, cartridge slot, hazard stencil, whip antenna), webbing straps and
+    weathered armour with the chest lamp glow spilling round the chassis edges."""
+    setup_scene(world_color=(0.0012, 0.0016, 0.0015), floor_kind="wet", exposure=-0.05, glare_mix=-0.5)
+    scatter_floor_dressing(
+        puddles=[(-1.4, 1.5, 1.0, 0.45), (0.8, 1.2, 0.9, 0.40), (2.0, 0.9, 0.7, 0.35)],
+        mosses=[(-2.7, 0.9, 0.6, 0.45, 0.16), (2.6, 1.1, 0.5, 0.4, 0.14), (-0.2, 1.7, 0.5, 0.35, 0.11), (1.3, 0.5, 0.5, 0.35, 0.11)])
+    # dark wet bunker wall behind the camera side so the lit backs read against deep shadow
+    wall = _mat("OpBackWall", (0.062, 0.066, 0.058), 0.08, 0.9)
+    add_box_prim("OpBackWall", (0.0, -1.35, 2.2), (14.0, 0.3, 4.6), wall)
+    add_box_prim("OpBackDado", (0.0, -1.19, 0.9), (14.0, 0.06, 0.9), _mat("OpBackDadoM", (0.10, 0.13, 0.115), 0.15, 0.84))
+    # main unit: back three-quarter view (field grey-blue paint, split optics hidden behind head) — pack faces camera
+    import_glb("operator_body", loc=(0.42, 0.02, 0.0), rot_z=math.pi - 0.52,
+               tint=_tint_ops((0.26, 0.35, 0.40), (0.12, 0.16, 0.19)),
+               emissive=_visor_emissive("standard"),
+               hide=["operator_visor_split", "operator_visor_halo", "operator_visor_veteran"])
+    # second unit further back-left, olive-drab chassis, turned the other way
+    import_glb("operator_body", loc=(-1.42, 0.55, 0.0), rot_z=math.pi + 0.30, scale=0.97,
+               tint=_tint_ops((0.30, 0.31, 0.18), (0.14, 0.15, 0.09)),
+               emissive=_visor_emissive("halo"),
+               hide=["operator_visor_standard", "operator_visor_split", "operator_visor_veteran"])
+    # one warm work-lamp pool raking the main recorder pack, cool teal rim, faint amber edge
+    add_spot("PackPool", (1.2, 4.9, 3.1), (0.30, 0.25, 1.22), (1.0, 0.82, 0.60), 760.0, 48.0, 0.78, 0.22)
+    add_spot("SecondPool", (-2.6, 4.4, 2.9), (-1.4, 0.55, 1.18), (0.70, 0.78, 0.68), 360.0, 44.0, 0.82, 0.24)
+    add_area("RimTealL", (-3.4, -1.8, 2.5), (-0.9, 0.4, 1.2), (0.28, 0.60, 0.56), 320.0, 1.4)
+    add_area("RimAmberR", (3.4, -2.0, 2.2), (0.9, 0.2, 1.1), (0.95, 0.50, 0.16), 280.0, 1.4)
+    add_area("FillDimTop", (0.0, 1.2, 4.6), (-0.2, 0.3, 1.1), (0.58, 0.64, 0.58), 85.0, 2.4)
+    add_volume_haze(0.016, (0.55, 0.60, 0.55), center=(-0.1, 1.9, 1.25), size=(5.5, 4.6, 2.6))
+    add_camera((0.68, 5.10, 1.52), (-0.16, 0.30, 1.10), lens=39.0)
+    render("preview_operator_back", samples=88)
 
 
 def scene_enemies():
@@ -463,6 +496,49 @@ def scene_props():
     add_area("RimGreen", (1.4, 0.6, 3.2), (1.25, 1.5, 0.9), (0.28, 0.62, 0.28), 45.0, 0.8)
     add_camera((0.05, 9.9, 2.1), (0.0, 0.7, 1.0), lens=36.0)
     render("preview_props", samples=72)
+
+
+def scene_chassis_variants():
+    """Lineup sheet of the three old autonomous recon-robot chassis variants (front + back view
+    pairs): recon (grey-blue), bulwark Mk II (olive/brass, heavy siege frame) and searcher Mk III
+    (khaki, lean scout frame with long whip antenna). Shows silhouettes, chest lamps and the
+    recorder transmitter packs on the backs."""
+    setup_scene(world_color=(0.0012, 0.0016, 0.0015), floor_kind="wet", exposure=-0.05, glare_mix=-0.45)
+    scatter_floor_dressing(
+        puddles=[(-3.4, 1.6, 1.1, 0.45), (0.2, 1.3, 1.0, 0.42), (3.4, 1.4, 1.0, 0.40)],
+        mosses=[(-5.0, 1.1, 0.6, 0.45, 0.15), (5.1, 1.2, 0.6, 0.45, 0.15), (-1.2, 1.9, 0.5, 0.35, 0.11), (2.0, 1.7, 0.5, 0.35, 0.11)])
+    wall = _mat("ChassisWall", (0.060, 0.064, 0.056), 0.08, 0.9)
+    add_box_prim("ChassisBackWall", (0.0, -1.55, 2.3), (16.0, 0.3, 4.8), wall)
+    add_box_prim("ChassisDado", (0.0, -1.38, 0.95), (16.0, 0.06, 0.9), _mat("ChassisDadoM", (0.10, 0.13, 0.115), 0.15, 0.84))
+
+    def place(model_id, x, rot_z, style, tint, hide_back=False):
+        keep = f"operator_visor_{style}"
+        hide = [v for v in ALL_VISORS if v != keep]
+        import_glb(model_id, loc=(x, 0.0, 0.0), rot_z=rot_z, tint=tint,
+                   emissive=_visor_emissive(style), hide=hide)
+
+    # colour stories: recon = worn field grey-blue, bulwark = old olive/brass, searcher = desert khaki
+    t_recon = _tint_ops((0.26, 0.35, 0.40), (0.12, 0.16, 0.19))
+    t_bulwark = _tint_ops((0.31, 0.30, 0.16), (0.15, 0.145, 0.075))
+    t_searcher = _tint_ops((0.42, 0.36, 0.25), (0.20, 0.17, 0.12))
+    # compact turnaround line (world +X appears left in camera; pairs front+back per chassis)
+    place("operator_body", 4.05, 0.10, "standard", t_recon)
+    place("operator_body", 2.55, math.pi - 0.36, "standard", t_recon)
+    place("operator_body_bulwark", 1.03, 0.00, "veteran", t_bulwark)
+    place("operator_body_bulwark", -0.66, math.pi + 0.34, "veteran", t_bulwark)
+    place("operator_body_searcher", -2.28, -0.08, "halo", t_searcher)
+    place("operator_body_searcher", -3.72, math.pi - 0.32, "halo", t_searcher)
+
+    # studio key: three warm work-lamp pools across the line so every back pack + front lamp reads,
+    # cool/amber rims behind, faint top fill
+    add_spot("KeyPoolL", (3.6, 8.4, 3.8), (2.6, 0.0, 1.05), (1.0, 0.84, 0.64), 620.0, 52.0, 0.9, 0.30)
+    add_spot("KeyPoolC", (0.0, 8.8, 4.0), (0.0, 0.0, 1.05), (1.0, 0.84, 0.64), 760.0, 54.0, 0.9, 0.30)
+    add_spot("KeyPoolR", (-3.6, 8.4, 3.8), (-2.6, 0.0, 1.05), (0.86, 0.82, 0.68), 640.0, 52.0, 0.9, 0.30)
+    add_area("RimTealL", (7.0, -2.8, 3.0), (2.4, 0.0, 1.2), (0.28, 0.60, 0.56), 520.0, 2.4)
+    add_area("RimAmberR", (-7.0, -2.6, 2.8), (-2.4, 0.0, 1.2), (0.95, 0.50, 0.16), 460.0, 2.4)
+    add_area("FillDimTop", (0.0, 2.0, 5.6), (0.0, 0.0, 1.1), (0.58, 0.64, 0.58), 260.0, 4.0)
+    add_camera((0.0, 9.15, 1.58), (0.0, 0.0, 1.08), lens=35.0)
+    render("preview_chassis_variants", samples=72)
 
 
 def scene_hub():
@@ -667,26 +743,36 @@ def scene_fp_view():
     wall = _mat("FpWall", (0.08, 0.085, 0.075), 0.08, 0.9)
     add_box_prim("FpBackWall", (0.0, 3.6, 0.9), (9.0, 0.2, 4.0), wall)
     add_box_prim("FpWallDado", (0.0, 3.48, 0.1), (9.0, 0.06, 0.9), _mat("FpWallDadoM", (0.10, 0.14, 0.125), 0.15, 0.82))
-    # hand placement: camera-space (0.24, -0.24, -0.38) -> Blender (0.24, 0.38, -0.24)
-    hand_loc = (0.20, 0.43, -0.205)
+    # hand placement: slightly further forward/lower than the suggested hold so the close-up
+    # ultra-wide preview shows the robot gripper + held torch instead of an oversized forearm cuff
+    hand_loc = (0.225, 0.485, -0.240)
     hand_rot = (0.05, -0.08, 0.19)
-    # suit tint as Gameplay would apply it (muted field grey-blue), keeps the canvas dark
-    sleeve_tint = {"Suit_Base": (0.17, 0.23, 0.26), "Suit_Dark": (0.08, 0.11, 0.13)}
+    # tuned robot-hand palette as Gameplay VM_HAND_PALETTE applies it (dark worn painted armour + steel)
+    sleeve_tint = {
+        "Suit_Base": (0.15, 0.19, 0.18), "Suit_Dark": (0.065, 0.085, 0.08),
+        "M_Steel_Light": (0.16, 0.17, 0.155), "M_Steel": (0.09, 0.10, 0.09),
+        "M_Steel_Dark": (0.04, 0.045, 0.043), "M_Gunmetal": (0.055, 0.064, 0.066),
+        "M_Gunmetal_Light": (0.095, 0.105, 0.105), "M_Rubber": (0.022, 0.025, 0.023),
+        "M_Amber": (0.22, 0.14, 0.032), "M_Khaki": (0.14, 0.125, 0.085),
+        "M_Bare": (0.18, 0.165, 0.145), "M_Rust": (0.14, 0.065, 0.028), "M_Rust_Dark": (0.055, 0.032, 0.018),
+    }
     import_glb("fp_hand_r", loc=hand_loc, rot=hand_rot, tint=sleeve_tint)
     # held flashlight: sits at the grip centre nudged forward; scale 1.25 for the preview
     item_loc = (hand_loc[0] + 0.008, hand_loc[1] + 0.075, hand_loc[2] + 0.004)
-    import_glb("item_flashlight", loc=item_loc, rot=hand_rot, scale=1.25, dim={"LampLens": 1.0})
+    item_tint = {"M_Steel_Light": (0.17, 0.18, 0.16), "M_Steel_Dark": (0.04, 0.045, 0.042), "M_White": (0.20, 0.185, 0.15),
+                 "M_Amber": (0.24, 0.15, 0.035), "M_Rubber": (0.03, 0.032, 0.03), "M_Khaki": (0.16, 0.14, 0.09)}
+    import_glb("item_flashlight", loc=item_loc, rot=hand_rot, scale=1.25, tint=item_tint, dim={"LampLens": 1.0})
     # optional left support hand cradling the barrel further forward
-    import_glb("fp_hand_l", loc=(0.165, 0.865, -0.20), rot=(-0.04, 0.05, -0.19), scale=0.92, tint=sleeve_tint)
-    # --- light: a thin warm haze pool from the failing torch, dim bounce on glove/forearm,
+    import_glb("fp_hand_l", loc=(0.175, 0.915, -0.215), rot=(-0.04, 0.05, -0.19), scale=0.90, tint=sleeve_tint)
+    # --- light: a thin warm haze pool from the failing torch, dim bounce on the robot hand,
     #     faint cold glow on the far corridor wall so the scene reads (not a black void) ---
-    lens = (0.135, 0.815, -0.175)
-    add_point("LampBounce", lens, (1.0, 0.84, 0.58), 19.0, 0.045)
-    add_area("GloveBounce", (-0.05, 0.18, 0.02), (0.20, 0.48, -0.22), (1.0, 0.84, 0.66), 11.0, 0.55)
-    add_area("ColdKey", (-0.45, 0.35, 0.38), (0.21, 0.5, -0.21), (0.55, 0.66, 0.65), 5.0, 0.65)
-    add_area("AmberRim", (0.75, 0.15, 0.18), (0.3, 0.45, -0.2), (0.92, 0.52, 0.22), 4.0, 0.55)
-    add_spot("TorchOnWall", (0.11, 0.75, -0.19), (-0.08, 3.5, 0.35), (0.86, 0.82, 0.70), 95.0, 46.0, 0.9, 0.14)
-    add_spot("TorchOnFloor", (0.11, 0.75, -0.19), (0.05, 1.7, -0.72), (0.82, 0.80, 0.70), 24.0, 48.0, 0.9, 0.14)
+    lens = (0.155, 0.86, -0.215)
+    add_point("LampBounce", lens, (1.0, 0.84, 0.58), 2.4, 0.045)
+    add_area("GloveBounce", (-0.05, 0.18, 0.02), (0.20, 0.52, -0.25), (1.0, 0.84, 0.66), 2.6, 0.55)
+    add_area("ColdKey", (-0.45, 0.35, 0.38), (0.21, 0.55, -0.24), (0.55, 0.66, 0.65), 6.0, 0.65)
+    add_area("AmberRim", (0.75, 0.15, 0.18), (0.3, 0.50, -0.23), (0.92, 0.52, 0.22), 3.0, 0.55)
+    add_spot("TorchOnWall", (0.13, 0.82, -0.215), (-0.08, 3.5, 0.35), (0.86, 0.82, 0.70), 95.0, 46.0, 0.9, 0.14)
+    add_spot("TorchOnFloor", (0.13, 0.82, -0.215), (0.05, 1.7, -0.72), (0.82, 0.80, 0.70), 16.0, 48.0, 0.9, 0.14)
     add_volume_haze(0.022, (0.60, 0.66, 0.60), center=(0.1, 2.0, -0.1), size=(3.2, 2.6, 1.4))
     # 14.5 mm on a 36 mm sensor at 16:9 ≈ 70° vertical / 104° horizontal FOV - like a 75° FPS camera
     add_camera((0.0, 0.0, 0.0), (0.0, 1.0, -0.045), lens=14.5)
@@ -696,6 +782,8 @@ def scene_fp_view():
 
 SCENES = {
     "characters": scene_characters,
+    "operator_back": scene_operator_back,
+    "chassis_variants": scene_chassis_variants,
     "fp_view": scene_fp_view,
     "enemies": scene_enemies,
     "terminals": scene_terminals,

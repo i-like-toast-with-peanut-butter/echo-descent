@@ -39,6 +39,12 @@ const LOCKER_PRESETS: Array = [
 	{"name": "Ghost Grey", "color": Color(0.72, 0.76, 0.80, 1.0)},
 ]
 const VISOR_FALLBACK: Array[String] = ["standard", "split", "halo", "veteran"]
+## Local fallback chassis definitions when NetworkManager.get_chassis_styles() is absent.
+const CHASSIS_FALLBACK: Array[Dictionary] = [
+	{"id": "recon", "name": "Recon Mk I", "desc": "Balanced recon frame — compact torso, chest lamp and a rear recorder pack. Built to scout, record and report."},
+	{"id": "bulwark", "name": "Bulwark Mk II", "desc": "Wide heavy frame — slab shoulders and a deep recorder pack. Built to take a beating and keep transmitting."},
+	{"id": "searcher", "name": "Searcher Mk III", "desc": "Slim tall frame — long antenna mast and a side recorder. Built to listen at range and watch the dark."},
+]
 const META_ACCENTS := {
 	"vitality": UIArt.RUST,
 	"battery": UIArt.TEAL,
@@ -63,10 +69,10 @@ const TERMINAL_OSD := {
 	"host_settings": "CH 09",
 }
 const TERMINAL_META := {
-	"mic_calibration": {"kicker": "HUB TERMINAL  ·  VOICE CALIBRATION", "title": "MIC CALIBRATION", "width": 900.0, "note": "10 s  ·  16 kHz  ·  MONO"},
-	"locker": {"kicker": "HUB TERMINAL  ·  SUIT & VISOR LOCKER", "title": "SUIT LOCKER", "width": 900.0, "note": "COSMETIC  ·  COPIED BY MIMICS"},
-	"meta_progression": {"kicker": "HUB TERMINAL  ·  META-PROGRESSION", "title": "CORE DATA ARCHIVE", "width": 920.0, "note": "PERMANENT PERKS"},
-	"field_manual": {"kicker": "HUB TERMINAL  ·  BESTIARY & SURVIVAL NOTES", "title": "FIELD MANUAL", "width": 1040.0, "note": ""},
+	"mic_calibration": {"kicker": "HUB TERMINAL  ·  VOICEPRINT REFERENCE", "title": "MIC CALIBRATION", "width": 900.0, "note": "10 s  ·  16 kHz  ·  MONO"},
+	"locker": {"kicker": "HUB TERMINAL  ·  RECON UNIT CUSTOMIZATION", "title": "CHASSIS & OPTIC LOCKER", "width": 940.0, "note": "SHARED SHELL  ·  COPIED BY MIMICS"},
+	"meta_progression": {"kicker": "HUB TERMINAL  ·  CORE DATA ARCHIVE", "title": "CORE DATA ARCHIVE", "width": 920.0, "note": "PERMANENT FIELD UPGRADES"},
+	"field_manual": {"kicker": "HUB TERMINAL  ·  FIELD MANUAL & HOSTILE INDEX", "title": "FIELD MANUAL", "width": 1040.0, "note": ""},
 	"descent_elevator": {"kicker": "HUB TERMINAL  ·  DESCENT ELEVATOR", "title": "DESCENT ELEVATOR", "width": 920.0, "note": "AUTOSAVE AT EVERY AIRLOCK"},
 	"host_settings": {"kicker": "HUB TERMINAL  ·  HOST ONLY", "title": "HOST SETTINGS", "width": 760.0, "note": "HOST MACHINE ONLY"},
 }
@@ -116,8 +122,12 @@ var _locker_swatches: Array[Button] = []
 var _locker_picker: ColorPickerButton = null
 var _locker_visor_option: OptionButton = null
 var _locker_visor_desc: Label = null
+var _locker_chassis_buttons: Array[Button] = []
+var _locker_chassis_desc: Label = null
+var _locker_chassis_ids: Array[String] = []
 var _locker_feedback_label: Label = null
 var _locker_apply_button: Button = null
+var _last_applied_patch: Dictionary = {}
 
 # --- Meta progression widgets ---
 var _meta_balance_label: Label = null
@@ -145,8 +155,10 @@ var _last_calib_message: String = ""
 
 var _locker_color: Color = Color(0.30, 0.62, 0.85, 1.0)
 var _locker_visor: String = "standard"
+var _locker_chassis: String = "recon"
 var _locker_profile_color: Color = Color(0.30, 0.62, 0.85, 1.0)
 var _locker_profile_visor: String = "standard"
+var _locker_profile_chassis: String = "recon"
 var _locker_feedback_text: String = ""
 var _locker_feedback_color: Color = COL_MUTED
 var _locker_syncing: bool = false
@@ -519,6 +531,9 @@ func _clear_content() -> void:
 	_locker_picker = null
 	_locker_visor_option = null
 	_locker_visor_desc = null
+	_locker_chassis_buttons.clear()
+	_locker_chassis_desc = null
+	_locker_chassis_ids.clear()
 	_locker_feedback_label = null
 	_locker_apply_button = null
 	_meta_balance_label = null
@@ -587,7 +602,7 @@ func _on_host_settings_closed() -> void:
 
 func _build_mic_calibration() -> void:
 	_recording = false
-	_content.add_child(_label("Records a clean 10-second 16 kHz mono voice sample for your operator UUID. The Director uses it to recognise you — and so does anything that learns to copy you.", 13, COL_MUTED, true))
+	_content.add_child(_label("Records a clean 10-second 16 kHz mono voiceprint reference for this recon unit's recorder. The Director uses it to recognise the voice on your channel — and so does anything that learns to copy you.", 13, COL_MUTED, true))
 
 	# --- Microphone status panel (dim CRT-teal plate) ---
 	var status_panel := _panel(Color(0.055, 0.067, 0.055, 0.94), Color(COL_TEAL.r, COL_TEAL.g, COL_TEAL.b, 0.75), 14, 10)
@@ -1050,29 +1065,34 @@ func _build_locker() -> void:
 	var prof: Dictionary = _read_profile()
 	_locker_profile_color = _color_from_profile(prof)
 	_locker_profile_visor = _visor_from_profile(prof)
+	_locker_profile_chassis = _chassis_from_profile(prof)
 	_locker_color = _locker_profile_color
 	_locker_visor = _locker_profile_visor
+	_locker_chassis = _locker_profile_chassis
 	_locker_feedback_text = ""
 	_locker_feedback_color = COL_MUTED
 	_locker_syncing = false
 	_locker_swatches.clear()
+	_locker_chassis_buttons.clear()
+	_locker_chassis_ids.clear()
+	_last_applied_patch = {}
 
-	_content.add_child(_label("Paint and visor are cosmetic — and copied exactly. A Mimic wearing a squadmate's suit and visor is still a Mimic: check the voice, count the squad, trust the flashlight.", 13, COL_MUTED, true))
+	_content.add_child(_label("Autonomous recon unit customization — every choice is copied by Mimics. A copied chassis, face and paint job is still a Mimic: check the voice, count the squad, trust the chest lamp.", 13, COL_MUTED, true))
 
 	_locker_current_label = _label("", 12, COL_TEAL, false, "mono")
 	_locker_current_label.name = "LockerCurrentLabel"
 	_content.add_child(_locker_current_label)
 
-	# --- Live preview ---
-	var prev_panel := _panel(Color(0.043, 0.050, 0.043, 0.94), COL_CARD_BORDER, 12, 8)
+	# --- Live preview (body silhouette + paint + optic face) ---
+	var prev_panel := _panel(Color(0.043, 0.050, 0.043, 0.94), COL_CARD_BORDER, 12, 6)
 	_content.add_child(prev_panel)
 	var prev_box := VBoxContainer.new()
-	prev_box.add_theme_constant_override("separation", 4)
+	prev_box.add_theme_constant_override("separation", 2)
 	prev_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	prev_panel.add_child(prev_box)
 	_locker_preview = _SuitPreview.new()
 	_locker_preview.name = "SuitPreview"
-	_locker_preview.custom_minimum_size = Vector2(0, 122)
+	_locker_preview.custom_minimum_size = Vector2(0, 128)
 	_locker_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prev_box.add_child(_locker_preview)
 	_locker_preview_caption = _label("", 11, COL_MUTED, false, "mono")
@@ -1080,47 +1100,43 @@ func _build_locker() -> void:
 	_locker_preview_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	prev_box.add_child(_locker_preview_caption)
 
-	# --- Suit color row ---
-	var color_row := _row(8)
-	_content.add_child(color_row)
-	color_row.add_child(_row_label("SUIT COLOR", 108.0))
-	for i in range(LOCKER_PRESETS.size()):
-		var preset: Dictionary = LOCKER_PRESETS[i]
-		var b := Button.new()
-		b.name = "SuitPreset%d" % (i + 1)
-		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(40, 34)
-		b.tooltip_text = str(preset["name"])
-		b.pressed.connect(_on_locker_preset_pressed.bind(i))
-		color_row.add_child(b)
-		_locker_swatches.append(b)
-	var cspacer := Control.new()
-	cspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cspacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	color_row.add_child(cspacer)
-	var custom_cap := _label("CUSTOM", 11, COL_MUTED, false, "mono")
-	custom_cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	color_row.add_child(custom_cap)
-	_locker_picker = ColorPickerButton.new()
-	_locker_picker.name = "SuitColorPicker"
-	_locker_picker.edit_alpha = false
-	_locker_picker.custom_minimum_size = Vector2(66, 34)
-	_locker_picker.focus_mode = Control.FOCUS_NONE
-	_locker_picker.tooltip_text = "Pick any custom suit color."
-	_locker_picker.color = _locker_color
-	_locker_picker.color_changed.connect(_on_locker_color_changed)
-	color_row.add_child(_locker_picker)
+	# --- Section: CHASSIS / BODY ---
+	var chassis_styles: Array[Dictionary] = _chassis_styles()
+	var chassis_row := _row(8)
+	_content.add_child(chassis_row)
+	chassis_row.add_child(_row_label("CHASSIS / BODY", 132.0))
+	for i in range(chassis_styles.size()):
+		var cdef: Dictionary = chassis_styles[i]
+		var cid: String = str(cdef.get("id", "recon"))
+		if cid == "" or _locker_chassis_ids.has(cid):
+			continue
+		_locker_chassis_ids.append(cid)
+		var cb := Button.new()
+		cb.name = "ChassisButton_%s" % cid
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.custom_minimum_size = Vector2(0, 34)
+		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cb.text = str(cdef.get("name", cid.capitalize())).to_upper()
+		cb.tooltip_text = str(cdef.get("desc", ""))
+		cb.pressed.connect(_on_locker_chassis_pressed.bind(cid))
+		chassis_row.add_child(cb)
+		_locker_chassis_buttons.append(cb)
+	for u in range(_locker_chassis_buttons.size()):
+		UIArt.set_button_font_size(_locker_chassis_buttons[u], 12)
+	_locker_chassis_desc = _label("", 12, COL_MUTED, true)
+	_locker_chassis_desc.name = "ChassisDescLabel"
+	_content.add_child(_locker_chassis_desc)
 
-	# --- Visor row ---
+	# --- Section: FACE / OPTICS ---
 	var visor_row := _row(10)
 	_content.add_child(visor_row)
-	visor_row.add_child(_row_label("VISOR STYLE", 108.0))
+	visor_row.add_child(_row_label("FACE / OPTICS", 132.0))
 	_locker_visor_option = OptionButton.new()
 	_locker_visor_option.name = "VisorOption"
 	_locker_visor_option.focus_mode = Control.FOCUS_NONE
 	_locker_visor_option.custom_minimum_size = Vector2(180, 34)
 	_locker_visor_option.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	_locker_visor_option.tooltip_text = "Visor pattern. Mimics copy the exact style."
+	_locker_visor_option.tooltip_text = "Optic / face pattern. Mimics copy the exact style."
 	_style_option(_locker_visor_option)
 	var styles: Array[String] = _visor_styles()
 	var vsel: int = 0
@@ -1138,6 +1154,37 @@ func _build_locker() -> void:
 	_locker_visor_desc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	visor_row.add_child(_locker_visor_desc)
 
+	# --- Section: PAINT JOB ---
+	var color_row := _row(8)
+	_content.add_child(color_row)
+	color_row.add_child(_row_label("PAINT JOB", 132.0))
+	for i in range(LOCKER_PRESETS.size()):
+		var preset: Dictionary = LOCKER_PRESETS[i]
+		var b := Button.new()
+		b.name = "SuitPreset%d" % (i + 1)
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(40, 34)
+		b.tooltip_text = "Armor paint: %s" % str(preset["name"])
+		b.pressed.connect(_on_locker_preset_pressed.bind(i))
+		color_row.add_child(b)
+		_locker_swatches.append(b)
+	var cspacer := Control.new()
+	cspacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cspacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	color_row.add_child(cspacer)
+	var custom_cap := _label("CUSTOM", 11, COL_MUTED, false, "mono")
+	custom_cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	color_row.add_child(custom_cap)
+	_locker_picker = ColorPickerButton.new()
+	_locker_picker.name = "SuitColorPicker"
+	_locker_picker.edit_alpha = false
+	_locker_picker.custom_minimum_size = Vector2(66, 34)
+	_locker_picker.focus_mode = Control.FOCUS_NONE
+	_locker_picker.tooltip_text = "Pick any custom armor paint colour."
+	_locker_picker.color = _locker_color
+	_locker_picker.color_changed.connect(_on_locker_color_changed)
+	color_row.add_child(_locker_picker)
+
 	# --- Feedback + Apply ---
 	_locker_feedback_label = _label("", 13, COL_MUTED, true)
 	_locker_feedback_label.name = "LockerFeedbackLabel"
@@ -1146,18 +1193,96 @@ func _build_locker() -> void:
 	_content.add_child(act_row)
 	_locker_apply_button = _make_button("APPLY TO PROFILE", "success", 14)
 	_locker_apply_button.name = "LockerApplyButton"
-	_locker_apply_button.custom_minimum_size = Vector2(214, 40)
+	_locker_apply_button.custom_minimum_size = Vector2(226, 40)
 	UIArt.style_icon_button(_locker_apply_button, "locker", "APPLY TO PROFILE", "success")
 	UIArt.set_button_font_size(_locker_apply_button, 14)
-	_locker_apply_button.tooltip_text = "Save this suit color and visor style to your profile and broadcast it to the lobby."
+	_locker_apply_button.tooltip_text = "Save this chassis, face and paint job to your profile and broadcast it to the lobby."
 	_locker_apply_button.pressed.connect(_on_locker_apply_pressed)
 	act_row.add_child(_locker_apply_button)
-	var note := _label("Applied to your profile and broadcast to the lobby — every operator sees it immediately. So does anything copying them.", 11, COL_DIM, true)
+	var note := _label("Applied to your profile and broadcast to the lobby — every recon unit sees it immediately. So does anything copying them.", 11, COL_DIM, true)
 	note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	act_row.add_child(note)
 
 	_update_locker_current_label()
 	_update_locker_preview()
+
+
+## Available chassis definitions: NetworkManager.get_chassis_styles() when present
+## (array of {id, name, desc} or id strings), otherwise the local 3-chassis fallback.
+func _chassis_styles() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var seen: Dictionary = {}
+	if NetworkManager != null and NetworkManager.has_method("get_chassis_styles"):
+		var v: Variant = NetworkManager.call("get_chassis_styles")
+		if typeof(v) == TYPE_ARRAY:
+			for it in (v as Array):
+				var cid: String = ""
+				var cname: String = ""
+				var cdesc: String = ""
+				if typeof(it) == TYPE_DICTIONARY:
+					var d: Dictionary = it as Dictionary
+					cid = str(d.get("id", "")).strip_edges().to_lower()
+					cname = str(d.get("name", "")).strip_edges()
+					cdesc = str(d.get("desc", "")).strip_edges()
+				elif typeof(it) == TYPE_STRING:
+					cid = str(it).strip_edges().to_lower()
+				if cid == "" or seen.has(cid):
+					continue
+				seen[cid] = true
+				out.append({"id": cid, "name": cname if cname != "" else cid.capitalize(), "desc": cdesc})
+	if out.is_empty():
+		for fb_v in CHASSIS_FALLBACK:
+			var fb: Dictionary = fb_v as Dictionary
+			out.append({"id": str(fb.get("id", "recon")), "name": str(fb.get("name", "Recon")), "desc": str(fb.get("desc", ""))})
+	# Make sure the default "recon" chassis is always selectable even if the provider omits it.
+	var has_recon: bool = false
+	for o in out:
+		if str((o as Dictionary).get("id", "")) == "recon":
+			has_recon = true
+			break
+	if not has_recon:
+		var rec: Dictionary = CHASSIS_FALLBACK[0] as Dictionary
+		out.push_front({"id": "recon", "name": str(rec.get("name", "Recon Mk I")), "desc": str(rec.get("desc", ""))})
+	return out
+
+
+## Chassis id from a profile dictionary (guarded read; defaults to "recon").
+func _chassis_from_profile(prof: Dictionary) -> String:
+	var raw_v: Variant = prof.get("chassis", "")
+	var cid: String = str(raw_v).strip_edges().to_lower() if raw_v != null else ""
+	if cid == "":
+		return "recon"
+	var ids: Array[String] = []
+	for d in _chassis_styles():
+		ids.append(str((d as Dictionary).get("id", "")))
+	if ids.has(cid):
+		return cid
+	return "recon" if ids.has("recon") or ids.is_empty() else ids[0]
+
+
+func _chassis_display_name(chassis_id: String) -> String:
+	var cid: String = chassis_id.strip_edges().to_lower()
+	for d in _chassis_styles():
+		var dd: Dictionary = d as Dictionary
+		if str(dd.get("id", "")) == cid:
+			return str(dd.get("name", cid.capitalize()))
+	return cid.capitalize()
+
+
+func _chassis_description(chassis_id: String) -> String:
+	var cid: String = chassis_id.strip_edges().to_lower()
+	for d in _chassis_styles():
+		var dd: Dictionary = d as Dictionary
+		if str(dd.get("id", "")) == cid:
+			var desc: String = str(dd.get("desc", "")).strip_edges()
+			if desc != "":
+				return desc
+	return "Custom recon chassis."
+
+
+## Patch dictionary sent by the last APPLY press (diagnostics / tests): {chassis, suit_color, visor}.
+func get_last_customization_patch() -> Dictionary:
+	return _last_applied_patch.duplicate(true)
 
 
 func _visor_styles() -> Array[String]:
@@ -1178,14 +1303,14 @@ func _visor_styles() -> Array[String]:
 func _visor_description(visor: String) -> String:
 	match visor:
 		"standard":
-			return "Standard — one clean visor band. No frills, no glare tricks."
+			return "Standard optic — one clean sensor band. Balanced recon faceplate, cheap to repair."
 		"split":
-			return "Split — twin angled lenses. Reads as two eyes in the dark."
+			return "Split optic — twin angled lenses. Reads like two eyes in the dark; unnerving up close."
 		"halo":
-			return "Halo — a full ring of light around the helmet. Unmissable — and easy to imitate."
+			return "Halo optic — a full sensor ring around the helmet. Unmissable — and easy to imitate."
 		"veteran":
-			return "Veteran — a scarred band from too many descents. Worn with pride."
-	return "Custom visor pattern."
+			return "Veteran optic — a scarred band from too many deployments. Worn with pride."
+	return "Custom optic pattern."
 
 
 func _update_locker_current_label() -> void:
@@ -1195,7 +1320,7 @@ func _update_locker_current_label() -> void:
 	var name_s: String = str(prof.get("name", "Operator")).strip_edges()
 	if name_s == "":
 		name_s = "Operator"
-	_locker_current_label.text = "CURRENT LOOK   ·   %s   ·   SUIT #%s   ·   VISOR %s" % [name_s.to_upper(), _locker_profile_color.to_html(false).to_upper(), _locker_profile_visor.to_upper()]
+	_locker_current_label.text = "CURRENT LOOK   ·   %s   ·   CHASSIS %s   ·   FACE %s   ·   PAINT #%s" % [name_s.to_upper(), _locker_profile_chassis.to_upper(), _locker_profile_visor.to_upper(), _locker_profile_color.to_html(false).to_upper()]
 	_locker_current_label.add_theme_color_override("font_color", COL_TEAL)
 
 
@@ -1203,9 +1328,20 @@ func _update_locker_preview() -> void:
 	if _locker_preview != null and is_instance_valid(_locker_preview):
 		_locker_preview.suit_color = _locker_color
 		_locker_preview.visor_style = _locker_visor
+		_locker_preview.chassis = _locker_chassis
 		_locker_preview.queue_redraw()
 	if _locker_preview_caption != null:
-		_locker_preview_caption.text = "LIVE PREVIEW   ·   VISOR %s   ·   SUIT #%s" % [_locker_visor.to_upper(), _locker_color.to_html(false).to_upper()]
+		_locker_preview_caption.text = "LIVE PREVIEW   ·   %s   ·   FACE %s   ·   PAINT #%s" % [_chassis_display_name(_locker_chassis).to_upper(), _locker_visor.to_upper(), _locker_color.to_html(false).to_upper()]
+	if _locker_chassis_desc != null:
+		_locker_chassis_desc.text = _chassis_description(_locker_chassis)
+	for i in range(_locker_chassis_buttons.size()):
+		var cb: Button = _locker_chassis_buttons[i]
+		if cb == null:
+			continue
+		var cid: String = _locker_chassis_ids[i] if i < _locker_chassis_ids.size() else ""
+		var selected: bool = cid == _locker_chassis
+		UIArt.set_button_font_size(cb, 12)
+		UIArt.style_button(cb, "primary" if selected else "default")
 	if _locker_visor_desc != null:
 		_locker_visor_desc.text = _visor_description(_locker_visor)
 	if _locker_picker != null and not _locker_picker.color.is_equal_approx(_locker_color):
@@ -1221,13 +1357,22 @@ func _update_locker_preview() -> void:
 			_locker_feedback_label.text = _locker_feedback_text
 			_locker_feedback_label.add_theme_color_override("font_color", _locker_feedback_color)
 		else:
-			var dirty: bool = not _locker_color.is_equal_approx(_locker_profile_color) or _locker_visor != _locker_profile_visor
+			var dirty: bool = _locker_chassis != _locker_profile_chassis or not _locker_color.is_equal_approx(_locker_profile_color) or _locker_visor != _locker_profile_visor
 			if dirty:
-				_locker_feedback_label.text = "UNSAVED CHANGES — press APPLY TO PROFILE to save this look."
+				_locker_feedback_label.text = "UNSAVED CHANGES — press APPLY TO PROFILE to save this unit."
 				_locker_feedback_label.add_theme_color_override("font_color", COL_WARN)
 			else:
-				_locker_feedback_label.text = "This is your current look. Press APPLY TO PROFILE to save changes."
+				_locker_feedback_label.text = "This is your current unit. Press APPLY TO PROFILE to save changes."
 				_locker_feedback_label.add_theme_color_override("font_color", COL_MUTED)
+
+
+func _on_locker_chassis_pressed(chassis_id: String) -> void:
+	var cid: String = chassis_id.strip_edges().to_lower()
+	if cid == "" or not _locker_chassis_ids.has(cid):
+		return
+	_locker_chassis = cid
+	_locker_feedback_text = ""
+	_update_locker_preview()
 
 
 func _style_swatch(btn: Button, color: Color, selected: bool) -> void:
@@ -1271,14 +1416,27 @@ func _on_locker_apply_pressed() -> void:
 	var styles: Array[String] = _visor_styles()
 	if not styles.has(_locker_visor):
 		_locker_visor = styles[0]
+	var valid_chassis: Array[String] = []
+	for d in _chassis_styles():
+		valid_chassis.append(str((d as Dictionary).get("id", "")))
+	if not valid_chassis.has(_locker_chassis):
+		_locker_chassis = "recon" if valid_chassis.has("recon") or valid_chassis.is_empty() else valid_chassis[0]
+	var patch: Dictionary = {"chassis": _locker_chassis, "suit_color": _locker_color, "visor": _locker_visor}
+	_last_applied_patch = patch.duplicate(true)
 	if NetworkManager != null and NetworkManager.has_method("update_profile"):
-		NetworkManager.update_profile({"suit_color": _locker_color, "visor": _locker_visor})
+		NetworkManager.update_profile(patch)
 	var prof: Dictionary = _read_profile()
 	_locker_profile_color = _color_from_profile(prof)
 	_locker_profile_visor = _visor_from_profile(prof)
+	# Keep the applied chassis if the profile backend does not persist/return "chassis" yet.
+	if prof.has("chassis"):
+		_locker_profile_chassis = _chassis_from_profile(prof)
+	else:
+		_locker_profile_chassis = _locker_chassis
 	_locker_color = _locker_profile_color
 	_locker_visor = _locker_profile_visor
-	_locker_feedback_text = "Applied — suit #%s, visor %s. The lobby sees the new look, and so will anything copying you." % [_locker_color.to_html(false).to_upper(), _locker_visor.to_upper()]
+	_locker_chassis = _locker_profile_chassis
+	_locker_feedback_text = "Applied — %s chassis, face %s, paint #%s. The lobby sees the new shell, and so will anything copying you." % [_chassis_display_name(_locker_chassis), _locker_visor.to_upper(), _locker_color.to_html(false).to_upper()]
 	_locker_feedback_color = COL_OK
 	_update_locker_current_label()
 	_update_locker_preview()
@@ -1292,6 +1450,10 @@ func _on_profile_updated(profile: Dictionary) -> void:
 	elif _current_type == "locker":
 		_locker_profile_color = _color_from_profile(profile)
 		_locker_profile_visor = _visor_from_profile(profile)
+		if profile.has("chassis"):
+			_locker_profile_chassis = _chassis_from_profile(profile)
+			_locker_chassis = _locker_profile_chassis
+			_locker_feedback_text = ""
 		_update_locker_current_label()
 		_update_locker_preview()
 
@@ -1303,7 +1465,7 @@ func _on_profile_updated(profile: Dictionary) -> void:
 func _build_meta_progression() -> void:
 	_meta_feedback_text = ""
 	_meta_feedback_color = COL_MUTED
-	_content.add_child(_label("Core Data is earned at every Airlock (+20 + 10 × floor). Spend it here on permanent perks that apply to every future descent. Purchases are bound to your local profile.", 13, COL_MUTED, true))
+	_content.add_child(_label("Core Data is earned at every Airlock (+20 + 10 × floor). Spend it here on permanent field upgrades for every future recon deployment. Purchases are bound to this unit's local profile.", 13, COL_MUTED, true))
 
 	var bal_panel := _panel(Color(0.055, 0.067, 0.055, 0.94), Color(COL_ACCENT.r, COL_ACCENT.g, COL_ACCENT.b, 0.72), 16, 10)
 	_content.add_child(bal_panel)
@@ -1558,7 +1720,7 @@ func _build_descent_elevator() -> void:
 	if not NetworkManager.is_host():
 		_build_elevator_host_only()
 		return
-	_content.add_child(_label("Pick a save slot, then start a fresh descent on Floor 1 or resume a run paused at an Airlock. The active slot autosaves at every Airlock — one slot per run.", 13, COL_MUTED, true))
+	_content.add_child(_label("Pick a save slot, then deploy a fresh recon unit on Floor 1 or resume a run paused at an Airlock. The active slot autosaves at every Airlock — one slot per run.", 13, COL_MUTED, true))
 
 	var slot_row := _row(10)
 	_content.add_child(slot_row)
@@ -2029,12 +2191,18 @@ func _sb(bg: Color, border: Color, border_w: int = 1, radius: int = 6, pad_x: in
 # ===========================================================================
 
 class _SuitPreview extends Control:
+	## Live recon-unit silhouette: chassis body (recon / bulwark / searcher), armor paint
+	## job and optic/face style. Pure _draw, no assets.
 	var suit_color: Color = Color(0.30, 0.62, 0.85, 1.0)
 	var visor_style: String = "standard"
+	var chassis: String = "recon"
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		clip_contents = true
+
+	func _beacon_col() -> Color:
+		return Color(0.86, 0.48, 0.32, 0.95) if visor_style == "veteran" else Color(0.58, 0.74, 0.62, 0.95)
 
 	func _draw() -> void:
 		var w: float = size.x
@@ -2042,47 +2210,125 @@ class _SuitPreview extends Control:
 		if w < 16.0 or h < 16.0:
 			return
 		var cx: float = w * 0.5
-		# Subtle floor glow beneath the bust.
-		draw_circle(Vector2(cx, h - 6.0), 74.0, Color(suit_color.r, suit_color.g, suit_color.b, 0.10))
-		# Torso + shoulder pads.
-		draw_rect(Rect2(cx - 58.0, h - 30.0, 116.0, 30.0), suit_color.darkened(0.38))
-		draw_rect(Rect2(cx - 58.0, h - 30.0, 116.0, 3.0), suit_color.lightened(0.18))
-		draw_circle(Vector2(cx - 60.0, h - 12.0), 15.0, suit_color.darkened(0.22))
-		draw_circle(Vector2(cx + 60.0, h - 12.0), 15.0, suit_color.darkened(0.22))
-		draw_rect(Rect2(cx - 13.0, h - 28.0, 26.0, 5.0), suit_color.darkened(0.55))
-		# Helmet.
-		var head_c := Vector2(cx, h - 60.0)
-		draw_circle(head_c, 34.0, suit_color.darkened(0.42))
-		draw_circle(head_c, 31.0, suit_color.darkened(0.12))
-		draw_circle(head_c + Vector2(0.0, -3.0), 25.0, suit_color.lightened(0.07))
-		# Antenna beacon (failing rust / dim CRT-teal lamp).
-		var beacon_col: Color = Color(0.86, 0.48, 0.32, 0.95) if visor_style == "veteran" else Color(0.58, 0.74, 0.62, 0.95)
-		draw_line(head_c + Vector2(-24.0, -22.0), head_c + Vector2(-27.0, -36.0), suit_color.darkened(0.5), 2.0, true)
-		draw_circle(head_c + Vector2(-27.0, -37.0), 3.2, beacon_col)
-		# Visor per style (old phosphor glow, muted).
+		var paint: Color = suit_color
+		var dark: Color = paint.darkened(0.45)
+		var mid: Color = paint.darkened(0.22)
+		var light: Color = paint.lightened(0.14)
+		var steel: Color = Color(0.36, 0.37, 0.33, 1.0)
+		var steel_dark: Color = Color(0.11, 0.12, 0.11, 1.0)
+		var lamp_col: Color = Color(0.86, 0.66, 0.32, 0.95)
+		# Subtle floor glow beneath the unit.
+		draw_circle(Vector2(cx, h - 5.0), 80.0, Color(paint.r, paint.g, paint.b, 0.10))
+		var head_c: Vector2 = Vector2(cx, h - 60.0)
+		var head_r: float = 34.0
+		var visor_w: float = 52.0
+		var cid: String = chassis.strip_edges().to_lower()
+		match cid:
+			"bulwark":
+				head_c = Vector2(cx, h - 56.0)
+				head_r = 31.0
+				visor_w = 46.0
+				# Rear recorder pack + vent stacks behind the shoulders.
+				draw_rect(Rect2(cx - 44.0, h - 82.0, 88.0, 38.0), paint.darkened(0.54))
+				draw_rect(Rect2(cx - 44.0, h - 82.0, 88.0, 3.0), steel)
+				draw_rect(Rect2(cx - 30.0, h - 77.0, 8.0, 11.0), steel_dark)
+				draw_rect(Rect2(cx + 22.0, h - 77.0, 8.0, 11.0), steel_dark)
+				# Wide torso slab.
+				draw_rect(Rect2(cx - 74.0, h - 36.0, 148.0, 36.0), dark)
+				draw_rect(Rect2(cx - 74.0, h - 36.0, 148.0, 4.0), light)
+				# Slab shoulder pads with rivets.
+				draw_rect(Rect2(cx - 98.0, h - 42.0, 30.0, 28.0), mid)
+				draw_rect(Rect2(cx - 98.0, h - 42.0, 30.0, 3.0), light)
+				draw_rect(Rect2(cx + 68.0, h - 42.0, 30.0, 28.0), mid)
+				draw_rect(Rect2(cx + 68.0, h - 42.0, 30.0, 3.0), light)
+				for rx in [cx - 91.0, cx - 75.0, cx + 75.0, cx + 91.0]:
+					draw_circle(Vector2(float(rx), h - 16.0), 1.8, steel)
+				# Chest plate + lamp.
+				draw_rect(Rect2(cx - 26.0, h - 32.0, 52.0, 20.0), paint.darkened(0.34))
+				draw_rect(Rect2(cx - 26.0, h - 32.0, 52.0, 2.0), light)
+				draw_circle(Vector2(cx, h - 22.0), 4.2, lamp_col)
+				draw_circle(Vector2(cx, h - 22.0), 8.5, Color(lamp_col.r, lamp_col.g, lamp_col.b, 0.18))
+				# Helmet.
+				draw_circle(head_c, head_r, paint.darkened(0.46))
+				draw_circle(head_c, head_r - 3.0, mid)
+				draw_circle(head_c + Vector2(0.0, -2.0), head_r - 9.0, light)
+				# Short thick antenna stub.
+				draw_line(head_c + Vector2(-head_r + 8.0, -head_r + 8.0), head_c + Vector2(-head_r + 2.0, -head_r - 8.0), steel_dark, 4.0, true)
+				draw_circle(head_c + Vector2(-head_r + 1.0, -head_r - 10.0), 3.6, _beacon_col())
+			"searcher":
+				head_c = Vector2(cx, h - 74.0)
+				head_r = 27.0
+				visor_w = 40.0
+				# Slim tall torso on a narrow spine.
+				draw_rect(Rect2(cx - 38.0, h - 30.0, 76.0, 30.0), dark)
+				draw_rect(Rect2(cx - 38.0, h - 30.0, 76.0, 3.0), light)
+				draw_rect(Rect2(cx - 10.0, h - 54.0, 20.0, 26.0), paint.darkened(0.52))
+				draw_rect(Rect2(cx - 10.0, h - 54.0, 20.0, 2.0), steel)
+				# Slim shoulder joints + side recorder pack.
+				draw_circle(Vector2(cx - 46.0, h - 22.0), 10.0, mid)
+				draw_circle(Vector2(cx + 46.0, h - 22.0), 10.0, mid)
+				draw_rect(Rect2(cx + 44.0, h - 36.0, 14.0, 21.0), steel_dark)
+				draw_rect(Rect2(cx + 44.0, h - 36.0, 14.0, 2.0), steel)
+				# Narrow chest plate + lamp + status LED.
+				draw_rect(Rect2(cx - 18.0, h - 26.0, 36.0, 14.0), paint.darkened(0.34))
+				draw_circle(Vector2(cx - 5.0, h - 19.0), 3.4, lamp_col)
+				draw_circle(Vector2(cx + 7.0, h - 19.0), 2.0, Color(0.56, 0.74, 0.62, 0.95))
+				# Taller neck ring + helmet.
+				draw_rect(Rect2(cx - 12.0, h - 56.0, 24.0, 12.0), paint.darkened(0.5))
+				draw_circle(head_c, head_r, paint.darkened(0.46))
+				draw_circle(head_c, head_r - 2.5, mid)
+				draw_circle(head_c + Vector2(0.0, -1.5), head_r - 8.0, light)
+				# Long antenna mast + beacon + side sensor whisk.
+				draw_line(head_c + Vector2(-15.0, -19.0), head_c + Vector2(-24.0, -40.0), steel_dark, 2.0, true)
+				draw_circle(head_c + Vector2(-24.0, -42.0), 3.2, _beacon_col())
+				draw_line(head_c + Vector2(16.0, -12.0), head_c + Vector2(29.0, -22.0), steel, 1.5, true)
+				draw_circle(head_c + Vector2(30.0, -23.0), 2.0, Color(0.56, 0.74, 0.62, 0.9))
+			_:
+				# recon: balanced frame.
+				draw_rect(Rect2(cx - 58.0, h - 30.0, 116.0, 30.0), dark)
+				draw_rect(Rect2(cx - 58.0, h - 30.0, 116.0, 3.0), light)
+				draw_circle(Vector2(cx - 60.0, h - 12.0), 15.0, mid)
+				draw_circle(Vector2(cx + 60.0, h - 12.0), 15.0, mid)
+				draw_circle(Vector2(cx - 60.0, h - 17.0), 13.0, paint.darkened(0.12))
+				draw_circle(Vector2(cx + 60.0, h - 17.0), 13.0, paint.darkened(0.12))
+				# Compact recorder pack on the back-left + chest plate/lamp.
+				draw_rect(Rect2(cx - 72.0, h - 44.0, 18.0, 18.0), steel_dark)
+				draw_rect(Rect2(cx - 72.0, h - 44.0, 18.0, 2.0), steel)
+				draw_rect(Rect2(cx - 20.0, h - 27.0, 40.0, 16.0), paint.darkened(0.34))
+				draw_circle(Vector2(cx, h - 19.0), 3.8, lamp_col)
+				draw_circle(Vector2(cx, h - 19.0), 7.5, Color(lamp_col.r, lamp_col.g, lamp_col.b, 0.16))
+				# Helmet.
+				draw_circle(head_c, head_r, paint.darkened(0.44))
+				draw_circle(head_c, head_r - 3.0, paint.darkened(0.14))
+				draw_circle(head_c + Vector2(0.0, -3.0), head_r - 9.0, light)
+				# Antenna + beacon.
+				draw_line(head_c + Vector2(-24.0, -22.0), head_c + Vector2(-27.0, -36.0), paint.darkened(0.5), 2.0, true)
+				draw_circle(head_c + Vector2(-27.0, -37.0), 3.2, _beacon_col())
+		# Optic / face per style (old phosphor glow, muted), centered on the chosen head.
 		var glow := Color(0.82, 0.89, 0.82, 0.94)
-		var vy: float = h - 67.0
+		var vy: float = head_c.y - 7.0
+		var hw: float = visor_w * 0.5
 		match visor_style:
 			"split":
 				draw_polygon(PackedVector2Array([
-					Vector2(cx - 26.0, vy), Vector2(cx - 5.0, vy + 5.0),
-					Vector2(cx - 5.0, vy + 15.0), Vector2(cx - 24.0, vy + 13.0),
+					Vector2(cx - hw, vy), Vector2(cx - 4.0, vy + 5.0),
+					Vector2(cx - 4.0, vy + 15.0), Vector2(cx - hw + 2.0, vy + 13.0),
 				]), PackedColorArray([glow, glow, glow, glow]))
 				draw_polygon(PackedVector2Array([
-					Vector2(cx + 26.0, vy), Vector2(cx + 5.0, vy + 5.0),
-					Vector2(cx + 5.0, vy + 15.0), Vector2(cx + 24.0, vy + 13.0),
+					Vector2(cx + hw, vy), Vector2(cx + 4.0, vy + 5.0),
+					Vector2(cx + 4.0, vy + 15.0), Vector2(cx + hw - 2.0, vy + 13.0),
 				]), PackedColorArray([glow, glow, glow, glow]))
-				draw_line(Vector2(cx, vy + 3.0), Vector2(cx, vy + 17.0), suit_color.darkened(0.5), 2.0, true)
+				draw_line(Vector2(cx, vy + 3.0), Vector2(cx, vy + 17.0), paint.darkened(0.5), 2.0, true)
 			"halo":
-				draw_arc(head_c, 27.0, 0.0, TAU, 48, Color(glow.r, glow.g, glow.b, 0.92), 4.0, true)
-				draw_rect(Rect2(cx - 17.0, vy + 2.0, 34.0, 9.0), Color(glow.r, glow.g, glow.b, 0.85))
+				draw_arc(head_c, head_r - 7.0, 0.0, TAU, 48, Color(glow.r, glow.g, glow.b, 0.92), 4.0, true)
+				draw_rect(Rect2(cx - hw * 0.65, vy + 2.0, hw * 1.3, 9.0), Color(glow.r, glow.g, glow.b, 0.85))
 			"veteran":
-				draw_rect(Rect2(cx - 26.0, vy, 52.0, 12.0), glow)
-				draw_rect(Rect2(cx - 26.0, vy, 52.0, 3.0), Color(1.0, 1.0, 1.0, 0.5))
+				draw_rect(Rect2(cx - hw, vy, visor_w, 12.0), glow)
+				draw_rect(Rect2(cx - hw, vy, visor_w, 3.0), Color(1.0, 1.0, 1.0, 0.5))
 				var scar := Color(0.09, 0.10, 0.08, 0.90)
-				draw_line(Vector2(cx - 15.0, vy - 1.0), Vector2(cx - 6.0, vy + 13.0), scar, 2.0, true)
-				draw_line(Vector2(cx + 2.0, vy - 1.0), Vector2(cx + 10.0, vy + 11.0), scar, 2.0, true)
-				draw_line(Vector2(cx + 15.0, vy - 0.5), Vector2(cx + 20.0, vy + 7.0), scar, 2.0, true)
+				draw_line(Vector2(cx - hw * 0.58, vy - 1.0), Vector2(cx - hw * 0.23, vy + 13.0), scar, 2.0, true)
+				draw_line(Vector2(cx + 2.0, vy - 1.0), Vector2(cx + hw * 0.38, vy + 11.0), scar, 2.0, true)
+				draw_line(Vector2(cx + hw * 0.58, vy - 0.5), Vector2(cx + hw * 0.77, vy + 7.0), scar, 2.0, true)
 			_:
-				draw_rect(Rect2(cx - 26.0, vy, 52.0, 12.0), glow)
-				draw_rect(Rect2(cx - 26.0, vy, 52.0, 3.0), Color(1.0, 1.0, 1.0, 0.55))
+				draw_rect(Rect2(cx - hw, vy, visor_w, 12.0), glow)
+				draw_rect(Rect2(cx - hw, vy, visor_w, 3.0), Color(1.0, 1.0, 1.0, 0.55))
