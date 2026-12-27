@@ -93,11 +93,11 @@ static func _expected_rooms(floor_num: int) -> int:
 	return clampi(6 + floor_num * 2, 6, 20)
 
 
-const ENEMY_KINDS: Array[String] = ["mimic", "listener", "lurker", "watcher"]
+const ENEMY_KINDS: Array[String] = ["mimic", "listener", "lurker", "watcher", "gloam"]
 
 
 static func _expected_enemies(floor_num: int) -> int:
-	return clampi(4 + _half_floor(floor_num), 4, 10)
+	return clampi(5 + _half_floor(floor_num), 5, 10)
 
 
 static func _expected_cells(floor_num: int) -> int:
@@ -755,10 +755,21 @@ static func test_enemies_and_traps() -> Dictionary:
 			for needed in ENEMY_KINDS:
 				if int(kinds.get(needed, 0)) < 1:
 					failures.append("%s missing enemy kind %s" % [tag, needed])
-			# Deeper-floor rotation weighting: floors 12+ fill the full six-slot rotation
-			# (Watcher/Listener x2 extras, Lurker/Mimic x1) on top of the guaranteed base four.
-			if fl >= 12 and (int(kinds.get("watcher", 0)) != 3 or int(kinds.get("listener", 0)) != 3 or int(kinds.get("lurker", 0)) != 2 or int(kinds.get("mimic", 0)) != 2):
-				failures.append("%s floor 12+ roster composition unexpected %s" % [tag, str(kinds)])
+			# Five-kind extra rotation: every floor guarantees one of each kind; extras come from
+			# a floor-rotated 5-kind cycle so counts differ by at most 1. At the 10-enemy cap
+			# (floor 10+) the roster is exactly 2 of each kind.
+			var k_min := 999
+			var k_max := 0
+			for kk2 in ENEMY_KINDS:
+				var kc: int = int(kinds.get(kk2, 0))
+				k_min = mini(k_min, kc)
+				k_max = maxi(k_max, kc)
+			if k_max - k_min > 1:
+				failures.append("%s roster not balanced across 5 kinds (min %d max %d: %s)" % [tag, k_min, k_max, str(kinds)])
+			if _expected_enemies(fl) == 10 and k_min != 2:
+				failures.append("%s cap roster should be 2 of each kind at 10 enemies (%s)" % [tag, str(kinds)])
+			if fl == 1 and k_min != 1:
+				failures.append("%s floor 1 roster should be exactly 1 of each kind (%s)" % [tag, str(kinds)])
 			# Normal enemies must never spawn inside a blast-door leaf room: a lockdown would seal
 			# them in (e.g. a lurker fleeing to a hide spot) until the 18 s failsafe.
 			var blast_room_ids: Dictionary = {}
@@ -1284,7 +1295,7 @@ static func test_hide_spots_and_robustness() -> Dictionary:
 				var m5_need: int = 2 if m5_far_rooms > 0 else 1
 				if int(m5_dist[m5_erid]) < m5_need:
 					failures.append("%s enemy %s spawned at BFS distance %d from start (room %d, need >= %d)" % [tag, str(ed4["name"]), int(m5_dist[m5_erid]), m5_erid, m5_need])
-			var m5_exp_enemies: int = clampi(4 + _half_floor(fl), 4, 10)
+			var m5_exp_enemies: int = _expected_enemies(fl)
 			if enemies.size() != m5_exp_enemies or enemies.size() > 10:
 				failures.append("%s enemy count %d != clamped scaling %d (max 10)" % [tag, enemies.size(), m5_exp_enemies])
 			var m5_kinds: Dictionary = {}
@@ -1295,13 +1306,16 @@ static func test_hide_spots_and_robustness() -> Dictionary:
 			for k_need in ENEMY_KINDS:
 				if int(m5_kinds.get(k_need, 0)) < 1:
 					failures.append("%s roster missing guaranteed kind %s (%s)" % [tag, k_need, str(m5_kinds)])
-			if fl >= 8:
-				# Deep-floor rotation (4+ consecutive slots of the six-slot weighted order) always
-				# yields at least as many Watcher / Listener extras as Mimic extras.
-				if int(m5_kinds.get("watcher", 0)) < int(m5_kinds.get("mimic", 0)) or int(m5_kinds.get("listener", 0)) < int(m5_kinds.get("mimic", 0)):
-					failures.append("%s deep-floor roster not weighted toward Watcher/Listener (%s)" % [tag, str(m5_kinds)])
-			if fl >= 12 and (int(m5_kinds.get("watcher", 0)) != 3 or int(m5_kinds.get("listener", 0)) != 3):
-				failures.append("%s floor 12+ roster should be Watcher 3 / Listener 3 (%s)" % [tag, str(m5_kinds)])
+			var m5_kmin := 999
+			var m5_kmax := 0
+			for kk5 in ENEMY_KINDS:
+				var kc5: int = int(m5_kinds.get(kk5, 0))
+				m5_kmin = mini(m5_kmin, kc5)
+				m5_kmax = maxi(m5_kmax, kc5)
+			if m5_kmax - m5_kmin > 1:
+				failures.append("%s roster not balanced across 5 kinds at scaling (%s)" % [tag, str(m5_kinds)])
+			if m5_exp_enemies == 10 and m5_kmin != 2:
+				failures.append("%s cap roster should be 2 of each kind at 10 enemies (%s)" % [tag, str(m5_kinds)])
 			var m5_req: int = int(plan["power_cells_required"])
 			var m5_exp_cells: int = clampi(2 + _half_floor(fl), 2, 4)
 			if m5_req != m5_exp_cells or m5_req < 2 or m5_req > 4:

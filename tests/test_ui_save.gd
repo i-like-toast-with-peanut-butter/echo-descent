@@ -5142,7 +5142,14 @@ func _probe_ui_audio() -> void:
 				if cc is Control and cc.has_method("is_open"):
 					line += " [%s open=%s vis=%s]" % [cc.name, str(cc.call("is_open")), str(cc.visible)]
 		print(line)
-	var dbg_ev_esc: bool = false
+	print("[dbg] gui_disable_input=", root.gui_disable_input, " embed_subwindows=", root.gui_embed_subwindows)
+	for w in root.find_children("*", "Window", true, false):
+		print("  window: ", w.get_path(), " (", w.get_class(), ") visible=", (w as Window).visible)
+	var dbg_ev := InputEventKey.new()
+	dbg_ev.keycode = KEY_ESCAPE
+	dbg_ev.physical_keycode = KEY_ESCAPE
+	dbg_ev.pressed = true
+	print("[dbg] action check: ui_cancel=", dbg_ev.is_action_pressed("ui_cancel"), " pause=", dbg_ev.is_action_pressed("pause"))
 	await _push_escape()
 	await _frames(2)
 	print("[dbg] after esc: modal=", hub.call("is_modal_open"), " handled_now=", root.is_input_handled())
