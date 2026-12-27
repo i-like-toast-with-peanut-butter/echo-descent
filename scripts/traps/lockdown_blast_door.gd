@@ -199,7 +199,7 @@ func _build() -> void:
 	# Visuals: Blender art pack (blast_door slab + blast_door_frame) with primitive fallback.
 	_build_door_art()
 
-	# ---- Outside override console (art override_panel + kept label / interact Area3D) ----
+	# ---- Outside override console (art override_panel + hack progress gauge / interact Area3D) ----
 	_build_console_art(mat_dark, mat_steel)
 
 	# Procedural audio (headless-safe: streams are null when headless).
@@ -326,9 +326,8 @@ func _build_console_art(mat_dark: StandardMaterial3D, mat_steel: StandardMateria
 	_progress_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	var panel_model: Node3D = ArtLibrary.model("override_panel")
-	var label_pos := Vector3(0.094, 0.2, 0.0)
-	var label_font: int = 44
-	var label_pix: float = 0.0032
+	# No floating "OVERRIDE" text tag: the console is identified by its screen/lamp/emissive panel
+	# and the HUD interaction prompt; only the hack progress gauge (mesh bar) sits on the console.
 	var bar_x: float = 0.08
 	_progress_center_z = 0.0
 	_art_console = false
@@ -348,10 +347,7 @@ func _build_console_art(mat_dark: StandardMaterial3D, mat_steel: StandardMateria
 		# Slim post + foot from the floor to the back of the panel.
 		_add_cylinder_mesh(_console_rig, 0.045, 0.06, CONSOLE_HEIGHT - 0.42, Vector3(-0.14, -(CONSOLE_HEIGHT + 0.42) * 0.5, 0.0), mat_steel, Vector3.ZERO, "ConsolePole")
 		_add_box_mesh(_console_rig, Vector3(0.36, 0.06, 0.36), Vector3(-0.14, -CONSOLE_HEIGHT + 0.03, 0.0), mat_dark, Vector3.ZERO, "ConsoleBase")
-		# Legend + hack bar float just in front of the art panel face (x ~ 0.16).
-		label_pos = Vector3(0.19, 0.3, 0.04)
-		label_font = 26
-		label_pix = 0.002
+		# Hack bar floats just in front of the art panel face.
 		bar_x = 0.185
 		_progress_center_z = 0.04
 	else:
@@ -363,21 +359,6 @@ func _build_console_art(mat_dark: StandardMaterial3D, mat_steel: StandardMateria
 		_add_box_mesh(_console_rig, Vector3(0.04, 0.56, 0.46), Vector3(0.065, 0.0, 0.0), mat_steel, Vector3.ZERO, "ConsoleBezel")
 		var screen_mi: MeshInstance3D = _add_box_mesh(_console_rig, Vector3(0.025, 0.26, 0.4), Vector3(0.085, -0.06, 0.0), _panel_screen_mat, Vector3.ZERO, "ConsoleScreen")
 		screen_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-	# "OVERRIDE" legend faces the outside (+X of the console rig). Kept at the same node path
-	# (ConsoleRig/OverrideLabel) so tests/probes keep resolving it.
-	var lbl := Label3D.new()
-	lbl.name = "OverrideLabel"
-	lbl.text = "OVERRIDE"
-	lbl.font_size = label_font
-	lbl.pixel_size = label_pix
-	lbl.modulate = Color(1.0, 0.82, 0.55, 1.0)
-	lbl.outline_size = 12
-	lbl.outline_modulate = Color(0.02, 0.01, 0.01, 1.0)
-	lbl.shaded = false
-	lbl.position = label_pos
-	lbl.rotation.y = PI * 0.5
-	_console_rig.add_child(lbl)
 
 	# Hack progress bar (hidden unless a hack is running).
 	_progress_bg = _add_box_mesh(_console_rig, Vector3(0.02, 0.064, 0.46), Vector3(bar_x, -0.255, _progress_center_z), mat_dark, Vector3.ZERO, "ProgressBg")

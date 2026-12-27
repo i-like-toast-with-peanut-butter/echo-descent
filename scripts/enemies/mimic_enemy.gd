@@ -269,7 +269,8 @@ func _build_fallback_body(parent: Node3D) -> void:
 	_add_box(parent, Vector3(0.12, 0.62, 0.16), Vector3(0.31, 1.1, 0.0), _fallback_suit_mat, Vector3(0.0, 0.0, -4.0), "ArmR")
 	_add_sphere(parent, 0.17, Vector3(0.0, 1.65, 0.0), dark_mat, Vector3(1.0, 1.05, 1.0), "Helmet")
 	_add_box(parent, Vector3(0.24, 0.07, 0.06), Vector3(0.0, 1.66, -0.15), visor_mat, Vector3.ZERO, "Visor")
-	_fallback_label = _add_label(parent, "Operator", Vector3(0.0, 2.04, 0.0), Color(0.92, 0.96, 1.0, 0.95), 36, 0.0036, true)
+	# No floating callsign label in the primitive fallback either: the Mimic's identity is visual-only
+	# (chassis, armor paint, visor, chest lamp/cone) plus behaviour and voice.
 
 
 # ===========================================================================
@@ -488,8 +489,6 @@ func _apply_disguise(info: Dictionary) -> void:
 		_apply_lamp_visual()
 	elif _fallback_suit_mat != null:
 		_fallback_suit_mat.albedo_color = suit
-		if _fallback_label != null:
-			_fallback_label.text = call_name
 
 
 # ===========================================================================

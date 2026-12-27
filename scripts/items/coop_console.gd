@@ -11,8 +11,9 @@ extends Area3D
 ## front = -Z) under `Visuals`, with per-instance emissive overrides for the two sync pads
 ## (`E_Cyan` / `E_Amber`), the `Screen`, the `E_Teal` sync orb and the `E_White` beacon: dim while
 ## offline, brighter when online. Falls back to the primitive pedestal when the art pack (or the
-## model) is unavailable. Collider, labels, accent light, prompt text and holder wiring are
-## identical on both paths.
+## model) is unavailable. Collider, accent light, prompt text and holder wiring are identical on
+## both paths. No world-space floating labels / tags are built: console state is read from the
+## emissive visuals and the HUD prompt (`get_interact_prompt`).
 
 const ACCENT_A := Color(0.25, 0.85, 1.0, 1.0)
 const ACCENT_B := Color(1.0, 0.62, 0.22, 1.0)
@@ -53,6 +54,8 @@ var _screen_mat: StandardMaterial3D = null
 var _strip_mat: StandardMaterial3D = null
 var _beacon_mat: StandardMaterial3D = null
 var _light: OmniLight3D = null
+## (Removed) floating ConsoleLabel / HintLabel tags. Kept as always-null legacy fields so any
+## external caller reading `get("_label")` / `get("_hint_label")` stays null-safe.
 var _label: Label3D = null
 var _hint_label: Label3D = null
 # Art path (all null on the primitive fallback). The five material refs are THIS console's own
@@ -248,40 +251,13 @@ func _build_visuals() -> void:
 	else:
 		_build_primitive_visuals(root)
 
-	# Floating labels (both paths).
-	var accent := ACCENT_A if console_id == 0 else ACCENT_B
-	var accent_bright := accent.lightened(0.25)
-	_label = Label3D.new()
-	_label.name = "ConsoleLabel"
-	_label.text = get_display_name().to_upper()
-	_label.font_size = 60
-	_label.pixel_size = 0.0042
-	_label.modulate = accent_bright.lightened(0.3)
-	_label.outline_size = 16
-	_label.outline_modulate = Color(0.02, 0.03, 0.05, 1.0)
-	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.no_depth_test = true
-	_label.shaded = false
-	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.position = Vector3(0, 2.48, 0)
-	root.add_child(_label)
-
-	_hint_label = Label3D.new()
-	_hint_label.name = "HintLabel"
-	_hint_label.text = "[ E ]  ACTIVATE SYNC"
-	_hint_label.font_size = 30
-	_hint_label.pixel_size = 0.0040
-	_hint_label.modulate = Color(0.82, 0.88, 0.95, 0.92)
-	_hint_label.outline_size = 10
-	_hint_label.outline_modulate = Color(0.02, 0.03, 0.05, 1.0)
-	_hint_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_hint_label.no_depth_test = true
-	_hint_label.shaded = false
-	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hint_label.position = Vector3(0, 2.22, 0)
-	root.add_child(_hint_label)
+	# No floating labels / tags: the terminal is just its 3D visuals + accent light; state shows
+	# through the emissive pads / screen / orb / beacon and the HUD prompt ("Press E — Activate
+	# Console A/B" / "Console A/B — Online").
 
 	# Subtle accent light (A = cyan, B = amber; online = green).
+	var accent := ACCENT_A if console_id == 0 else ACCENT_B
+	var accent_bright := accent.lightened(0.25)
 	_light = OmniLight3D.new()
 	_light.name = "AccentLight"
 	_light.light_color = accent_bright
@@ -422,11 +398,6 @@ func _apply_online_visuals() -> void:
 		_beacon_mat.emission = on_col
 	if _light != null:
 		_light.light_color = on_col.lightened(0.25)
-	if _label != null:
-		_label.text = "%s  ONLINE" % get_display_name().to_upper()
-		_label.modulate = on_col.lightened(0.35)
-	if _hint_label != null:
-		_hint_label.text = "SYNC COMPLETE"
 
 
 func _apply_offline_visuals() -> void:
@@ -446,8 +417,3 @@ func _apply_offline_visuals() -> void:
 		_beacon_mat.emission = _accent
 	if _light != null:
 		_light.light_color = accent_bright
-	if _label != null:
-		_label.text = get_display_name().to_upper()
-		_label.modulate = accent_bright.lightened(0.3)
-	if _hint_label != null:
-		_hint_label.text = "[ E ]  ACTIVATE SYNC"

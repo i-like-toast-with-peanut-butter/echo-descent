@@ -342,12 +342,11 @@ func _test_player_avatar() -> void:
 	av.set_first_person(false)
 	_host.add_child(av)
 	await get_tree().process_frame
-	_check("built at runtime", av.get_child_count() >= 2 and av.get_nameplate_node() != null and av.get_flashlight_node() != null)
-	_check("callsign applied before add", av.get_nameplate_node().text == "Nova")
+	_check("built at runtime", av.get_child_count() >= 1 and av.get_body_node() != null and av.get_flashlight_node() != null)
+	_check("no floating nameplate: callsign is data only (configure before add), no Label3D anywhere on the avatar, get_nameplate_node() null-safe", av.callsign == "Nova" and av.get_nameplate_node() == null and av.get("_nameplate") == null and av.find_children("*", "Label3D", true, false).is_empty(), "callsign=%s nameplate=%s" % [av.callsign, str(av.get_nameplate_node())])
 	_check("visor style halo", av.get_visor_style() == "halo")
 	_check("flashlight on + range", av.get_flashlight_node().visible and is_equal_approx(av.get_flashlight_node().spot_range, 13.5))
 	_check("crouch + radio stored", av.is_crouched() and av.is_alive())
-	_check("nameplate visible while alive", av.get_nameplate_node().visible)
 	# All four visor styles build cleanly and swap at runtime.
 	for style in ["standard", "split", "halo", "veteran"]:
 		av.set_suit_color(Color(0.2, 0.7, 0.5, 1.0), style)
@@ -357,17 +356,17 @@ func _test_player_avatar() -> void:
 	_check("unknown visor falls back to standard", av.get_visor_style() == "standard")
 	# HTML color + visor via configure.
 	av.configure({"name": "Echo-7", "suit_color": "#4488cc", "visor": "veteran"})
-	_check("configure html color + callsign", av.get_nameplate_node().text == "Echo-7" and av.get_visor_style() == "veteran")
+	_check("configure html color + callsign (data only)", av.callsign == "Echo-7" and av.get_visor_style() == "veteran" and av.get_nameplate_node() == null and av.find_children("*", "Label3D", true, false).is_empty())
 	av.set_callsign("Changed")
-	_check("set_callsign", av.get_nameplate_node().text == "Changed")
-	# First-person hiding keeps the node but hides body, nameplate and light.
+	_check("set_callsign updates the data only (no floating label appears)", av.callsign == "Changed" and av.get_nameplate_node() == null and av.find_children("*", "Label3D", true, false).is_empty())
+	# First-person hiding keeps the node but hides body + light.
 	av.set_first_person(true)
-	_check("first person hides nameplate + flashlight", not av.get_nameplate_node().visible and not av.get_flashlight_node().visible and av.is_first_person())
+	_check("first person hides body + flashlight (still no label)", not av.get_body_node().visible and not av.get_flashlight_node().visible and av.is_first_person() and av.find_children("*", "Label3D", true, false).is_empty())
 	av.set_first_person(false)
-	_check("third person shows nameplate + flashlight again", av.get_nameplate_node().visible and av.get_flashlight_node().visible)
+	_check("third person shows body + flashlight again (callsign still label-free)", av.get_flashlight_node().visible and av.callsign == "Changed" and av.find_children("*", "Label3D", true, false).is_empty())
 	# Dead avatars hide everything.
 	av.set_alive(false)
-	_check("dead avatar hidden", not av.get_nameplate_node().visible and not av.get_flashlight_node().visible)
+	_check("dead avatar hidden", not av.visible and not av.get_body_node().visible and not av.get_flashlight_node().visible and av.find_children("*", "Label3D", true, false).is_empty())
 	av.set_alive(true)
 	av.set_flashlight(false)
 	av.set_crouched(false)
@@ -492,7 +491,7 @@ func _check_avatar_first_person_view(al: Script, am: Script) -> void:
 	var arm_r3: Node3D = al.find_part(art3, "operator_arm_r")
 	var arm_l3: Node3D = al.find_part(art3, "operator_arm_l")
 	_check("fp body view: torso, pelvis, legs and left arm stay visible", av3.get_body_node().visible and torso3 != null and torso3.visible and (al.find_part(art3, "operator_pelvis") as Node3D).visible and (al.find_part(art3, "operator_leg_l") as Node3D).visible and (al.find_part(art3, "operator_leg_r") as Node3D).visible and arm_l3 != null and arm_l3.visible)
-	_check("fp body view: helmet + all four visors + nameplate hidden", helmet3 != null and not helmet3.visible and not (al.find_part(art3, "operator_visor_standard") as Node3D).visible and not (al.find_part(art3, "operator_visor_split") as Node3D).visible and not (al.find_part(art3, "operator_visor_halo") as Node3D).visible and not (al.find_part(art3, "operator_visor_veteran") as Node3D).visible and not av3.get_nameplate_node().visible and av3.is_first_person_view() and not av3.is_first_person())
+	_check("fp body view: helmet + all four visors hidden (no nameplate exists on the avatar at all)", helmet3 != null and not helmet3.visible and not (al.find_part(art3, "operator_visor_standard") as Node3D).visible and not (al.find_part(art3, "operator_visor_split") as Node3D).visible and not (al.find_part(art3, "operator_visor_halo") as Node3D).visible and not (al.find_part(art3, "operator_visor_veteran") as Node3D).visible and av3.get_nameplate_node() == null and av3.find_children("*", "Label3D", true, false).is_empty() and av3.is_first_person_view() and not av3.is_first_person())
 	_check("fp body view: body meshes cast no shadows", (al.find_part(art3, "operator_torso") as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and (al.find_part(art3, "operator_leg_l") as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and (al.find_part(art3, "operator_chest_lamp") as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 	var ext_light: SpotLight3D = av3.get_flashlight_node()
 	var ext_lens: Variant = am.find_material(art3, "LampLens")
@@ -546,10 +545,10 @@ func _check_avatar_first_person_view(al: Script, am: Script) -> void:
 	_check("fp body view: active viewmodel hides body right arm, left arm stays", arm_r3 != null and not arm_r3.visible and arm_l3.visible)
 	av3.set_viewmodel_active(false)
 	_check("fp body view: empty slot restores the natural right arm", arm_r3 != null and arm_r3.visible)
-	# Leaving first-person body view restores head, selected visor, nameplate, shadows and light.
+	# Leaving first-person body view restores head, selected visor, shadows and light.
 	av3.set_first_person_view(false)
 	await get_tree().process_frame
-	_check("fp body view off: helmet, selected halo visor, nameplate + shadows restored (external light stays hidden)", helmet3.visible and (al.find_part(art3, "operator_visor_halo") as Node3D).visible and not (al.find_part(art3, "operator_visor_standard") as Node3D).visible and av3.get_nameplate_node().visible and (torso3 as MeshInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and not ext_light.visible)
+	_check("fp body view off: helmet, selected halo visor + shadows restored (external light stays hidden; still no nameplate label)", helmet3.visible and (al.find_part(art3, "operator_visor_halo") as Node3D).visible and not (al.find_part(art3, "operator_visor_standard") as Node3D).visible and av3.get_nameplate_node() == null and av3.find_children("*", "Label3D", true, false).is_empty() and (torso3 as MeshInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and not ext_light.visible)
 	# FP-only trim is reverted for the full-body look: suit colour + pale steel restored, torso scale 1,
 	# lamp back at rest, glow dome hidden.
 	var suit_off3: Variant = am.find_material(art3, "Suit_Base")
@@ -557,7 +556,7 @@ func _check_avatar_first_person_view(al: Script, am: Script) -> void:
 	_check("fp body view off: FP trim reverted (suit colour + GLB steel restored, torso scale 1, lamp at rest, glow dome hidden)", suit_off3 is StandardMaterial3D and _col_close((suit_off3 as StandardMaterial3D).albedo_color, av3.suit_color, 0.02) and steel_off3 is StandardMaterial3D and _col_close((steel_off3 as StandardMaterial3D).albedo_color, fresh_steel_col3, 0.02) and torso3.scale.distance_to(Vector3.ONE) < 0.001 and lamp3.position.distance_to(Vector3(0.0, 1.37, -0.19)) < 0.001 and absf(lamp3.rotation.x) < 0.001 and absf(lamp3.rotation.y) < 0.001 and glow3 != null and not glow3.visible and av3.get_current_lamp_position().distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01, "suit=%s steel=%s scale=%s lamp=%s rot=%.3f" % [str((suit_off3 as StandardMaterial3D).albedo_color if suit_off3 is StandardMaterial3D else Color.BLACK), str((steel_off3 as StandardMaterial3D).albedo_color if steel_off3 is StandardMaterial3D else Color.BLACK), str(torso3.scale), str(lamp3.position), lamp3.rotation.x])
 	# Legacy set_first_person(true) still hides the whole body.
 	av3.set_first_person(true)
-	_check("legacy set_first_person(true) still hides whole body + nameplate + light", not av3.get_body_node().visible and not av3.get_nameplate_node().visible and not ext_light.visible and av3.is_first_person())
+	_check("legacy set_first_person(true) still hides whole body + light", not av3.get_body_node().visible and not ext_light.visible and av3.is_first_person())
 	av3.set_first_person(false)
 	# Death in first-person body view hides the whole avatar.
 	av3.set_first_person_view(true)
@@ -635,7 +634,7 @@ func _test_coop_console() -> void:
 	var has_art: bool = ResourceLoader.exists("res://assets/models/console_coop.glb") or bool(al.has_model("console_coop"))
 	var visuals: Node3D = con.get_node_or_null("Visuals") as Node3D
 	var shape_node: CollisionShape3D = con.get_node_or_null("InteractShape") as CollisionShape3D
-	_check("art swap keeps the layer-2 interact collider (1.3 x 1.9 x 1.0 at y 0.95) and the floating labels", shape_node != null and shape_node.shape is BoxShape3D and (shape_node.shape as BoxShape3D).size.distance_to(Vector3(1.3, 1.9, 1.0)) < 0.001 and shape_node.position.distance_to(Vector3(0.0, 0.95, 0.0)) < 0.001 and visuals != null and visuals.get_node_or_null("ConsoleLabel") is Label3D and visuals.get_node_or_null("HintLabel") is Label3D)
+	_check("art swap keeps the layer-2 interact collider (1.3 x 1.9 x 1.0 at y 0.95); NO floating labels / Label3D tags on the console (ConsoleLabel + HintLabel removed, legacy fields null)", shape_node != null and shape_node.shape is BoxShape3D and (shape_node.shape as BoxShape3D).size.distance_to(Vector3(1.3, 1.9, 1.0)) < 0.001 and shape_node.position.distance_to(Vector3(0.0, 0.95, 0.0)) < 0.001 and visuals != null and visuals.get_node_or_null("ConsoleLabel") == null and visuals.get_node_or_null("HintLabel") == null and con.get("_label") == null and con.get("_hint_label") == null and con.find_children("*", "Label3D", true, false).is_empty())
 	_check("CoopConsole uses the console_coop GLB when available (art root under Visuals)", con.is_using_art_model() == has_art, "art=%s has_asset=%s" % [str(con.is_using_art_model()), str(has_art)])
 	if con.is_using_art_model():
 		var art_root: Node3D = con.get_art_root()
@@ -682,7 +681,7 @@ func _test_coop_console() -> void:
 			if m2 == null or m2.emission_energy_multiplier < 1.2 - 0.0001 or m2.emission_energy_multiplier > 1.6 + 0.0001:
 				all_on_bright = false
 		_check("art console ONLINE: all emissives brighter (1.2-1.6); both pads synced green", all_on_bright and _col_close(pad_a.emission, CoopConsole.ACCENT_ONLINE, 0.02) and _col_close(pad_b.emission, CoopConsole.ACCENT_ONLINE, 0.02) and pad_a.emission_energy_multiplier >= 1.2 and pad_a.emission_energy_multiplier <= 1.6 and pad_b.emission_energy_multiplier >= 1.2 and pad_b.emission_energy_multiplier <= 1.6, "a=%.2f b=%.2f scr=%.2f" % [pad_a.emission_energy_multiplier, pad_b.emission_energy_multiplier, (em.get("screen") as StandardMaterial3D).emission_energy_multiplier])
-		_check("online state changes prompt + labels; subtle green accent light", con.get_interact_prompt(null).find("Online") != -1 and (visuals.get_node("ConsoleLabel") as Label3D).text == "CONSOLE B  ONLINE" and (visuals.get_node("HintLabel") as Label3D).text == "SYNC COMPLETE" and _col_close(off_light.light_color, CoopConsole.ACCENT_ONLINE.lightened(0.25), 0.05) and off_light.light_energy >= 0.3 and off_light.light_energy <= 0.7)
+		_check("online state changes the prompt + visuals (no floating labels); subtle green accent light, still zero Label3D tags", con.get_interact_prompt(null).find("Online") != -1 and con.online and con.find_children("*", "Label3D", true, false).is_empty() and con.get("_label") == null and con.get("_hint_label") == null and _col_close(off_light.light_color, CoopConsole.ACCENT_ONLINE.lightened(0.25), 0.05) and off_light.light_energy >= 0.3 and off_light.light_energy <= 0.7)
 		# Per-instance isolation: a second console keeps its own materials / state, the pristine
 		# template is untouched (no global shared mutations).
 		var con_other := CoopConsole.new()
@@ -709,7 +708,7 @@ func _test_coop_console() -> void:
 		# Back offline: dim accents again, labels/prompt revert.
 		con.set_online(false)
 		await get_tree().process_frame
-		_check("art console OFFLINE again: pads dim in accent colours, prompt/labels revert", _col_close(pad_a.emission, CoopConsole.ACCENT_A, 0.02) and _col_close(pad_b.emission, CoopConsole.ACCENT_B, 0.02) and pad_a.emission_energy_multiplier < 0.6 + 0.0001 and pad_b.emission_energy_multiplier < 0.6 + 0.0001 and con.get_interact_prompt(null).find("Activate Console B") != -1 and (visuals.get_node("ConsoleLabel") as Label3D).text == "CONSOLE B" and (visuals.get_node("HintLabel") as Label3D).text.find("ACTIVATE SYNC") != -1)
+		_check("art console OFFLINE again: pads dim in accent colours, prompt reverts, no floating labels ever created", _col_close(pad_a.emission, CoopConsole.ACCENT_A, 0.02) and _col_close(pad_b.emission, CoopConsole.ACCENT_B, 0.02) and pad_a.emission_energy_multiplier < 0.6 + 0.0001 and pad_b.emission_energy_multiplier < 0.6 + 0.0001 and con.get_interact_prompt(null).find("Activate Console B") != -1 and con.find_children("*", "Label3D", true, false).is_empty() and con.get("_label") == null and con.get("_hint_label") == null)
 		con_other.queue_free()
 	con.setup(0, holder)
 	_check("console_id 0 -> Console A", con.get_display_name() == "Console A")
@@ -744,14 +743,14 @@ func _check_coop_console_primitive_fallback() -> void:
 	await get_tree().process_frame
 	var visuals: Node3D = con.get_node_or_null("Visuals") as Node3D
 	var em: Dictionary = con.call("get_art_emissive_materials") as Dictionary
-	_check("primitive fallback console: art path inactive, pedestal/deck/screen/beacon meshes built", not bool(con.call("is_using_art_model")) and con.call("get_art_root") == null and visuals != null and visuals.get_node_or_null("Pedestal") != null and visuals.get_node_or_null("LeftPad") != null and visuals.get_node_or_null("Screen") != null and visuals.get_node_or_null("BeaconDome") != null and visuals.get_node_or_null("ConsoleLabel") is Label3D and visuals.get_node_or_null("HintLabel") is Label3D and visuals.get_node_or_null("AccentLight") is OmniLight3D, "art=%s" % str(con.call("is_using_art_model")))
+	_check("primitive fallback console: art path inactive, pedestal/deck/screen/beacon meshes built, accent light kept, NO floating labels (ConsoleLabel/HintLabel removed)", not bool(con.call("is_using_art_model")) and con.call("get_art_root") == null and visuals != null and visuals.get_node_or_null("Pedestal") != null and visuals.get_node_or_null("LeftPad") != null and visuals.get_node_or_null("Screen") != null and visuals.get_node_or_null("BeaconDome") != null and visuals.get_node_or_null("ConsoleLabel") == null and visuals.get_node_or_null("HintLabel") == null and con.find_children("*", "Label3D", true, false).is_empty() and con.get("_label") == null and con.get("_hint_label") == null and visuals.get_node_or_null("AccentLight") is OmniLight3D, "art=%s" % str(con.call("is_using_art_model")))
 	_check("primitive fallback console: layer-2 collider + groups kept", con.collision_layer == 2 and con.is_in_group("interactables") and con.is_in_group("coop_consoles") and con.get_node_or_null("InteractShape") != null)
 	_check("primitive fallback console: prompt + holder wiring intact, no art emissive refs", str(con.call("get_interact_prompt", null)).find("Activate Console B") != -1 and em.get("pad_a") == null and em.get("screen") == null and em.get("orb") == null)
 	con.call("interact", null)
 	_check("primitive fallback console: interact forwards to holder", holder.calls.size() == 1 and int(holder.calls[0].get("console_id", -1)) == 1)
 	con.call("set_online", true)
 	await get_tree().process_frame
-	_check("primitive fallback console: online prompt + hint label", str(con.call("get_interact_prompt", null)).find("Online") != -1 and (visuals.get_node("HintLabel") as Label3D).text == "SYNC COMPLETE" and (visuals.get_node("ConsoleLabel") as Label3D).text == "CONSOLE B  ONLINE")
+	_check("primitive fallback console: online prompt ('Online') + NO floating hint/console labels (Label3D removed, legacy label fields null)", str(con.call("get_interact_prompt", null)).find("Online") != -1 and con.find_children("*", "Label3D", true, false).is_empty() and con.get("_label") == null and con.get("_hint_label") == null and visuals.get_node_or_null("ConsoleLabel") == null and visuals.get_node_or_null("HintLabel") == null)
 	con.queue_free()
 	holder.queue_free()
 	await get_tree().process_frame
@@ -919,7 +918,7 @@ func _test_world_item() -> void:
 	await get_tree().physics_frame
 	_check("set_spawn_velocity keeps name and node; the item stays put on the ground (no arc / bob)", is_instance_valid(pack) and pack.get_item_id() == "battery_pack" and pack.get_count() == 2 and absf(pack._visual_root.position.length()) < 0.0001)
 	# Art pack pickup model (item_battery_pack GLB) inside the static rest-pose container; the old
-	# floating primitive icon + halo ring are gone, and the label is a near-only nameplate.
+	# floating primitive icon, halo ring AND floating name label are all gone.
 	var pack_art: Node3D = pack.get_art_model()
 	var pose_root: Node = pack.get("_pose_root")
 	if pack.is_using_art_model() and pack_art != null:
@@ -927,10 +926,9 @@ func _test_world_item() -> void:
 		var rest: Dictionary = pack.get_rest_pose()
 		var rest_rot: Vector3 = rest.get("rot", Vector3.ZERO) as Vector3
 		_check("art pickup: rest pose applied (battery pack laid flat: rotated 90 deg about X + yaw, scaled to a <= 0.5 m ground footprint, lowest vertex resting on the node origin plane)", absf(pack_art.rotation.x - deg_to_rad(rest_rot.x)) < 0.001 and absf(pack_art.rotation.y - deg_to_rad(rest_rot.y)) < 0.001 and pack_art.scale.x > 0.9 and pack_art.scale.x <= 2.2 and absf(pack.get_visual_world_aabb().position.y - pack.global_position.y) < 0.01 and pack.get_visual_world_aabb().size.y <= 0.24, "rot=%s scale=%.2f bottom=%.3f node_y=%.3f" % [str(pack_art.rotation), pack_art.scale.x, pack.get_visual_world_aabb().position.y, pack.global_position.y])
-		var pack_label: Label3D = pack.get("_label")
-		_check("art pickup: label kept (near-only visibility consistent with its fade alpha: the test player stands 0.3 m away -> shown) + layer-2 low ground collider", pack_label != null and pack_label.text.find("Battery Pack") != -1 and pack.collision_layer == 2 and pack.get("_shape") != null and pack.get("_visual_root") != null and pack.is_label_visible() and is_equal_approx(pack.get_label_alpha(), 1.0) and (pack.get("_shape") is CollisionShape3D) and ((pack.get("_shape") as CollisionShape3D).shape is CylinderShape3D) and (pack.get("_shape") as CollisionShape3D).position.y < 0.45)
+		_check("art pickup: NO floating label (ItemLabel removed, _label null, zero Label3D on the item, legacy alpha API 0/hidden) + layer-2 low ground collider + HUD prompt names the item", pack.get("_label") == null and pack.find_children("*", "Label3D", true, false).is_empty() and pack.find_child("ItemLabel", true, false) == null and not pack.is_label_visible() and is_equal_approx(pack.get_label_alpha(), 0.0) and pack.collision_layer == 2 and pack.get("_shape") != null and pack.get("_visual_root") != null and (pack.get("_shape") is CollisionShape3D) and ((pack.get("_shape") as CollisionShape3D).shape is CylinderShape3D) and (pack.get("_shape") as CollisionShape3D).position.y < 0.45 and pack.get_interact_prompt(player) == "(E) Pick up Battery Pack x2", "prompt='%s'" % pack.get_interact_prompt(player))
 	else:
-		_check("primitive pickup icon used when art model is unavailable (resting on the ground, no halo / light)", pack.get_art_model() == null and pack.find_child("GlowRing", true, false) == null and pack.find_children("*", "Light3D", true, false).is_empty() and (pose_root as Node).get_node_or_null("FallbackCube") == null)
+		_check("primitive pickup icon used when art model is unavailable (resting on the ground, no halo / light / floating label)", pack.get_art_model() == null and pack.find_child("GlowRing", true, false) == null and pack.find_children("*", "Light3D", true, false).is_empty() and (pose_root as Node).get_node_or_null("FallbackCube") == null and pack.get("_label") == null and pack.find_children("*", "Label3D", true, false).is_empty())
 	# Network helpers: pickup-denied notification + idempotent replicated removal.
 	if has_node("/root/GameSession"):
 		var notes: Array = []
@@ -1085,7 +1083,6 @@ func _test_world_item_ground_rest() -> void:
 			"item_xf": it.global_transform,
 			"pose_xf": it._pose_root.transform,
 			"model_xf": it._art_model.transform if it._art_model != null else Transform3D.IDENTITY,
-			"label_pos": it._label.position,
 		})
 	var moved := ""
 	for f in 60:
@@ -1095,62 +1092,41 @@ func _test_world_item_ground_rest() -> void:
 	for i in rests.size():
 		var it2: WorldItem = rests[i] as WorldItem
 		var sn: Dictionary = snaps[i]
-		if not it2.global_transform.is_equal_approx(sn["item_xf"] as Transform3D) or not it2._pose_root.transform.is_equal_approx(sn["pose_xf"] as Transform3D) or not it2._label.position.is_equal_approx(sn["label_pos"] as Vector3):
-			moved += "%s node/pose/label moved; " % it2.item_id
+		if not it2.global_transform.is_equal_approx(sn["item_xf"] as Transform3D) or not it2._pose_root.transform.is_equal_approx(sn["pose_xf"] as Transform3D):
+			moved += "%s node/pose moved; " % it2.item_id
 		if it2._art_model != null and not it2._art_model.transform.is_equal_approx(sn["model_xf"] as Transform3D):
 			moved += "%s model animating; " % it2.item_id
-	_check("items stay perfectly still for 60 frames after settling (no bob, no spin, no idle rotation: node, rest pose, model and label transforms unchanged)", moved == "", moved)
+	_check("items stay perfectly still for 60 frames after settling (no bob, no spin, no idle rotation: node, rest pose and model transforms unchanged)", moved == "", moved)
 
-	# --- Near-only name label: hidden from across the room, fades in only when close ---
-	var lab_item: WorldItem = rests[1] as WorldItem   # battery_pack
-	var lab: Label3D = lab_item.get("_label") as Label3D
-	var player := _make_local_player(1, Vector3(lab_item.global_position.x + 6.0, 0.0, lab_item.global_position.z + 4.0))
+	# --- No floating labels: world items never show a floating label at any distance ---
+	var near_item: WorldItem = rests[1] as WorldItem   # battery_pack
+	var player := _make_local_player(1, Vector3(near_item.global_position.x + 6.0, 0.0, near_item.global_position.z + 4.0))
 	await get_tree().process_frame
 	await get_tree().physics_frame
 	for f in 4:
 		await get_tree().process_frame
-	_check("near-only label: hidden at >6 m straight-line from the local player (no always-on room nameplate)", lab != null and not lab.visible and not lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 0.0), "visible=%s alpha=%.2f" % [str(lab.visible if lab != null else true), lab_item.get_label_alpha()])
-	player.global_position = Vector3(lab_item.global_position.x + 2.0, 0.0, lab_item.global_position.z)
-	for f in 4:
-		await get_tree().process_frame
-	_check("near-only label: visible at 2 m (alpha 1.0), small label just above the floor item, text = item name", lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 1.0) and lab.visible and lab.modulate.a > 0.99 and lab.text.find("Battery Pack") != -1 and lab.position.y > 0.1 and lab.position.y <= 0.35 and lab.font_size <= 36, "alpha=%.2f y=%.2f size=%d text='%s'" % [lab_item.get_label_alpha(), lab.position.y, lab.font_size, lab.text])
-	player.global_position = Vector3(lab_item.global_position.x + 2.4, 0.0, lab_item.global_position.z)
-	for f in 4:
-		await get_tree().process_frame
-	var alpha_24: float = lab_item.get_label_alpha()
-	player.global_position = Vector3(lab_item.global_position.x + 2.7, 0.0, lab_item.global_position.z)
-	for f in 4:
-		await get_tree().process_frame
-	var alpha_27: float = lab_item.get_label_alpha()
-	_check("near-only label fades with distance: alpha 1.0 at 2.4 m, partial (~0.55) at 2.7 m, monotonically lower", is_equal_approx(alpha_24, 1.0) and alpha_27 > 0.2 and alpha_27 < 0.85 and lab.modulate.a < 0.9 and lab.visible, "a2.4=%.2f a2.7=%.2f mod=%.2f" % [alpha_24, alpha_27, lab.modulate.a])
-	player.global_position = Vector3(lab_item.global_position.x + 3.2, 0.0, lab_item.global_position.z)
-	for f in 4:
-		await get_tree().process_frame
-	_check("near-only label: hidden again at 3.2 m (beyond the ~3 m hide distance)", not lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 0.0) and not lab.visible, "alpha=%.2f" % lab_item.get_label_alpha())
-	# Far-away items stay unlabelled even while the player is next to a different item.
-	player.global_position = Vector3(lab_item.global_position.x + 2.0, 0.0, lab_item.global_position.z)
-	for f in 4:
-		await get_tree().process_frame
-	var any_far_label := false
+	var any_label_node := false
+	var label_api_ok := true
 	for it_v in rests:
 		var it: WorldItem = it_v as WorldItem
-		if it == lab_item:
-			continue
-		if it.global_position.distance_to(player.global_position) > 3.2 and it.is_label_visible():
-			any_far_label = true
-	_check("near-only label is per item: standing at one item shows only its own label, far items stay hidden", lab_item.is_label_visible() and not any_far_label)
-	# Dead local player: nobody to read labels -> hidden.
+		if it.get("_label") != null or not it.find_children("*", "Label3D", true, false).is_empty() or it.find_child("ItemLabel", true, false) != null:
+			any_label_node = true
+		if it.is_label_visible() or not is_equal_approx(it.get_label_alpha(), 0.0):
+			label_api_ok = false
+	_check("no floating item labels: none of the 8 items has an ItemLabel / any Label3D node (legacy _label is null, label API is a no-op: visible=false, alpha 0)", not any_label_node and label_api_ok)
+	# Walk the player right up to an item: still no label appears (only the HUD prompt when aimed at).
+	player.global_position = Vector3(near_item.global_position.x + 2.0, 0.0, near_item.global_position.z)
+	for f in 6:
+		await get_tree().process_frame
+	_check("standing 2 m from the item adds no label (no near-only label, no replacement billboard, no label polling)", near_item.get("_label") == null and near_item.find_children("*", "Label3D", true, false).is_empty() and near_item.find_child("ItemLabel", true, false) == null and not near_item.is_label_visible() and is_equal_approx(near_item.get_label_alpha(), 0.0) and near_item.get_visual_world_aabb().size.y <= 0.45, "label=%s" % str(near_item.get("_label")))
 	player._apply_damage_local(9999.0, "Ground Rest Test")
 	await get_tree().process_frame
-	for f in 3:
-		await get_tree().process_frame
-	_check("near-only label: hidden while the local player is dead", not lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 0.0))
 	player.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
 	await get_tree().process_frame
 	await get_tree().physics_frame
 	for f in 3:
 		await get_tree().process_frame
-	_check("near-only label: comes back when the player is restored next to the item", lab_item.is_label_visible() and is_equal_approx(lab_item.get_label_alpha(), 1.0))
+	_check("items remain label-free after the local player dies and is restored (no label re-appears)", near_item.get("_label") == null and near_item.find_children("*", "Label3D", true, false).is_empty() and not near_item.is_label_visible() and is_equal_approx(near_item.get_label_alpha(), 0.0))
 
 	# Free the 8 rest items; keep floor/ledge for the pickup checks.
 	for it_v in rests:
@@ -1329,10 +1305,9 @@ func _test_world_item_ground_rest() -> void:
 		_check("primitive fallback icons add no glow: no emissive materials, no GlowRing, no Light3D", fb_emission_ok)
 		var fb_label_ok := true
 		for it_v in fb_items:
-			var l: Label3D = (it_v as Node).get("_label") as Label3D
-			if l == null or l.visible or l.position.y > 0.35:
+			if (it_v as Node).get("_label") != null or not (it_v as Node).find_children("*", "Label3D", true, false).is_empty() or (it_v as Node).find_child("ItemLabel", true, false) != null or bool(it_v.call("is_label_visible")) or not is_equal_approx(float(it_v.call("get_label_alpha")), 0.0):
 				fb_label_ok = false
-		_check("primitive fallback icons also have hidden near-only labels (hidden while no local player is nearby)", fb_label_ok)
+		_check("primitive fallback icons have NO floating labels either (no Label3D / ItemLabel node, legacy label API is a no-op)", fb_label_ok)
 		for it_v in fb_items:
 			(it_v as Node).queue_free()
 		await get_tree().process_frame
@@ -1413,7 +1388,7 @@ func _test_player_controller_local() -> void:
 			var vnode: Node3D = art_l.find_part(l_art, str(vn))
 			if vnode != null and vnode.visible:
 				l_visors_hidden = false
-		_check("local fp body: torso/legs visible, helmet + visors + nameplate hidden", l_torso != null and l_torso.visible and l_helm != null and not l_helm.visible and l_visors_hidden and not p.avatar.get_nameplate_node().visible and (art_l.find_part(l_art, "operator_leg_l") as Node3D).visible)
+		_check("local fp body: torso/legs visible, helmet + visors hidden, avatar carries no nameplate label at all", l_torso != null and l_torso.visible and l_helm != null and not l_helm.visible and l_visors_hidden and p.avatar.get_nameplate_node() == null and p.avatar.find_children("*", "Label3D", true, false).is_empty() and (art_l.find_part(l_art, "operator_leg_l") as Node3D).visible)
 		_check("local fp body: body on render layer 2, no body shadows in first person", int((l_torso as MeshInstance3D).layers) == 2 and int((art_l.find_part(l_art, "operator_leg_l") as MeshInstance3D).layers) == 2 and (l_torso as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
 		_check("local fp body: chest lamp is on the visible body", art_l.find_part(l_art, "operator_chest_lamp") != null and (art_l.find_part(l_art, "operator_chest_lamp") as Node3D).visible)
 		# FP trim from the Art review: darker worn torso palette, narrower chest, lamp stood off with a
@@ -1606,7 +1581,7 @@ func _test_player_controller_remote() -> void:
 	await get_tree().physics_frame
 	_check("proxy groups + layer 0 / mask 0", r.is_in_group("players") and not r.is_in_group("local_player") and r.collision_layer == 0 and r.collision_mask == 0)
 	_check("proxy has avatar, no camera/inventory", r.avatar != null and r.avatar.is_inside_tree() and r.camera == null and r.inventory == null and r.flashlight == null)
-	_check("avatar configured from info", r.avatar.get_nameplate_node().text == "Remote Pal" and r.avatar.get_visor_style() == "veteran")
+	_check("avatar configured from info (callsign data only, NO floating nameplate / Label3D)", r.avatar.callsign == "Remote Pal" and r.avatar.get_visor_style() == "veteran" and r.avatar.get_nameplate_node() == null and r.avatar.find_children("*", "Label3D", true, false).is_empty())
 	_check("avatar is full third-person", not r.avatar.is_first_person())
 
 	var flags: int = PlayerController.FLAG_ALIVE | PlayerController.FLAG_CROUCH | PlayerController.FLAG_FLASHLIGHT | PlayerController.FLAG_RADIO
@@ -1615,7 +1590,7 @@ func _test_player_controller_remote() -> void:
 	_check("flags applied to proxy", r.alive and r.crouched and r.flashlight_on and r.radio_active)
 	_check("ratios -> health/battery", is_equal_approx(r.health, r.max_health * 0.8) and is_equal_approx(r.flashlight_battery, r.max_battery * 0.5))
 	_check("hallucination timer from state", absf(r.hallucination_time - 2.0) < 0.5)
-	_check("avatar reflects state", r.avatar.is_crouched() and r.avatar.is_flashlight_on() and r.avatar.get_flashlight_node().visible and r.avatar.get_nameplate_node().visible)
+	_check("avatar reflects state (and still no floating nameplate)", r.avatar.is_crouched() and r.avatar.is_flashlight_on() and r.avatar.get_flashlight_node().visible and r.avatar.visible and r.avatar.get_nameplate_node() == null and r.avatar.find_children("*", "Label3D", true, false).is_empty())
 	# Remote / Mimic copies: the chest-mounted light sits at the operator's chest lamp lens.
 	var r_light: SpotLight3D = r.avatar.get_flashlight_node()
 	_check("proxy avatar light is at the chest lamp lens (flush chest lamp on the robot model)", r_light.get_parent() == r.avatar.get_body_node() and r.avatar.get_lamp_source() == "operator_chest_lamp" and r_light.position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01, "%s @ %s" % [r.avatar.get_lamp_source(), str(r_light.position)])
@@ -1635,7 +1610,7 @@ func _test_player_controller_remote() -> void:
 	r.avatar.set_first_person(false)
 	r.avatar.set_flashlight(true, 12.0)
 	await get_tree().process_frame
-	_check("mimic-style copy: chest light at lens, full body + nameplate visible", r_light.visible and r_light.get_parent() == r.avatar.get_body_node() and r_light.position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01 and r.avatar.get_body_node().visible and r.avatar.get_nameplate_node().text == "Ghost" and is_equal_approx(r_light.spot_range, 12.0))
+	_check("mimic-style copy: chest light at lens, full body visible, callsign data only (NO floating nameplate / Label3D)", r_light.visible and r_light.get_parent() == r.avatar.get_body_node() and r_light.position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01 and r.avatar.get_body_node().visible and r.avatar.callsign == "Ghost" and r.avatar.get_nameplate_node() == null and r.avatar.find_children("*", "Label3D", true, false).is_empty() and is_equal_approx(r_light.spot_range, 12.0))
 	# Restore the proxy state for the remaining checks (flashlight on, ratios 0.8 / 0.5).
 	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.6, 0.15, flags, 0.8, 0.5, 2.0)
 	# Next state moves target; interpolation approaches it over frames.
@@ -1646,7 +1621,7 @@ func _test_player_controller_remote() -> void:
 	_check("proxy interpolates toward target", r.global_position.x > 3.05 and r.global_position.x <= 4.001 and absf(r.global_position.z - 4.0) < 0.01, str(r.global_position))
 	# Dead state hides avatar.
 	r.apply_remote_state(2, Vector3(4.0, 0.0, 4.0), 0.6, 0.15, 0, 0.0, 0.0, 0.0)
-	_check("dead proxy hidden", not r.alive and not r.avatar.get_nameplate_node().visible and not r.avatar.get_flashlight_node().visible and not r.flashlight_on and not r.radio_active)
+	_check("dead proxy hidden", not r.alive and not r.avatar.visible and not r.avatar.get_body_node().visible and not r.avatar.get_flashlight_node().visible and not r.flashlight_on and not r.radio_active and r.avatar.get_nameplate_node() == null)
 	# Mismatched peer id RPC payloads are ignored.
 	r.alive = true
 	r._rpc_apply_remote_state(99, Vector3(9.0, 0.0, 9.0), 0.0, 0.0, PlayerController.FLAG_ALIVE, 1.0, 1.0, 0.0)
@@ -1662,7 +1637,7 @@ func _test_player_controller_remote() -> void:
 	_check("flashlight off when battery ratio is 0", r.alive and r.crouched and r.radio_active and not r.flashlight_on and not r.avatar.get_flashlight_node().visible and is_equal_approx(r.flashlight_battery, 0.0))
 	# Sprint flag is reflected on the proxy.
 	r.apply_remote_state(2, Vector3(4.0, 0.0, 4.0), 0.6, 0.15, PlayerController.FLAG_ALIVE | PlayerController.FLAG_SPRINT, 1.0, 1.0, 0.0)
-	_check("sprint flag applied", r.sprinting and not r.crouched and not r.flashlight_on and r.alive and r.avatar.get_nameplate_node().visible)
+	_check("sprint flag applied", r.sprinting and not r.crouched and not r.flashlight_on and r.alive and r.avatar.visible and r.avatar.get_body_node().visible and r.avatar.get_nameplate_node() == null)
 	# Host-only submit handler is inert on a non-host node, and proxies are not scene-ready.
 	r._rpc_submit_state(Vector3(7.0, 0.0, 7.0), 0.0, 0.0, PlayerController.FLAG_ALIVE, 0.5, 0.5, 0.0)
 	_check("_rpc_submit_state inert when not hosting", r.global_position.distance_to(Vector3(7.0, 0.0, 7.0)) > 1.0)
@@ -2396,7 +2371,7 @@ func _test_scene_transition_fp_restore() -> void:
 	await get_tree().physics_frame
 	await get_tree().process_frame
 	_check("new scene player: alive, health/battery restored, flashlight starts OFF", b.alive and is_equal_approx(b.health, 70.0) and is_equal_approx(b.flashlight_battery, 55.0) and not b.flashlight_on and not b.flashlight.visible)
-	_check("transition: FP body view rebuilt (torso/pelvis/legs visible, helmet + visors + nameplate hidden)", b.avatar != null and b.avatar.is_inside_tree() and b.avatar.is_first_person_view() and not b.avatar.is_first_person() and b.avatar.get_body_node().visible and not b.avatar.get_nameplate_node().visible)
+	_check("transition: FP body view rebuilt (torso/pelvis/legs visible, helmet + visors hidden, no nameplate label exists)", b.avatar != null and b.avatar.is_inside_tree() and b.avatar.is_first_person_view() and not b.avatar.is_first_person() and b.avatar.get_body_node().visible and b.avatar.get_nameplate_node() == null and b.avatar.find_children("*", "Label3D", true, false).is_empty())
 	if b.avatar.is_using_art_model():
 		var l_art: Node3D = b.avatar.get_art_root()
 		var l_torso: Node3D = l_art.get_node_or_null("operator_torso") as Node3D
@@ -2476,7 +2451,7 @@ func _test_chassis_variants() -> void:
 		var lamp_lens: Vector3 = av.get_lamp_lens_position()
 		var lnode: SpotLight3D = av.get_flashlight_node()
 		_check("chassis '%s': loads %s (model tri count %d matches the variant GLB, all 13 parts present), chassis/model getters report it" % [key, want_id, want_tris], want_id == str(al.operator_model_id(key)) and av.get_chassis() == key and av.get_art_model_id() == want_id and av.is_using_art_model() and art != null and got_tris - dome_tris == want_tris and want_tris > 1000 and parts_ok, "tris=%d dome=%d want=%d id=%s parts=%s" % [got_tris, dome_tris, want_tris, av.get_art_model_id(), str(parts_ok)])
-		_check("chassis '%s': suit tint + visor selection applied on the variant, nameplate set, chest lamp at Art's flush lens (0, 1.37, -0.225)" % key, sb is StandardMaterial3D and (sb as StandardMaterial3D).albedo_color.is_equal_approx(suit) and (al.find_part(art, "operator_visor_veteran") as Node3D).visible and not (al.find_part(art, "operator_visor_standard") as Node3D).visible and av.get_nameplate_node().text == "BOT-" + key.to_upper() and av.get_lamp_source() == "operator_chest_lamp" and lamp_lens.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01 and lamp_lens.distance_to(al.CHEST_LAMP_LENS_REST_LOCAL as Vector3) < 0.001 and lnode != null and lnode.get_parent() == av.get_body_node() and lnode.position.distance_to(lamp_lens) < 0.001, "suit=%s lens=%s" % [str((sb as StandardMaterial3D).albedo_color if sb is StandardMaterial3D else Color.BLACK), str(lamp_lens)])
+		_check("chassis '%s': suit tint + visor selection applied on the variant, callsign data set (no floating nameplate), chest lamp at Art's flush lens (0, 1.37, -0.225)" % key, sb is StandardMaterial3D and (sb as StandardMaterial3D).albedo_color.is_equal_approx(suit) and (al.find_part(art, "operator_visor_veteran") as Node3D).visible and not (al.find_part(art, "operator_visor_standard") as Node3D).visible and av.callsign == "BOT-" + key.to_upper() and av.get_nameplate_node() == null and av.find_children("*", "Label3D", true, false).is_empty() and av.get_lamp_source() == "operator_chest_lamp" and lamp_lens.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01 and lamp_lens.distance_to(al.CHEST_LAMP_LENS_REST_LOCAL as Vector3) < 0.001 and lnode != null and lnode.get_parent() == av.get_body_node() and lnode.position.distance_to(lamp_lens) < 0.001, "suit=%s lens=%s callsign=%s" % [str((sb as StandardMaterial3D).albedo_color if sb is StandardMaterial3D else Color.BLACK), str(lamp_lens), av.callsign])
 		av.queue_free()
 		await get_tree().process_frame
 	_check("variant GLBs are distinct models (bulwark / searcher triangle counts differ from recon)", (not bool(avail.get("bulwark", false)) or int(seen_tris.get("bulwark", -1)) != int(seen_tris.get("recon", -2))) and (not bool(avail.get("searcher", false)) or int(seen_tris.get("searcher", -1)) != int(seen_tris.get("recon", -2))), str(seen_tris))
@@ -2512,7 +2487,7 @@ func _test_chassis_variants() -> void:
 	var cyan1: Variant = am.find_material(art1, "E_Cyan")
 	var helm1: Node3D = al.find_part(art1, "operator_helmet")
 	_check("live set_chassis('%s', colour, visor): new GLB loaded (%s), only one visual root remains under Body, old root freed, light node reused" % [target_key, av.get_art_model_id()], switched == (target_key != "recon") and av.get_chassis() == target_key and av.get_art_model_id() == str(variant_ids[target_key]) and art1 != null and art1 != root0 and not is_instance_valid(root0) and body_visuals == 1 and light0 == av.get_flashlight_node() and light0.get_parent() == av.get_body_node(), "switched=%s id=%s visuals=%d" % [str(switched), av.get_art_model_id(), body_visuals])
-	_check("live switch keeps state: new suit tint + split visor, flashlight still on at 11 m at the lens, radio LED TX, crouched lean + pitch applied, callsign kept", sb1 is StandardMaterial3D and (sb1 as StandardMaterial3D).albedo_color.is_equal_approx(new_suit) and (al.find_part(art1, "operator_visor_split") as Node3D).visible and not (al.find_part(art1, "operator_visor_halo") as Node3D).visible and light0.visible and is_equal_approx(light0.spot_range, 11.0) and light0.position.distance_to(av.get_lamp_lens_position()) < 0.001 and cyan1 is StandardMaterial3D and absf((cyan1 as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05 and absf(av.get_body_node().position.y + PlayerAvatar.CROUCH_DROP) < 0.001 and absf(av.get_body_node().rotation.x - deg_to_rad(-11.0)) < 0.01 and helm1 != null and absf(helm1.rotation.x - 0.18) < 0.01 and av.get_nameplate_node().text == "Switcher" and av.is_alive(), "light=%s range=%.1f" % [str(light0.visible), light0.spot_range])
+	_check("live switch keeps state: new suit tint + split visor, flashlight still on at 11 m at the lens, radio LED TX, crouched lean + pitch applied, callsign kept", sb1 is StandardMaterial3D and (sb1 as StandardMaterial3D).albedo_color.is_equal_approx(new_suit) and (al.find_part(art1, "operator_visor_split") as Node3D).visible and not (al.find_part(art1, "operator_visor_halo") as Node3D).visible and light0.visible and is_equal_approx(light0.spot_range, 11.0) and light0.position.distance_to(av.get_lamp_lens_position()) < 0.001 and cyan1 is StandardMaterial3D and absf((cyan1 as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05 and absf(av.get_body_node().position.y + PlayerAvatar.CROUCH_DROP) < 0.001 and absf(av.get_body_node().rotation.x - deg_to_rad(-11.0)) < 0.01 and helm1 != null and absf(helm1.rotation.x - 0.18) < 0.01 and av.callsign == "Switcher" and av.get_nameplate_node() == null and av.find_children("*", "Label3D", true, false).is_empty() and av.is_alive(), "light=%s range=%.1f" % [str(light0.visible), light0.spot_range])
 	# Same chassis again with a new colour only: no rebuild, tint re-applied.
 	var root1: Node3D = av.get_art_root()
 	var same_switch: bool = av.set_chassis(target_key, Color(0.6, 0.5, 0.2, 1.0), "")
@@ -2561,7 +2536,7 @@ func _test_chassis_variants() -> void:
 	_host.add_child(mc)
 	await get_tree().process_frame
 	var mart: Node3D = mc.get_art_root()
-	_check("Mimic-style configure(info) without chassis: falls back to recon robot, full-body visible, chest lamp at the flush lens", mc.get_chassis() == "recon" and mc.get_art_model_id() == "operator_body" and mc.get_body_node().visible and mc.get_nameplate_node().visible and mc.get_lamp_lens_position().distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01 and mc.get_flashlight_node().position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.001 and mart != null)
+	_check("Mimic-style configure(info) without chassis: falls back to recon robot, full-body visible, chest lamp at the flush lens, NO floating nameplate / Label3D", mc.get_chassis() == "recon" and mc.get_art_model_id() == "operator_body" and mc.get_body_node().visible and mc.visible and mc.get_nameplate_node() == null and mc.find_children("*", "Label3D", true, false).is_empty() and mc.get_lamp_lens_position().distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01 and mc.get_flashlight_node().position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.001 and mart != null)
 	mc.queue_free()
 	await get_tree().process_frame
 	await _check_avatar_missing_variant_fallback()
@@ -2626,13 +2601,13 @@ func _test_roster_appearance_sync() -> void:
 	var l_art: Node3D = p.avatar.get_art_root()
 	var l_torso: Node3D = al.find_part(l_art, "operator_torso")
 	var l_glow: MeshInstance3D = p.avatar._fp_lens_glow
-	_check("local update_roster_info: callsign/chassis/suit/visor applied to the controller + avatar (model %s)" % p.avatar.get_art_model_id(), p.callsign == "Locker Unit Mk2" and p.avatar.callsign == "Locker Unit Mk2" and p.avatar.get_nameplate_node().text == "Locker Unit Mk2" and p.chassis == "bulwark" and p.avatar.get_chassis() == "bulwark" and p.avatar.get_art_model_id() == str(variant_ids["bulwark" if avail_b else "recon"]) and p.avatar.visor_style == "halo" and p.avatar.suit_color.is_equal_approx(suit_new) and p.visor_style == "halo" and p.suit_color.is_equal_approx(suit_new), "chassis=%s/%s callsign=%s" % [p.chassis, p.avatar.get_art_model_id(), p.callsign])
+	_check("local update_roster_info: callsign/chassis/suit/visor applied to the controller + avatar (model %s)" % p.avatar.get_art_model_id(), p.callsign == "Locker Unit Mk2" and p.avatar.callsign == "Locker Unit Mk2" and p.avatar.get_nameplate_node() == null and p.avatar.find_children("*", "Label3D", true, false).is_empty() and p.chassis == "bulwark" and p.avatar.get_chassis() == "bulwark" and p.avatar.get_art_model_id() == str(variant_ids["bulwark" if avail_b else "recon"]) and p.avatar.visor_style == "halo" and p.avatar.suit_color.is_equal_approx(suit_new) and p.visor_style == "halo" and p.suit_color.is_equal_approx(suit_new), "chassis=%s/%s callsign=%s" % [p.chassis, p.avatar.get_art_model_id(), p.callsign])
 	_check("local Locker update keeps FP view intact: dark FP palette + trim on the new chassis, layer 2 + no shadows, glow dome visible, helmet + visors hidden in FP view (halo remembered)", l_torso != null and l_torso.scale.distance_to(Vector3(0.92, 1.0, 0.88)) < 0.001 and int((l_torso as MeshInstance3D).layers) == 2 and (l_torso as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and _col_close((am.find_material(l_art, "Suit_Base") as StandardMaterial3D).albedo_color, Color(0.20, 0.22, 0.17, 1.0), 0.02) and not (al.find_part(l_art, "operator_helmet") as Node3D).visible and not (al.find_part(l_art, "operator_visor_halo") as Node3D).visible and not (al.find_part(l_art, "operator_visor_split") as Node3D).visible and l_glow != null and l_glow.visible and int(l_glow.layers) == 2 and p.avatar._fp_lens_glow_mat != null and p.avatar._fp_lens_glow_mat.emission_energy_multiplier <= 0.001, "layers=%d" % (int((l_torso as MeshInstance3D).layers) if l_torso != null else -1))
 	_check("local Locker update keeps gameplay state: chest light parented to the avatar at the FP chest lens, viewmodel hand + held starter item (walkie) untouched, walkie/stats untouched", p.flashlight.get_parent() == p.avatar and p.flashlight.position.distance_to(p.avatar.get_current_lamp_position()) < 0.01 and p.flashlight.position.distance_to(Vector3(0.0, 1.2168, -0.4725)) < 0.02 and bool(p.get_viewmodel_state().get("visible", false)) and str(p.get_viewmodel_state().get("item_id", "")) == "walkie_talkie" and p.avatar._fp_lens_glow.get_parent() == p.avatar.get_lamp_node() and p.walkie_charge > 0.0, "light=%s vm=%s" % [str(p.flashlight.position), str(p.get_viewmodel_state().get("item_id", ""))])
 	# Profile signal (Locker UI path): NetworkManager.profile_updated drives the local player.
 	NetworkManager.profile_updated.emit({"name": "Signal Unit", "suit_color": Color(0.9, 0.25, 0.2, 1.0), "visor": "veteran", "chassis": "searcher"})
 	await get_tree().process_frame
-	_check("local reacts to NetworkManager.profile_updated: callsign / chassis 'searcher' / visor veteran / suit colour applied immediately", p.callsign == "Signal Unit" and p.chassis == "searcher" and p.avatar.get_chassis() == "searcher" and p.avatar.get_art_model_id() == str(variant_ids["searcher" if avail_s else "recon"]) and p.visor_style == "veteran" and p.avatar.visor_style == "veteran" and p.suit_color.is_equal_approx(Color(0.9, 0.25, 0.2, 1.0)) and p.avatar.get_nameplate_node().text == "Signal Unit", "chassis=%s id=%s visor=%s" % [p.chassis, p.avatar.get_art_model_id(), p.visor_style])
+	_check("local reacts to NetworkManager.profile_updated: callsign / chassis 'searcher' / visor veteran / suit colour applied immediately", p.callsign == "Signal Unit" and p.chassis == "searcher" and p.avatar.get_chassis() == "searcher" and p.avatar.get_art_model_id() == str(variant_ids["searcher" if avail_s else "recon"]) and p.visor_style == "veteran" and p.avatar.visor_style == "veteran" and p.suit_color.is_equal_approx(Color(0.9, 0.25, 0.2, 1.0)) and p.avatar.callsign == "Signal Unit" and p.avatar.get_nameplate_node() == null and p.avatar.find_children("*", "Label3D", true, false).is_empty(), "chassis=%s id=%s visor=%s" % [p.chassis, p.avatar.get_art_model_id(), p.visor_style])
 	# Roster broadcasts never override the local player (profile_updated is the local source of truth).
 	NetworkManager.roster_updated.emit({1: {"peer_id": 1, "name": "Stale Roster Name", "chassis": "recon", "suit_color": Color(0.1, 0.1, 0.1), "visor": "standard"}})
 	_check("local player ignores roster broadcasts for its own entry (stays on the profile appearance)", p.callsign == "Signal Unit" and p.chassis == "searcher" and p.visor_style == "veteran")
@@ -2644,24 +2619,24 @@ func _test_roster_appearance_sync() -> void:
 	var r := _make_remote_proxy(2)
 	host_add(r)
 	await get_tree().process_frame
-	_check("proxy setup: recon chassis, full-body avatar (not FP), nameplate 'Peer 2'", r.chassis == "recon" and r.avatar.get_chassis() == "recon" and r.avatar.get_art_model_id() == "operator_body" and not r.avatar.is_first_person_view() and r.avatar.get_nameplate_node().text == "Peer 2")
+	_check("proxy setup: recon chassis, full-body avatar (not FP), callsign data 'Peer 2' only (no floating nameplate)", r.chassis == "recon" and r.avatar.get_chassis() == "recon" and r.avatar.get_art_model_id() == "operator_body" and not r.avatar.is_first_person_view() and r.avatar.callsign == "Peer 2" and r.avatar.get_nameplate_node() == null and r.avatar.find_children("*", "Label3D", true, false).is_empty())
 	r.update_roster_info({"peer_id": 2, "chassis": "bulwark", "suit_color": Color(0.25, 0.6, 0.35, 1.0), "visor": "veteran", "name": "Renamed Peer"})
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var r_art: Node3D = r.avatar.get_art_root()
 	var r_torso: Node3D = al.find_part(r_art, "operator_torso") as Node3D
 	var r_suit: Variant = am.find_material(r_art, "Suit_Base")
-	_check("proxy update_roster_info: callsign/chassis/suit/visor applied live to the remote avatar (model %s, full-body tint on Suit_Base)" % r.avatar.get_art_model_id(), r.callsign == "Renamed Peer" and r.avatar.callsign == "Renamed Peer" and r.avatar.get_nameplate_node().text == "Renamed Peer" and r.chassis == "bulwark" and r.avatar.get_chassis() == "bulwark" and r.avatar.get_art_model_id() == str(variant_ids["bulwark" if avail_b else "recon"]) and r_suit is StandardMaterial3D and _col_close((r_suit as StandardMaterial3D).albedo_color, Color(0.25, 0.6, 0.35, 1.0), 0.03) and (al.find_part(r_art, "operator_visor_veteran") as Node3D).visible and not (al.find_part(r_art, "operator_visor_standard") as Node3D).visible, "id=%s suit=%s" % [r.avatar.get_art_model_id(), str((r_suit as StandardMaterial3D).albedo_color if r_suit is StandardMaterial3D else Color.BLACK)])
+	_check("proxy update_roster_info: callsign/chassis/suit/visor applied live to the remote avatar (model %s, full-body tint on Suit_Base)" % r.avatar.get_art_model_id(), r.callsign == "Renamed Peer" and r.avatar.callsign == "Renamed Peer" and r.avatar.get_nameplate_node() == null and r.avatar.find_children("*", "Label3D", true, false).is_empty() and r.chassis == "bulwark" and r.avatar.get_chassis() == "bulwark" and r.avatar.get_art_model_id() == str(variant_ids["bulwark" if avail_b else "recon"]) and r_suit is StandardMaterial3D and _col_close((r_suit as StandardMaterial3D).albedo_color, Color(0.25, 0.6, 0.35, 1.0), 0.03) and (al.find_part(r_art, "operator_visor_veteran") as Node3D).visible and not (al.find_part(r_art, "operator_visor_standard") as Node3D).visible, "id=%s suit=%s" % [r.avatar.get_art_model_id(), str((r_suit as StandardMaterial3D).albedo_color if r_suit is StandardMaterial3D else Color.BLACK)])
 	_check("proxy after roster update: still full-body (no FP trim: torso scale 1, lamp at rest, no visible glow dome), chest light at the flush lens", r_torso != null and r_torso.scale.distance_to(Vector3.ONE) < 0.001 and r.avatar.get_lamp_node().position.distance_to(Vector3(0.0, 1.37, -0.19)) < 0.001 and r.avatar._fp_lens_glow != null and not r.avatar._fp_lens_glow.visible and r.avatar.get_lamp_lens_position().distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01 and r.avatar.get_flashlight_node().position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.001 and r.avatar.get_body_node().visible, "scale=%s" % str(r_torso.scale if r_torso != null else Vector3.ZERO))
 	# Roster signal: entry for peer 2 updates the proxy; entry for an unknown peer is ignored.
 	NetworkManager.roster_updated.emit({2: {"peer_id": 2, "name": "Roster Peer", "suit_color": Color(0.5, 0.4, 0.75), "visor": "halo", "chassis": "searcher"}, 99: {"peer_id": 99, "name": "Ghost", "chassis": "bulwark"}})
 	await get_tree().process_frame
 	var r_suit2: Variant = am.find_material(r.avatar.get_art_root(), "Suit_Base")
-	_check("proxy reacts to NetworkManager.roster_updated: callsign/chassis 'searcher'/visor halo/suit colour applied, other peers' entries ignored", r.callsign == "Roster Peer" and r.avatar.get_nameplate_node().text == "Roster Peer" and r.chassis == "searcher" and r.avatar.get_chassis() == "searcher" and r.avatar.get_art_model_id() == str(variant_ids["searcher" if avail_s else "recon"]) and r.visor_style == "halo" and (al.find_part(r.avatar.get_art_root(), "operator_visor_halo") as Node3D).visible and r_suit2 is StandardMaterial3D and _col_close((r_suit2 as StandardMaterial3D).albedo_color, Color(0.5, 0.4, 0.75), 0.03), "id=%s visor=%s" % [r.avatar.get_art_model_id(), r.visor_style])
+	_check("proxy reacts to NetworkManager.roster_updated: callsign/chassis 'searcher'/visor halo/suit colour applied, other peers' entries ignored", r.callsign == "Roster Peer" and r.avatar.callsign == "Roster Peer" and r.avatar.get_nameplate_node() == null and r.avatar.find_children("*", "Label3D", true, false).is_empty() and r.chassis == "searcher" and r.avatar.get_chassis() == "searcher" and r.avatar.get_art_model_id() == str(variant_ids["searcher" if avail_s else "recon"]) and r.visor_style == "halo" and (al.find_part(r.avatar.get_art_root(), "operator_visor_halo") as Node3D).visible and r_suit2 is StandardMaterial3D and _col_close((r_suit2 as StandardMaterial3D).albedo_color, Color(0.5, 0.4, 0.75), 0.03), "id=%s visor=%s" % [r.avatar.get_art_model_id(), r.visor_style])
 	# Partial update only touches the given fields.
 	r.update_roster_info({"name": "Only Name"})
 	await get_tree().process_frame
-	_check("partial roster update: only the callsign changes; chassis/visor/suit stay", r.callsign == "Only Name" and r.chassis == "searcher" and r.visor_style == "halo" and r.avatar.get_nameplate_node().text == "Only Name" and r.avatar.get_chassis() == "searcher")
+	_check("partial roster update: only the callsign changes; chassis/visor/suit stay", r.callsign == "Only Name" and r.chassis == "searcher" and r.visor_style == "halo" and r.avatar.callsign == "Only Name" and r.avatar.get_nameplate_node() == null and r.avatar.find_children("*", "Label3D", true, false).is_empty() and r.avatar.get_chassis() == "searcher")
 	p.queue_free()
 	r.queue_free()
 	await get_tree().process_frame

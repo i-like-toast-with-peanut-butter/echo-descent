@@ -833,6 +833,19 @@ func _test_mimic(p_host: Node) -> void:
 	_check("Disguise copies visor style", str(disguise.get("visor", "")) == "halo", str(disguise.get("visor", "")))
 	_check("Disguise chest lamp mirrors the target's real lamp (off while Maya's chest lamp is off; no tell)", not bool(disguise.get("flashlight", true)) and not bool(info.get("lamp_on", true)) and (int(info.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) == 0, "flashlight=%s lamp_on=%s" % [str(disguise.get("flashlight", "?")), str(info.get("lamp_on", "?"))])
 	_check("Mimic builds a full PlayerAvatar", bool(info.get("has_avatar", false)))
+	# Floating tags removed: the Mimic's own visuals carry no callsign nameplate / Label3D (the
+	# PlayerAvatar disguise subtree is Gameplay-owned and owns its own labels).
+	var m_avatar_node: Node = mimic.get("_avatar") as Node
+	var m_own_labels: Array = _collect_label3d(mimic, m_avatar_node)
+	_check("Mimic has no floating callsign tag of its own: zero Label3D outside the PlayerAvatar subtree, no NameLabel, no _fallback_label (data fields keep the callsign)", m_own_labels.is_empty() and mimic.find_child("NameLabel", true, false) == null and mimic.get("_fallback_label") == null and str(disguise.get("callsign", "")) == "Maya", "labels=%d" % m_own_labels.size())
+	# Primitive fallback body (no GLB): still builds Torso/Helmet/Visor meshes but no text label.
+	var fb_root := Node3D.new()
+	var fb_m := MimicEnemy.new()
+	fb_m.call("_build_fallback_body", fb_root)
+	var fb_labels: Array = _collect_label3d(fb_root)
+	_check("Mimic primitive fallback body: builds the robot body meshes (Torso/Pack/Helmet/Visor) and zero Label3D (no fallback callsign tag)", fb_root.get_node_or_null("Torso") != null and fb_root.get_node_or_null("Helmet") != null and fb_root.get_node_or_null("Visor") != null and fb_root.get_node_or_null("Pack") != null and fb_labels.is_empty() and fb_m.get("_fallback_label") == null, "labels=%d" % fb_labels.size())
+	fb_m.free()
+	fb_root.free()
 	_check("Mimic is_active() true in facility phase", mimic.is_active())
 	_check("Mimic is_radio_hijacking() false at rest", not mimic.is_radio_hijacking())
 	# Bestiary copy matches the current mechanics (recon-robot chassis/armor, optic visor, chest lamp,
@@ -1155,17 +1168,10 @@ func _test_listener(p_host: Node) -> void:
 					l_eye_mats.append(lmn)
 	_check("Listener uses the blind eyeless redesign: zero eye nodes and zero Eye_* materials (no vision/lamp detection)", l_art_eyeless != null and l_eye_nodes.is_empty() and l_eye_mats.is_empty(), "eye_nodes=%s eye_mats=%s" % [str(l_eye_nodes), str(l_eye_mats)])
 
-	# Review follow-up: nameplate sits above the head (not on the chest), and the pale organics are
-	# restyled per instance so the torch beam does not wash the Listener out.
-	var l_label: Label3D = listener.get_node_or_null("Visuals/NameLabel") as Label3D
+	# Floating tags removed: no nameplate / Label3D of any kind on the Listener (identity is visual-only).
 	var l_art: Node3D = listener.get("_art_root") as Node3D
-	var l_top_y: float = 0.0
-	for l_part_name in ["Listener_Body", "Listener_Claws", "Listener_Ears", "Listener_SonarGlow"]:
-		var l_part: MeshInstance3D = ArtLibrary.find_part(l_art, l_part_name) as MeshInstance3D
-		if l_part != null:
-			var l_part_top: Vector3 = l_part.global_transform * l_part.get_aabb().end
-			l_top_y = maxf(l_top_y, l_art.to_local(l_part_top).y)
-	_check("Listener nameplate: billboarded 'Listener' Label3D raised above the head (y 2.25-2.5, clear of the ~2.08 m model top)", l_label != null and l_label.text == "Listener" and l_label.billboard == BaseMaterial3D.BILLBOARD_ENABLED and is_zero_approx(l_label.position.x) and is_zero_approx(l_label.position.z) and l_label.position.y >= 2.25 and l_label.position.y <= 2.5 and l_label.position.y - 0.12 >= l_top_y and not l_label.shaded and l_label.visible and l_label.outline_size > 0, "label_y=%.2f top=%.2f text=%s billboard=%d" % [l_label.position.y if l_label != null else -1.0, l_top_y, l_label.text if l_label != null else "none", l_label.billboard if l_label != null else -1])
+	var l_labels: Array = _collect_label3d(listener)
+	_check("Listener has no floating tag: zero Label3D nodes in its subtree, no Visuals/NameLabel, no _art_name_label (nameplate + label-follow logic removed)", l_labels.is_empty() and listener.find_child("NameLabel", true, false) == null and listener.get("_art_name_label") == null and listener.find_child("Label", true, false) == null, "labels=%d" % l_labels.size())
 	var l_flesh: StandardMaterial3D = ArtMaterials.find_material(l_art, "Flesh_Pale") as StandardMaterial3D
 	var l_bone: StandardMaterial3D = ArtMaterials.find_material(l_art, "Bone") as StandardMaterial3D
 	var l_membrane: StandardMaterial3D = ArtMaterials.find_material(l_art, "Membrane") as StandardMaterial3D
@@ -1331,7 +1337,7 @@ func _test_listener(p_host: Node) -> void:
 	listener.apply_damage_from_host(500.0, 1)
 	await _sim_seconds(p_host, 0.05)
 	var l_dead_info: Dictionary = listener.get_state_info()
-	_check("Listener art: death hides the nameplate + art root and extinguishes the sonar glow", not bool(l_dead_info.get("alive", true)) and l_label != null and not l_label.visible and not l_label.is_visible_in_tree() and not (listener.get("_visual_root") as Node3D).visible and l_glow.emission_energy_multiplier <= 0.01, "alive=%s label=%s glow=%.2f" % [str(l_dead_info.get("alive", "?")), str(l_label.visible) if l_label != null else "none", l_glow.emission_energy_multiplier])
+	_check("Listener art: death hides the art root, extinguishes the sonar glow and still shows zero Label3D (no nameplate to hide)", not bool(l_dead_info.get("alive", true)) and not (listener.get("_visual_root") as Node3D).visible and l_glow.emission_energy_multiplier <= 0.01 and _collect_label3d(listener).is_empty(), "alive=%s glow=%.2f" % [str(l_dead_info.get("alive", "?")), l_glow.emission_energy_multiplier])
 
 	await _free_arena(p_host, root)
 
@@ -1501,6 +1507,7 @@ func _test_lurker(p_host: Node) -> void:
 	var k_eye_node: Node3D = lurker.get("_art_eye_cluster")
 	var k_eye_mat: StandardMaterial3D = lurker.get("_art_eye_mat")
 	_check("Lurker uses the art-pack model (Lurker_Body, Lurker_EyeCluster, Eye_Violet)", lurker.get("_art_root") != null and lurker.find_child("Lurker_Body", true, false) != null and k_eye_node != null and k_eye_mat != null and ArtMaterials.base_material_name(k_eye_mat) == "Eye_Violet")
+	_check("Lurker has no floating text tag (zero Label3D in its subtree; no nameplate)", _collect_label3d(lurker).is_empty() and lurker.find_child("NameLabel", true, false) == null, "labels=%d" % _collect_label3d(lurker).size())
 	_check("Lurker art: fleeing from gaze shrinks/flickers the eyes (< 0.95 scale, energy < 1.3)", k_eye_node.scale.x < 0.95 and k_eye_mat.emission_energy_multiplier < 1.3, "scale=%.3f energy=%.2f" % [k_eye_node.scale.x, k_eye_mat.emission_energy_multiplier])
 
 	var hid: bool = await _wait_until(p_host, func() -> bool: return lurker.is_hidden(), 9.0)
@@ -1787,14 +1794,9 @@ func _test_watcher(p_host: Node) -> void:
 	_check("Watcher glow material is per-instance (a second Watcher has its own E_Gaze_Amber copy; first is unaffected)", w2_glow != null and w2_glow.get_instance_id() != w_glow.get_instance_id() and w_glow.emission_energy_multiplier < 3.2, "w1=%.2f w2=%.2f" % [w_glow.emission_energy_multiplier, w2_glow.emission_energy_multiplier if w2_glow != null else -1.0])
 	root.remove_child(w2)
 	w2.queue_free()
-	# Nameplate: billboarded "The Watcher" Label3D above the head.
-	var w_label: Label3D = w.get_node_or_null("Visuals/NameLabel") as Label3D
-	var w_top_y: float = 0.0
-	for w_part_name in ["Watcher_Body", "Watcher_Claws", "Watcher_Eyes"]:
-		var w_part: MeshInstance3D = ArtLibrary.find_part(w_art, w_part_name) as MeshInstance3D
-		if w_part != null:
-			w_top_y = maxf(w_top_y, w_art.to_local(w_part.global_transform * w_part.get_aabb().end).y)
-	_check("Watcher nameplate: billboarded 'The Watcher' Label3D raised above the head (y 2.25-2.5, clear of the ~2.0 m model top)", w_label != null and w_label.text == "The Watcher" and w_label.billboard == BaseMaterial3D.BILLBOARD_ENABLED and is_zero_approx(w_label.position.x) and is_zero_approx(w_label.position.z) and w_label.position.y >= 2.25 and w_label.position.y <= 2.5 and w_label.position.y - 0.12 >= w_top_y and not w_label.shaded and w_label.visible and w_label.outline_size > 0, "label_y=%.2f top=%.2f text=%s" % [w_label.position.y if w_label != null else -1.0, w_top_y, w_label.text if w_label != null else "none"])
+	# Floating tags removed: no nameplate / Label3D of any kind on the Watcher (identity is visual-only).
+	var w_labels: Array = _collect_label3d(w)
+	_check("Watcher has no floating tag: zero Label3D nodes in its subtree, no Visuals/NameLabel, no _art_name_label (bestiary name 'The Watcher' stays as data only)", w_labels.is_empty() and w.find_child("NameLabel", true, false) == null and w.get("_art_name_label") == null and str(WatcherEnemy.get_bestiary_entry().get("name", "")) == "The Watcher", "labels=%d" % w_labels.size())
 	# Bestiary.
 	var w_best: Dictionary = WatcherEnemy.get_bestiary_entry()
 	var w_lore: String = str(w_best.get("lore", ""))
@@ -1981,6 +1983,22 @@ func _test_watcher(p_host: Node) -> void:
 			break
 	_check("Watcher door-aware pathing: sees the lamp-lit player through the doorway, requests floor paths and steers through the opening (z > 7)", wc_through > 7.0 and facility_c.path_calls > 0 and int(wc.get_state_info().get("detect_count", 0)) >= 1, "max_z=%.2f path_calls=%d pos=%s detect=%d" % [wc_through, facility_c.path_calls, str(wc.global_position), int(wc.get_state_info().get("detect_count", 0))])
 	await _free_arena(p_host, root_c)
+
+
+func _collect_label3d(root: Node, skip: Node = null) -> Array:
+	## Recursively collects every Label3D under `root` (optionally skipping one subtree, e.g. a
+	## Mimic's PlayerAvatar disguise which is owned by Gameplay). Used to assert that enemies and
+	## traps create no floating world-space text tags.
+	var out: Array = []
+	if root == null or not is_instance_valid(root):
+		return out
+	if skip != null and root == skip:
+		return out
+	if root is Label3D:
+		out.append(root)
+	for c in root.get_children():
+		out.append_array(_collect_label3d(c, skip))
+	return out
 
 
 func _watcher_probe(w: WatcherEnemy, p: MockPlayer, pos: Vector3, crouched: bool, lamp_on: bool, _label: String) -> bool:
@@ -2174,7 +2192,12 @@ func _test_blast_door(p_host: Node) -> void:
 	var panel: Variant = trap.get_override_panel_node()
 	_check("Override panel is an Area3D on interact layer 2 in group 'interactables'", panel != null and panel is Area3D and (panel as Area3D).collision_layer == GameConfig.COLLISION_INTERACT and (panel as Area3D).is_in_group("interactables"))
 	var panel_label: Variant = trap.get_node_or_null("ConsoleRig/OverrideLabel")
-	_check("Override console has an 'OVERRIDE' label", panel_label != null and panel_label is Label3D and str((panel_label as Label3D).text) == "OVERRIDE")
+	var console_rig: Node = trap.get_node_or_null("ConsoleRig")
+	var prog_bg: Node = trap.get_node_or_null("ConsoleRig/ProgressBg")
+	var prog_fill: Node = trap.get_node_or_null("ConsoleRig/ProgressFill")
+	var bd_labels: Array = _collect_label3d(trap)
+	_check("Override console has NO floating 'OVERRIDE' text tag: OverrideLabel node removed and zero Label3D on the blast door; further zero Label3D in the console rig", panel_label == null and console_rig != null and bd_labels.is_empty() and _collect_label3d(console_rig).is_empty(), "labels=%d" % bd_labels.size())
+	_check("Override console keeps its mesh hack progress gauge (ProgressBg/ProgressFill meshes, hidden at rest) with no text label", prog_bg is MeshInstance3D and prog_fill is MeshInstance3D and not (prog_bg as Node3D).visible and not (prog_fill as Node3D).visible)
 	var blocker: Variant = trap.get_node_or_null("DoorRig/BlastDoorBlocker")
 	_check("Door blocker is a StaticBody3D on layer 16", blocker != null and blocker is StaticBody3D and (blocker as StaticBody3D).collision_layer == GameConfig.COLLISION_DOOR)
 	_check("Door blocker is hidden while open", blocker != null and not (blocker as StaticBody3D).visible)
@@ -2331,6 +2354,7 @@ func _test_laser_tripwire(p_host: Node) -> void:
 	var t_beam_mat: StandardMaterial3D = trap.get("_beam_mat")
 	var t_lens_mat: StandardMaterial3D = trap.get("_lens_mat")
 	_check("Tripwire joins 'traps' group", trap.is_in_group("traps"))
+	_check("Tripwire has no floating text tags (zero Label3D in its subtree)", _collect_label3d(trap).is_empty(), "labels=%d" % _collect_label3d(trap).size())
 	_check("Tripwire builds emitter posts + beam", bool(trap.get_state_info().get("has_beam", false)))
 	_check("Tripwire uses art emitters at both endpoints + keeps the LaserBeam mesh", int(t_ainfo.get("art_emitters", 0)) == 2 and trap.get_node_or_null("EmitterArt0/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("EmitterArt1/tripwire_emitter/Tripwire_Emitter") != null and trap.get_node_or_null("BeamRig/LaserBeam") != null, "emitters=%d" % int(t_ainfo.get("art_emitters", 0)))
 	_check("Tripwire beam is a thin semi-transparent red line (armed alpha ~0.55) with localized art LaserLens", t_beam_mat != null and t_beam_mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA and t_beam_mat.cull_mode == BaseMaterial3D.CULL_DISABLED and t_beam_mat.albedo_color.a >= 0.45 and t_beam_mat.albedo_color.a <= 0.56 and t_beam_mat.emission.r > 0.5 and t_lens_mat != null and ArtMaterials.base_material_name(t_lens_mat) == "LaserLens", "alpha=%.2f beam_e=%.2f lens_e=%.2f" % [t_beam_mat.albedo_color.a if t_beam_mat != null else -1.0, t_beam_mat.emission_energy_multiplier if t_beam_mat != null else -1.0, t_lens_mat.emission_energy_multiplier if t_lens_mat != null else -1.0])
@@ -2442,6 +2466,7 @@ func _test_hallucination_vent(p_host: Node) -> void:
 	await _sim_seconds(p_host, 0.45)
 
 	_check("Vent joins 'traps' group", trap.is_in_group("traps"))
+	_check("Vent has no floating text tags (zero Label3D in its subtree)", _collect_label3d(trap).is_empty(), "labels=%d" % _collect_label3d(trap).size())
 	var v_glow: StandardMaterial3D = trap.get("_glow_mat")
 	_check("Vent uses the art-pack vent_grate (Vent_Grate node) with an under-glow material", bool(trap.get_state_info().get("art_vent", false)) and trap.get_node_or_null("VentRig/VentGrateArt/Vent_Grate") != null and v_glow != null, "art_vent=%s" % str(trap.get_state_info().get("art_vent", false)))
 	_check("Vent trigger radius follows config radius", is_equal_approx(trap.trigger_radius, 2.0))
@@ -2918,6 +2943,21 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 			if FacilityGenerator.find_room_index_for_position(fac_plan, (e_sp as Node3D).global_position) == blast_room_idx:
 				spawn_rooms_ok = false
 	_check("No enemy spawns inside the blast-door room (Level's new spawn rule)", spawn_rooms_ok, "blast_room=%d mimic=%s listener=%s lurker=%s watcher=%s" % [blast_room_idx, str(mimic.global_position if mimic != null else "none"), str(listener.global_position if listener != null else "none"), str(lurker.global_position if lurker != null else "none"), str(watcher.global_position if watcher != null else "none")])
+	# Floating tags removed: no world-space nameplates on enemies (Mimic's own visuals; the
+	# PlayerAvatar disguise subtree is Gameplay-owned) and no text labels on any trap.
+	var fac_labels: Array = []
+	if mimic != null:
+		fac_labels.append_array(_collect_label3d(mimic, mimic.get("_avatar") as Node))
+	if listener != null:
+		fac_labels.append_array(_collect_label3d(listener))
+	if lurker != null:
+		fac_labels.append_array(_collect_label3d(lurker))
+	if watcher != null:
+		fac_labels.append_array(_collect_label3d(watcher))
+	for t_l in tree.get_nodes_in_group("traps"):
+		fac_labels.append_array(_collect_label3d(t_l))
+	var mimic_avatar_labels: int = _collect_label3d(mimic.get("_avatar") as Node).size() if mimic != null and mimic.get("_avatar") != null else 0
+	_check("No floating tags in the real facility: zero Label3D on the Watcher/Listener/Lurker, the Mimic's own visuals and every trap (no enemy nameplates, no OverrideLabel)", fac_labels.is_empty(), "labels=%d (Mimic PlayerAvatar subtree, Gameplay-owned: %d)" % [fac_labels.size(), mimic_avatar_labels])
 	# M5 floor-start spawn grace: the real facility spawns every enemy with the 7 s grace armed.
 	var grace_ok: bool = spawned_ok
 	if spawned_ok:
@@ -2944,7 +2984,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		var m_dis: Dictionary = mimic.get_state_info().get("disguise", {}) as Dictionary
 		_check("Facility Mimic copies the living host's roster identity (name + voice uuid)", str(m_dis.get("callsign", "")) == local_name and str(m_dis.get("voice_uuid", "")) == local_uuid, "disguise=%s local=%s/%s" % [str(m_dis.get("callsign", "")), local_name, local_uuid])
 		_check("Enemies run host AI (host_mode=true)", bool(mimic.get_state_info().get("host_mode", false)) and bool(lurker.get_state_info().get("host_mode", false)) and bool(listener.get_state_info().get("host_mode", false)) and bool(watcher.get_state_info().get("host_mode", false)))
-		_check("Facility Watcher uses the enemy_watcher model + nameplate (sighted chest-lamp hunter)", watcher.get("_art_root") != null and watcher.get_node_or_null("Visuals/NameLabel") != null and (watcher.get_node_or_null("Visuals/NameLabel") as Label3D).text == "The Watcher" and watcher.get("_art_glow_mat") != null)
+		_check("Facility Watcher uses the enemy_watcher model (sighted chest-lamp hunter, no nameplate)", watcher.get("_art_root") != null and watcher.get_node_or_null("Visuals/NameLabel") == null and watcher.get("_art_glow_mat") != null and _collect_label3d(watcher).is_empty())
 
 		# Park the facility Mimic + Watcher through the real baton-stun path so the idle probe player
 		# survives; a keeper coroutine re-applies the stun because host stun time is clamped to 10 s.

@@ -392,12 +392,12 @@ def scene_enemies():
     scatter_floor_dressing(
         puddles=[(-0.6, 1.1, 1.0, 0.5), (1.4, 0.9, 0.8, 0.45)],
         mosses=[(-2.2, 0.6, 0.8, 0.6, 0.18), (2.3, 1.0, 0.7, 0.5, 0.16), (0.4, 2.0, 0.6, 0.4, 0.12), (-0.4, -0.4, 0.5, 0.4, 0.1)])
-    # Expansion M1 lineup (screen left -> right): blind eyeless Listener, sighted Watcher,
-    # Mimic tell prop (floating visor eye), Lurker crawler
-    import_glb("enemy_listener", loc=(1.82, 0.22, 0.0), rot_z=0.30)
-    import_glb("enemy_watcher", loc=(-0.28, 0.44, 0.0), rot_z=-0.22)
-    import_glb("enemy_lurker", loc=(-1.38, 0.62, 0.0), rot_z=-0.42, dim={"Eye_Violet": 0.95})
-    import_glb("mimic_tell_eye", loc=(0.20, 1.74, 1.08), rot_z=-0.10, scale=1.04, rot=(0.06, 0.0, 0.0),
+    # Expansion M1 lineup (screen left -> right): The Tympanum blind acoustic Listener (blooming
+    # ear-drum dish + tuning forks + mantis forelimbs), sighted Watcher, Mimic tell prop, Lurker crawler
+    import_glb("enemy_listener", loc=(1.98, 0.38, 0.0), rot_z=0.24)
+    import_glb("enemy_watcher", loc=(-0.22, 0.40, 0.0), rot_z=-0.20)
+    import_glb("enemy_lurker", loc=(-1.42, 0.60, 0.0), rot_z=-0.42, dim={"Eye_Violet": 0.95})
+    import_glb("mimic_tell_eye", loc=(0.30, 1.78, 1.08), rot_z=-0.10, scale=1.02, rot=(0.06, 0.0, 0.0),
                dim={"VisorGlow": 0.4, "M_Glass": 1.0, "E_Amber": 0.6})
     # near-black keep: one weak cold pool from high front-left, a little warm bounce, sickly rims
     add_spot("WeakTorch", (1.35, 4.9, 2.9), (0.05, 0.4, 0.85), (0.82, 0.84, 0.74), 400.0, 46.0, 0.85, 0.22)
@@ -698,9 +698,9 @@ def scene_diorama():
     import_glb("operator_body", loc=(0.40, -1.55, 0.0), rot_z=math.radians(4.0),
                tint=_tint_ops((0.20, 0.27, 0.30), (0.09, 0.12, 0.14)), emissive=_visor_emissive("standard"),
                hide=["operator_visor_split", "operator_visor_halo", "operator_visor_veteran"])
-    # enemies: Listener mid-corridor facing the player, Lurker low on the left in the flashlight cone
-    import_glb("enemy_listener", loc=(-0.14, 3.0, 0.0), rot_z=math.radians(188.0))
-    import_glb("enemy_lurker", loc=(-0.42, 1.55, 0.0), rot_z=math.radians(150.0), scale=0.92, dim={"Eye_Violet": 0.9})
+    # enemies: The Tympanum mid-corridor (blooming ear-dish facing the player), Lurker low on the left in the flashlight cone
+    import_glb("enemy_listener", loc=(-0.34, 2.72, 0.0), rot_z=math.radians(190.0))
+    import_glb("enemy_lurker", loc=(-0.50, 1.42, 0.0), rot_z=math.radians(150.0), scale=0.88, dim={"Eye_Violet": 0.9})
     # ---- lighting: deep darkness + flashlight cone + one failing lamp + dim red beacon - long shadows
     add_spot("Flashlight", (0.38, -1.32, 1.42), (-0.14, 2.7, 0.95), (1.0, 0.86, 0.66), 760.0, 32.0, 0.8, 0.05)
     add_area("BackFill", (0.1, -3.6, 2.1), (0.38, -1.5, 1.2), (0.46, 0.54, 0.56), 22.0, 1.0)

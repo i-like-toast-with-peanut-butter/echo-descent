@@ -1326,23 +1326,6 @@ func _add_eye(parent: Node3D, pos: Vector3, color: Color, radius: float = 0.055,
 	return mi
 
 
-func _add_label(parent: Node3D, text: String, pos: Vector3, color: Color, font_size: int = 40, pixel_size: float = 0.004, billboard: bool = true) -> Label3D:
-	var lbl := Label3D.new()
-	lbl.name = "Label"
-	lbl.text = text
-	lbl.font_size = font_size
-	lbl.pixel_size = pixel_size
-	lbl.modulate = color
-	lbl.outline_size = 10
-	lbl.outline_modulate = Color(0.01, 0.01, 0.02, 1.0)
-	lbl.shaded = false
-	if billboard:
-		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lbl.position = pos
-	parent.add_child(lbl)
-	return lbl
-
-
 # ===========================================================================
 # Host / network detection
 # ===========================================================================

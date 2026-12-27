@@ -532,12 +532,10 @@ func _build_visuals() -> void:
 	_built = true
 	var meta: Dictionary = _meta if not _meta.is_empty() else ItemDatabase.get_item(item_id)
 	var col: Color = Color(0.7, 0.7, 0.72, 1.0)
-	var display_name := item_id.capitalize()
 	if not meta.is_empty():
 		var c = meta.get("color", col)
 		if c is Color:
 			col = c
-		display_name = str(meta.get("name", display_name))
 
 	# Visual root rests at the node origin (FLOAT_HEIGHT == 0): no floating, no bob, no spin.
 	_visual_root = Node3D.new()
