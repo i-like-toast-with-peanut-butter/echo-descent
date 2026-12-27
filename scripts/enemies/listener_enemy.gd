@@ -33,15 +33,24 @@ const FEED_DURATION := 8.0
 const NOISE_VERTICAL_LIMIT := 4.0
 const ART_SONAR_BASE_ENERGY := 1.02
 const ART_LUNGE_TIME := 0.28
-## Tearing animation (feeding) tuning — deterministic, headless-safe procedural offsets.
-const FEED_HUNCH := 0.42
+## Art pack: the Tympanum Listener (`enemy_listener` GLB) is a hunched, non-humanoid acoustic
+## predator facing -Z: body origin at the feet, 4 folded mantis forelimbs (`Listener_Claws`) at
+## the chest, and a big ear/sonar dish (`Listener_Ears` + `Listener_SonarGlow`, shared pivot at
+## chest height) spanning y ~0.57..2.03 m. Everything below pivots around those nodes.
+const ART_EAR_PIVOT := Vector3(0.0, 1.24, -0.44)
+const ART_CLAW_SLASH_DIP := 0.14
+const ART_CLAW_SLASH_Z := 0.09
+## Tearing animation (feeding) tuning — deterministic, headless-safe procedural offsets around
+## the feet origin; negative rotation.x hunches the body FORWARD (toward -Z, the victim).
+const FEED_HUNCH := -0.42
 const FEED_BOB_AMP := 0.05
 const FEED_LUNGE_Z := 0.16
 const FEED_GLOW_BASE := 1.45
-## Instance-local restyle of the imported organics (imported GLB: Flesh_Pale 0.64,0.65,0.62;
-## Bone 0.71,0.68,0.60; Membrane 0.49,0.55,0.49 emitting). They read near-white under the
-## flashlight, so tone them to a sickly pale grey-green / darker bone and pull the ear-membrane
-## glow down so the sonar pulse stays the brightest thing on the creature.
+## Instance-local restyle of the imported organics (imported Tympanum GLB: Flesh_Pale
+## 0.64,0.65,0.62; Bone 0.71,0.68,0.60; Membrane 0.49,0.55,0.49 emitting; plus Hide_Blue skin,
+## Chitin_* plates, Vein_Green vessels). The pale organics read near-white under the chest lamp,
+## so tone them to a sickly pale grey-green / darker bone and pull the ear-membrane glow down so
+## the sonar pulse stays the brightest thing on the creature.
 const ART_SKIN_TINT := Color(0.45, 0.49, 0.41)
 const ART_BONE_TINT := Color(0.50, 0.47, 0.38)
 const ART_MEMBRANE_TINT := Color(0.30, 0.37, 0.30)
@@ -143,7 +152,9 @@ func _collision_center_y() -> float:
 
 
 func _build_visuals(root: Node3D) -> void:
-	# Prefer the Blender art-pack model (pale hunched ear-creature with sonar cores).
+	# Prefer the Blender art-pack model (Tympanum: hunched, non-humanoid eyeless acoustic
+	# predator — Listener_Body, 4 folded mantis forelimbs Listener_Claws, ear dish Listener_Ears
+	# + sonar core Listener_SonarGlow sharing the chest-height pivot ART_EAR_PIVOT).
 	# The primitive build below stays as the fallback when the GLB is unavailable.
 	var art: Node3D = ArtLibrary.model("enemy_listener")
 	if art != null:
@@ -233,9 +244,17 @@ func _process(delta: float) -> void:
 		return
 	if _feed_pose_active:
 		_reset_feed_pose()
+	# Attack lunge + claw slash (visual-only, host and clients): `_fx_swing` snaps to ART_LUNGE_TIME
+	# on "attack" and decays to 0, so both poses start at full strength and settle back to rest.
+	var k_swing: float = clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
 	if _visual_root != null and is_instance_valid(_visual_root):
-		var target_rot: float = -0.38 * clampf(_fx_swing / ART_LUNGE_TIME, 0.0, 1.0)
+		# Negative rotation.x pitches the Tympanum body FORWARD (toward -Z, its facing / the victim).
+		var target_rot: float = -0.38 * k_swing
 		_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, target_rot, clampf(delta * 16.0, 0.0, 1.0))
+	if _art_claws != null and is_instance_valid(_art_claws):
+		# The four folded mantis forelimbs dart forward and dip with the lunge, then return to rest.
+		_art_claws.position = _claws_rest_pos + Vector3(0.0, 0.035 * k_swing, -ART_CLAW_SLASH_Z * k_swing)
+		_art_claws.rotation = _claws_rest_rot + Vector3(-ART_CLAW_SLASH_DIP * k_swing, 0.0, 0.0)
 	_update_art_life(delta)
 
 
@@ -250,8 +269,10 @@ func _is_feeding_visual() -> bool:
 
 
 func _apply_feed_pose() -> void:
-	## Hunched-forward lunge bob, alternating claw rips, ear/sonar twitch pulses and periodic
-	## jitter bursts — pure Node3D transforms keyed off `_feed_anim_time` (no skeleton, headless-safe).
+	## Tympanum tearing pose: body hunched FORWARD (negative rotation.x around the feet origin,
+	## toward the victim at -Z) with a lunge bob, the 4 mantis forelimbs ripping forward/down with
+	## alternating swipes, the ear/sonar dish (shared chest-height pivot) twitching/pulsing and
+	## periodic jitter bursts — pure Node3D transforms keyed off `_feed_anim_time` (headless-safe).
 	var t: float = _feed_anim_time
 	var burst: float = pow(maxf(0.0, sin(t * 4.2)), 6.0)
 	var jitter := Vector3(sin(t * 57.0), sin(t * 71.0), sin(t * 63.0)) * (0.03 * burst)
@@ -262,20 +283,26 @@ func _apply_feed_pose() -> void:
 		_visual_root.rotation.x = FEED_HUNCH + 0.14 * sin(t * 8.6) + 0.05 * burst * sin(t * 44.0)
 		_visual_root.rotation.z = 0.06 * rip + jitter.x
 	if _art_claws != null and is_instance_valid(_art_claws):
-		_art_claws.position = _claws_rest_pos + Vector3(0.11 * rip, 0.10 * rip_abs + 0.04 * burst, 0.09 * cos(t * 10.4)) + jitter
-		_art_claws.rotation = _claws_rest_rot + Vector3(0.16 * rip_abs, 0.10 * rip, 0.20 * rip)
+		# Pivot at the feet origin: negative x rotation dips the forelimbs forward/down into the
+		# victim; the alternating rip offsets/jitter keep the four limbs swiping asynchronously.
+		_art_claws.position = _claws_rest_pos + Vector3(0.11 * rip, 0.10 * rip_abs + 0.04 * burst, -0.09 * absf(cos(t * 10.4))) + jitter
+		_art_claws.rotation = _claws_rest_rot + Vector3(-0.18 * rip_abs, 0.10 * rip, 0.20 * rip)
 	var ear_twitch: float = 0.94 + 0.06 * sin(t * 16.0) + 0.05 * absf(sin(t * 23.0)) + 0.08 * burst
+	# Ear dish + sonar glow share the same pivot, so they scale together around it (keeps the glow
+	# concentric inside the dish: dish spans y ~0.57..2.03 m around ART_EAR_PIVOT, never hits floor).
+	var ear_vec := Vector3(ear_twitch + 0.04 * rip, ear_twitch, ear_twitch)
 	if _art_ears != null and is_instance_valid(_art_ears):
-		_art_ears.scale = Vector3(ear_twitch + 0.04 * rip, ear_twitch, ear_twitch)
+		_art_ears.scale = ear_vec
 	if _art_sonar_glow != null and is_instance_valid(_art_sonar_glow):
-		_art_sonar_glow.scale = Vector3.ONE * ear_twitch
+		_art_sonar_glow.scale = ear_vec
 	if _art_glow_mat != null:
 		_art_glow_mat.emission_energy_multiplier = maxf(0.0, FEED_GLOW_BASE + 0.35 * sin(t * 14.0) + 1.25 * burst)
 	_feed_pose_active = true
 
 
 func _reset_feed_pose() -> void:
-	## Restores the neutral pose/offsets after feeding ends (or on stun/death).
+	## Restores the neutral pose/offsets after feeding ends (or on stun/death): body origin,
+	## forelimbs at rest, ear/sonar dish back to unit scale around ART_EAR_PIVOT.
 	_feed_pose_active = false
 	_feed_anim_time = 0.0
 	if _visual_root != null and is_instance_valid(_visual_root):
@@ -309,8 +336,10 @@ func _localize_art_material(mesh_root: Node, mat_name: String) -> StandardMateri
 
 
 func _update_art_life(delta: float) -> void:
-	## Deterministic sonar-ear flare + bio-glow pulse driven by replicated state
-	## (art model only; primitive fallback simply has no nodes to animate).
+	## Deterministic sonar-ear flare + bio-glow pulse driven by replicated state (art model only;
+	## primitive fallback simply has no nodes to animate). On the Tympanum asset the ear dish
+	## (Listener_Ears) and sonar core (Listener_SonarGlow) share the chest-height pivot
+	## ART_EAR_PIVOT, so scaling both around it flares/folds the dish without detaching the glow.
 	if _art_root == null or not is_instance_valid(_art_root):
 		return
 	_art_time += delta
@@ -333,7 +362,7 @@ func _update_art_life(delta: float) -> void:
 		ear_scale = 1.0 + 0.04 * sin(_art_time * 2.1)
 		glow_energy = 1.3 + 0.32 * sin(_art_time * 4.4)
 	else:
-		# Patrol / idle: slow breathing flare around the ear-hub pivot.
+		# Patrol / idle: slow breathing flare of the ear dish around ART_EAR_PIVOT.
 		ear_scale = 1.0 + 0.015 * sin(_art_time * 2.1)
 		glow_energy = 0.85 + 0.16 * sin(_art_time * 2.1)
 	if _art_ears != null and is_instance_valid(_art_ears):

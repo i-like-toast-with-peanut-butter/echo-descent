@@ -1143,18 +1143,42 @@ func _test_listener(p_host: Node) -> void:
 	_check("Listener joins 'enemies' group, layer 8 / mask 1", listener.is_in_group("enemies") and listener.collision_layer == GameConfig.COLLISION_ENEMY and listener.collision_mask == GameConfig.LAYER_MASK_WORLD)
 	_check("Listener starts patrolling", int(listener.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_PATROL, "state=%d" % int(listener.get_state_info().get("state_id", -1)))
 
-	# Art pack (enemy_listener GLB) replaces the primitive build; named parts + local glow material.
+	# Art pack: the Tympanum Listener (`enemy_listener` GLB) — hunched, non-humanoid eyeless
+	# acoustic predator: Listener_Body (feet origin), 4 folded mantis forelimbs Listener_Claws and
+	# an ear dish Listener_Ears + sonar core Listener_SonarGlow sharing one chest-height pivot.
 	var l_parts_ok: bool = true
 	for l_part in ["Listener_Body", "Listener_Claws", "Listener_Ears", "Listener_SonarGlow"]:
 		if listener.find_child(l_part, true, false) == null:
 			l_parts_ok = false
 	var l_glow: StandardMaterial3D = listener.get("_art_glow_mat")
 	var l_ears: Node3D = listener.get("_art_ears")
-	_check("Listener uses the art-pack model (Listener_Body, Listener_Claws, Listener_Ears, Listener_SonarGlow)", l_parts_ok and listener.get("_art_root") != null)
-	_check("Listener sonar glow is an instance-local E_Bio_Green copy on the ear-hub pivot (eyeless asset: 0.01, 1.7, -0.42)", l_glow != null and l_ears != null and ArtMaterials.base_material_name(l_glow) == "E_Bio_Green" and l_ears.position.distance_to(Vector3(0.01, 1.7, -0.42)) < 0.02, str(l_ears.position) if l_ears != null else "no ears")
-	# Blind redesign: the eyeless asset carries no Eye_* material and no eye nodes.
+	var l_art_root: Node3D = listener.get("_art_root") as Node3D
+	var l_sonar_node: Node3D = listener.get("_art_sonar_glow") as Node3D
+	var l_claws_node: MeshInstance3D = listener.get("_art_claws") as MeshInstance3D
+	_check("Listener uses the Tympanum art-pack model (Listener_Body, Listener_Claws, Listener_Ears, Listener_SonarGlow)", l_parts_ok and l_art_root != null)
+	_check("Tympanum ear dish: Listener_Ears + Listener_SonarGlow share the chest-height pivot (0.0, 1.24, -0.44)", l_ears != null and l_sonar_node != null and l_ears.position.distance_to(Vector3(0.0, 1.24, -0.44)) < 0.02 and l_sonar_node.position.distance_to(Vector3(0.0, 1.24, -0.44)) < 0.02 and l_ears.position.distance_to(l_sonar_node.position) < 0.001, "ears=%s sonar=%s" % [str(l_ears.position) if l_ears != null else "none", str(l_sonar_node.position) if l_sonar_node != null else "none"])
+	_check("Listener sonar glow is an instance-local E_Bio_Green copy (green emission from the imported ~1.025 base, breathing around ART_SONAR_BASE_ENERGY while patrolling)", l_glow != null and ArtMaterials.base_material_name(l_glow) == "E_Bio_Green" and l_glow.emission_enabled and _col_near(l_glow.emission, Color(0.73, 1.0, 0.69), 0.03) and is_equal_approx(ListenerEnemy.ART_SONAR_BASE_ENERGY, 1.02) and l_glow.emission_energy_multiplier > 0.6 and l_glow.emission_energy_multiplier < 1.2, "mat=%s energy=%.3f" % [ArtMaterials.base_material_name(l_glow) if l_glow != null else "none", l_glow.emission_energy_multiplier if l_glow != null else -1.0])
+	# Tympanum geometry: ear dish spans y ~0.57..2.03 m around its pivot (top ~2.03), model ~2.0 m
+	# tall with the body origin at the feet, forelimbs clustered at the chest.
+	var l_ear_aabb: AABB = l_ears.get_aabb() if l_ears is VisualInstance3D else AABB()
+	var l_dish_bottom: float = (l_ears.position.y + l_ear_aabb.position.y) if l_ears != null else -1.0
+	var l_dish_top: float = (l_ears.position.y + l_ear_aabb.end.y) if l_ears != null else -1.0
+	var l_claws_aabb: AABB = l_claws_node.get_aabb() if l_claws_node != null else AABB()
+	var l_art_top: float = 0.0
+	var l_art_bottom: float = 99.0
+	for lmi_b in ArtMaterials.mesh_instances(l_art_root):
+		if lmi_b is MeshInstance3D and (lmi_b as MeshInstance3D).mesh != null:
+			var lba: AABB = (lmi_b as MeshInstance3D).get_aabb()
+			l_art_top = maxf(l_art_top, lmi_b.position.y + lba.end.y)
+			l_art_bottom = minf(l_art_bottom, lmi_b.position.y + lba.position.y)
+	var l_body_node: Node3D = l_art_root.find_child("Listener_Body", true, false) as Node3D if l_art_root != null else null
+	_check("Tympanum geometry: ear dish spans y ~0.57..2.03 m around the pivot, model ~2.0 m tall (top ~2.03) with Listener_Body origin at the feet centre", l_ears != null and l_dish_bottom >= 0.48 and l_dish_bottom <= 0.66 and l_dish_top >= 1.95 and l_dish_top <= 2.12 and l_art_top >= 1.95 and l_art_top <= 2.12 and l_art_bottom >= -0.02 and l_art_bottom <= 0.08 and l_body_node != null and l_body_node.position.length() < 0.001, "dish %.2f..%.2f art %.2f..%.2f" % [l_dish_bottom, l_dish_top, l_art_bottom, l_art_top])
+	_check("Tympanum forelimbs: Listener_Claws is one mesh of folded mantis forelimbs at the chest (aabb y ~0.58..1.32, z ~-0.67..-0.05), origin at the feet centre (rest offset 0,0,0)", l_claws_node != null and l_claws_node.position.length() < 0.001 and l_claws_aabb.position.y >= 0.45 and l_claws_aabb.position.y <= 0.70 and l_claws_aabb.end.y >= 1.20 and l_claws_aabb.end.y <= 1.45 and l_claws_aabb.position.z <= -0.55 and l_claws_aabb.end.z <= 0.05 and (listener.get("_claws_rest_pos") as Vector3).length() < 0.001 and (listener.get("_claws_rest_rot") as Vector3).length() < 0.001, "claws y %.2f..%.2f z %.2f..%.2f" % [l_claws_aabb.position.y, l_claws_aabb.end.y, l_claws_aabb.position.z, l_claws_aabb.end.z])
+	# Blind Tympanum material set: Hide_Blue skin, Chitin_* plates, Vein_Green vessels, Flesh_Sinew /
+	# Flesh_Shadow, Membrane, Bone, Claw, Maw, E_Bio_Green sonar; zero eye nodes, zero Eye_*/Gaze materials.
 	var l_eye_mats: Array = []
 	var l_eye_nodes: Array = []
+	var l_mat_names: Array = []
 	var l_art_eyeless: Node3D = listener.get("_art_root") as Node3D
 	for lmi in ArtMaterials.mesh_instances(l_art_eyeless):
 		if lmi == null:
@@ -1164,9 +1188,17 @@ func _test_listener(p_host: Node) -> void:
 		if lmi.mesh != null:
 			for lsi in lmi.mesh.get_surface_count():
 				var lmn: String = ArtMaterials.base_material_name(lmi.get_active_material(lsi))
-				if lmn.to_lower().begins_with("eye"):
+				if not l_mat_names.has(lmn):
+					l_mat_names.append(lmn)
+				var lmn_l: String = lmn.to_lower()
+				if lmn_l.begins_with("eye") or lmn_l.find("gaze") != -1:
 					l_eye_mats.append(lmn)
-	_check("Listener uses the blind eyeless redesign: zero eye nodes and zero Eye_* materials (no vision/lamp detection)", l_art_eyeless != null and l_eye_nodes.is_empty() and l_eye_mats.is_empty(), "eye_nodes=%s eye_mats=%s" % [str(l_eye_nodes), str(l_eye_mats)])
+	var l_want_mats: Array = ["Hide_Blue", "Flesh_Pale", "Chitin_Dark", "Chitin_Pale", "Vein_Green", "Flesh_Sinew", "Flesh_Shadow", "Membrane", "Bone", "Claw", "Maw", "E_Bio_Green"]
+	var l_missing_mats: Array = []
+	for l_wm in l_want_mats:
+		if not l_mat_names.has(l_wm):
+			l_missing_mats.append(l_wm)
+	_check("Listener uses the eyeless Tympanum material set (Hide_Blue/Chitin_*/Vein_Green/Flesh_*/Membrane/Bone/Claw/Maw/E_Bio_Green) with zero eye nodes and zero Eye_*/Gaze materials", l_art_eyeless != null and l_eye_nodes.is_empty() and l_eye_mats.is_empty() and l_missing_mats.is_empty(), "eye_nodes=%s eye_mats=%s missing=%s" % [str(l_eye_nodes), str(l_eye_mats), str(l_missing_mats)])
 
 	# Floating tags removed: no nameplate / Label3D of any kind on the Listener (identity is visual-only).
 	var l_art: Node3D = listener.get("_art_root") as Node3D
@@ -1249,20 +1281,45 @@ func _test_listener(p_host: Node) -> void:
 	var f0: Dictionary = listener.get_state_info()
 	var feed_pos: Vector3 = listener.global_position
 	_check("Listener enters STATE_FEEDING (state 8, 'feeding') after the kill with feed_remaining ~8 s and one feed event", int(f0.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and str(f0.get("state_name", "")) == "feeding" and bool(f0.get("feeding", false)) and listener.is_feeding() and float(f0.get("feed_remaining", 0.0)) > 7.3 and float(f0.get("feed_remaining", 0.0)) <= 8.0 and int(f0.get("feed_events", 0)) == 1 and int(f0.get("feed_events_recv", 0)) == 1 and is_equal_approx(float(f0.get("feed_duration", 0.0)), 8.0), "state=%d feeding=%s left=%.2f events=%d recv=%d" % [int(f0.get("state_id", -1)), str(f0.get("feeding", false)), float(f0.get("feed_remaining", 0.0)), int(f0.get("feed_events", 0)), int(f0.get("feed_events_recv", 0))])
-	# Tearing animation: offsets change over time and are clearly hunched/ripping (not the rest pose).
+	# Tearing animation (Tympanum): the body hunches FORWARD toward the victim (-Z, negative
+	# rotation.x around the feet origin), lunges down/forward, the mantis forelimbs rip forward/down
+	# and the ear dish + sonar core (shared pivot) twitch/pulse together. Offsets change over time.
 	var vis_root: Node3D = listener.get("_visual_root") as Node3D
 	var art_claws: Node3D = listener.get("_art_claws") as Node3D
 	var claws_rest: Vector3 = listener.get("_claws_rest_pos") as Vector3
+	var claws_rest_rot: Vector3 = listener.get("_claws_rest_rot") as Vector3
 	var f_anim1: Dictionary = listener.get_state_info()
 	var rot1: float = vis_root.rotation.x
+	var rootpos1: Vector3 = vis_root.position
 	var claws1: Vector3 = art_claws.position
+	var clawrot1: Vector3 = art_claws.rotation
 	var glow1: float = l_glow.emission_energy_multiplier
-	await _sim_seconds(p_host, 0.27)
+	# Watch the pose over a full rip/bob cycle: the body hunch must bob noticeably, and the forelimbs
+	# must never pitch backward past rest while clearly dipping forward/down at the rip peak.
+	var min_claw_dip: float = clawrot1.x - claws_rest_rot.x
+	var max_claw_dip: float = clawrot1.x - claws_rest_rot.x
+	var min_rot_x: float = rot1
+	var max_rot_x: float = rot1
+	var max_claw_move: float = 0.0
+	var min_glow: float = glow1
+	var max_glow: float = glow1
+	for _si in 16:
+		await p_host.get_tree().physics_frame
+		min_claw_dip = minf(min_claw_dip, art_claws.rotation.x - claws_rest_rot.x)
+		max_claw_dip = maxf(max_claw_dip, art_claws.rotation.x - claws_rest_rot.x)
+		min_rot_x = minf(min_rot_x, vis_root.rotation.x)
+		max_rot_x = maxf(max_rot_x, vis_root.rotation.x)
+		max_claw_move = maxf(max_claw_move, art_claws.position.distance_to(claws1))
+		min_glow = minf(min_glow, l_glow.emission_energy_multiplier)
+		max_glow = maxf(max_glow, l_glow.emission_energy_multiplier)
 	var f_anim2: Dictionary = listener.get_state_info()
 	var rot2: float = vis_root.rotation.x
 	var claws2: Vector3 = art_claws.position
+	var clawrot2: Vector3 = art_claws.rotation
 	var glow2: float = l_glow.emission_energy_multiplier
-	_check("Listener tearing animation: hunched-forward lunge pose + moving claws/ears/glow while feeding (offsets change over time)", bool(f_anim1.get("feed_pose_active", false)) and rot1 > 0.2 and rot2 > 0.2 and absf(rot1 - rot2) > 0.01 and claws1.distance_to(claws2) > 0.01 and claws1.distance_to(claws_rest) > 0.05 and absf(glow1 - glow2) > 0.02 and float(f_anim2.get("feed_anim_time", 0.0)) > float(f_anim1.get("feed_anim_time", 0.0)) and l_ears.scale.x > 0.85 and l_ears.scale.x < 1.25, "rot %.2f->%.2f claws_rest_dist=%.3f claws_move=%.3f glow %.2f->%.2f ears=%.2f" % [rot1, rot2, claws2.distance_to(claws_rest), claws1.distance_to(claws2), glow1, glow2, l_ears.scale.x])
+	var ears_scale_feed: Vector3 = l_ears.scale
+	var sonar_scale_feed: Vector3 = l_sonar_node.scale
+	_check("Listener tearing animation (Tympanum): hunched FORWARD toward the victim (rot.x < -0.2 around the feet origin) + lunged down/forward, bobbing over time, forelimbs dipped forward/down (never past rest) and ripping, ear dish + sonar core scaled together around the chest pivot, glow pulsing", bool(f_anim1.get("feed_pose_active", false)) and rot1 < -0.2 and rot2 < -0.2 and (max_rot_x - min_rot_x) > 0.03 and rootpos1.y < -0.02 and rootpos1.z < -0.05 and claws1.distance_to(claws_rest) > 0.05 and max_claw_move > 0.02 and clawrot1.x <= claws_rest_rot.x + 0.0001 and clawrot2.x <= claws_rest_rot.x + 0.0001 and min_claw_dip < -0.08 and (max_claw_dip - min_claw_dip) > 0.05 and (max_glow - min_glow) > 0.05 and float(f_anim2.get("feed_anim_time", 0.0)) > float(f_anim1.get("feed_anim_time", 0.0)) and ears_scale_feed.x > 0.85 and ears_scale_feed.x < 1.25 and ears_scale_feed.is_equal_approx(sonar_scale_feed), "rot %.2f..%.2f now %.2f pos=(%.2f,%.2f) claws_rest_dist=%.3f claws_move=%.3f claw_dip %.3f..%.3f now %.2f glow %.2f..%.2f ears=%s sonar=%s" % [min_rot_x, max_rot_x, rot2, rootpos1.y, rootpos1.z, claws2.distance_to(claws_rest), max_claw_move, min_claw_dip, max_claw_dip, clawrot2.x, min_glow, max_glow, str(ears_scale_feed), str(sonar_scale_feed)])
 	# An extra noise right next to it is ignored, and a second living player standing in reach is safe.
 	var f_ev_before: int = int(listener.get_state_info().get("noise_events", 0))
 	var bystander: MockPlayer = _add_player(root, 2, listener.global_position + Vector3(1.1, 0.0, 0.0), "Bystander", "uuid-bystander")
@@ -1280,7 +1337,7 @@ func _test_listener(p_host: Node) -> void:
 	var feed_done: bool = await _wait_until(p_host, func() -> bool: return not bool(listener.get_state_info().get("feeding", true)), 5.0)
 	await _sim_seconds(p_host, 0.1)
 	var f_end: Dictionary = listener.get_state_info()
-	_check("Feed ends after ~8 s: feeding cleared, back to patrol (state 1), pose/offsets reset to neutral", feed_done and not bool(f_end.get("feeding", true)) and int(f_end.get("state_id", -1)) == BaseEnemy.STATE_PATROL and float(f_end.get("feed_remaining", 1.0)) <= 0.0 and int(f_end.get("feed_events", 0)) == 1 and not bool(f_end.get("feed_pose_active", true)) and vis_root.position.length() < 0.001 and absf(vis_root.rotation.x) < 0.05 and art_claws.position.distance_to(claws_rest) < 0.001, "feeding=%s state=%d left=%.2f pose=%s root_pos=%.3f rot=%.3f claws=%.3f" % [str(f_end.get("feeding", true)), int(f_end.get("state_id", -1)), float(f_end.get("feed_remaining", 1.0)), str(f_end.get("feed_pose_active", true)), vis_root.position.length(), vis_root.rotation.x, art_claws.position.distance_to(claws_rest)])
+	_check("Feed ends after ~8 s: feeding cleared, back to patrol (state 1), Tympanum pose reset to neutral (body origin, rest rotation, forelimbs at rest, ear dish + sonar core back at unit scale around the pivot)", feed_done and not bool(f_end.get("feeding", true)) and int(f_end.get("state_id", -1)) == BaseEnemy.STATE_PATROL and float(f_end.get("feed_remaining", 1.0)) <= 0.0 and int(f_end.get("feed_events", 0)) == 1 and not bool(f_end.get("feed_pose_active", true)) and vis_root.position.length() < 0.001 and absf(vis_root.rotation.x) < 0.05 and absf(vis_root.rotation.z) < 0.001 and art_claws.position.distance_to(claws_rest) < 0.001 and art_claws.rotation.distance_to(claws_rest_rot) < 0.001 and absf(l_ears.scale.x - 1.0) < 0.06 and absf(l_sonar_node.scale.x - 1.0) < 0.06, "feeding=%s state=%d left=%.2f pose=%s root_pos=%.3f rot=%.3f claws=%.3f claws_rot=%.3f ears=%.2f sonar=%.2f" % [str(f_end.get("feeding", true)), int(f_end.get("state_id", -1)), float(f_end.get("feed_remaining", 1.0)), str(f_end.get("feed_pose_active", true)), vis_root.position.length(), vis_root.rotation.x, art_claws.position.distance_to(claws_rest), art_claws.rotation.distance_to(claws_rest_rot), l_ears.scale.x, l_sonar_node.scale.x])
 	# After the feed, a fresh noise from a living player is answered normally again.
 	var p_after: MockPlayer = _add_player(root, 3, listener.global_position + Vector3(3.2, 0.0, 0.0), "After", "uuid-after")
 	listener.apply_noise(p_after.global_position, 0.9, 3, "voice")
@@ -1357,6 +1414,19 @@ func _test_listener(p_host: Node) -> void:
 	var le_vis: Node3D = le.get("_visual_root") as Node3D
 	var le_claws: Node3D = le.get("_art_claws") as Node3D
 	var le_claws_rest: Vector3 = le.get("_claws_rest_pos") as Vector3
+	var le_claws_rest_rot: Vector3 = le.get("_claws_rest_rot") as Vector3
+	# Attack slash pose (Tympanum): the "attack" event snaps the lunge forward (negative rotation.x)
+	# and darts the 4 mantis forelimbs forward/down; both settle cleanly back to rest afterwards.
+	le.call("_on_enemy_event", "attack", {})
+	await _sim_seconds(p_host, 0.09)
+	var sl_lunge: float = le_vis.rotation.x
+	var sl_claws: Vector3 = le_claws.position
+	var sl_claws_rot: Vector3 = le_claws.rotation
+	await _sim_seconds(p_host, 0.6)
+	var sl_lunge_end: float = absf(le_vis.rotation.x)
+	var sl_claws_end: float = le_claws.position.distance_to(le_claws_rest)
+	var sl_claws_rot_end: float = le_claws.rotation.distance_to(le_claws_rest_rot)
+	_check("Listener attack slash pose (Tympanum): lunges FORWARD (rot.x < -0.05) with the forelimbs darted forward/down (claws z < 0, rot.x < 0) and settles back to rest afterwards", sl_lunge < -0.05 and sl_claws.z < le_claws_rest.z - 0.015 and sl_claws_rot.x < le_claws_rest_rot.x - 0.02 and sl_lunge_end < 0.05 and sl_claws_end < 0.01 and sl_claws_rot_end < 0.02, "lunge=%.2f claws_dz=%.3f claws_drotx=%.3f -> end lunge=%.3f claws=%.4f rot=%.4f" % [sl_lunge, sl_claws.z - le_claws_rest.z, sl_claws_rot.x - le_claws_rest_rot.x, sl_lunge_end, sl_claws_end, sl_claws_rot_end])
 	# Stun DURING the first-contact wind-up: the lethal strike is interrupted (no damage, no kill).
 	le.apply_noise(pl1.global_position, 0.9, 1, "voice")
 	var le_windup: bool = await _wait_until(p_host, func() -> bool: return int(le.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_ATTACK and float(le.get_state_info().get("windup_remaining", -1.0)) > 0.3, 3.0)
@@ -1372,11 +1442,13 @@ func _test_listener(p_host: Node) -> void:
 	# 0.5 s into the second feed: stun it -> the feed is cancelled immediately (survivor rescue window).
 	await _sim_seconds(p_host, 0.45)
 	var le_feed_a: Dictionary = le.get_state_info()
-	var le_mid_pose: bool = le_vis.position.length() > 0.05 and le_claws.position.distance_to(le_claws_rest) > 0.03
+	var le_mid_pose: bool = le_vis.position.length() > 0.05 and le_claws.position.distance_to(le_claws_rest) > 0.03 and le_vis.rotation.x < -0.15
+	var le_ears_mid: Node3D = le.get("_art_ears") as Node3D
+	var le_sonar_mid: Node3D = le.get("_art_sonar_glow") as Node3D
 	le.request_stun(1, le.global_position + Vector3(1.0, 0.0, 0.0), Vector3(-1.0, 0.0, 0.0), 2.4)
 	await _sim_seconds(p_host, 0.2)
 	var le_cancel: Dictionary = le.get_state_info()
-	_check("Stun during feeding cancels it immediately: STUNNED, feeding cleared, pose/offsets reset, one feed event per feed (sent + received once)", int(le_feed_a.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and bool(le_feed_a.get("feeding", false)) and le_mid_pose and int(le_cancel.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and not bool(le_cancel.get("feeding", true)) and float(le_cancel.get("feed_remaining", 1.0)) <= 0.0 and not bool(le_cancel.get("feed_pose_active", true)) and le_vis.position.length() < 0.001 and absf(le_vis.rotation.x) < 0.05 and le_claws.position.distance_to(le_claws_rest) < 0.001 and int(le_cancel.get("feed_events", 0)) == 1 and int(le_cancel.get("feed_events_recv", 0)) == 1, "feed_state=%d pose_mid=%s cancel_state=%d feeding=%s left=%.2f pose=%s root=%.3f rot=%.3f claws=%.3f events=%d recv=%d" % [int(le_feed_a.get("state_id", -1)), str(le_mid_pose), int(le_cancel.get("state_id", -1)), str(le_cancel.get("feeding", true)), float(le_cancel.get("feed_remaining", 1.0)), str(le_cancel.get("feed_pose_active", true)), le_vis.position.length(), le_vis.rotation.x, le_claws.position.distance_to(le_claws_rest), int(le_cancel.get("feed_events", 0)), int(le_cancel.get("feed_events_recv", 0))])
+	_check("Stun during feeding cancels it immediately: STUNNED, feeding cleared, Tympanum pose/offsets reset (body origin, forelimbs at rest, ear dish + sonar core at unit scale), one feed event per feed (sent + received once)", int(le_feed_a.get("state_id", -1)) == BaseEnemy.STATE_FEEDING and bool(le_feed_a.get("feeding", false)) and le_mid_pose and int(le_cancel.get("state_id", -1)) == BaseEnemy.STATE_STUNNED and not bool(le_cancel.get("feeding", true)) and float(le_cancel.get("feed_remaining", 1.0)) <= 0.0 and not bool(le_cancel.get("feed_pose_active", true)) and le_vis.position.length() < 0.001 and absf(le_vis.rotation.x) < 0.05 and le_claws.position.distance_to(le_claws_rest) < 0.001 and le_claws.rotation.distance_to(le_claws_rest_rot) < 0.001 and absf(le_ears_mid.scale.x - 0.9) < 0.02 and absf(le_sonar_mid.scale.x - 0.9) < 0.02 and int(le_cancel.get("feed_events", 0)) == 1 and int(le_cancel.get("feed_events_recv", 0)) == 1, "feed_state=%d pose_mid=%s cancel_state=%d feeding=%s left=%.2f pose=%s root=%.3f rot=%.3f claws=%.3f claws_rot=%.3f ears=%.2f sonar=%.2f events=%d recv=%d" % [int(le_feed_a.get("state_id", -1)), str(le_mid_pose), int(le_cancel.get("state_id", -1)), str(le_cancel.get("feeding", true)), float(le_cancel.get("feed_remaining", 1.0)), str(le_cancel.get("feed_pose_active", true)), le_vis.position.length(), le_vis.rotation.x, le_claws.position.distance_to(le_claws_rest), le_claws.rotation.distance_to(le_claws_rest_rot), le_ears_mid.scale.x, le_sonar_mid.scale.x, int(le_cancel.get("feed_events", 0)), int(le_cancel.get("feed_events_recv", 0))])
 	# When the stun ends it goes back to patrol (never resumes the interrupted feed)...
 	var le_after_stun: bool = await _wait_until(p_host, func() -> bool: return int(le.get_state_info().get("state_id", -1)) != BaseEnemy.STATE_STUNNED, 1.8)
 	await _sim_seconds(p_host, 0.8)
