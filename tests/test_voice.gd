@@ -721,6 +721,24 @@ func _test_voice_clients_sync() -> void:
 	_check(LLMClient.normalize_endpoint("http://127.0.0.1:11434/v1/chat/completions") == "http://127.0.0.1:11434/v1/chat/completions", "LLM endpoint already containing /chat/completions kept as-is")
 	_check(LLMClient.normalize_endpoint("  https://x.test/chat/completions  ") == "https://x.test/chat/completions", "LLM endpoint trimmed")
 	_check(LLMClient.normalize_endpoint("") == "" and LLMClient.normalize_endpoint("   ") == "", "LLM endpoint empty stays empty")
+	# OpenCode inference routing header (required for opencode-go/* subscription models).
+	_check(LLMClient.is_opencode_endpoint("https://opencode.ai/inference/openai/v1") and LLMClient.is_opencode_endpoint("https://api.opencode.ai/x") and LLMClient.is_opencode_endpoint("HTTPS://OpenCode.ai/inference"), "OpenCode endpoint host detection accepts opencode.ai + subdomains")
+	_check(not LLMClient.is_opencode_endpoint("https://notopencode.ai/v1") and not LLMClient.is_opencode_endpoint("https://opencode.ai.evil.test/v1") and not LLMClient.is_opencode_endpoint("https://example.com/opencode.ai"), "OpenCode endpoint detection rejects lookalike hosts")
+	var h_op: PackedStringArray = LLMClient.build_headers({"llm_session_id": "ses_test_123"}, "https://opencode.ai/inference/openai/v1/chat/completions", "tok")
+	var h_other: PackedStringArray = LLMClient.build_headers({}, "https://llm.example.test/v1/chat/completions", "tok")
+	var has_auth: bool = false
+	var has_sess: bool = false
+	var other_sess: bool = false
+	for h in h_op:
+		if h == "Authorization: Bearer tok": has_auth = true
+		if h == "x-opencode-session: ses_test_123": has_sess = true
+	for h in h_other:
+		if h.to_lower().begins_with("x-opencode-session:"): other_sess = true
+	_check(has_auth and has_sess and not other_sess, "LLM headers add x-opencode-session only for OpenCode hosts and keep Bearer auth")
+	var sid1: String = LLMClient.opencode_session_id({})
+	var sid2: String = LLMClient.opencode_session_id({})
+	_check(sid1.begins_with("ses_") and sid1 == sid2 and sid1.length() <= 40, "OpenCode session id is a stable per-process ses_ token")
+	_check(LLMClient.opencode_session_id({"llm_session_id": "bad id!"}) == "badid" and LLMClient.opencode_session_id({"llm_session_id": "  "}) == sid1, "OpenCode session id sanitizes an explicit llm_session_id and falls back when blank")
 
 	var llm_ok: String = JSON.stringify({"choices": [{"index": 0, "message": {"role": "assistant", "content": "{\"type\":\"silent\"}"}}]})
 	var lp: Dictionary = LLMClient.parse_response(llm_ok.to_utf8_buffer())

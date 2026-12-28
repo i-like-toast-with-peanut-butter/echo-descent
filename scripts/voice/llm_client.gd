@@ -12,6 +12,10 @@ const TIMEOUT_SEC := 20.0
 const DEFAULT_MODEL := "deepseek-v4.1-flash"
 const TEMPERATURE := 0.8
 const MAX_RESPONSE_BYTES := 512000
+## OpenCode's inference API requires an x-opencode-session header for `opencode-go/*` models
+## (OpenCode Go subscription models; OAuth login tokens from the OpenCode app work as Bearer).
+## One stable random session id is generated per process unless settings provides `llm_session_id`.
+static var _opencode_session_id: String = ""
 
 
 ## Normalize an OpenAI-compatible endpoint to its chat completions URL.
@@ -51,11 +55,7 @@ static func complete(settings: Dictionary, messages: Array, max_tokens: int = 30
 		"max_tokens": tokens,
 	}
 	var body: PackedByteArray = JSON.stringify(payload).to_utf8_buffer()
-	var headers: PackedStringArray = PackedStringArray([
-		"Content-Type: application/json",
-		"Accept: application/json",
-		"Authorization: Bearer %s" % api_key,
-	])
+	var headers: PackedStringArray = build_headers(settings, endpoint, api_key)
 	var http: Dictionary = await _http_post(tree, endpoint, headers, body, TIMEOUT_SEC)
 	if not bool(http.get("ok", false)):
 		return _failure(str(http.get("error", "Network error")))
@@ -101,6 +101,69 @@ static func parse_response(resp_body: PackedByteArray) -> Dictionary:
 		if not parts.is_empty():
 			return {"ok": true, "content": "".join(parts), "error": ""}
 	return _failure("Malformed LLM response: missing content")
+
+
+# ---------------------------------------------------------------------------
+# Headers (incl. OpenCode inference session routing)
+# ---------------------------------------------------------------------------
+
+## True when the endpoint host is opencode.ai (or a subdomain). Path/query are ignored.
+static func is_opencode_endpoint(url: String) -> bool:
+	var u: String = url.strip_edges()
+	var sep: int = u.find("://")
+	if sep < 0:
+		return false
+	var rest: String = u.substr(sep + 3)
+	var slash: int = rest.find("/")
+	var authority: String = rest if slash < 0 else rest.substr(0, slash)
+	var at: int = authority.rfind("@")
+	if at >= 0:
+		authority = authority.substr(at + 1)
+	var host: String = authority
+	if authority.begins_with("["):
+		var close_i: int = authority.find("]")
+		if close_i < 0:
+			return false
+		host = authority.substr(1, close_i - 1)
+	else:
+		var colon: int = authority.find(":")
+		if colon >= 0:
+			host = authority.substr(0, colon)
+	host = host.strip_edges().to_lower()
+	while host.ends_with("."):
+		host = host.substr(0, host.length() - 1)
+	return host == "opencode.ai" or host.ends_with(".opencode.ai")
+
+
+## Stable per-process session id used only for OpenCode's x-opencode-session routing header.
+static func opencode_session_id(settings: Dictionary = {}) -> String:
+	var supplied: String = _setting_string(settings, "llm_session_id")
+	if not supplied.is_empty():
+		var clean: String = ""
+		for i in range(supplied.length()):
+			var ch: String = supplied.substr(i, 1)
+			if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_" or ch == "-":
+				clean += ch
+		if not clean.is_empty() and clean.length() <= 96:
+			return clean
+	if _opencode_session_id.is_empty():
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		_opencode_session_id = "ses_%08x%08x%08x%08x" % [rng.randi(), rng.randi(), rng.randi(), rng.randi()]
+	return _opencode_session_id
+
+
+## Request headers for a chat-completions call. OpenCode hosts get the x-opencode-session
+## header automatically (required for opencode-go/* models).
+static func build_headers(settings: Dictionary, endpoint: String, api_key: String) -> PackedStringArray:
+	var headers: PackedStringArray = PackedStringArray([
+		"Content-Type: application/json",
+		"Accept: application/json",
+		"Authorization: Bearer %s" % api_key,
+	])
+	if is_opencode_endpoint(endpoint):
+		headers.append("x-opencode-session: %s" % opencode_session_id(settings))
+	return headers
 
 
 # ---------------------------------------------------------------------------
