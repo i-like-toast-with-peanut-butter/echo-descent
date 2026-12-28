@@ -93,9 +93,20 @@ const FACILITY_GLOW_STRENGTH := 0.45
 const FACILITY_GLOW_BLOOM := 0.02
 const FACILITY_GLOW_HDR_THRESHOLD := 1.15
 
+# Ground-surface zone recording (footsteps): puddles use radius * 0.9 so only actually standing in
+# the puddle reads water; corridor drain strip half-width matches the recorded metal grating zone;
+# hero rooms with metal deck plating are listed explicitly (the rest are concrete).
+const SURFACE_PUDDLE_RADIUS_SCALE := 0.9
+const SURFACE_DRAIN_HALF_WIDTH := 0.19
+const SURFACE_METAL_HERO_ARCHETYPES: Array[String] = ["reactor_hall", "lift_bay"]
+
 var _box_seq: int = 0
 var _mats: Dictionary = {}
 var _mat_cache: Dictionary = {}
+# Surface zones recorded by build_geometry() from the existing seeded geometry (no extra RNG draws).
+var _surface_puddles: PackedVector3Array = PackedVector3Array()
+var _surface_drains: Array = []
+var _surface_metal_rects: Array = []
 var _art_checked: bool = false
 var _art_lib: Script = null
 var _art_mats: Script = null
@@ -1762,6 +1773,9 @@ func _make_environment() -> Environment:
 func build_geometry(parent: Node3D, plan: Dictionary) -> Dictionary:
 	_box_seq = 0
 	_mat_cache.clear()
+	_surface_puddles = PackedVector3Array()
+	_surface_drains.clear()
+	_surface_metal_rects.clear()
 	_ensure_art()
 	_mats = _build_materials()
 	_geo_plan = plan
@@ -1785,6 +1799,17 @@ func build_geometry(parent: Node3D, plan: Dictionary) -> Dictionary:
 	var rooms: Array = plan.get("rooms", [])
 	for room in rooms:
 		_build_room(structure, decor, hero_root, room)
+		var room_s: Dictionary = room
+		if bool(room_s.get("is_hero", false)):
+			var arch_s: String = str(room_s.get("hero_archetype", ""))
+			if SURFACE_METAL_HERO_ARCHETYPES.has(arch_s):
+				var rc_s: Vector3 = room_s["center"]
+				var rsz_s: Vector2 = room_s["size"]
+				_surface_metal_rects.append({
+					"cx": rc_s.x, "cz": rc_s.z,
+					"hx": rsz_s.x * 0.5, "hz": rsz_s.y * 0.5,
+					"archetype": arch_s,
+				})
 	var edges: Array = plan.get("edges", [])
 	for ei in edges.size():
 		_build_corridor(corridors, decor, lights_root, edges[ei], ei)
@@ -1796,7 +1821,15 @@ func build_geometry(parent: Node3D, plan: Dictionary) -> Dictionary:
 		_build_prop(props_root, decor, props[pi], pi)
 	var spawn_points: Array[Transform3D] = _build_spawn_points(plan)
 
-	return {"spawn_points": spawn_points, "world_root": world_root}
+	return {
+		"spawn_points": spawn_points,
+		"world_root": world_root,
+		"surface_zones": {
+			"puddles": _surface_puddles,
+			"drains": _surface_drains,
+			"metal_rects": _surface_metal_rects,
+		},
+	}
 
 
 func _make_container(parent: Node3D, container_name: String) -> Node3D:
@@ -2145,7 +2178,9 @@ func _dress_common(decor: Node3D, room: Dictionary, doors: Dictionary) -> void:
 			pz = c.z + (hz - 1.5) * (1.0 if pz >= c.z else -1.0)
 		if absf(px - c.x) < 1.7 and absf(pz - c.z) < 1.7:
 			px = c.x + 1.9
-		_add_disc(decor, "Puddle_R%02d" % rid, Vector3(px, 0.012, pz), rng.randf_range(0.42, 0.78), 0.012, _mats["puddle"], 12)
+		var puddle_r: float = rng.randf_range(0.42, 0.78)
+		_add_disc(decor, "Puddle_R%02d" % rid, Vector3(px, 0.012, pz), puddle_r, 0.012, _mats["puddle"], 12)
+		_surface_puddles.append(Vector3(px, pz, puddle_r * SURFACE_PUDDLE_RADIUS_SCALE))
 	for _m in 3:
 		var corner_i: int = rng.randi_range(0, 3)
 		var sxm: float = -1.0 if (corner_i % 2) == 0 else 1.0
@@ -2254,7 +2289,9 @@ func _build_hero_room(decor: Node3D, hero_root: Node3D, room: Dictionary, doors:
 	for _i in 2:
 		var px: float = c.x + crng.randf_range(-(hx - 2.6), hx - 2.6)
 		var pz: float = c.z + crng.randf_range(-(hz - 2.6), hz - 2.6)
-		_add_disc(decor, "HeroPuddle_%s" % ntag, Vector3(px, 0.012, pz), crng.randf_range(0.55, 0.95), 0.012, _mats["puddle"], 12)
+		var hero_puddle_r: float = crng.randf_range(0.55, 0.95)
+		_add_disc(decor, "HeroPuddle_%s" % ntag, Vector3(px, 0.012, pz), hero_puddle_r, 0.012, _mats["puddle"], 12)
+		_surface_puddles.append(Vector3(px, pz, hero_puddle_r * SURFACE_PUDDLE_RADIUS_SCALE))
 	match arch:
 		"lift_bay":
 			_build_hero_lift_bay(decor, hero_root, room, doors, ntag)
@@ -2643,9 +2680,14 @@ func _build_corridor(corridors: Node3D, decor: Node3D, lights_root: Node3D, edge
 		var tsz := Vector3(clen - 0.04, 0.07, 0.07) if x_axis else Vector3(0.07, 0.07, clen - 0.04)
 		_add_box(decor, "%s_DadoTrim" % cname, Vector3(wpos.x, 0.93, wpos.z), tsz, _mats["steel_dark"], false)
 
-	# Centre drain channel strip.
-	var drain_sz := Vector3(clen - 0.2, 0.012, 0.34) if x_axis else Vector3(0.34, 0.012, clen - 0.2)
+	# Centre drain channel strip (recorded metal walk zone along the corridor centreline).
+	var drain_len: float = maxf(0.0, clen - 0.2)
+	var drain_sz := Vector3(drain_len, 0.012, 0.34) if x_axis else Vector3(0.34, 0.012, drain_len)
 	_add_box(decor, "%s_Drain" % cname, Vector3(mid.x, 0.008, mid.z), drain_sz, _mats["steel_dark"], false)
+	_surface_drains.append({
+		"axis_x": x_axis, "cx": mid.x, "cz": mid.z,
+		"half_len": drain_len * 0.5, "half_width": SURFACE_DRAIN_HALF_WIDTH,
+	})
 
 	# Bulkhead ribs every 1.5 m (portal frames: 2 wall ribs + top rib; protrude 0.1 m, clear 2.1 m).
 	var rib_count: int = clampi(int(floor(clen / CORRIDOR_RIB_SPACING)), 1, CORRIDOR_RIB_MAX)
@@ -2698,7 +2740,9 @@ func _build_corridor(corridors: Node3D, decor: Node3D, lights_root: Node3D, edge
 		var p_along: float = crng.randf_range(-clen * 0.5 + 1.0, clen * 0.5 - 1.0)
 		var p_lat: float = crng.randf_range(-0.55, 0.55)
 		var pp: Vector3 = mid + util * p_along + latv * p_lat
-		_add_disc(decor, "%s_Puddle" % cname, Vector3(pp.x, 0.012, pp.z), crng.randf_range(0.3, 0.5), 0.012, _mats["puddle"], 10)
+		var corr_puddle_r: float = crng.randf_range(0.3, 0.5)
+		_add_disc(decor, "%s_Puddle" % cname, Vector3(pp.x, 0.012, pp.z), corr_puddle_r, 0.012, _mats["puddle"], 10)
+		_surface_puddles.append(Vector3(pp.x, pp.z, corr_puddle_r * SURFACE_PUDDLE_RADIUS_SCALE))
 	for _m in 3:
 		var m_along: float = crng.randf_range(-clen * 0.5 + 0.8, clen * 0.5 - 0.8)
 		var m_side: float = -1.0 if crng.randf() < 0.5 else 1.0

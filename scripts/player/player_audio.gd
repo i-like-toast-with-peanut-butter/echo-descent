@@ -21,30 +21,39 @@ const AUDIO_LIB := preload("res://scripts/art/audio_library.gd")
 # ---- Footsteps -----------------------------------------------------------------------------
 ## Surface -> mode -> ArtAudio base id (numbered _1.._4 variants). Hub/Airlock are metal decks:
 ## walk and sprint use the metal set (sprint played a touch louder/faster); facility floors are
-## concrete. Crouch is always the dedicated quiet crouch set.
+## concrete; water (puddles / flooded drains) uses the dedicated water set for walk + sprint
+## (sprint faster/louder/pitch up). Crouch is always the dedicated quiet crouch set.
 const STEP_BASE := {
 	"concrete": {"walk": "footstep_walk", "sprint": "footstep_sprint", "crouch": "footstep_crouch"},
 	"metal": {"walk": "footstep_metal", "sprint": "footstep_metal", "crouch": "footstep_crouch"},
+	"water": {"walk": "footstep_water", "sprint": "footstep_water", "crouch": "footstep_crouch"},
 }
 const STEP_VARIANTS := 4
-## Trim per surface/mode (dB). Grounded but subtle: walk sits just under the -7 dB ArtAudio
-## footsteps default, sprint is a little louder, crouch is clearly quiet.
+## Trim per surface/mode (dB). Quiet, tight mechanical taps: concrete is softest, metal panels
+## slightly more present, water splashes a little brighter, sprint steps up in loudness, crouch is
+## clearly quiet. (Previously concrete -8/-5.5/-15, metal -6.5/-5/-14 -> ~10 dB too loud.)
 const STEP_VOLUME_DB := {
-	"concrete": {"walk": -8.0, "sprint": -5.5, "crouch": -15.0},
-	"metal": {"walk": -6.5, "sprint": -5.0, "crouch": -14.0},
+	"concrete": {"walk": -18.0, "sprint": -13.0, "crouch": -25.0},
+	"metal": {"walk": -15.5, "sprint": -12.0, "crouch": -23.0},
+	"water": {"walk": -15.0, "sprint": -11.5, "crouch": -23.0},
 }
 const STEP_PITCH := {
 	"concrete": {"walk": 1.0, "sprint": 1.05, "crouch": 0.93},
 	"metal": {"walk": 1.0, "sprint": 1.04, "crouch": 0.94},
+	"water": {"walk": 0.98, "sprint": 1.10, "crouch": 0.92},
 }
 const STEP_PITCH_JITTER := 0.035          # +/- 3.5 % deterministic seeded jitter
 const STEP_JITTER_SEED := 0xED6501
+## Minimum spacing (s) between two footstep cues: gait plants at walk/sprint/crouch cadence are
+## >= ~0.14 s apart, so a shorter gap means stacked/duplicate events from one tick or a frame
+## hitch (coalesced to one cue so footsteps never pile up into a loud burst).
+const STEP_MIN_INTERVAL := 0.10
 
 # ---- One-shot cue trims (dB) ---------------------------------------------------------------
 ## Every gameplay-owned cue id with its fixed volume trim. Any id not listed falls back to
 ## `ArtAudio.default_volume_db(id)`.
 const CUE_VOLUME_DB := {
-	"player_gear_shift": -14.0,
+	"player_gear_shift": -18.0,
 	"robot_hurt": -5.0,
 	"robot_stun": -5.5,
 	"robot_death_powerdown": -3.5,
@@ -69,7 +78,7 @@ const CUE_VOLUME_DB := {
 }
 
 # ---- Gear shift (sprint / crouch transitions, sparse) --------------------------------------
-const GEAR_SHIFT_VOLUME_DB := -14.0
+const GEAR_SHIFT_VOLUME_DB := -18.0
 const GEAR_SHIFT_RATE_LIMIT := 0.6        # seconds between stance/shift servo cues
 const GEAR_SHIFT_PITCH := {"sprint": 1.07, "crouch_in": 0.94, "crouch_out": 1.0}
 
@@ -80,8 +89,8 @@ const LAMP_FLICKER_RATE_LIMIT := 4.5      # sparse low-battery chest-lamp flicke
 const ZAP_DELAY := 0.14                   # stun swing -> zap impact delay (s)
 
 # ---- Servo loop (optional, subtle) ---------------------------------------------------------
-const SERVO_VOLUME_WALK_DB := -25.0
-const SERVO_VOLUME_SPRINT_DB := -21.0
+const SERVO_VOLUME_WALK_DB := -34.0
+const SERVO_VOLUME_SPRINT_DB := -30.0
 const SERVO_PITCH_WALK := 0.92
 const SERVO_PITCH_SPRINT := 1.12
 const SERVO_FADE_IN := 0.18
@@ -101,6 +110,9 @@ var _missed: Array[String] = []
 var _last_cue: Dictionary = {}
 var _rng := RandomNumberGenerator.new()
 var _step_seq: Dictionary = {}            # base id -> number of steps already played
+var _last_step_t: float = -1.0e9          # clock of the last played footstep (rate guard)
+var _steps_played: int = 0
+var _steps_suppressed: int = 0
 
 var _last_hurt_t: float = -1000.0
 var _last_stun_t: float = -1000.0
@@ -222,9 +234,15 @@ func _record(id: String, vol: float, pitch: float, player: AudioStreamPlayer) ->
 # ===========================================================================
 
 ## Plays one footstep for `mode` ("walk" | "sprint" | "crouch") on `surface` ("concrete" |
-## "metal"). Variations rotate 1..4 per base id and pitch gets a seeded deterministic jitter.
-## Returns the sound id played ("" if the id is missing from the pack).
+## "metal" | "water"; unknown -> concrete). Variations rotate 1..4 per base id and pitch gets a
+## seeded deterministic jitter. Events closer than STEP_MIN_INTERVAL (~0.10 s) are coalesced
+## (counted in `steps_suppressed`, return "") so stacked plants from one tick never pile up.
+## Returns the sound id played ("" when suppressed or the id is missing from the pack).
 func play_footstep(mode: String = "walk", surface: String = "concrete") -> String:
+	if _clock - _last_step_t < STEP_MIN_INTERVAL:
+		_steps_suppressed += 1
+		return ""
+	_last_step_t = _clock
 	var m: String = mode if (STEP_BASE["concrete"] as Dictionary).has(mode) else "walk"
 	var s: String = surface if STEP_BASE.has(surface) else "concrete"
 	var base: String = str((STEP_BASE[s] as Dictionary)[m])
@@ -234,6 +252,7 @@ func play_footstep(mode: String = "walk", surface: String = "concrete") -> Strin
 	var jitter: float = _rng.randf_range(-STEP_PITCH_JITTER, STEP_PITCH_JITTER)
 	var pitch: float = float((STEP_PITCH[s] as Dictionary)[m]) * (1.0 + jitter)
 	var vol: float = float((STEP_VOLUME_DB[s] as Dictionary)[m])
+	_steps_played += 1
 	play_cue(id, vol, pitch)
 	return id
 
@@ -453,12 +472,16 @@ func get_missed() -> Array:
 	return _missed.duplicate()
 
 
-## Clears history / counters / missed ids (rate-limit timers, clock and step rotation are kept).
+## Clears history / counters / missed ids and re-arms the footstep rate guard (rate-limit timers,
+## clock and step rotation are kept).
 func clear_history() -> void:
 	_history.clear()
 	_counts.clear()
 	_missed.clear()
 	_last_cue = {}
+	_last_step_t = -1.0e9
+	_steps_played = 0
+	_steps_suppressed = 0
 
 
 ## Restarts the numbered footstep variation rotation (tests).
@@ -480,6 +503,9 @@ func get_state() -> Dictionary:
 		"whisper_starts": _whisper_starts,
 		"whisper_refreshes": _whisper_refreshes,
 		"whisper_volume_db": WHISPER_VOLUME_DB,
+		"steps_played": _steps_played,
+		"steps_suppressed": _steps_suppressed,
+		"last_step_t": _last_step_t,
 		"last_id": get_last_id(),
 		"history_size": _history.size(),
 		"counts": _counts.duplicate(),
