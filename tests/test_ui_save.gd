@@ -39,6 +39,7 @@ func _initialize() -> void:
 	await _probe_walkie_chip_states()
 	await _probe_hud_declutter()
 	await _probe_host_join_panel()
+	await _probe_tailnet_host()
 	await _probe_intro_cutscene()
 	await _probe_m5_saves_rewards_vending()
 	await _probe_motion_polish()
@@ -3774,6 +3775,9 @@ func _probe_host_join_panel() -> void:
 	if gs == null or nm == null:
 		_check(false, "HostJoinPanel: GameSession + NetworkManager autoloads required")
 		return
+	# These checks cover the plain (no private tailnet host) behavior: clear any tailnet hook.
+	if nm.has_method("set_tailnet_for_tests"):
+		nm.call("set_tailnet_for_tests", "", 8910)
 	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
 	var hud_consts: Dictionary = hud_script.get_script_constant_map() if hud_script != null else {}
 	var poll_interval: float = float(hud_consts.get("HOST_JOIN_POLL_INTERVAL", -1.0))
@@ -3937,7 +3941,186 @@ func _probe_host_join_panel() -> void:
 	await _frames(2)
 	_check(_block_count(gs) == 0, "HostJoinPanel: probe finished with 0 UI blocks and cleaned up the HUD")
 
+# ===========================================================================
+# Private Tailscale host config probe (launcher args via NetworkManager; placeholders only)
+# ===========================================================================
 
+func _probe_tailnet_host() -> void:
+	print("[test_ui_save] Tailnet host config probe (MainMenu prefill + HUD HostJoinPanel tailnet line / copy)")
+	var gs: Node = _autoload_node("GameSession")
+	var nm: Node = _autoload_node("NetworkManager")
+	if gs == null or nm == null:
+		_check(false, "Tailnet UI: GameSession + NetworkManager autoloads required")
+		return
+	var has_api: bool = nm.has_method("get_tailnet_host") and nm.has_method("get_tailnet_port") and nm.has_method("get_tailnet_address") and nm.has_method("is_tailnet_configured") and nm.has_method("set_tailnet_for_tests")
+	_check(has_api, "Tailnet UI: NetworkManager exposes get_tailnet_host / get_tailnet_port / get_tailnet_address / is_tailnet_configured / set_tailnet_for_tests")
+	if not has_api:
+		return
+	# Clean baseline (whatever ran before).
+	nm.call("set_tailnet_for_tests", "", 8910)
+	_check(not bool(nm.call("is_tailnet_configured")) and str(nm.call("get_tailnet_host")) == "" and str(nm.call("get_tailnet_address")) == "" and int(nm.call("get_tailnet_port")) == 8910, "Tailnet UI: cleared test hook reads unconfigured (host '', address '', port 8910)")
+	var snap_off: Dictionary = UIArt.tailnet_snapshot(nm)
+	nm.call("set_tailnet_for_tests", "host.tailnet.ts.net", 8912)
+	var snap_on: Dictionary = UIArt.tailnet_snapshot(nm)
+	_check(not bool(snap_off.get("configured", true)) and bool(snap_on.get("configured", false)) and str(snap_on.get("host", "")) == "host.tailnet.ts.net" and int(snap_on.get("port", 0)) == 8912 and str(snap_on.get("address", "")) == "host.tailnet.ts.net:8912", "Tailnet UI: UIArt.tailnet_snapshot() mirrors the NetworkManager tailnet getters (off -> configured false; on -> host/port/address)")
+	nm.call("set_tailnet_for_tests", "", 8910)
+
+	# --- MainMenu default (no tailnet): fields unchanged, hint hidden ---
+	var menu_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+	var menu0: Control = menu_script.new() as Control
+	menu0.name = "TailnetMenuDefault"
+	root.add_child(menu0)
+	await _frames(2)
+	var ip0: LineEdit = _find(menu0, "JoinIpEdit") as LineEdit
+	var port0: LineEdit = _find(menu0, "JoinPortEdit") as LineEdit
+	var hspin0: SpinBox = _find(menu0, "HostPortSpin") as SpinBox
+	var thint0: Label = _find(menu0, "TailnetHintLabel") as Label
+	_check(ip0 != null and ip0.text == "127.0.0.1" and port0 != null and port0.text == "8910" and hspin0 != null and int(hspin0.value) == 8910 and thint0 != null and not thint0.visible and thint0.text == "", "Tailnet MainMenu default: no tailnet config keeps Join IP 127.0.0.1 / port 8910 / Host port 8910 and hides TailnetHintLabel")
+	root.remove_child(menu0)
+	menu0.free()
+	await _frames(1)
+
+	# --- MainMenu with tailnet configured: prefill join fields + host port + hint line ---
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 8910)
+	var menu1: Control = menu_script.new() as Control
+	menu1.name = "TailnetMenuOn"
+	root.add_child(menu1)
+	await _frames(2)
+	var ip1: LineEdit = _find(menu1, "JoinIpEdit") as LineEdit
+	var port1: LineEdit = _find(menu1, "JoinPortEdit") as LineEdit
+	var hspin1: SpinBox = _find(menu1, "HostPortSpin") as SpinBox
+	var thint1: Label = _find(menu1, "TailnetHintLabel") as Label
+	var thint_txt: String = thint1.text if thint1 != null else "<missing>"
+	_check(ip1 != null and ip1.text == "100.64.1.2" and port1 != null and port1.text == "8910" and hspin1 != null and int(hspin1.value) == 8910 and thint1 != null and thint1.visible and thint_txt.contains("Tailnet host preconfigured") and thint_txt.contains("100.64.1.2:8910") and thint_txt.contains("JOIN GAME"), "Tailnet MainMenu: configured hook prefills JoinIpEdit '100.64.1.2', JoinPortEdit '8910', HostPortSpin 8910 and shows TailnetHintLabel ('%s')" % thint_txt)
+	root.remove_child(menu1)
+	menu1.free()
+	await _frames(1)
+	nm.call("set_tailnet_for_tests", "host.tailnet.ts.net", 9123)
+	var menu2: Control = menu_script.new() as Control
+	menu2.name = "TailnetMenuPort"
+	root.add_child(menu2)
+	await _frames(2)
+	var ip2: LineEdit = _find(menu2, "JoinIpEdit") as LineEdit
+	var port2: LineEdit = _find(menu2, "JoinPortEdit") as LineEdit
+	var hspin2: SpinBox = _find(menu2, "HostPortSpin") as SpinBox
+	var thint2: Label = _find(menu2, "TailnetHintLabel") as Label
+	_check(ip2 != null and ip2.text == "host.tailnet.ts.net" and port2 != null and port2.text == "9123" and hspin2 != null and int(hspin2.value) == 9123 and thint2 != null and thint2.visible and thint2.text.contains("host.tailnet.ts.net:9123"), "Tailnet MainMenu: hostname + custom port prefills JoinIpEdit 'host.tailnet.ts.net', JoinPortEdit '9123', HostPortSpin 9123 and the hint names 'host.tailnet.ts.net:9123'")
+	root.remove_child(menu2)
+	menu2.free()
+	await _frames(1)
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 80)
+	var menu3: Control = menu_script.new() as Control
+	menu3.name = "TailnetMenuLowPort"
+	root.add_child(menu3)
+	await _frames(2)
+	var ip3: LineEdit = _find(menu3, "JoinIpEdit") as LineEdit
+	var port3: LineEdit = _find(menu3, "JoinPortEdit") as LineEdit
+	var hspin3: SpinBox = _find(menu3, "HostPortSpin") as SpinBox
+	_check(ip3 != null and ip3.text == "100.64.1.2" and port3 != null and port3.text == "80" and hspin3 != null and int(hspin3.value) >= 1024 and int(hspin3.value) <= 65535 and int(hspin3.value) != 80, "Tailnet MainMenu: a tailnet port below 1024 still prefills Join IP/port ('100.64.1.2' / '80') while HostPortSpin stays in its valid 1024..65535 range (%d)" % (int(hspin3.value) if hspin3 != null else -1))
+	root.remove_child(menu3)
+	menu3.free()
+	await _frames(1)
+	nm.call("set_tailnet_for_tests", "", 8910)
+
+	# --- HUD HostJoinPanel with tailnet configured ---
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "TailnetHUD"
+	root.add_child(thud)
+	await _frames(2)
+	thud.set_process(false)
+	var panel: PanelContainer = _find(thud, "HostJoinPanel") as PanelContainer
+	var tn_label: Label = _find(thud, "HostJoinTailnet") as Label
+	var addr_l: Label = _find(thud, "HostJoinAddress") as Label
+	var fallback_l: Label = _find(thud, "HostJoinFallback") as Label
+	var lan_l: Label = _find(thud, "HostJoinLan") as Label
+	var hint_l: Label = _find(thud, "HostJoinHint") as Label
+	var copy_b: Button = _find(thud, "HostJoinCopyButton") as Button
+	_check(tn_label != null and panel != null and panel.find_child("HostJoinTailnet", true, false) == tn_label and not tn_label.visible, "Tailnet HUD: HostJoinPanel has a dedicated HostJoinTailnet line (hidden when no tailnet config)")
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 8910)
+	var tnet_host: String = str(nm.call("get_tailnet_host"))
+	var tnet_addr: String = str(nm.call("get_tailnet_address"))
+	_check(tnet_host == "100.64.1.2" and tnet_addr == "100.64.1.2:8910", "Tailnet HUD: test hook reads host '100.64.1.2' / address '100.64.1.2:8910'")
+
+	# pending + tailnet: tailnet line visible, COPY TAILNET IP copies the tailnet host.
+	thud.call("clear_transient_messages")
+	thud.call("_apply_host_join_info", {"state": "pending", "mode": "hosting", "port": 8910, "mapped": false, "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:8910"}, true)
+	var tp: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(bool(tp.get("tailnet", false)) and str(tp.get("tailnet_address", "")) == "100.64.1.2:8910" and str(tp.get("tailnet_text", "")) == "TAILNET 100.64.1.2:8910" and tn_label.visible and str(tp.get("title", "")) == "HOSTING UDP 8910" and str(tp.get("status", "")) == "REQUESTING ROUTER PORT (UPnP)..." and copy_b.visible and str(tp.get("copy_label", "")) == "COPY TAILNET IP" and str(tp.get("copy_text", "")) == "100.64.1.2" and bool(tp.get("copy_is_tailnet", false)) and int(tp.get("announce_count", -1)) == 0, "Tailnet HUD pending: 'TAILNET 100.64.1.2:8910' line visible, COPY TAILNET IP targets tailnet host '100.64.1.2', no notification yet")
+	var p_copy: bool = await _press(thud, "HostJoinCopyButton")
+	var tp2: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(p_copy and str(tp2.get("last_copied", "")) == "100.64.1.2" and str(tp2.get("copy_label", "")) == "COPIED" and str(tp2.get("copy_text", "")) == "100.64.1.2" and bool(tp2.get("copy_is_tailnet", false)) and copy_b != null and copy_b.tooltip_text.contains("Tailscale"), "Tailnet HUD: COPY TAILNET IP copies the tailnet host '100.64.1.2' (not the LAN IP) and the tooltip explains Tailscale friends / pre-filled host")
+	thud.call("_update_overlays", 1.3)
+
+	# ready + tailnet: public join line still shown, tailnet line visible, COPY targets tailnet host.
+	thud.call("clear_transient_messages")
+	thud.call("_apply_host_join_info", {"state": "ready", "mode": "hosting", "port": 8910, "mapped": true, "external_ip": "203.0.113.5", "join_address": "203.0.113.5:8910", "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:8910"}, true)
+	var tr: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	var n_ready: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(tn_label.visible and str(tr.get("tailnet_text", "")) == "TAILNET 100.64.1.2:8910" and str(tr.get("title", "")) == "FRIEND JOINS" and str(tr.get("address", "")) == "PUBLIC 203.0.113.5:8910" and addr_l.visible and str(tr.get("status", "")) == "UPnP PORT MAPPED · UDP 8910" and str(tr.get("copy_label", "")) == "COPY TAILNET IP" and str(tr.get("copy_text", "")) == "100.64.1.2" and bool(tr.get("copy_is_tailnet", false)) and str(tr.get("hint", "")).contains("Tailscale friends: JOIN GAME (host pre-filled)") and str(tr.get("hint", "")).contains("public/LAN") and str(n_ready.get("text", "")) == "UPnP ready - friends join at 203.0.113.5:8910" and int(tr.get("announce_count", 0)) == 1, "Tailnet HUD ready: shows PUBLIC 203.0.113.5:8910 + UPnP mapped + 'TAILNET 100.64.1.2:8910', hint names Tailscale friends / public/LAN, COPY targets tailnet host, public-ready toast still posted once")
+
+	# Hook change refreshes via signature on the same UPnP state; F9 copies the new tailnet host.
+	nm.call("set_tailnet_for_tests", "host.tailnet.ts.net", 8910)
+	thud.call("_apply_host_join_info", {"state": "ready", "mode": "hosting", "port": 8910, "mapped": true, "external_ip": "203.0.113.5", "join_address": "203.0.113.5:8910", "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:8910"}, true)
+	var tr2: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(tn_label.visible and str(tr2.get("tailnet_text", "")) == "TAILNET host.tailnet.ts.net:8910" and str(tr2.get("copy_text", "")) == "host.tailnet.ts.net" and str(tr2.get("copy_label", "")) == "COPY TAILNET IP" and int(tr2.get("announce_count", 0)) == 1 and str(tr2.get("address", "")) == "PUBLIC 203.0.113.5:8910", "Tailnet HUD: changing the tailnet hook refreshes the tailnet line + copy target on the same UPnP state (no re-announce; public address unchanged)")
+	UIArt.reset_ui_sfx_stats()
+	await _clear_stray_tooltips()
+	var ev_f9 := InputEventKey.new()
+	ev_f9.keycode = KEY_F9
+	ev_f9.physical_keycode = KEY_F9
+	ev_f9.pressed = true
+	root.push_input(ev_f9)
+	await _frames(2)
+	var tf9: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(str(tf9.get("last_copied", "")) == "host.tailnet.ts.net" and str(tf9.get("copy_label", "")) == "COPIED" and UIArt.ui_sfx_count("ui_click") == 1, "Tailnet HUD: F9 copies the current tailnet host 'host.tailnet.ts.net' (COPIED feedback + one ui_click cue)")
+	thud.call("_update_overlays", 1.3)
+
+	# failed (non-CGNAT) + tailnet: calm fallback, no VPN/port-forward scare, neutral toast.
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 8910)
+	thud.call("clear_transient_messages")
+	thud.call("_apply_host_join_info", {"state": "failed", "mode": "hosting", "port": 8910, "mapped": false, "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:8910", "error": "No valid UPnP gateway"}, true)
+	var tf: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	var n_f: Dictionary = thud.call("get_notification_state") as Dictionary
+	var fb_fail: String = str(tf.get("fallback", ""))
+	_check(tn_label.visible and str(tf.get("title", "")) == "HOSTING UDP 8910" and str(tf.get("status", "")) == "UPnP UNAVAILABLE" and fb_fail == "UPnP unavailable · use TAILNET address above (Tailscale friends)" and fallback_l.visible and not fb_fail.contains("VPN") and not fb_fail.contains("PORT FORWARD") and fb_fail.to_lower().contains("tailnet") and copy_b.visible and str(tf.get("copy_label", "")) == "COPY TAILNET IP" and str(tf.get("copy_text", "")) == "100.64.1.2" and bool(tf.get("copy_is_tailnet", false)) and lan_l.visible and str(tf.get("hint", "")).contains("Tailscale friends: JOIN GAME (host pre-filled)") and str(n_f.get("text", "")) == "UPnP unavailable - Tailscale friends can still join (host pre-filled)" and int(tf.get("announce_count", 0)) == 2, "Tailnet HUD failed: non-alarming 'UPnP unavailable · use TAILNET address above (Tailscale friends)' fallback (no VPN/port-forward scare), tailnet line + COPY TAILNET IP, neutral one-shot toast, LAN + join hint kept")
+	var fail_copy: bool = await _press(thud, "HostJoinCopyButton")
+	var tf_copy: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(fail_copy and str(tf_copy.get("last_copied", "")) == "100.64.1.2" and str(tf_copy.get("copy_label", "")) == "COPIED" and str(tf_copy.get("copy_text", "")) == "100.64.1.2", "Tailnet HUD failed: COPY TAILNET IP copies the tailnet host '100.64.1.2' (not the LAN IP '192.168.1.20') and shows COPIED")
+	thud.call("_update_overlays", 1.3)
+
+	# CGNAT + tailnet on a fresh failure transition: calm CGNAT text + neutral toast once.
+	thud.call("_apply_host_join_info", {"state": "idle", "mode": ""}, true)
+	thud.call("clear_transient_messages")
+	thud.call("_apply_host_join_info", {"state": "pending", "mode": "hosting", "port": 9000}, true)
+	thud.call("_apply_host_join_info", {"state": "failed", "mode": "hosting", "port": 9000, "mapped": false, "cgnat": true, "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:9000"}, true)
+	var tg: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	var n_g: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(tn_label.visible and str(tg.get("fallback", "")) == "ISP NAT detected · TAILNET address works (Tailscale)" and not str(tg.get("fallback", "")).contains("PORT FORWARD") and fallback_l.visible and str(tg.get("title", "")) == "HOSTING UDP 9000" and str(tg.get("copy_label", "")) == "COPY TAILNET IP" and str(tg.get("copy_text", "")) == "100.64.1.2" and bool(tg.get("copy_is_tailnet", false)) and str(tg.get("hint", "")).contains("Tailscale friends: JOIN GAME (host pre-filled)") and str(n_g.get("text", "")) == "UPnP unavailable - Tailscale friends can still join (host pre-filled)" and int(tg.get("announce_count", 0)) == 3, "Tailnet HUD failed + CGNAT: calm 'ISP NAT detected · TAILNET address works (Tailscale)' fallback, tailnet line + COPY TAILNET IP, neutral CGNAT toast once")
+
+	# Clearing the hook reverts the SAME state: no tailnet line, old CGNAT fallback, LAN copy target.
+	nm.call("set_tailnet_for_tests", "", 8910)
+	thud.call("_apply_host_join_info", {"state": "failed", "mode": "hosting", "port": 9000, "mapped": false, "cgnat": true, "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:9000"}, true)
+	var tc: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(not bool(tc.get("tailnet", true)) and not tn_label.visible and str(tc.get("tailnet_text", "")) == "" and str(tc.get("fallback", "")) == "ISP NAT DETECTED · VPN OR PORT FORWARD NEEDED" and fallback_l.visible and str(tc.get("copy_label", "")) == "COPY LAN IP" and str(tc.get("copy_text", "")) == "192.168.1.20" and not bool(tc.get("copy_is_tailnet", true)) and int(tc.get("announce_count", 0)) == 3, "Tailnet HUD: clearing the hook reverts the same state to the old behavior - no TAILNET line, CGNAT 'VPN OR PORT FORWARD NEEDED' fallback, COPY LAN IP / LAN IP copy target, no extra toast")
+
+	# Tailnet configured does NOT show the panel for a non-host / client.
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 8910)
+	thud.call("_clear_host_join_forced")
+	thud.call("_poll_host_join", true)
+	var th: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	var hide_ok: bool = panel != null and not panel.visible and not bool(th.get("visible", true))
+	thud.call("_apply_host_join_info", {"state": "ready", "mode": "hosting", "port": 8910, "mapped": true, "external_ip": "203.0.113.5", "join_address": "203.0.113.5:8910"}, false)
+	var th2: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(hide_ok and panel != null and not panel.visible and not bool(th2.get("visible", true)) and int(th2.get("announce_count", -1)) == int(tg.get("announce_count", -2)), "Tailnet HUD: panel stays hidden when not hosting even though a tailnet host is configured (non-forced ready payload ignored, no extra toast)")
+
+	# Cleanup: always restore the tailnet hook and free the HUD.
+	nm.call("set_tailnet_for_tests", "", 8910)
+	thud.call("clear_transient_messages")
+	root.remove_child(thud)
+	thud.free()
+	await _frames(2)
+	_check(not bool(nm.call("is_tailnet_configured")) and str(nm.call("get_tailnet_host")) == "" and _block_count(gs) == 0, "Tailnet UI: probe cleared the tailnet hook and left 0 UI blocks")
 
 # ===========================================================================
 # M5: IntroCutscene prologue (autostart rules, phases, audio, skip, fallback, replay)

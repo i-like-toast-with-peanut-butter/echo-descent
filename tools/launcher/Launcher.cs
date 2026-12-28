@@ -17,6 +17,10 @@ namespace EchoDescentLauncher
     {
         // Replaced at build time by tools/launcher/build_launcher.ps1 -ManifestUrl.
         public const string DefaultManifestUrl = "__DEFAULT_MANIFEST_URL__";
+        // Optional PRIVATE Tailscale host baked only into friend-only builds (never committed):
+        // tools/launcher/build_launcher.ps1 -TailnetHost 100.x.x.x -Output dist\friends\...
+        public const string DefaultTailnetHost = "__DEFAULT_TAILNET_HOST__";
+        public const int DefaultTailnetPort = __DEFAULT_TAILNET_PORT__;
 
         [STAThread]
         private static int Main(string[] args)
@@ -57,15 +61,23 @@ namespace EchoDescentLauncher
         public bool Silent = false;
         public bool NoLaunch = false;
         public bool ShowHelp = false;
+        public string TailnetHost = "";
+        public int TailnetPort = 8910;
 
         public static LauncherOptions Parse(string[] args)
         {
             LauncherOptions o = new LauncherOptions();
+            string cliTailnetHost = "";
+            int cliTailnetPort = 0;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
                 if (a == "--manifest" && i + 1 < args.Length) { o.ManifestUrl = args[++i]; }
                 else if (a.StartsWith("--manifest=")) { o.ManifestUrl = a.Substring("--manifest=".Length); }
+                else if (a == "--tailnet-host" && i + 1 < args.Length) { cliTailnetHost = args[++i]; }
+                else if (a.StartsWith("--tailnet-host=")) { cliTailnetHost = a.Substring("--tailnet-host=".Length); }
+                else if (a == "--tailnet-port" && i + 1 < args.Length) { int.TryParse(args[++i], out cliTailnetPort); }
+                else if (a.StartsWith("--tailnet-port=")) { int.TryParse(a.Substring("--tailnet-port=".Length), out cliTailnetPort); }
                 else if (a == "--state-dir" && i + 1 < args.Length) { o.StateDir = args[++i]; }
                 else if (a.StartsWith("--state-dir=")) { o.StateDir = a.Substring("--state-dir=".Length); }
                 else if (a == "--game-dir" && i + 1 < args.Length) { o.GameDir = args[++i]; }
@@ -110,7 +122,31 @@ namespace EchoDescentLauncher
             {
                 o.ManifestUrl = Program.DefaultManifestUrl;
             }
+            // Private Tailscale host: baked default, overridable from the command line.
+            string tHost = cliTailnetHost;
+            if (string.IsNullOrEmpty(tHost)) tHost = Program.DefaultTailnetHost;
+            tHost = (tHost ?? "").Trim();
+            if (tHost.StartsWith("__") || tHost.StartsWith("REPLACE") || tHost.Length > 128 || !IsSafeTailnetHost(tHost))
+            {
+                tHost = "";
+            }
+            int tPort = cliTailnetPort > 0 ? cliTailnetPort : Program.DefaultTailnetPort;
+            if (tPort < 1 || tPort > 65535) tPort = 8910;
+            o.TailnetHost = tHost;
+            o.TailnetPort = tPort;
             return o;
+        }
+
+        public static bool IsSafeTailnetHost(string h)
+        {
+            if (string.IsNullOrEmpty(h)) return false;
+            foreach (char c in h)
+            {
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          c == '.' || c == '-' || c == '_' || c == ':';
+                if (!ok) return false;
+            }
+            return true;
         }
     }
 
@@ -321,7 +357,17 @@ namespace EchoDescentLauncher
             psi.FileName = exePath;
             psi.WorkingDirectory = _opt.GameDir;
             psi.UseShellExecute = false;
-            psi.Arguments = JoinArgs(st.Args);
+            List<string> launchArgs = new List<string>();
+            if (st.Args != null) launchArgs.AddRange(st.Args);
+            if (!string.IsNullOrEmpty(_opt.TailnetHost))
+            {
+                // Godot user args (after "--") -> NetworkManager reads --tailnet-host / --tailnet-port
+                // and MainMenu prefills Join IP/port. Baked only into friend-only launcher builds.
+                launchArgs.Add("--");
+                launchArgs.Add("--tailnet-host=" + _opt.TailnetHost);
+                launchArgs.Add("--tailnet-port=" + _opt.TailnetPort.ToString());
+            }
+            psi.Arguments = JoinArgs(launchArgs);
             _log.Write("Starting " + exePath + (psi.Arguments.Length > 0 ? " " + psi.Arguments : ""));
             Process.Start(psi);
         }

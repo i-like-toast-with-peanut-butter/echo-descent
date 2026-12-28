@@ -105,3 +105,32 @@ Verify `%LOCALAPPDATA%\EchoDescent\launcher.log`, `state.json`, and that `game\E
 - `build_id` (`-Version`) controls update detection; installed state is stored in `state.json`.
 - If the manifest server is down and a game is installed, the launcher still starts the installed version.
 - Launcher updates are not self-installed; if you change the EXE/manifest URL, send the new ~25 KB launcher once.
+---
+
+## Private Tailscale friends pack (no port forwarding / UPnP)
+
+If UPnP/CGNAT blocks direct hosting, send friends a single **private** ZIP containing the official Tailscale installer and a launcher preconfigured with your tailnet host.
+
+1. Install Tailscale on the host PC and note its tailnet IPv4 (e.g. `tailscale ip -4`, usually `100.x.y.z`) or MagicDNS name. Invite each friend to your tailnet (Tailscale admin console ? **Users ? Invite** by email, or share the host machine). Friends install Tailscale and sign in with that invited account.
+2. Create an **ignored** `friends_config.local.json` in the repo root (never committed; listed in `.gitignore`):
+   ```json
+   {
+     "tailnet_host": "100.x.y.z",
+     "tailnet_port": 8910,
+     "manifest_url": "https://raw.githubusercontent.com/i-like-toast-with-peanut-butter/echo-descent/main/updates/manifest.json",
+     "tailscale_version": "1.106.6"
+   }
+   ```
+3. Run:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/launcher/build_friends_zip.ps1
+   ```
+   Output (gitignored): `dist/friends/EchoDescent-Tailscale-Friends.zip` with:
+   - `tailscale-setup-<version>.exe` (official installer downloaded from `pkgs.tailscale.com`, Authenticode-signed by Tailscale Inc.)
+   - `EchoDescentLauncher.exe` ? built with `-TailnetHost <your tailnet host> -TailnetPort 8910` so it launches the game with `-- --tailnet-host=<host> --tailnet-port=<port>` on every start (and after every auto-update). Join IP/port are prefilled; the Hub HUD shows `TAILNET <host>:<port>` with `COPY TAILNET IP` / F9.
+   - `START-HERE.txt` ? friend instructions.
+4. Send that ZIP privately to your friends. The tailnet address is never written into tracked files or GitHub releases; the generic `launcher/EchoDescentLauncher.exe` in the repo stays IP-free. The friend launcher still downloads/updates the game from the public GitHub manifest, so updates keep working automatically.
+5. Host clicks **Host Game** (UPnP is optional on a tailnet; if UPnP fails the HUD shows the tailnet address). Friends click **Join Game** with the prefilled host/port.
+
+Security notes: the installer is official Tailscale; the tailnet host is private but the ZIP also carries your host address in the launcher, so share it only with your friends. Anyone you invite to the tailnet can reach the host address; remove devices/users from Tailscale when done testing.
+

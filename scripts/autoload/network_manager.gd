@@ -62,6 +62,13 @@ const UPNP_HEADLESS_ERROR := "UPnP unavailable in headless mode"
 const UPNP_DISABLED_ERROR := "UPnP disabled"
 const UPNP_RESULT_PENDING := "UPnP discovery in progress"
 const UPNP_RESULT_OK := "UPnP OK"
+## Private Tailscale/tailnet host config passed by the friend-only launcher as user args
+## after `--` (never written to tracked files or persisted): `--tailnet-host=<host>`
+## and `--tailnet-port=<port>` (space-separated pairs are also accepted).
+const TAILNET_HOST_ARG := "--tailnet-host"
+const TAILNET_PORT_ARG := "--tailnet-port"
+const TAILNET_DEFAULT_PORT := 8910
+const TAILNET_MAX_HOST_LENGTH := 128
 
 ## Local profile: {uuid, name, suit_color: Color, visor: String, chassis: String, intro_seen: bool, core_data: int, meta_upgrades: Dictionary}
 ## intro_seen is local UI state (first-launch intro cutscene); it is persisted per
@@ -94,12 +101,18 @@ var _upnp_active_mapper: Variant = null      # mapper used for the current host 
 var _upnp_mapper_override: Variant = null    # set_upnp_mapper_for_tests()
 var _upnp_enabled_override: int = -1         # -1 auto (not headless), 0 disabled, 1 enabled
 
+# --- Private tailnet (Tailscale) host override (local, never persisted/networked) ------
+var _tailnet_host: String = ""
+var _tailnet_port: int = TAILNET_DEFAULT_PORT
+var _tailnet_parsed: bool = false
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_load_or_create_profile()
 	_connect_multiplayer_signals()
 	_ensure_offline_peer()
+	_ensure_tailnet_parsed()
 	set_process(true)
 
 
@@ -376,6 +389,138 @@ func get_last_error() -> String:
 ## mapping is still pending). Convenience for UI that checks host state.
 func is_hosting() -> bool:
 	return _mode == "hosting"
+
+
+# ===========================================================================
+# Private tailnet (Tailscale) host config (friend-only launcher user args)
+# ===========================================================================
+
+## Parses `--tailnet-host=<host>` / `--tailnet-port=<port>` (also accepts the
+## space-separated pairs `--tailnet-host <host>` / `--tailnet-port <port>`) from a
+## user-args list. Unknown tokens are ignored. Duplicate flags: last occurrence wins
+## (a later invalid value clears the host / resets the port to the 8910 default).
+## Returns {host: String ("" when not configured), port: int (1..65535, default 8910)}.
+static func parse_tailnet_args(args: PackedStringArray) -> Dictionary:
+	var host: String = ""
+	var port: int = TAILNET_DEFAULT_PORT
+	var i: int = 0
+	var count: int = args.size()
+	while i < count:
+		var arg: String = str(args[i]).strip_edges()
+		if arg == TAILNET_HOST_ARG or arg == TAILNET_PORT_ARG:
+			var value: String = ""
+			var advance: int = 1
+			if i + 1 < count:
+				var next_arg: String = str(args[i + 1])
+				if not _is_tailnet_flag(next_arg):
+					value = next_arg
+					advance = 2
+			if arg == TAILNET_HOST_ARG:
+				host = sanitize_tailnet_host(value)
+			else:
+				port = _tailnet_port_or_default(value)
+			i += advance
+			continue
+		if arg.begins_with(TAILNET_HOST_ARG + "="):
+			host = sanitize_tailnet_host(arg.substr(TAILNET_HOST_ARG.length() + 1))
+			i += 1
+			continue
+		if arg.begins_with(TAILNET_PORT_ARG + "="):
+			port = _tailnet_port_or_default(arg.substr(TAILNET_PORT_ARG.length() + 1))
+			i += 1
+			continue
+		i += 1
+	return {"host": host, "port": port}
+
+
+## Trims and validates a tailnet host: 1..128 chars, only [A-Za-z0-9._:-] (no
+## spaces/slashes/other characters); one trailing dot (FQDN form) is stripped.
+## Returns "" for invalid/empty input.
+static func sanitize_tailnet_host(raw: String) -> String:
+	var s: String = raw.strip_edges()
+	if s.length() < 1 or s.length() > TAILNET_MAX_HOST_LENGTH:
+		return ""
+	if s.ends_with("."):
+		s = s.substr(0, s.length() - 1)
+		if s == "":
+			return ""
+	for ci in s.length():
+		var c: int = s.unicode_at(ci)
+		var ok: bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 46 or c == 95 or c == 58 or c == 45
+		if not ok:
+			return ""
+	return s
+
+
+static func _is_tailnet_flag(raw: String) -> bool:
+	var a: String = raw.strip_edges()
+	return a == TAILNET_HOST_ARG or a == TAILNET_PORT_ARG or a.begins_with(TAILNET_HOST_ARG + "=") or a.begins_with(TAILNET_PORT_ARG + "=")
+
+
+## Parses a decimal port in 1..65535; anything else falls back to 8910.
+static func _tailnet_port_or_default(raw: String) -> int:
+	var s: String = raw.strip_edges()
+	if s.length() < 1 or s.length() > 5:
+		return TAILNET_DEFAULT_PORT
+	var all_digits: bool = true
+	for ci in s.length():
+		var c: int = s.unicode_at(ci)
+		if c < 48 or c > 57:
+			all_digits = false
+			break
+	if not all_digits:
+		return TAILNET_DEFAULT_PORT
+	var v: int = int(s)
+	if v < 1 or v > 65535:
+		return TAILNET_DEFAULT_PORT
+	return v
+
+
+## Lazily parses OS.get_cmdline_user_args() once (also done in _ready()).
+func _ensure_tailnet_parsed() -> void:
+	if _tailnet_parsed:
+		return
+	_tailnet_parsed = true
+	var parsed: Dictionary = parse_tailnet_args(OS.get_cmdline_user_args())
+	_tailnet_host = str(parsed.get("host", ""))
+	_tailnet_port = int(parsed.get("port", TAILNET_DEFAULT_PORT))
+
+
+## Tailnet host override from the launcher user args ("" when not configured).
+func get_tailnet_host() -> String:
+	_ensure_tailnet_parsed()
+	return _tailnet_host
+
+
+## Tailnet port (default 8910; only meaningful together with get_tailnet_host()).
+func get_tailnet_port() -> int:
+	_ensure_tailnet_parsed()
+	return _tailnet_port
+
+
+## "host:port" when a tailnet host is configured, else "".
+func get_tailnet_address() -> String:
+	_ensure_tailnet_parsed()
+	if _tailnet_host == "":
+		return ""
+	return "%s:%d" % [_tailnet_host, _tailnet_port]
+
+
+## True when a valid tailnet host override is configured.
+func is_tailnet_configured() -> bool:
+	_ensure_tailnet_parsed()
+	return _tailnet_host != ""
+
+
+## Test/UI hook: sets (or clears with an empty/invalid host) the tailnet override in
+## memory only — never persisted or networked. Marks the user-arg parse as done.
+func set_tailnet_for_tests(host: String, port: int = TAILNET_DEFAULT_PORT) -> void:
+	_tailnet_parsed = true
+	_tailnet_host = sanitize_tailnet_host(host)
+	if port < 1 or port > 65535:
+		_tailnet_port = TAILNET_DEFAULT_PORT
+	else:
+		_tailnet_port = port
 
 
 # ===========================================================================

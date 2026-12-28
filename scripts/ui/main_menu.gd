@@ -47,6 +47,7 @@ var _host_button: Button = null
 var _join_ip: LineEdit = null
 var _join_port: LineEdit = null
 var _join_button: Button = null
+var _tailnet_hint_label: Label = null
 var _settings_button: Button = null
 var _replay_button: Button = null
 var _status_label: Label = null
@@ -64,6 +65,9 @@ func _ready() -> void:
 	_connect_intro_signal()
 	_refresh_profile()
 	_set_busy("")
+	# Friend-only Tailscale launcher: prefill the join fields (and host port) when the
+	# private tailnet host config was passed on the command line (via NetworkManager).
+	_apply_tailnet_prefill()
 	# Returning to the menu after a lost host / dropped connection: surface the reason.
 	var lost: String = _lost_session_reason()
 	if lost != "":
@@ -850,7 +854,39 @@ func _build_join_panel() -> PanelContainer:
 
 	var hint := _label("Clients need no API keys — the Surface Command uplink handles AI, voice and saves. Once connected, wait; the host deploys everyone into the bunker.", 11, COL_DIM, true)
 	box.add_child(hint)
+	# Shown only when a private launcher preconfigured a Tailnet host (args via NetworkManager).
+	_tailnet_hint_label = _label("", 11, COL_ACCENT, true, "mono")
+	_tailnet_hint_label.name = "TailnetHintLabel"
+	_tailnet_hint_label.visible = false
+	box.add_child(_tailnet_hint_label)
 	return panel
+
+
+## Private Tailscale launcher support: when NetworkManager reports a tailnet host config,
+## prefill Join IP / port (and the host port so hosting binds the same port) and show a
+## short explanatory line. No-op when no tailnet host is configured (menu defaults stay).
+func _apply_tailnet_prefill() -> void:
+	var snap: Dictionary = UIArt.tailnet_snapshot(NetworkManager)
+	var configured: bool = bool(snap.get("configured", false))
+	var host: String = str(snap.get("host", ""))
+	var port: int = int(snap.get("port", UIArt.TAILNET_DEFAULT_PORT))
+	var addr: String = str(snap.get("address", ""))
+	if _tailnet_hint_label != null:
+		if configured:
+			_tailnet_hint_label.text = "Tailnet host preconfigured (%s) — just click JOIN GAME." % addr
+			_tailnet_hint_label.visible = true
+		else:
+			_tailnet_hint_label.text = ""
+			_tailnet_hint_label.visible = false
+	if not configured:
+		return
+	if _join_ip != null:
+		_join_ip.text = host
+		_join_ip.tooltip_text = "Tailnet host preconfigured (%s). Click JOIN GAME to connect." % addr
+	if _join_port != null:
+		_join_port.text = str(port)
+	if _host_port != null and port >= 1024 and port <= 65535:
+		_host_port.value = float(port)
 
 
 func _build_controls_panel() -> PanelContainer:

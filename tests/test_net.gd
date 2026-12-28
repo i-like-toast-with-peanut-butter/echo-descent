@@ -1146,6 +1146,7 @@ static func run_live_tests(nm: Node) -> Array[String]:
 	errors.append_array(run_solo_host_tests(nm))
 	errors.append_array(run_join_validation_tests(nm))
 	errors.append_array(run_upnp_tests(nm))
+	errors.append_array(run_tailnet_tests(nm))
 	return errors
 
 
@@ -2803,6 +2804,109 @@ static func _test_radio_audio_cues(root: Window, errors: Array[String]) -> void:
 	_free_test_node(gs)
 	_free_test_node(vp)
 	_free_test_node(nm)
+
+
+# ===========================================================================
+# Private Tailscale/tailnet host config (friend-only launcher user args)
+# ===========================================================================
+
+## Tailnet host override parsing/getters/test hook. Uses only placeholder addresses
+## (100.64.1.2 / host.example.ts.net); nothing is persisted or networked.
+static func run_tailnet_tests(nm: Node) -> Array[String]:
+	var errors: Array[String] = []
+	if nm == null or not nm.has_method("get_tailnet_host"):
+		return errors
+	if bool(nm.call("is_online")):
+		errors.append("tailnet: skipped because NetworkManager is already online")
+		return errors
+	for m in ["get_tailnet_host", "get_tailnet_port", "get_tailnet_address", "is_tailnet_configured", "set_tailnet_for_tests", "parse_tailnet_args"]:
+		_check(nm.has_method(m), "tailnet: NetworkManager missing method %s" % m, errors)
+	if not errors.is_empty():
+		return errors
+
+	# --- parse_tailnet_args: defaults / inline & space-separated / validation ---------
+	var empty: Dictionary = nm.call("parse_tailnet_args", PackedStringArray())
+	_check(empty.size() == 2 and str(empty.get("host", "x")) == "" and int(empty.get("port", -1)) == 8910, "tailnet: empty args -> {host:'', port:8910} (got %s)" % str(empty), errors)
+	var inline: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=100.64.1.2"]))
+	_check(str(inline.get("host", "")) == "100.64.1.2" and int(inline.get("port", -1)) == 8910, "tailnet: --tailnet-host=100.64.1.2 -> host set, default port 8910 (got %s)" % str(inline), errors)
+	var dns: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=host.example.ts.net"]))
+	_check(str(dns.get("host", "")) == "host.example.ts.net" and int(dns.get("port", -1)) == 8910, "tailnet: MagicDNS hostname accepted (got %s)" % str(dns), errors)
+	var spaced: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host", "100.64.1.2", "--tailnet-port", "9100"]))
+	_check(str(spaced.get("host", "")) == "100.64.1.2" and int(spaced.get("port", -1)) == 9100, "tailnet: space-separated --tailnet-host <host> / --tailnet-port <port> (got %s)" % str(spaced), errors)
+	var mixed: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-port=9200", "--other=1", "--tailnet-host", "host.example.ts.net"]))
+	_check(str(mixed.get("host", "")) == "host.example.ts.net" and int(mixed.get("port", -1)) == 9200, "tailnet: mixed inline/space flags with unknown args ignored (got %s)" % str(mixed), errors)
+	var custom_port: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=100.64.1.2", "--tailnet-port=9123"]))
+	_check(str(custom_port.get("host", "")) == "100.64.1.2" and int(custom_port.get("port", -1)) == 9123, "tailnet: custom port parsed (got %s)" % str(custom_port), errors)
+	# Port validation: 1..65535 accepted, everything else -> 8910.
+	var port_cases: Dictionary = {
+		"1": 1, "65535": 65535, "0": 8910, "65536": 8910, "-1": 8910, "abc": 8910, "12.5": 8910, "": 8910, " 9000 ": 9000, "999999": 8910,
+	}
+	for raw_port in port_cases.keys():
+		var pr: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=100.64.1.2", "--tailnet-port=%s" % str(raw_port)]))
+		_check(int(pr.get("port", -1)) == int(port_cases[raw_port]), "tailnet: --tailnet-port=%s -> %d (got %d)" % [str(raw_port), int(port_cases[raw_port]), int(pr.get("port", -1))], errors)
+	# Host validation: invalid/empty -> no host (port still parsed/default).
+	var host_cases: Dictionary = {
+		"": "", "   ": "", "bad host": "", "100.64.1.2/24": "", "host\\name": "", "host\tname": "", "user@host": "",
+		"host?x=1": "", "--tailnet-host=nested": "",
+	}
+	for raw_host in host_cases.keys():
+		var hr: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=%s" % str(raw_host)]))
+		_check(str(hr.get("host", "x")) == str(host_cases[raw_host]), "tailnet: invalid host '%s' -> '' (got '%s')" % [str(raw_host), str(hr.get("host", "x"))], errors)
+	var too_long: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=%s" % ("a".repeat(129))]))
+	_check(str(too_long.get("host", "x")) == "", "tailnet: 129-char host rejected", errors)
+	var max_len: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=%s" % ("a".repeat(128))]))
+	_check(str(max_len.get("host", "")) == "a".repeat(128), "tailnet: 128-char host accepted", errors)
+	var dotted: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=host.example.ts.net."]))
+	_check(str(dotted.get("host", "")) == "host.example.ts.net", "tailnet: trailing dot stripped (got '%s')" % str(dotted.get("host", "")), errors)
+	var padded: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=  100.64.1.2  "]))
+	_check(str(padded.get("host", "")) == "100.64.1.2", "tailnet: surrounding spaces trimmed before validation (got '%s')" % str(padded.get("host", "")), errors)
+	# Missing values: flag without a value clears host / resets port (last wins).
+	var miss_host: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host"]))
+	_check(str(miss_host.get("host", "x")) == "" and int(miss_host.get("port", -1)) == 8910, "tailnet: missing --tailnet-host value -> host '' (got %s)" % str(miss_host), errors)
+	var miss_pair: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host", "--tailnet-port=9000"]))
+	_check(str(miss_pair.get("host", "x")) == "" and int(miss_pair.get("port", -1)) == 9000, "tailnet: --tailnet-host followed by a flag has no value; port still parsed (got %s)" % str(miss_pair), errors)
+	var miss_port: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=100.64.1.2", "--tailnet-port"]))
+	_check(str(miss_port.get("host", "")) == "100.64.1.2" and int(miss_port.get("port", -1)) == 8910, "tailnet: missing --tailnet-port value -> default 8910 (got %s)" % str(miss_port), errors)
+	# Duplicates: last occurrence wins (valid or invalid).
+	var dup_host: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=100.64.1.1", "--tailnet-host=host.example.ts.net"]))
+	_check(str(dup_host.get("host", "")) == "host.example.ts.net", "tailnet: duplicate host flags last wins (got %s)" % str(dup_host), errors)
+	var dup_host_invalid: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=100.64.1.1", "--tailnet-host=bad/host"]))
+	_check(str(dup_host_invalid.get("host", "x")) == "", "tailnet: a later invalid host clears the earlier valid one (got %s)" % str(dup_host_invalid), errors)
+	var dup_port: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-port=9000", "--tailnet-port=9200"]))
+	_check(int(dup_port.get("port", -1)) == 9200, "tailnet: duplicate port flags last wins (got %s)" % str(dup_port), errors)
+	var dup_port_invalid: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-port=9000", "--tailnet-port=99999"]))
+	_check(int(dup_port_invalid.get("port", -1)) == 8910, "tailnet: a later invalid port resets to default 8910 (got %s)" % str(dup_port_invalid), errors)
+	var dup_space: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--tailnet-host=100.64.1.1", "--tailnet-host", "100.64.1.2", "--tailnet-port", "9100", "--tailnet-port=9300"]))
+	_check(str(dup_space.get("host", "")) == "100.64.1.2" and int(dup_space.get("port", -1)) == 9300, "tailnet: duplicates across inline/space forms last wins (got %s)" % str(dup_space), errors)
+	var unknown_only: Dictionary = nm.call("parse_tailnet_args", PackedStringArray(["--seed=42", "positional", "--tailnet=1"]))
+	_check(str(unknown_only.get("host", "x")) == "" and int(unknown_only.get("port", -1)) == 8910, "tailnet: unrelated args are ignored (got %s)" % str(unknown_only), errors)
+
+	# --- Getters + test hook -----------------------------------------------------------
+	nm.call("set_tailnet_for_tests", "")
+	_check(str(nm.call("get_tailnet_host")) == "" and int(nm.call("get_tailnet_port")) == 8910 and str(nm.call("get_tailnet_address")) == "" and not bool(nm.call("is_tailnet_configured")), "tailnet: no args / cleared hook -> unconfigured defaults (host '', port 8910, address '')", errors)
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 9000)
+	_check(str(nm.call("get_tailnet_host")) == "100.64.1.2" and int(nm.call("get_tailnet_port")) == 9000 and str(nm.call("get_tailnet_address")) == "100.64.1.2:9000" and bool(nm.call("is_tailnet_configured")), "tailnet: hook sets IPv4 host + custom port and formats host:port", errors)
+	nm.call("set_tailnet_for_tests", "host.example.ts.net", 8910)
+	_check(str(nm.call("get_tailnet_host")) == "host.example.ts.net" and int(nm.call("get_tailnet_port")) == 8910 and str(nm.call("get_tailnet_address")) == "host.example.ts.net:8910" and bool(nm.call("is_tailnet_configured")), "tailnet: MagicDNS host formatting host:port", errors)
+	nm.call("set_tailnet_for_tests", "100.64.1.2")
+	_check(int(nm.call("get_tailnet_port")) == 8910 and str(nm.call("get_tailnet_address")) == "100.64.1.2:8910", "tailnet: hook default port is 8910", errors)
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 0)
+	_check(int(nm.call("get_tailnet_port")) == 8910 and str(nm.call("get_tailnet_address")) == "100.64.1.2:8910", "tailnet: hook invalid port falls back to 8910", errors)
+	nm.call("set_tailnet_for_tests", "bad host", 9000)
+	_check(str(nm.call("get_tailnet_host")) == "" and str(nm.call("get_tailnet_address")) == "" and not bool(nm.call("is_tailnet_configured")), "tailnet: hook invalid host clears the config", errors)
+	nm.call("set_tailnet_for_tests", "host.example.ts.net.", 9000)
+	_check(str(nm.call("get_tailnet_host")) == "host.example.ts.net" and str(nm.call("get_tailnet_address")) == "host.example.ts.net:9000", "tailnet: hook strips a trailing dot", errors)
+	nm.call("set_tailnet_for_tests", "")
+	_check(str(nm.call("get_tailnet_host")) == "" and int(nm.call("get_tailnet_port")) == 8910 and not bool(nm.call("is_tailnet_configured")), "tailnet: empty hook host clears (reset)", errors)
+	# UPnP status contract untouched by tailnet config.
+	nm.call("set_tailnet_for_tests", "100.64.1.2", 9123)
+	var upnp_st: Dictionary = nm.call("get_upnp_status")
+	_check(upnp_st.size() == 12 and str(upnp_st.get("state", "")) == "idle" and not upnp_st.has("tailnet_host") and not upnp_st.has("tailnet_address"), "tailnet: get_upnp_status() keeps its 12-key shape and is unaffected", errors)
+	_check(not str(nm.call("get_profile")).to_lower().contains("tailnet"), "tailnet: host override is not stored in the profile", errors)
+	_check(not OS.get_cmdline_user_args().has("--tailnet-host") or str(nm.call("get_tailnet_host")) != "100.64.1.2", "tailnet: override comes only from user args/hook, never tracked data", errors)
+	nm.call("set_tailnet_for_tests", "")
+	_check(not bool(nm.call("is_tailnet_configured")), "tailnet: test cleanup resets the override", errors)
+	return errors
 
 
 # ===========================================================================

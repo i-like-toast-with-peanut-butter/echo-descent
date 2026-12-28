@@ -27,3 +27,8 @@ voice_pool/
 *.cfg.bak
 __pycache__/
 *.pyc
+
+# Private friend-pack config (Tailscale IP / auth info - never push to public GitHub)
+friends_config.local.json
+*.tailnet.local.json
+dist/

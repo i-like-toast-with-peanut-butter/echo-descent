@@ -84,6 +84,7 @@ var _stamina_bar: _StaminaBar = null
 # --- Host join-address panel (UPnP): nodes + last applied state / diagnostics ---
 var _host_join_panel: PanelContainer = null
 var _host_join_title: Label = null
+var _host_join_tailnet: Label = null
 var _host_join_address: Label = null
 var _host_join_status: Label = null
 var _host_join_fallback: Label = null
@@ -91,6 +92,11 @@ var _host_join_lan: Label = null
 var _host_join_hint: Label = null
 var _host_join_copy_button: Button = null
 var _host_join_info: Dictionary = {}
+# Private Tailscale host config (from NetworkManager; guarded; never hardcoded here).
+var _host_join_tailnet_on: bool = false
+var _host_join_tailnet_host: String = ""
+var _host_join_tailnet_address: String = ""
+var _host_join_copy_is_tailnet: bool = false
 var _host_join_poll_accum: float = 0.0
 var _host_join_applied_sig: String = ""
 var _host_join_last_state: String = "idle"
@@ -1437,6 +1443,15 @@ func _build_host_join_panel() -> void:
 	_host_join_title = _label("HOSTING", 10, UIArt.PHOSPHOR_AMBER, false, "mono")
 	_host_join_title.name = "HostJoinTitle"
 	box.add_child(_host_join_title)
+	# Private Tailscale launcher support: bright line shown in pending / ready / failed.
+	_host_join_tailnet = _label("", 13, UIArt.PHOSPHOR_BRIGHT, false, "mono")
+	_host_join_tailnet.name = "HostJoinTailnet"
+	_host_join_tailnet.add_theme_color_override("font_outline_color", UIArt.PHOSPHOR_SHADOW)
+	_host_join_tailnet.add_theme_constant_override("outline_size", 4)
+	_host_join_tailnet.clip_text = true
+	_host_join_tailnet.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_host_join_tailnet.visible = false
+	box.add_child(_host_join_tailnet)
 	_host_join_address = _label("", 15, UIArt.PHOSPHOR_BRIGHT, false, "mono")
 	_host_join_address.name = "HostJoinAddress"
 	_host_join_address.add_theme_color_override("font_outline_color", UIArt.PHOSPHOR_SHADOW)
@@ -1585,34 +1600,47 @@ func _host_join_should_show(info: Dictionary, forced: bool) -> bool:
 	return mode == "hosting" or state != "idle"
 
 
-func _host_join_signature(info: Dictionary) -> String:
-	return "%s|%d|%s|%s|%s|%s|%s|%s|%s|%s" % [
+func _host_join_tailnet_snapshot() -> Dictionary:
+	# Reads the private tailnet host config from NetworkManager (guarded API; "" when absent).
+	return UIArt.tailnet_snapshot(_host_join_network())
+
+
+func _host_join_signature(info: Dictionary, tailnet: Dictionary) -> String:
+	return "%s|%d|%s|%s|%s|%s|%s|%s|%s|%s|tn|%s|%s|%s" % [
 		str(info.get("state", "")), int(info.get("port", 0)),
 		str(info.get("join_address", "")), str(info.get("lan_address", "")),
 		str(info.get("external_ip", "")), str(info.get("lan_ip", "")),
 		"1" if bool(info.get("cgnat", false)) else "0",
 		str(info.get("mode", "")), str(info.get("error", "")), str(info.get("result", "")),
+		"1" if bool(tailnet.get("configured", false)) else "0",
+		str(tailnet.get("host", "")), str(tailnet.get("address", "")),
 	]
 
 
 ## Applies a UPnP join-info snapshot to the HUD panel. Called by the NetworkManager signal
 ## and the throttled poll. `force=true` bypasses NetworkManager (tests / automation) and
-## pins the state until _clear_host_join_forced() is called.
+## pins the state until _clear_host_join_forced() is called. The tailnet host config is
+## always read fresh from NetworkManager so a hook change refreshes via signature / poll.
 func _apply_host_join_info(info: Variant, force: bool = false) -> void:
 	if force:
 		_host_join_forced = true
 	var norm: Dictionary = _normalize_host_join_info(info)
+	var tn: Dictionary = _host_join_tailnet_snapshot()
+	_host_join_tailnet_on = bool(tn.get("configured", false))
+	_host_join_tailnet_host = str(tn.get("host", ""))
+	_host_join_tailnet_address = str(tn.get("address", ""))
 	var show: bool = _host_join_should_show(norm, force)
 	if not show:
 		_host_join_info = norm
 		_host_join_visible = false
 		_host_join_applied_sig = ""
 		_host_join_last_state = "idle"
+		_host_join_copy_is_tailnet = false
 		_reset_host_join_copied()
 		if _host_join_panel != null:
 			_host_join_panel.visible = false
 		return
-	var sig: String = _host_join_signature(norm)
+	var sig: String = _host_join_signature(norm, tn)
 	_host_join_info = norm
 	if sig == _host_join_applied_sig and _host_join_visible and _host_join_panel != null and _host_join_panel.visible:
 		# Same-state poll: keep the rendered labels (including COPIED feedback) untouched.
@@ -1649,7 +1677,13 @@ func _render_host_join(info: Dictionary) -> void:
 	var lan_addr: String = str(info.get("lan_address", ""))
 	var lan_ip: String = str(info.get("lan_ip", ""))
 	var hosting_txt: String = ("HOSTING UDP %d" % port) if port > 0 else "HOSTING"
+	var tn_on: bool = _host_join_tailnet_on and _host_join_tailnet_address != "" and _host_join_tailnet_host != ""
+	var tn_host: String = _host_join_tailnet_host
+	var tn_addr: String = _host_join_tailnet_address
+	var tn_hint: String = "Tailscale friends: JOIN GAME (host pre-filled) · others: public/LAN"
 	# Reset optional lines; each state reveals what it needs.
+	_host_join_tailnet.text = ""
+	_host_join_tailnet.visible = false
 	_host_join_address.text = ""
 	_host_join_address.visible = false
 	_host_join_fallback.text = ""
@@ -1660,8 +1694,15 @@ func _render_host_join(info: Dictionary) -> void:
 	_host_join_hint.visible = false
 	_host_join_copy_text = ""
 	_host_join_copy_base_text = "COPY IP"
+	_host_join_copy_is_tailnet = false
 	_host_join_copy_button.visible = false
 	_host_join_copy_button.disabled = true
+	if tn_on:
+		# Private Tailscale host config: shown in pending / ready / failed (friends with the
+		# friend-only launcher use this address regardless of UPnP).
+		_host_join_tailnet.text = "TAILNET " + tn_addr
+		_host_join_tailnet.visible = true
+		_set_host_join_color(_host_join_tailnet, UIArt.PHOSPHOR_BRIGHT)
 	var tip: String = ""
 	match state:
 		"pending":
@@ -1672,6 +1713,13 @@ func _render_host_join(info: Dictionary) -> void:
 			if lan_addr != "":
 				_host_join_lan.text = "LAN " + lan_addr
 				_host_join_lan.visible = true
+			if tn_on:
+				_host_join_copy_text = tn_host
+				_host_join_copy_base_text = "COPY TAILNET IP"
+				_host_join_copy_is_tailnet = true
+				_host_join_copy_button.tooltip_text = "Copy the tailnet host %s (UDP %d). Tailscale friends: JOIN GAME (host pre-filled). F9 also copies." % [tn_host, port]
+				_host_join_copy_button.disabled = false
+				_host_join_copy_button.visible = true
 			tip = "Asking your router (UPnP) to open UDP %d automatically..." % port
 		"ready":
 			var addr: String = str(info.get("join_address", ""))
@@ -1689,22 +1737,43 @@ func _render_host_join(info: Dictionary) -> void:
 			if lan_addr != "" and lan_addr != addr:
 				_host_join_lan.text = "LAN " + lan_addr
 				_host_join_lan.visible = true
-			if copy_ip != "":
-				_host_join_copy_text = copy_ip
-				_host_join_copy_base_text = "COPY IP"
-				_host_join_copy_button.tooltip_text = "Copy the public IP %s to the clipboard (port UDP %d). F9 also copies." % [copy_ip, port]
+			if tn_on:
+				# Tailscale friends use the tailnet host; COPY / F9 target the tailnet host.
+				_host_join_copy_text = tn_host
+				_host_join_copy_base_text = "COPY TAILNET IP"
+				_host_join_copy_is_tailnet = true
+				_host_join_copy_button.tooltip_text = "Copy the tailnet host %s (UDP %d). Tailscale friends: JOIN GAME (host pre-filled). F9 also copies." % [tn_host, port]
 				_host_join_copy_button.disabled = false
 				_host_join_copy_button.visible = true
-			_host_join_hint.text = ("COPY IP or F9 - friends: Join Game -> IP + UDP %d" % port) if port > 0 else "COPY IP or F9 - friends: Join Game -> IP + UDP port"
-			_set_host_join_color(_host_join_hint, UIArt.PHOSPHOR_DIM)
-			_host_join_hint.visible = true
-			tip = "Friends: Join Game -> enter %s and UDP %d. F9 copies the IP." % [copy_ip if copy_ip != "" else addr, port]
+				_host_join_hint.text = tn_hint + " · F9 copies"
+				_set_host_join_color(_host_join_hint, UIArt.PHOSPHOR_DIM)
+				_host_join_hint.visible = true
+				tip = "Tailscale friends: JOIN GAME (host pre-filled). Others: public %s UDP %d." % [addr if addr != "" else copy_ip, port]
+			else:
+				if copy_ip != "":
+					_host_join_copy_text = copy_ip
+					_host_join_copy_base_text = "COPY IP"
+					_host_join_copy_button.tooltip_text = "Copy the public IP %s to the clipboard (port UDP %d). F9 also copies." % [copy_ip, port]
+					_host_join_copy_button.disabled = false
+					_host_join_copy_button.visible = true
+				_host_join_hint.text = ("COPY IP or F9 - friends: Join Game -> IP + UDP %d" % port) if port > 0 else "COPY IP or F9 - friends: Join Game -> IP + UDP port"
+				_set_host_join_color(_host_join_hint, UIArt.PHOSPHOR_DIM)
+				_host_join_hint.visible = true
+				tip = "Friends: Join Game -> enter %s and UDP %d. F9 copies the IP." % [copy_ip if copy_ip != "" else addr, port]
 		"failed":
 			_host_join_title.text = hosting_txt
 			_set_host_join_color(_host_join_title, UIArt.PHOSPHOR_AMBER)
 			_set_host_join_color(_host_join_status, COL_DANGER)
 			_host_join_status.text = "UPnP UNAVAILABLE"
-			if bool(info.get("cgnat", false)):
+			if tn_on:
+				# Tailnet host works regardless of UPnP: calm, non-alarming wording.
+				if bool(info.get("cgnat", false)):
+					_host_join_fallback.text = "ISP NAT detected · TAILNET address works (Tailscale)"
+				else:
+					_host_join_fallback.text = "UPnP unavailable · use TAILNET address above (Tailscale friends)"
+				_set_host_join_color(_host_join_fallback, UIArt.PHOSPHOR)
+				_host_join_fallback.visible = true
+			elif bool(info.get("cgnat", false)):
 				_host_join_fallback.text = "ISP NAT DETECTED · VPN OR PORT FORWARD NEEDED"
 				_set_host_join_color(_host_join_fallback, COL_WARN)
 				_host_join_fallback.visible = true
@@ -1715,18 +1784,30 @@ func _render_host_join(info: Dictionary) -> void:
 			if lan_addr != "":
 				_host_join_lan.text = "LAN " + lan_addr
 				_host_join_lan.visible = true
-				if lan_ip != "":
-					_host_join_copy_text = lan_ip
-					_host_join_copy_base_text = "COPY LAN IP"
-					_host_join_copy_button.tooltip_text = "Copy the LAN IP %s to the clipboard (port UDP %d)." % [lan_ip, port]
-					_host_join_copy_button.disabled = false
-					_host_join_copy_button.visible = true
-			_host_join_hint.text = ("Friends: Join Game -> enter address + UDP %d" % port) if port > 0 else "Friends: Join Game -> enter address + UDP port"
+			if tn_on:
+				_host_join_copy_text = tn_host
+				_host_join_copy_base_text = "COPY TAILNET IP"
+				_host_join_copy_is_tailnet = true
+				_host_join_copy_button.tooltip_text = "Copy the tailnet host %s (UDP %d). Tailscale friends: JOIN GAME (host pre-filled). F9 also copies." % [tn_host, port]
+				_host_join_copy_button.disabled = false
+				_host_join_copy_button.visible = true
+			elif lan_addr != "" and lan_ip != "":
+				_host_join_copy_text = lan_ip
+				_host_join_copy_base_text = "COPY LAN IP"
+				_host_join_copy_button.tooltip_text = "Copy the LAN IP %s to the clipboard (port UDP %d)." % [lan_ip, port]
+				_host_join_copy_button.disabled = false
+				_host_join_copy_button.visible = true
+			if tn_on:
+				_host_join_hint.text = tn_hint + " · F9 copies"
+			else:
+				_host_join_hint.text = ("Friends: Join Game -> enter address + UDP %d" % port) if port > 0 else "Friends: Join Game -> enter address + UDP port"
 			_set_host_join_color(_host_join_hint, UIArt.PHOSPHOR_DIM)
 			_host_join_hint.visible = true
 			var err: String = str(info.get("error", "")).strip_edges()
 			var res: String = str(info.get("result", "")).strip_edges()
-			if err != "":
+			if tn_on:
+				tip = "Tailscale friends: JOIN GAME (host pre-filled, %s). %s" % [tn_addr, ("UPnP: " + err) if err != "" else "Use the tailnet address if UPnP is unavailable."]
+			elif err != "":
 				tip = "UPnP error: " + err
 			elif res != "":
 				tip = "UPnP: " + res
@@ -1749,7 +1830,8 @@ func _host_join_copy_label() -> String:
 
 
 ## Posts ONE green HUD notification when the UPnP outcome transitions into ready / failed
-## (never on same-state polls). Pending/idle transitions stay silent.
+## (never on same-state polls). Pending/idle transitions stay silent. With a private tailnet
+## host configured, UPnP failure uses a short neutral toast (Tailscale friends still join).
 func _announce_host_join_transition(prev_state: String, info: Dictionary) -> void:
 	var state: String = str(info.get("state", ""))
 	if state == prev_state:
@@ -1762,7 +1844,9 @@ func _announce_host_join_transition(prev_state: String, info: Dictionary) -> voi
 			return
 		msg = "UPnP ready - friends join at %s" % addr
 	elif state == "failed":
-		if bool(info.get("cgnat", false)):
+		if _host_join_tailnet_on and _host_join_tailnet_address != "":
+			msg = "UPnP unavailable - Tailscale friends can still join (host pre-filled)"
+		elif bool(info.get("cgnat", false)):
 			msg = "UPnP unavailable (ISP NAT) - use VPN or port forward (UDP %d)" % port
 		else:
 			msg = "UPnP unavailable - use VPN or port forward (UDP %d)" % port
@@ -1770,8 +1854,6 @@ func _announce_host_join_transition(prev_state: String, info: Dictionary) -> voi
 		return
 	_host_join_announce_count += 1
 	post_notification(msg)
-
-
 ## Throttled pump for the host panel: polls NetworkManager every HOST_JOIN_POLL_INTERVAL
 ## (and immediately on force / signal). A test-forced state pins the panel until cleared.
 func _poll_host_join(force: bool = false) -> void:
@@ -1861,6 +1943,12 @@ func get_host_join_info_state() -> Dictionary:
 	out["copy_label"] = _host_join_copy_button.text if _host_join_copy_button != null else ""
 	out["copy_visible"] = _host_join_copy_button != null and _host_join_copy_button.visible
 	out["copy_text"] = _host_join_copy_text
+	out["copy_is_tailnet"] = _host_join_copy_is_tailnet
+	out["tailnet"] = _host_join_tailnet_on
+	out["tailnet_host"] = _host_join_tailnet_host
+	out["tailnet_address"] = _host_join_tailnet_address
+	out["tailnet_text"] = _host_join_tailnet.text if _host_join_tailnet != null else ""
+	out["tailnet_visible"] = _host_join_tailnet != null and _host_join_tailnet.visible
 	out["copied_remaining"] = _host_join_copied_remaining
 	out["copied_ok"] = _host_join_copied_ok
 	out["last_copied"] = _last_copied_text

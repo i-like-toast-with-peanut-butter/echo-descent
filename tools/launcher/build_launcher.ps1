@@ -14,7 +14,10 @@
 param(
     [string]$ManifestUrl = "",
     [string]$Output = "",
-    [string]$Csc = ""
+    [string]$Csc = "",
+    # Optional PRIVATE Tailscale host baked into a friend-only build (never commit that EXE):
+    [string]$TailnetHost = "",
+    [int]$TailnetPort = 8910
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +53,17 @@ if ($source.IndexOf("__DEFAULT_MANIFEST_URL__", [System.StringComparison]::Ordin
 # C# regular string literal escaping
 $escaped = $ManifestUrl.Replace("\", "\\").Replace('"', '\"')
 $source = $source.Replace("__DEFAULT_MANIFEST_URL__", $escaped)
+if ($TailnetPort -lt 1 -or $TailnetPort -gt 65535) { throw "TailnetPort must be 1..65535." }
+$TailnetHost = $TailnetHost.Trim()
+if (-not [string]::IsNullOrWhiteSpace($TailnetHost) -and $TailnetHost -notmatch '^[A-Za-z0-9._:-]{1,128}$') {
+    throw "TailnetHost may only contain letters, digits, '.', '-', '_' and ':'."
+}
+if ($source.IndexOf("__DEFAULT_TAILNET_HOST__", [System.StringComparison]::Ordinal) -lt 0 -or
+    $source.IndexOf("__DEFAULT_TAILNET_PORT__", [System.StringComparison]::Ordinal) -lt 0) {
+    throw "Launcher.cs is missing the __DEFAULT_TAILNET_* placeholders."
+}
+$source = $source.Replace("__DEFAULT_TAILNET_HOST__", $TailnetHost)
+$source = $source.Replace("__DEFAULT_TAILNET_PORT__", [string]$TailnetPort)
 
 $tmpDir = Join-Path $env:TEMP ("opencode\launcher_build_" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
@@ -91,3 +105,8 @@ if (-not [string]::IsNullOrWhiteSpace($stdout)) { Write-Host $stdout.Trim() }
 $size = (Get-Item $Output).Length
 Write-Host ("Launcher built: {0} ({1:N0} bytes)" -f $Output, $size)
 Write-Host ("Embedded manifest URL: {0}" -f $ManifestUrl)
+if (-not [string]::IsNullOrWhiteSpace($TailnetHost)) {
+    Write-Host ("Embedded PRIVATE Tailscale host: {0}:{1} (do not commit/share this EXE publicly)" -f $TailnetHost, $TailnetPort)
+} else {
+    Write-Host "No Tailscale host embedded (public/generic launcher)."
+}

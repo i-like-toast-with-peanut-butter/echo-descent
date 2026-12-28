@@ -1185,3 +1185,56 @@ static func _handle_button_pressed(btn: BaseButton) -> void:
 	if parent == null:
 		return
 	play_ui_sfx(parent, id)
+
+
+# ===========================================================================
+# Private Tailnet host config (friend-only launcher args; NetworkManager owns the state)
+# ===========================================================================
+## Guarded reads of the NetworkManager tailnet API (all methods optional until the network
+## build lands): host string ("" when none), UDP port (default 8910), "host:port" address,
+## and configured flag. UI code never parses launcher args or stores an address itself.
+const TAILNET_DEFAULT_PORT := 8910
+
+static func tailnet_host(nm: Object) -> String:
+	if nm == null or not is_instance_valid(nm) or not nm.has_method("get_tailnet_host"):
+		return ""
+	var v: Variant = nm.call("get_tailnet_host")
+	if typeof(v) != TYPE_STRING:
+		return ""
+	return str(v).strip_edges()
+
+static func tailnet_port(nm: Object) -> int:
+	if nm != null and is_instance_valid(nm) and nm.has_method("get_tailnet_port"):
+		var v: Variant = nm.call("get_tailnet_port")
+		if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+			var p: int = int(v)
+			if p > 0 and p <= 65535:
+				return p
+	return TAILNET_DEFAULT_PORT
+
+static func tailnet_address(nm: Object) -> String:
+	if nm != null and is_instance_valid(nm) and nm.has_method("get_tailnet_address"):
+		var v: Variant = nm.call("get_tailnet_address")
+		if typeof(v) == TYPE_STRING and str(v).strip_edges() != "":
+			return str(v).strip_edges()
+	var h: String = tailnet_host(nm)
+	if h == "":
+		return ""
+	return "%s:%d" % [h, tailnet_port(nm)]
+
+static func tailnet_configured(nm: Object) -> bool:
+	if nm != null and is_instance_valid(nm) and nm.has_method("is_tailnet_configured"):
+		var v: Variant = nm.call("is_tailnet_configured")
+		if typeof(v) == TYPE_BOOL:
+			return bool(v)
+	return tailnet_host(nm) != ""
+
+
+## Convenience snapshot for the menu / HUD: {configured, host, port, address}. "configured"
+## is only true when the flag is set AND an address is available.
+static func tailnet_snapshot(nm: Object) -> Dictionary:
+	var host: String = tailnet_host(nm)
+	var port: int = tailnet_port(nm)
+	var address: String = tailnet_address(nm)
+	var configured: bool = tailnet_configured(nm) and host != "" and address != ""
+	return {"configured": configured, "host": host, "port": port, "address": address}
