@@ -1,12 +1,12 @@
 {
-    "version":  "2026.12.28.3",
-    "build_id":  "2026.12.28.3",
-    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.3/EchoDescent-2026.12.28.3.zip",
-    "sha256":  "cfb5853b2455774a814a75253bfcd750ce908c6ade6c39b55a543279e1733dbb",
-    "size":  85491858,
+    "version":  "2026.12.28.4",
+    "build_id":  "2026.12.28.4",
+    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.4/EchoDescent-2026.12.28.4.zip",
+    "sha256":  "aa9380c89b8a0bd75d2d3723d6c4e305315d9b27d333db4cafe4df5c01b5c15a",
+    "size":  85572358,
     "exe":  "EchoDescent.exe",
     "args":  [
 
              ],
-    "notes":  "v2026.12.28.3: private Tailscale friends pack support (prefilled tailnet host in menu/HUD), UPnP hosting + FRIEND JOINS panel, crouch clearance fix, dead-ventilation ambience, quiet metal-clack footsteps"
+    "notes":  "v2026.12.28.4: dead spectating + dead-only voice channel + emergency squad reboot, audio/input settings menu (volumes, mic gain, mic sensitivity, mouse sensitivity), voice-only Mimic via Cloudflare TTS + Cloudflare LLM with AI call log in Host Settings, Airlock Elevator lift-car hide room"
 }
