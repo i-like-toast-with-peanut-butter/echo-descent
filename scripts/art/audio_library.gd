@@ -2,11 +2,12 @@ class_name ArtAudio
 extends RefCounted
 ## Echo Descent - original sound pack registry + runtime helpers (headless-safe, no autoload).
 ##
-## Milestone 6.5 Phase B (+ The Gloam): every sound in `res://assets/audio/` is an original
-## synthesized WAV (16 kHz mono 16-bit PCM, stdlib Python generators in `tools/art/audio_*.py`,
-## driven by `python tools/art/build_audio.py`). 129 ids: 10 boot + 16 footsteps + 6 player +
-## 12 items + 7 radio + 23 world + 31 monsters (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6)
-## + 8 UI + 14 ambience + 2 music. 15 are loop-safe.
+## Milestone 6.5 Phase B (+ The Gloam, reworked + water footsteps): every sound in
+## `res://assets/audio/` is an original synthesized WAV (16 kHz mono 16-bit PCM, stdlib Python
+## generators in `tools/art/audio_*.py`, driven by `python tools/art/build_audio.py`). 133 ids:
+## 10 boot + 20 footsteps (walk/metal/sprint/crouch/water x 4) + 6 player + 12 items + 7 radio +
+## 23 world + 31 monsters (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6) + 8 UI +
+## 14 ambience + 2 music. 15 are loop-safe.
 ##
 ## Categories (`category(id)`): "boot" | "footsteps" | "player" | "items" | "radio" | "world" |
 ## "monsters" | "ui" | "ambience" | "music".
@@ -33,12 +34,13 @@ extends RefCounted
 ##   var hum := ArtAudio.play_loop(self, "amb_corridor_loop", -14.0, 1.5) # caller owns; queue_free() to stop
 ##   ArtAudio.play_spatial(self, "listener_sonar_pulse", global_position, -3.0, 1.0, 26.0, 5.0)
 ##   var v := ArtAudio.random_variation("footstep_metal", 4, rng)         # footstep_metal_1..4
+##   ArtAudio.variation_id("footstep_water", 2)                           # "footstep_water_2" (puddles)
 ##   var s := ArtAudio.stream("boot_relay_click")                         # cached AudioStream or null
 ## IntroCutscene keeps using the same boot ids / short aliases (`relay_click`, `psu_hum`, ...) as before.
 
 const AUDIO_DIR := "res://assets/audio/"
 
-## Every sound id shipped in `assets/audio/` (129; boot sequence first, then gameplay families, then beds).
+## Every sound id shipped in `assets/audio/` (133; boot sequence first, then gameplay families, then beds).
 const SOUND_IDS: Array[String] = [
 	# --- boot / intro (unchanged ids) ---
 	"boot_relay_click", "boot_psu_hum", "boot_fan_spinup", "boot_drive_seek", "boot_tape_rewind",
@@ -48,6 +50,7 @@ const SOUND_IDS: Array[String] = [
 	"footstep_metal_1", "footstep_metal_2", "footstep_metal_3", "footstep_metal_4",
 	"footstep_sprint_1", "footstep_sprint_2", "footstep_sprint_3", "footstep_sprint_4",
 	"footstep_crouch_1", "footstep_crouch_2", "footstep_crouch_3", "footstep_crouch_4",
+	"footstep_water_1", "footstep_water_2", "footstep_water_3", "footstep_water_4",
 	# --- player / robot ---
 	"player_gear_shift", "player_servo_loop", "robot_hurt", "robot_stun", "robot_death_powerdown", "robot_reboot",
 	# --- items / lamp / use ---
@@ -132,7 +135,7 @@ static func normalize_id(id: String) -> String:
 	return ""
 
 
-## All full sound ids (129), in registry order (boot first).
+## All full sound ids (133), in registry order (boot first).
 static func ids() -> PackedStringArray:
 	return PackedStringArray(SOUND_IDS)
 

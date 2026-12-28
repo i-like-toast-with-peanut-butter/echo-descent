@@ -20,6 +20,7 @@ const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
 const INFO_SCREENS := preload("res://scripts/level/info_screens.gd")
 const INFO_SCREEN_LINK := preload("res://scripts/level/info_screen_link.gd")
 const INTERACT_SOLID := preload("res://scripts/level/interact_solid.gd")
+const SURFACE_QUERY := preload("res://scripts/level/surface_query.gd")
 const GRID := FacilityGenerator.GRID_SPACING
 
 
@@ -62,6 +63,7 @@ static func run_all() -> Dictionary:
 		test_floating_label_policy(),
 		test_hub_airlock_info_screens(),
 		test_console_physics(),
+		test_surface_query(),
 		test_world_animation(),
 		test_level_audio(),
 	]
@@ -88,7 +90,7 @@ static func run_all_failures() -> Array[String]:
 
 ## Detailed per-test entry points (each returns {passed, failed, failures}).
 static func get_test_functions() -> Array[String]:
-	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy", "test_hub_airlock_info_screens", "test_console_physics", "test_world_animation", "test_level_audio"]
+	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy", "test_hub_airlock_info_screens", "test_console_physics", "test_surface_query", "test_world_animation", "test_level_audio"]
 
 
 static func _result(failures: Array[String], passed: int) -> Dictionary:
@@ -3480,5 +3482,372 @@ static func test_console_physics() -> Dictionary:
 					cache_clear = false
 					failures.append("seed=%d floor=%d cache solid overlaps start-room spawn area" % [seed_v, fl])
 	if _expect(failures, cache_clear and cache_radius <= 0.78, "SupplyCache solid footprint wall/start-room clearance failed (radius %.2f)" % cache_radius):
+		passed += 1
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 17. Ground-surface query (facility footsteps: water puddle > metal > concrete)
+# ---------------------------------------------------------------------------
+
+static func _surface_bounds_for_rooms(rooms: Array) -> Rect2:
+	if rooms.is_empty():
+		return Rect2()
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	for r_v in rooms:
+		var r: Dictionary = r_v
+		var c: Vector3 = r["center"]
+		var sz: Vector2 = r["size"]
+		min_x = minf(min_x, c.x - sz.x * 0.5 - 2.0)
+		max_x = maxf(max_x, c.x + sz.x * 0.5 + 2.0)
+		min_z = minf(min_z, c.z - sz.y * 0.5 - 2.0)
+		max_z = maxf(max_z, c.z + sz.y * 0.5 + 2.0)
+	return Rect2(min_x, min_z, max_x - min_x, max_z - min_z)
+
+
+static func _puddle_covered(x: float, z: float, puddles: PackedVector3Array, skip_index: int = -1) -> bool:
+	for i in puddles.size():
+		if i == skip_index:
+			continue
+		var p: Vector3 = puddles[i]
+		var dx: float = x - p.x
+		var dz: float = z - p.y
+		if dx * dx + dz * dz <= p.z * p.z:
+			return true
+	return false
+
+
+static func _metal_rect_covered(x: float, z: float, metal_rects: Array) -> bool:
+	for i in metal_rects.size():
+		var r: Dictionary = metal_rects[i]
+		if absf(x - float(r["cx"])) <= float(r["hx"]) and absf(z - float(r["cz"])) <= float(r["hz"]):
+			return true
+	return false
+
+
+static func _drain_covered(x: float, z: float, drains: Array) -> bool:
+	for i in drains.size():
+		var d: Dictionary = drains[i]
+		var dx: float = x - float(d["cx"])
+		var dz: float = z - float(d["cz"])
+		var hl: float = float(d["half_len"])
+		var hw: float = float(d["half_width"])
+		if bool(d["axis_x"]):
+			if absf(dx) <= hl and absf(dz) <= hw:
+				return true
+		else:
+			if absf(dz) <= hl and absf(dx) <= hw:
+				return true
+	return false
+
+
+static func test_surface_query() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	var allowed: Array[String] = ["concrete", "metal", "water"]
+	# --- 1. Synthetic precedence / bounds / strip orientation --------------------------------
+	var s_bounds := Rect2(-10.0, -10.0, 20.0, 20.0)
+	var s_puddles: PackedVector3Array = PackedVector3Array([Vector3(0.0, 0.0, 0.5)])
+	var s_drains: Array = [
+		{"axis_x": true, "cx": 7.0, "cz": 0.0, "half_len": 2.0, "half_width": 0.19},
+		{"axis_x": false, "cx": -7.0, "cz": -4.0, "half_len": 1.5, "half_width": 0.19},
+	]
+	var s_metals: Array = [{"cx": 0.0, "cz": 0.0, "hx": 5.0, "hz": 5.0, "archetype": "reactor_hall"}]
+	if _expect(failures, SURFACE_QUERY.surface_at(Vector3(0.0, 0.0, 0.0), s_puddles, s_drains, s_metals, s_bounds) == "water"
+			and SURFACE_QUERY.surface_at(Vector3(0.4, 0.0, 0.0), s_puddles, s_drains, s_metals, s_bounds) == "water",
+			"puddle center/inside not reporting water"):
+		passed += 1
+	if _expect(failures, SURFACE_QUERY.surface_at(Vector3(0.8, 0.0, 0.0), s_puddles, s_drains, s_metals, s_bounds) == "metal"
+			and SURFACE_QUERY.surface_at(Vector3(0.0, 0.0, 4.9), s_puddles, s_drains, s_metals, s_bounds) == "metal"
+			and SURFACE_QUERY.surface_at(Vector3(-5.2, 0.0, 0.0), s_puddles, s_drains, s_metals, s_bounds) == "concrete",
+			"metal-decked rect mapping/boundary wrong"):
+		passed += 1
+	if _expect(failures, SURFACE_QUERY.surface_at(Vector3(7.0, 0.0, 0.0), s_puddles, s_drains, s_metals, s_bounds) == "metal"
+			and SURFACE_QUERY.surface_at(Vector3(7.0, 0.0, 0.18), s_puddles, s_drains, s_metals, s_bounds) == "metal"
+			and SURFACE_QUERY.surface_at(Vector3(7.0, 0.0, 0.35), s_puddles, s_drains, s_metals, s_bounds) == "concrete"
+			and SURFACE_QUERY.surface_at(Vector3(-7.0, 0.0, -2.5), s_puddles, s_drains, s_metals, s_bounds) == "metal"
+			and SURFACE_QUERY.surface_at(Vector3(-6.8, 0.0, -2.5), s_puddles, s_drains, s_metals, s_bounds) == "concrete",
+			"X/Z corridor drain strip extent/orientation wrong"):
+		passed += 1
+	if _expect(failures, SURFACE_QUERY.surface_at(Vector3(11.0, 0.0, 0.0), s_puddles, s_drains, s_metals, s_bounds) == "concrete"
+			and SURFACE_QUERY.surface_at(Vector3(0.0, 0.0, 10.5), s_puddles, s_drains, s_metals, s_bounds) == "concrete"
+			and SURFACE_QUERY.surface_at(Vector3(-9999.0, 0.0, 9999.0), s_puddles, s_drains, s_metals, s_bounds) == "concrete"
+			and SURFACE_QUERY.surface_at(Vector3(0.0, 5.0, 0.0), s_puddles, s_drains, s_metals, s_bounds) == "water",
+			"out-of-range bounds or Y-independence wrong"):
+		passed += 1
+
+	# --- 2. Generated geometry zones: hero mapping, drains, puddles, exact recording --------
+	var gen := FacilityGenerator.new()
+	var plans_to_build: Array = [[1234, 1], [1234, 5], [1234, 6], [4242, 3]]
+	var hero_surfaces: Dictionary = {}
+	var all_ok := true
+	var puddle_count := 0
+	var drain_count := 0
+	var metal_rect_count := 0
+	for pf_v in plans_to_build:
+		var pf: Array = pf_v
+		var seed_v: int = int(pf[0])
+		var fl: int = int(pf[1])
+		var tag := "seed=%d floor=%d" % [seed_v, fl]
+		var plan: Dictionary = gen.generate(seed_v, fl)
+		var parent := Node3D.new()
+		var geo: Dictionary = gen.build_geometry(parent, plan)
+		var zones_v: Variant = geo.get("surface_zones", null)
+		if not (zones_v is Dictionary):
+			failures.append("%s geometry did not return surface_zones" % tag)
+			parent.free()
+			continue
+		var zones: Dictionary = zones_v
+		var puddles: PackedVector3Array = zones.get("puddles", PackedVector3Array())
+		var drains: Array = zones.get("drains", [])
+		var metals: Array = zones.get("metal_rects", [])
+		var rooms: Array = plan["rooms"]
+		var edges: Array = plan["edges"]
+		var bounds: Rect2 = _surface_bounds_for_rooms(rooms)
+		puddle_count += puddles.size()
+		drain_count += drains.size()
+		metal_rect_count += metals.size()
+		# Exact source accounting: 2 common puddles per room + 2 hero puddles per hero room +
+		# 1 (2 if corridor interior length > 7 m) puddles per corridor; 1 drain per corridor.
+		var hero_count := 0
+		var expect_metal := 0
+		for r_v in rooms:
+			var r: Dictionary = r_v
+			if bool(r.get("is_hero", false)):
+				hero_count += 1
+				if FacilityGenerator.SURFACE_METAL_HERO_ARCHETYPES.has(str(r.get("hero_archetype", ""))):
+					expect_metal += 1
+		var expect_puddles: int = rooms.size() * 2 + hero_count * 2
+		for e_v in edges:
+			var e: Dictionary = e_v
+			var gap: float = ((e["door_b"] as Vector3) - (e["door_a"] as Vector3)).length()
+			var clen: float = maxf(0.6, gap - FacilityGenerator.WALL_T)
+			expect_puddles += 1 + (1 if clen > 7.0 else 0)
+		if _expect(failures, puddles.size() == expect_puddles and drains.size() == edges.size() and metals.size() == expect_metal,
+				"%s zone counts puddles=%d (want %d) drains=%d (want %d) metal_rects=%d (want %d)" % [tag, puddles.size(), expect_puddles, drains.size(), edges.size(), metals.size(), expect_metal]):
+			passed += 1
+		# Recorded puddle radii are visual radius * 0.9 => overall 0.27..0.855 m.
+		var radii_ok := true
+		for p_v in puddles:
+			var p: Vector3 = p_v
+			if p.z < 0.27 - 0.001 or p.z > 0.855 + 0.001:
+				radii_ok = false
+				failures.append("%s puddle radius %.3f outside scaled 0.27..0.855" % [tag, p.z])
+		if _expect(failures, radii_ok, "%s puddle recorded radius scale wrong" % tag):
+			passed += 1
+		# Drain centres/extents match every corridor's midpoint and inner length (half_width 0.19).
+		var drains_ok := drains.size() == edges.size()
+		for ei in edges.size():
+			if ei >= drains.size():
+				break
+			var ed: Dictionary = edges[ei]
+			var mid: Vector3 = ((ed["door_a"] as Vector3) + (ed["door_b"] as Vector3)) * 0.5
+			var gap2: float = ((ed["door_b"] as Vector3) - (ed["door_a"] as Vector3)).length()
+			var clen2: float = maxf(0.6, gap2 - FacilityGenerator.WALL_T)
+			var dd: Dictionary = drains[ei]
+			if not is_equal_approx(float(dd["cx"]), mid.x) or not is_equal_approx(float(dd["cz"]), mid.z) \
+					or not is_equal_approx(float(dd["half_len"]), (clen2 - 0.2) * 0.5) or not is_equal_approx(float(dd["half_width"]), 0.19):
+				drains_ok = false
+				failures.append("%s drain %d geometry mismatch %s" % [tag, ei, str(dd)])
+		if _expect(failures, drains_ok, "%s drain zone records do not match corridor drains" % tag):
+			passed += 1
+		# Hero mapping: reactor_hall + lift_bay -> metal; specimen_chamber/collapsed_storage/
+		# control_archive -> concrete; every hero room has (or lacks) a matching metal rect.
+		for r_v in rooms:
+			var r: Dictionary = r_v
+			if not bool(r.get("is_hero", false)):
+				continue
+			var arch: String = str(r.get("hero_archetype", ""))
+			var expect_s: String = "metal" if FacilityGenerator.SURFACE_METAL_HERO_ARCHETYPES.has(arch) else "concrete"
+			var rc: Vector3 = r["center"]
+			var val: String = SURFACE_QUERY.surface_at(Vector3(rc.x, 0.0, rc.z), puddles, drains, metals, bounds)
+			var found_rect := false
+			for m_v in metals:
+				var mr: Dictionary = m_v
+				if absf(float(mr["cx"]) - rc.x) < 0.01 and absf(float(mr["cz"]) - rc.z) < 0.01:
+					found_rect = true
+					var rsz: Vector2 = r["size"]
+					if not is_equal_approx(float(mr["hx"]), rsz.x * 0.5) or not is_equal_approx(float(mr["hz"]), rsz.y * 0.5) \
+							or str(mr.get("archetype", "")) != arch:
+						failures.append("%s hero %s metal rect extents/archetype mismatch" % [tag, arch])
+			if found_rect != (expect_s == "metal"):
+				failures.append("%s hero %s metal rect presence wrong (found=%s expect=%s)" % [tag, arch, str(found_rect), expect_s])
+			if not hero_surfaces.has(arch):
+				hero_surfaces[arch] = val
+			elif hero_surfaces[arch] != val:
+				# Same kind may differ only if a puddle happens to cover its centre (water).
+				if not (hero_surfaces[arch] == "water" and val == expect_s) and not (val == "water" and hero_surfaces[arch] == expect_s):
+					failures.append("%s hero %s surface inconsistent %s vs %s" % [tag, arch, val, str(hero_surfaces[arch])])
+			var center_ok: bool = val == expect_s
+			if val == "water" and _puddle_covered(rc.x, rc.z, puddles):
+				# Precedence: a puddle on the centre overrides metal; still confirm the room deck
+				# away from the puddle reads the expected material.
+				var probe_x: float = rc.x + 3.0
+				var val2: String = SURFACE_QUERY.surface_at(Vector3(probe_x, 0.0, rc.z), puddles, drains, metals, bounds)
+				center_ok = (val2 == expect_s) if not _puddle_covered(probe_x, rc.z, puddles) else true
+			if not center_ok:
+				failures.append("%s hero %s centre surface '%s' != expected '%s'" % [tag, arch, val, expect_s])
+			if allowed.find(val) == -1:
+				all_ok = false
+		# Standard / start / console room centres never read metal.
+		for r_v in rooms:
+			var r: Dictionary = r_v
+			if bool(r.get("is_hero", false)):
+				continue
+			var rc2: Vector3 = r["center"]
+			var val3: String = SURFACE_QUERY.surface_at(Vector3(rc2.x, 0.0, rc2.z), puddles, drains, metals, bounds)
+			if val3 == "metal" or (val3 != "concrete" and val3 != "water"):
+				failures.append("%s non-hero room %d centre surface '%s' should be concrete/water" % [tag, int(r["id"]), val3])
+				all_ok = false
+		# Corridor drain centreline metal (unless puddle) vs near-wall lateral concrete.
+		var corr_metal_seen := 0
+		var corr_wall_concrete_seen := 0
+		for di in drains.size():
+			var d: Dictionary = drains[di]
+			var cx: float = float(d["cx"])
+			var cz: float = float(d["cz"])
+			var hl: float = float(d["half_len"])
+			var hw: float = float(d["half_width"])
+			var is_x: bool = bool(d["axis_x"])
+			var along_offsets: Array[float] = [0.0, -0.6, 0.6, -1.2, 1.2]
+			var got_metal := false
+			for off in along_offsets:
+				if absf(off) > hl - 0.05:
+					continue
+				var px: float = cx + (float(off) if is_x else 0.0)
+				var pz: float = cz + (0.0 if is_x else float(off))
+				var dv: String = SURFACE_QUERY.surface_at(Vector3(px, 0.0, pz), puddles, drains, metals, bounds)
+				if _puddle_covered(px, pz, puddles):
+					if dv != "water":
+						failures.append("%s corridor drain point in puddle '%s' != water" % [tag, dv])
+				else:
+					if dv != "metal":
+						failures.append("%s corridor drain centreline '%s' != metal (drain %d off %.1f)" % [tag, dv, di, float(off)])
+					else:
+						got_metal = true
+						break
+			if got_metal:
+				corr_metal_seen += 1
+			# Near-wall lateral (0.75 m off centre: corridor half-width 1.15 m) must be concrete unless puddle.
+			var got_concrete := false
+			for lat_v in [0.75, -0.75, 0.62, -0.62, 0.9, -0.9]:
+				var lat: float = float(lat_v)
+				for off2 in [0.0, -0.5, 0.5]:
+					if absf(float(off2)) > hl - 0.05:
+						continue
+					var wx: float = cx + (float(off2) if is_x else lat)
+					var wz: float = cz + (lat if is_x else float(off2))
+					if _puddle_covered(wx, wz, puddles) or _metal_rect_covered(wx, wz, metals) or _drain_covered(wx, wz, drains):
+						continue
+					var wv: String = SURFACE_QUERY.surface_at(Vector3(wx, 0.0, wz), puddles, drains, metals, bounds)
+					if wv == "concrete":
+						got_concrete = true
+						break
+					else:
+						failures.append("%s corridor near-wall lateral '%s' != concrete" % [tag, wv])
+				if got_concrete:
+					break
+			if got_concrete:
+				corr_wall_concrete_seen += 1
+		if _expect(failures, corr_metal_seen == drains.size() and corr_wall_concrete_seen == drains.size(),
+				"%s corridor drain checks metal=%d concrete=%d of %d" % [tag, corr_metal_seen, corr_wall_concrete_seen, drains.size()]):
+			passed += 1
+		# Puddle centres -> water; just outside radius -> concrete/metal/other-puddle as modelled,
+		# never water from this puddle.
+		var puddle_ok := true
+		var outside_concrete := 0
+		for pi in puddles.size():
+			var p2: Vector3 = puddles[pi]
+			var cv: String = SURFACE_QUERY.surface_at(Vector3(p2.x, 0.0, p2.y), puddles, drains, metals, bounds)
+			if cv != "water":
+				puddle_ok = false
+				failures.append("%s puddle %d centre '%s' != water" % [tag, pi, cv])
+			var ox: float = p2.x + p2.z + 0.06
+			var oz: float = p2.y
+			var ov: String = SURFACE_QUERY.surface_at(Vector3(ox, 0.0, oz), puddles, drains, metals, bounds)
+			if _puddle_covered(ox, oz, puddles):
+				if ov != "water":
+					puddle_ok = false
+					failures.append("%s puddle %d outside hits other puddle but '%s'" % [tag, pi, ov])
+			elif _drain_covered(ox, oz, drains) or _metal_rect_covered(ox, oz, metals):
+				if ov != "metal":
+					puddle_ok = false
+					failures.append("%s puddle %d outside in metal zone but '%s'" % [tag, pi, ov])
+			else:
+				if ov != "concrete":
+					puddle_ok = false
+					failures.append("%s puddle %d just-outside '%s' != concrete" % [tag, pi, ov])
+				else:
+					outside_concrete += 1
+		if _expect(failures, puddle_ok and outside_concrete >= maxi(1, puddles.size() / 2),
+				"%s puddle centre/just-outside checks failed (concrete-outside=%d/%d)" % [tag, outside_concrete, puddles.size()]):
+			passed += 1
+		# All sampled values within allowed set; out-of-bounds safe.
+		var vals_ok := true
+		for gx in range(-2, 18):
+			for gz in range(-2, 12):
+				var wp: Vector3 = Vector3(bounds.position.x + bounds.size.x * float(gx) / 20.0, 0.0, bounds.position.y + bounds.size.y * float(gz) / 14.0)
+				if allowed.find(SURFACE_QUERY.surface_at(wp, puddles, drains, metals, bounds)) == -1:
+					vals_ok = false
+		if SURFACE_QUERY.surface_at(Vector3(bounds.end.x + 50.0, 0.0, 0.0), puddles, drains, metals, bounds) != "concrete" \
+				or SURFACE_QUERY.surface_at(Vector3(-99999.0, 0.0, 99999.0), puddles, drains, metals, bounds) != "concrete":
+			vals_ok = false
+		if _expect(failures, vals_ok, "%s surface query returned non-allowed value or leaked out-of-bounds" % tag):
+			passed += 1
+		# Determinism: rebuilding the same plan produces identical zones.
+		if seed_v == 1234 and fl == 6:
+			var parent_b := Node3D.new()
+			var geo_b: Dictionary = gen.build_geometry(parent_b, plan)
+			var zones_b: Dictionary = geo_b.get("surface_zones", {}) as Dictionary
+			var same: bool = str(zones.get("puddles", PackedVector3Array())) == str(zones_b.get("puddles", PackedVector3Array())) \
+				and str(zones.get("drains", [])) == str(zones_b.get("drains", [])) \
+				and str(zones.get("metal_rects", [])) == str(zones_b.get("metal_rects", []))
+			if _expect(failures, same, "%s surface zones not deterministic across rebuilds" % tag):
+				passed += 1
+			parent_b.free()
+		parent.free()
+		if not all_ok:
+			break
+	# All 5 hero archetypes covered by the built plans + exact mapping.
+	for arch_v in ["reactor_hall", "lift_bay", "specimen_chamber", "collapsed_storage", "control_archive"]:
+		var want_s: String = "metal" if FacilityGenerator.SURFACE_METAL_HERO_ARCHETYPES.has(arch_v) else "concrete"
+		if not hero_surfaces.has(arch_v):
+			failures.append("hero archetype %s never built in surface-query test set" % arch_v)
+		elif hero_surfaces[arch_v] != want_s:
+			failures.append("hero archetype %s centre surface '%s' != '%s'" % [arch_v, str(hero_surfaces[arch_v]), want_s])
+	if _expect(failures, hero_surfaces.size() == 5 and FacilityGenerator.SURFACE_METAL_HERO_ARCHETYPES.size() == 2,
+			"hero mapping set incomplete or metal archetype list changed: %s" % str(hero_surfaces)):
+		passed += 1
+	if _expect(failures, puddle_count > 0 and drain_count > 0 and metal_rect_count > 0 and all_ok,
+			"no surface zones recorded or sampled values invalid"):
+		passed += 1
+
+	# --- 3. API + source wiring contract ----------------------------------------------------
+	var gr_src: String = _source_text("res://scripts/level/facility_generator.gd")
+	var fac_src: String = _source_text("res://scripts/level/facility.gd")
+	var sq_src: String = _source_text("res://scripts/level/surface_query.gd")
+	if _expect(failures, gr_src.find("\"surface_zones\": {") != -1 and gr_src.find("\"puddles\": _surface_puddles") != -1
+			and gr_src.find("\"drains\": _surface_drains") != -1 and gr_src.find("\"metal_rects\": _surface_metal_rects") != -1
+			and gr_src.find("SURFACE_PUDDLE_RADIUS_SCALE := 0.9") != -1 and gr_src.find("SURFACE_DRAIN_HALF_WIDTH := 0.19") != -1
+			and gr_src.find("SURFACE_METAL_HERO_ARCHETYPES: Array[String] = [\"reactor_hall\", \"lift_bay\"]") != -1,
+			"generator surface-zone recording contract incomplete"):
+		passed += 1
+	if _expect(failures, fac_src.find("func get_surface_at(world_pos: Vector3) -> String") != -1
+			and fac_src.find("SURFACE_QUERY.surface_at(world_pos, _surface_puddles, _surface_drains, _surface_metal_rects, _surface_bounds)") != -1
+			and fac_src.find("func get_surface_zones() -> Dictionary") != -1
+			and fac_src.find("geo.get(\"surface_zones\"") != -1
+			and fac_src.find("_compute_surface_bounds(rooms)") != -1
+			and fac_src.find("surface_query.gd") != -1,
+			"facility get_surface_at/get_surface_zones API wiring incomplete"):
+		passed += 1
+	if _expect(failures, sq_src.find("SURFACE_CONCRETE := \"concrete\"") != -1 and sq_src.find("SURFACE_METAL := \"metal\"") != -1
+			and sq_src.find("SURFACE_WATER := \"water\"") != -1
+			and sq_src.find("# 1) Water puddles") != -1 and sq_src.find("# 2) Corridor centreline") != -1 and sq_src.find("# 3) Metal-decked") != -1
+			and sq_src.find("# 1) Water puddles") < sq_src.find("# 2) Corridor centreline")
+			and sq_src.find("# 2) Corridor centreline") < sq_src.find("# 3) Metal-decked")
+			and sq_src.find("bounds.size.x <= 0.0") != -1,
+			"surface_query.gd precedence/bounds contract incomplete"):
 		passed += 1
 	return _result(failures, passed)

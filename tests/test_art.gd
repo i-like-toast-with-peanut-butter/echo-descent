@@ -92,6 +92,7 @@ static func run_all() -> Dictionary:
 	test_fx_lamp_cone()
 	test_atmosphere_helpers()
 	test_audio_pack()
+	test_footsteps_audio()
 	test_articulated_rigs()
 	test_rig_animator()
 	test_gloam()
@@ -114,7 +115,7 @@ static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
 		"test_operator_chassis_variants", "test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
 		"test_hub_round_computer", "test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
-		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_articulated_rigs", "test_rig_animator", "test_gloam", "test_repo_hygiene_and_sizes"]
+		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_footsteps_audio", "test_articulated_rigs", "test_rig_animator", "test_gloam", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -1533,7 +1534,7 @@ static func test_atmosphere_helpers() -> void:
 # ---------------------------------------------------------------------------
 
 const AUDIO_DIR := "res://assets/audio/"
-const AUDIO_EXPECT_IDS := 129
+const AUDIO_EXPECT_IDS := 133
 const AUDIO_EXPECT_LOOPS := 15
 
 ## Boot ids from Phase 1 (ids unchanged; re-rendered at 16 kHz with crossfaded loops).
@@ -1556,7 +1557,7 @@ const AUDIO_CAT_VOLUME := {
 	"monsters": -5.0, "ui": -8.0, "ambience": -14.0, "music": -10.0,
 }
 const AUDIO_CAT_COUNTS := {
-	"boot": 10, "footsteps": 16, "player": 6, "items": 12, "radio": 7, "world": 23, "monsters": 31,
+	"boot": 10, "footsteps": 20, "player": 6, "items": 12, "radio": 7, "world": 23, "monsters": 31,
 	"ui": 8, "ambience": 14, "music": 2,
 }
 
@@ -1605,7 +1606,7 @@ static func _audio_expected_category(id: String) -> String:
 static func test_audio_pack() -> void:
 	var ids := ArtAudio.ids()
 	var loops := ArtAudio.loop_safe_ids()
-	_check("ArtAudio.ids lists all 129 sounds (got %d)" % ids.size(), ids.size() == AUDIO_EXPECT_IDS and ArtAudio.SOUND_IDS.size() == AUDIO_EXPECT_IDS)
+	_check("ArtAudio.ids lists all 133 sounds (got %d)" % ids.size(), ids.size() == AUDIO_EXPECT_IDS and ArtAudio.SOUND_IDS.size() == AUDIO_EXPECT_IDS)
 	_check("ArtAudio.loop_safe_ids lists 15 loops (got %d)" % loops.size(), loops.size() == AUDIO_EXPECT_LOOPS and ArtAudio.LOOP_SAFE_IDS.size() == AUDIO_EXPECT_LOOPS)
 	_check("ArtAudio has no duplicate ids", _audio_unique_count(ids) == ids.size())
 	# headless default layout (default_bus_layout.tres) exposes the routing buses
@@ -1717,7 +1718,8 @@ static func test_audio_pack() -> void:
 		var rms := sqrt(sumsq / float(maxi(nsamp, 1))) / 32768.0
 		var rms_db := 20.0 * log(maxf(rms, 1e-6)) / log(10.0)
 		_check("%s peak %.2f dBFS in [-6.5, -1.0]" % [id, peak_db], peak_db <= -1.0 and peak_db >= -6.5)
-		_check("%s RMS %.1f dBFS audible (-27 .. -5), not silent / DC" % [id, rms_db], rms_db > -27.0 and rms_db < -5.0)
+		# quiet mechanical crouch steps sit around -29 dBFS; stricter footstep family bands live in test_footsteps_audio()
+		_check("%s RMS %.1f dBFS audible (-32 .. -5), not silent / DC" % [id, rms_db], rms_db > -32.0 and rms_db < -5.0)
 		_check("%s no clipped samples" % id, clipped == 0)
 		var first := b[data_off] | (b[data_off + 1] << 8)
 		var last := b[data_off + (nsamp - 1) * 2] | (b[data_off + (nsamp - 1) * 2 + 1] << 8)
@@ -1731,7 +1733,7 @@ static func test_audio_pack() -> void:
 		_check("%s ArtAudio.stream is AudioStreamWAV 16 kHz mono 16-bit" % id, stw != null and stw.mix_rate == 16000 and not stw.stereo and stw.format == AudioStreamWAV.FORMAT_16_BITS)
 		_check("%s ArtAudio.has_sound true" % id, ArtAudio.has_sound(id))
 	_check("every id has a WAV file (missing: %s)" % str(missing_wavs), missing_wavs.is_empty())
-	_check("sound pack total lean (%.0f KB < 15 MB; 129 files)" % (total_bytes / 1024.0), total_bytes > 3000 * 1024 and total_bytes < 15 * 1024 * 1024)
+	_check("sound pack total lean (%.0f KB < 15 MB; 133 files)" % (total_bytes / 1024.0), total_bytes > 3000 * 1024 and total_bytes < 15 * 1024 * 1024)
 	_check("loop-safe ids flagged: %d == %d" % [loop_count_flag, AUDIO_EXPECT_LOOPS], loop_count_flag == AUDIO_EXPECT_LOOPS)
 	for cat in AUDIO_CAT_COUNTS.keys():
 		_check("category '%s' has %d ids (got %d)" % [cat, int(AUDIO_CAT_COUNTS[cat]), int(cat_counts.get(cat, 0))], int(cat_counts.get(cat, 0)) == int(AUDIO_CAT_COUNTS[cat]))
@@ -1780,13 +1782,16 @@ static func test_audio_pack() -> void:
 	_check("variation_id accepts a variant id as base", ArtAudio.variation_id("footstep_metal_3", 2) == "footstep_metal_2" and ArtAudio.variation_id("footstep_metal_3.wav", 4) == "footstep_metal_4")
 	_check("variation_id custom count", ArtAudio.variation_id("footstep_sprint", 3, 2) == "footstep_sprint_1" and ArtAudio.variation_id("footstep_sprint", 2, 2) == "footstep_sprint_2")
 	_check("variation_id count > variants wraps to existing", ArtAudio.variation_id("footstep_crouch", 5, 6) == "footstep_crouch_1" and ArtAudio.variation_id("footstep_crouch", 6, 6) == "footstep_crouch_2")
+	_check("variation_id footstep_water 1..4 + wrap", ArtAudio.variation_id("footstep_water", 1) == "footstep_water_1" and ArtAudio.variation_id("footstep_water", 2) == "footstep_water_2" and ArtAudio.variation_id("footstep_water", 3) == "footstep_water_3" and ArtAudio.variation_id("footstep_water", 4) == "footstep_water_4" and ArtAudio.variation_id("footstep_water", 5) == "footstep_water_1" and ArtAudio.variation_id("footstep_water", 0) == "footstep_water_4")
+	_check("variation_id footstep_water accepts a variant id as base / .wav path", ArtAudio.variation_id("footstep_water_3", 1) == "footstep_water_1" and ArtAudio.variation_id("footstep_water_2.wav", 4) == "footstep_water_4")
 	_check("variation_id non-variant sound returns itself; unknown -> ''", ArtAudio.variation_id("boot_post_beep", 2) == "boot_post_beep" and ArtAudio.variation_id("monster_roar", 1) == "" and ArtAudio.variation_id("", 1) == "")
 	var all_var_ok := true
-	for base_id in ["footstep_walk", "footstep_metal", "footstep_sprint", "footstep_crouch"]:
+	for base_id in ["footstep_walk", "footstep_metal", "footstep_sprint", "footstep_crouch", "footstep_water"]:
 		for k in range(1, 5):
 			if ArtAudio.variation_id(str(base_id), k) != "%s_%d" % [str(base_id), k]:
 				all_var_ok = false
-	_check("variation_id covers all 4 footsteps families x 4 variants", all_var_ok)
+	_check("variation_id covers all 5 footsteps families x 4 variants", all_var_ok)
+	_check("footsteps category has 20 ids incl. 4 water steps", ArtAudio.category_ids("footsteps").size() == 20 and ids.has("footstep_water_1") and ids.has("footstep_water_4"))
 	var rng_a := RandomNumberGenerator.new()
 	var rng_b := RandomNumberGenerator.new()
 	rng_a.seed = 424242
@@ -1901,15 +1906,15 @@ static func test_audio_pack() -> void:
 	_check("assets/audio has no stray non-WAV/import files (%s)" % str(bad_files), bad_files.is_empty())
 	# docs mention the complete pack / registry / bus routing
 	var art_doc := FileAccess.get_file_as_string("res://ART_DIRECTION.md")
-	_check("ART_DIRECTION.md documents the complete 129-sound pack", art_doc.contains("129") and art_doc.contains("LOOP_SAFE_IDS") and art_doc.contains("play_spatial") and art_doc.contains("amb_chase_tension_loop") and art_doc.contains("bus_for"))
+	_check("ART_DIRECTION.md documents the complete 133-sound pack", art_doc.contains("133") and art_doc.contains("LOOP_SAFE_IDS") and art_doc.contains("play_spatial") and art_doc.contains("amb_chase_tension_loop") and art_doc.contains("bus_for"))
 	var sheet_abs := ProjectSettings.globalize_path(PREVIEWS_DIR + "preview_sound_pack.png")
 	_check("waveform contact sheet preview exists (preview_sound_pack.png)", FileAccess.file_exists(sheet_abs))
 	if FileAccess.file_exists(sheet_abs):
 		var shb := FileAccess.get_file_as_bytes(sheet_abs)
-		_check("preview_sound_pack.png 1600x1000 PNG sane size (%.1f KB)" % (shb.size() / 1024.0), shb.size() > 20000 and shb.size() < 400000 and _read_u32_be(shb, 16) == 1600 and _read_u32_be(shb, 20) == 1000)
+		_check("preview_sound_pack.png 1600x1086 PNG (12x12 tiles for 133 ids) sane size (%.1f KB)" % (shb.size() / 1024.0), shb.size() > 20000 and shb.size() < 400000 and _read_u32_be(shb, 16) == 1600 and _read_u32_be(shb, 20) == 1086)
 	_check("audio_sheet.py generator present", FileAccess.file_exists("res://tools/art/audio_sheet.py"))
 	var audio_readme := FileAccess.get_file_as_string("res://tools/art/README.md")
-	_check("tools/art/README.md documents audio generators + ArtAudio registry", audio_readme.contains("audio_sfx.py") and audio_readme.contains("audio_ambience.py") and audio_readme.contains("LOOP_SAFE_IDS") and audio_readme.contains("129"))
+	_check("tools/art/README.md documents audio generators + ArtAudio registry", audio_readme.contains("audio_sfx.py") and audio_readme.contains("audio_ambience.py") and audio_readme.contains("LOOP_SAFE_IDS") and audio_readme.contains("133"))
 
 
 static func _audio_unique_count(arr: PackedStringArray) -> int:
@@ -1954,6 +1959,177 @@ static func _audio_orphan_wavs(ids: PackedStringArray) -> Array[String]:
 # ---------------------------------------------------------------------------
 # 20. Milestone 6.5 roster expansion: The Gloam (enemy_gloam) - original darkness stalker
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 9c. Mechanical footsteps (20 ids: walk / metal / sprint / crouch / water x 4)
+#     Tight robot boot contacts: crisp taps, short plate rings, restrained low body, no booms.
+# ---------------------------------------------------------------------------
+
+## Family specs: duration window (s) + RMS window (dBFS). Peaks are normalised ~-5..-4 dBFS.
+const FOOTSTEP_FAMILIES := {
+	"walk": {"dur_lo": 0.22, "dur_hi": 0.34, "rms_lo": -25.5, "rms_hi": -22.0},
+	"metal": {"dur_lo": 0.28, "dur_hi": 0.42, "rms_lo": -25.0, "rms_hi": -21.0},
+	"sprint": {"dur_lo": 0.20, "dur_hi": 0.28, "rms_lo": -25.0, "rms_hi": -20.5},
+	"crouch": {"dur_lo": 0.22, "dur_hi": 0.32, "rms_lo": -30.0, "rms_hi": -26.5},
+	"water": {"dur_lo": 0.30, "dur_hi": 0.42, "rms_lo": -26.5, "rms_hi": -20.5},
+}
+
+
+## Parse a footstep WAV and return design metrics: duration, peak/RMS (dBFS), zero-crossing rate
+## (Hz), tail RMS of the last 30% (dBFS, plate ring / drip tail persistence), low-band (<110 Hz)
+## energy share (dB relative to total) and a content signature for duplicate detection.
+static func _footstep_wav_stats(id: String) -> Dictionary:
+	var path := AUDIO_DIR + id + ".wav"
+	if not FileAccess.file_exists(path):
+		return {"ok": false}
+	var b := FileAccess.get_file_as_bytes(path)
+	if b.size() < 44 or b.slice(0, 4).get_string_from_ascii() != "RIFF" or b.slice(8, 12).get_string_from_ascii() != "WAVE":
+		return {"ok": false}
+	var pos := 12
+	var data_off := -1
+	var data_len := 0
+	var fmt_tag := 0
+	var ch := 0
+	var bits := 0
+	var rate := 0
+	while pos + 8 <= b.size():
+		var cid := b.slice(pos, pos + 4).get_string_from_ascii()
+		var csize := _read_u32_le(b, pos + 4)
+		if cid == "fmt " and csize >= 16 and pos + 24 <= b.size():
+			fmt_tag = _read_u16_le(b, pos + 8)
+			ch = _read_u16_le(b, pos + 10)
+			rate = _read_u32_le(b, pos + 12)
+			bits = _read_u16_le(b, pos + 22)
+		elif cid == "data":
+			data_off = pos + 8
+			data_len = mini(csize, b.size() - data_off)
+			break
+		pos += 8 + csize + (csize & 1)
+	if fmt_tag != 1 or ch != 1 or bits != 16 or rate != 16000 or data_off < 0 or data_len < 2:
+		return {"ok": false}
+	var nsamp := data_len / 2
+	var dur := float(nsamp) / float(rate)
+	var peak := 0
+	var sumsq := 0.0
+	var zc := 0
+	var prev := 0
+	var i70 := int(nsamp * 0.7)
+	var tail_sum := 0.0
+	var tail_n := 0
+	var e_all := 0.0
+	var e_low := 0.0
+	var lp := 0.0
+	var a := 1.0 - exp(-6.283185307179586 * 110.0 / 16000.0)
+	var h64 := 146959810
+	for i in nsamp:
+		var v := b[data_off + i * 2] | (b[data_off + i * 2 + 1] << 8)
+		if v > 32767:
+			v -= 65536
+		var av := absi(v)
+		if av > peak:
+			peak = av
+		sumsq += float(v) * float(v)
+		if (v < 0) != (prev < 0):
+			zc += 1
+		prev = v
+		if i >= i70:
+			tail_sum += float(v) * float(v)
+			tail_n += 1
+		var x := float(v) / 32768.0
+		lp += a * (x - lp)
+		e_all += x * x
+		e_low += lp * lp
+		h64 = ((h64 * 131 + (v & 0xFFFF) + 7) & 0xFFFFFFFF)
+	var peak_db := 20.0 * log(maxf(float(peak) / 32768.0, 1e-6)) / log(10.0)
+	var rms := sqrt(sumsq / float(maxi(nsamp, 1))) / 32768.0
+	var rms_db := 20.0 * log(maxf(rms, 1e-6)) / log(10.0)
+	var tail_rms := sqrt(tail_sum / float(maxi(tail_n, 1))) / 32768.0
+	var tail_db := 20.0 * log(maxf(tail_rms, 1e-6)) / log(10.0)
+	var low_db := 10.0 * log(maxf(e_low, 1e-12) / maxf(e_all, 1e-12)) / log(10.0)
+	return {"ok": true, "dur": dur, "peak_db": peak_db, "rms_db": rms_db, "zcr": float(zc) / dur, "tail_db": tail_db, "low_db": low_db, "sig": "%d-%d-%d" % [h64, nsamp, peak]}
+
+
+static func test_footsteps_audio() -> void:
+	var ids := ArtAudio.ids()
+	_check("footsteps category has 20 ids (5 families x 4 variants)", ArtAudio.category_ids("footsteps").size() == 20 and ids.has("footstep_water_1") and ids.has("footstep_water_4"))
+	var stats := {}
+	var sigs := {}
+	var all_ok := true
+	for fam in FOOTSTEP_FAMILIES.keys():
+		var spec: Dictionary = FOOTSTEP_FAMILIES[fam]
+		for k in range(1, 5):
+			var id := "footstep_%s_%d" % [str(fam), k]
+			_check("%s registered + ArtAudio.has_sound" % id, ids.has(id) and ArtAudio.has_sound(id))
+			_check("%s category footsteps, SFX bus, -7 dB trim, one-shot (not loop-safe)" % id,
+				ArtAudio.category(id) == "footsteps" and ArtAudio.bus_for(id) == "SFX" and is_equal_approx(ArtAudio.default_volume_db(id), -7.0) and not ArtAudio.is_loop_safe(id))
+			var st := _footstep_wav_stats(id)
+			stats[id] = st
+			if not bool(st.get("ok", false)):
+				all_ok = false
+				_check("%s WAV parses as PCM16 mono 16 kHz" % id, false)
+				continue
+			_check("%s WAV parses as PCM16 mono 16 kHz" % id, true)
+			var dur := float(st["dur"])
+			var peak_db := float(st["peak_db"])
+			var rms_db := float(st["rms_db"])
+			_check("%s duration %.3fs in [%.2f, %.2f]" % [id, dur, float(spec["dur_lo"]), float(spec["dur_hi"])], dur >= float(spec["dur_lo"]) - 0.001 and dur <= float(spec["dur_hi"]) + 0.001)
+			_check("%s peak %.2f dBFS normalised ~-5..-4 ([-5.6, -4.0])" % [id, peak_db], peak_db >= -5.6 and peak_db <= -4.0)
+			_check("%s RMS %.2f dBFS in family band [%.1f, %.1f]" % [id, rms_db, float(spec["rms_lo"]), float(spec["rms_hi"])], rms_db >= float(spec["rms_lo"]) and rms_db <= float(spec["rms_hi"]))
+			var low_db := float(st["low_db"])
+			_check("%s restrained low end: <110 Hz energy share %.1f dB (< -7 dB, no heavy boom)" % [id, low_db], low_db < -7.0)
+			var sig := str(st["sig"])
+			_check("%s distinct recording (unique content signature)" % id, not sigs.has(sig))
+			sigs[sig] = id
+	_check("all 20 footstep WAVs parse and are unique recordings", all_ok and sigs.size() == 20)
+	# family-level timbre structure
+	var fams := {}
+	for fam in FOOTSTEP_FAMILIES.keys():
+		fams[fam] = {"tail_min": 999.0, "tail_max": -999.0, "rms_min": 999.0, "rms_max": -999.0, "zcr_min": 999999.0, "zcr_max": 0.0, "dur_min": 999.0, "dur_max": 0.0}
+		for k in range(1, 5):
+			var st2: Dictionary = stats["footstep_%s_%d" % [str(fam), k]]
+			if not bool(st2.get("ok", false)):
+				continue
+			var fs: Dictionary = fams[fam]
+			fs["tail_min"] = minf(float(fs["tail_min"]), float(st2["tail_db"]))
+			fs["tail_max"] = maxf(float(fs["tail_max"]), float(st2["tail_db"]))
+			fs["rms_min"] = minf(float(fs["rms_min"]), float(st2["rms_db"]))
+			fs["rms_max"] = maxf(float(fs["rms_max"]), float(st2["rms_db"]))
+			fs["zcr_min"] = minf(float(fs["zcr_min"]), float(st2["zcr"]))
+			fs["zcr_max"] = maxf(float(fs["zcr_max"]), float(st2["zcr"]))
+			fs["dur_min"] = minf(float(fs["dur_min"]), float(st2["dur"]))
+			fs["dur_max"] = maxf(float(fs["dur_max"]), float(st2["dur"]))
+	var fw: Dictionary = fams["walk"]
+	var fm: Dictionary = fams["metal"]
+	var fs_: Dictionary = fams["sprint"]
+	var fc: Dictionary = fams["crouch"]
+	var fwa: Dictionary = fams["water"]
+	_check("walk (concrete) is dry: tail (last 30%%) <= %.1f dBFS < -55" % float(fw["tail_max"]), float(fw["tail_max"]) < -55.0)
+	_check("metal deck/grating rings out: tail >= %.1f dBFS > -46 and > walk tail + 10 dB" % float(fm["tail_min"]), float(fm["tail_min"]) > -46.0 and float(fm["tail_min"]) > float(fw["tail_max"]) + 10.0)
+	_check("water has a wet drip/ripple tail: tail >= %.1f dBFS > -42 and > walk tail + 10 dB" % float(fwa["tail_min"]), float(fwa["tail_min"]) > -42.0 and float(fwa["tail_min"]) > float(fw["tail_max"]) + 10.0)
+	_check("water is much brighter than metal plate (ZCR min %.0f > metal max %.0f + 800)" % [float(fwa["zcr_min"]), float(fm["zcr_max"])], float(fwa["zcr_min"]) > float(fm["zcr_max"]) + 800.0)
+	_check("metal, walk, sprint and water are all clearly distinct timbres (metal ZCR %.0f-%.0f, walk %.0f-%.0f, water %.0f-%.0f)" % [float(fm["zcr_min"]), float(fm["zcr_max"]), float(fw["zcr_min"]), float(fw["zcr_max"]), float(fwa["zcr_min"]), float(fwa["zcr_max"])],
+		float(fm["zcr_min"]) > 1800.0 and float(fw["zcr_min"]) >= 1700.0 and float(fw["zcr_max"]) < float(fwa["zcr_min"]) and float(fm["zcr_max"]) < float(fwa["zcr_min"]))
+	_check("crouch is the quietest, darkest set: RMS max %.2f < walk RMS min %.2f - 2 dB, ZCR max %.0f < walk ZCR min %.0f" % [float(fc["rms_max"]), float(fw["rms_min"]), float(fc["zcr_max"]), float(fw["zcr_min"])],
+		float(fc["rms_max"]) < float(fw["rms_min"]) - 2.0 and float(fc["rms_max"]) < float(fm["rms_min"]) - 2.0 and float(fc["zcr_max"]) < float(fw["zcr_min"]) - 100.0)
+	_check("sprint is the fastest set: max duration %.3fs <= 0.28 and <= walk min %.3fs, louder transient than walk (RMS max %.2f > %.2f + 0.5 dB)" % [float(fs_["dur_max"]), float(fw["dur_min"]), float(fs_["rms_max"]), float(fw["rms_max"])],
+		float(fs_["dur_max"]) <= 0.28 and float(fs_["dur_max"]) <= float(fw["dur_min"]) + 0.001 and float(fs_["rms_max"]) > float(fw["rms_max"]) + 0.5)
+	# water variation helpers (seeded deterministic draws across all 4 variants)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 133133
+	var wseen := {}
+	var wok := true
+	for i in range(24):
+		var wid := ArtAudio.random_variation("footstep_water", 4, rng)
+		if not wid.begins_with("footstep_water_") or not ids.has(wid):
+			wok = false
+		wseen[wid] = true
+	_check("random_variation('footstep_water', 4) returns valid water variants (uses all 4 over 24 draws)", wok and wseen.size() == 4)
+	# docs mention the 133-sound pack incl. water footsteps
+	var art_doc := FileAccess.get_file_as_string("res://ART_DIRECTION.md")
+	var audio_readme := FileAccess.get_file_as_string("res://tools/art/README.md")
+	_check("ART_DIRECTION.md documents 133-sound pack + footstep_water + mechanical footstep rework", art_doc.contains("133") and art_doc.contains("footstep_water") and art_doc.contains("mechanical"))
+	_check("tools/art/README.md documents 133 audio assets + footstep_water", audio_readme.contains("133") and audio_readme.contains("footstep_water"))
+
 
 static func test_gloam() -> void:
 	var g := ArtLibrary.model("enemy_gloam")
@@ -2171,7 +2347,7 @@ static func test_repo_hygiene_and_sizes() -> void:
 					_check("integration preview %s is 1280 px wide (%d)" % [fn, pw], pw == 1280)
 					_check("integration preview %s compact (%.2f MB)" % [fn, pb.size() / 1048576.0], pb.size() > 50000 and pb.size() < 0.62 * 1048576.0)
 				elif fn == "preview_sound_pack.png":
-					# waveform contact sheet for the 123-sound pack (stdlib PNG, checked in test_audio_pack)
+					# waveform contact sheet for the 133-sound pack (stdlib PNG, checked in test_audio_pack)
 					_check("sound-pack waveform sheet is 1600 px wide (%d)" % pw, pw == 1600)
 					_check("sound-pack waveform sheet compact (%.1f KB)" % (pb.size() / 1024.0), pb.size() > 20000 and pb.size() < 400 * 1024)
 				else:

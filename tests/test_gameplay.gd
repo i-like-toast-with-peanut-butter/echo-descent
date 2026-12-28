@@ -31,6 +31,19 @@ class FakeEnemy extends Node3D:
 		stun_calls.append({"peer": source_peer, "origin": origin, "dir": direction, "reach": reach})
 
 
+## Minimal Level surface-query double for footstep tests: returns `surface` (or "unknown" values)
+## for any world position and records the last query.
+class FootstepSurfaceStub extends Node:
+	var surface: String = "concrete"
+	var last_pos: Vector3 = Vector3.ZERO
+	var calls: int = 0
+
+	func get_surface_at(world_pos: Vector3) -> String:
+		last_pos = world_pos
+		calls += 1
+		return surface
+
+
 ## Lightweight supply-cache double for audio tests (cache_id marks it cache-like; optionally
 ## consumes a Keycard from the interacting player like the real facility cache flow).
 class AudioFakeCache extends Node:
@@ -4438,18 +4451,28 @@ func _test_gameplay_audio() -> void:
 	var used_ids: Array[String] = []
 	for k in PLAYER_AUDIO_LIB.CUE_VOLUME_DB.keys():
 		used_ids.append(str(k))
-	for surf in PLAYER_AUDIO_LIB.STEP_BASE.keys():
-		for mode in (PLAYER_AUDIO_LIB.STEP_BASE[surf] as Dictionary).keys():
-			var base: String = str((PLAYER_AUDIO_LIB.STEP_BASE[surf] as Dictionary)[mode])
-			for n in range(1, int(PLAYER_AUDIO_LIB.STEP_VARIANTS) + 1):
-				used_ids.append(str(AUDIO_LIB.variation_id(base, n, int(PLAYER_AUDIO_LIB.STEP_VARIANTS))))
+	# Explicit footstep sets: walk/metal/sprint/crouch are required; the water set is expected from
+	# the Art pack rework (footstep_water_1..4) - when absent the surface must stay audible via its
+	# concrete fallback (never silent, no missing-id error).
+	for base_name in ["footstep_walk", "footstep_metal", "footstep_sprint", "footstep_crouch"]:
+		for n in range(1, int(PLAYER_AUDIO_LIB.STEP_VARIANTS) + 1):
+			used_ids.append("%s_%d" % [base_name, n])
 	used_ids.append("player_servo_loop")
 	var missing_ids: Array[String] = []
 	for id in used_ids:
 		if not bool(AUDIO_LIB.has_sound(id)):
 			missing_ids.append(id)
-	_check("all gameplay audio ids exist via ArtAudio.has_sound (cues + 4 variants x footstep bases + servo loop)", missing_ids.is_empty() and used_ids.size() >= 40, "used=%d missing=%s" % [used_ids.size(), str(missing_ids)])
-	_check("loop-safe servo id + bus routing sanity (footsteps/player/items/walkie -> SFX bus)", bool(AUDIO_LIB.is_loop_safe("player_servo_loop")) and str(AUDIO_LIB.bus_for("footstep_walk_1")) == "SFX" and str(AUDIO_LIB.bus_for("robot_hurt")) == "SFX" and str(AUDIO_LIB.bus_for("chest_lamp_on")) == "SFX" and str(AUDIO_LIB.bus_for("walkie_on")) == "SFX")
+	_check("all core gameplay audio ids exist via ArtAudio.has_sound (cues + footstep_walk/metal/sprint/crouch x4 variants + servo loop)", missing_ids.is_empty() and used_ids.size() >= 39, "used=%d missing=%s" % [used_ids.size(), str(missing_ids)])
+	var water_ids_ready := true
+	var water_ids_missing: Array[String] = []
+	for n in range(1, int(PLAYER_AUDIO_LIB.STEP_VARIANTS) + 1):
+		var wid: String = "footstep_water_%d" % n
+		if not bool(AUDIO_LIB.has_sound(wid)):
+			water_ids_ready = false
+			water_ids_missing.append(wid)
+	if not water_ids_ready:
+		print("  [INFO] Art footstep_walk/metal/sprint/crouch/water pack rework pending: missing water ids ", water_ids_missing, " - water surface falls back to the concrete set until Art lands footstep_water_1..4")
+	_check("loop-safe servo id + bus routing sanity (footsteps/player/items/walkie -> SFX bus; water footsteps SFX once packed)", bool(AUDIO_LIB.is_loop_safe("player_servo_loop")) and str(AUDIO_LIB.bus_for("footstep_walk_1")) == "SFX" and str(AUDIO_LIB.bus_for("footstep_crouch_1")) == "SFX" and (not water_ids_ready or str(AUDIO_LIB.bus_for("footstep_water_1")) == "SFX") and str(AUDIO_LIB.bus_for("robot_hurt")) == "SFX" and str(AUDIO_LIB.bus_for("chest_lamp_on")) == "SFX" and str(AUDIO_LIB.bus_for("walkie_on")) == "SFX")
 
 	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
 	await get_tree().process_frame
@@ -4464,11 +4487,30 @@ func _test_gameplay_audio() -> void:
 	_check("unknown cue id is harmless: null player, no crash, recorded in missed diagnostics", bad_player == null and (helper.get_missed() as Array).has("not_a_real_id"))
 	helper.clear_history()
 
-	# --- 1) Footstep selection: deterministic rotation, pitch jitter, surface/mode mapping ---
+	# --- 1) Footstep selection: quiet trims, surface mode map, deterministic rotation + guard ---
+	var sv: Dictionary = PLAYER_AUDIO_LIB.STEP_VOLUME_DB
+	_check("footstep trim table (much quieter): concrete -18/-13/-25, metal -15.5/-12/-23, water -15/-11.5/-23 (walk/sprint/crouch)", is_equal_approx(float((sv["concrete"] as Dictionary)["walk"]), -18.0) and is_equal_approx(float((sv["concrete"] as Dictionary)["sprint"]), -13.0) and is_equal_approx(float((sv["concrete"] as Dictionary)["crouch"]), -25.0) and is_equal_approx(float((sv["metal"] as Dictionary)["walk"]), -15.5) and is_equal_approx(float((sv["metal"] as Dictionary)["sprint"]), -12.0) and is_equal_approx(float((sv["metal"] as Dictionary)["crouch"]), -23.0) and is_equal_approx(float((sv["water"] as Dictionary)["walk"]), -15.0) and is_equal_approx(float((sv["water"] as Dictionary)["sprint"]), -11.5) and is_equal_approx(float((sv["water"] as Dictionary)["crouch"]), -23.0))
+	var quiet_ok := true
+	for surf_q in ["concrete", "metal", "water"]:
+		var row: Dictionary = sv[surf_q]
+		var wv: float = float(row["walk"])
+		var spv: float = float(row["sprint"])
+		var cv: float = float(row["crouch"])
+		# Louder = less negative dB: sprint louder than walk, crouch clearly quietest, everything <= -11.
+		if not (spv > wv and cv < wv and spv <= -11.0 and wv <= -15.0 and cv <= -23.0):
+			quiet_ok = false
+	if not (float((sv["metal"] as Dictionary)["walk"]) > float((sv["concrete"] as Dictionary)["walk"]) and float((sv["water"] as Dictionary)["walk"]) > float((sv["concrete"] as Dictionary)["walk"])):
+		quiet_ok = false
+	_check("footstep loudness feel: sprint > walk > crouch on every surface (crouch <= -23 dB clearly quiet), metal/water walk slightly more present than concrete, every trim <= -11 dB", quiet_ok)
+	_check("reduced locomotion bed trims: player_servo_loop -34 walk / -30 sprint, player_gear_shift -18 dB (was -25/-21 and -14)", is_equal_approx(float(PLAYER_AUDIO_LIB.SERVO_VOLUME_WALK_DB), -34.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.SERVO_VOLUME_SPRINT_DB), -30.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.GEAR_SHIFT_VOLUME_DB), -18.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.CUE_VOLUME_DB["player_gear_shift"]), -18.0))
+	var surface_map: Dictionary = PLAYER_AUDIO_LIB.STEP_BASE
+	_check("surface mode map: water walk+sprint -> footstep_water, crouch -> footstep_crouch; concrete walk/sprint -> footstep_walk/footstep_sprint; metal walk/sprint -> footstep_metal; all crouch -> footstep_crouch", str((surface_map["water"] as Dictionary)["walk"]) == "footstep_water" and str((surface_map["water"] as Dictionary)["sprint"]) == "footstep_water" and str((surface_map["water"] as Dictionary)["crouch"]) == "footstep_crouch" and str((surface_map["concrete"] as Dictionary)["walk"]) == "footstep_walk" and str((surface_map["concrete"] as Dictionary)["sprint"]) == "footstep_sprint" and str((surface_map["metal"] as Dictionary)["walk"]) == "footstep_metal" and str((surface_map["metal"] as Dictionary)["sprint"]) == "footstep_metal" and str((surface_map["concrete"] as Dictionary)["crouch"]) == "footstep_crouch" and str((surface_map["metal"] as Dictionary)["crouch"]) == "footstep_crouch")
+
 	helper.reset_step_sequence()
 	helper.clear_history()
 	var walk_ids: Array = []
 	for i in 5:
+		helper.tick(0.17)
 		walk_ids.append(helper.play_footstep("walk", "concrete"))
 	var walk_cues: Array = helper.get_cues()
 	var walk_pitch_ok := true
@@ -4478,15 +4520,16 @@ func _test_gameplay_audio() -> void:
 		var pt: float = float(cc.get("pitch", 0.0))
 		if absf(pt - 1.0) > float(PLAYER_AUDIO_LIB.STEP_PITCH_JITTER) + 1e-6:
 			walk_pitch_ok = false
-		if not is_equal_approx(float(cc.get("volume_db", 0.0)), -8.0):
+		if not is_equal_approx(float(cc.get("volume_db", 0.0)), -18.0):
 			walk_vol_ok = false
 	_check("walk concrete: variations rotate footstep_walk_1..4 then wrap to _1", walk_ids.size() == 5 and str(walk_ids[0]).ends_with("_1") and str(walk_ids[1]).ends_with("_2") and str(walk_ids[2]).ends_with("_3") and str(walk_ids[3]).ends_with("_4") and str(walk_ids[4]) == str(walk_ids[0]), str(walk_ids))
-	_check("walk concrete: every step has walk trim -8 dB with seeded pitch jitter within +/-3.5% around 1.0", walk_pitch_ok and walk_vol_ok and walk_cues.size() == 5)
+	_check("walk concrete: every step has the quiet walk trim -18 dB with seeded pitch jitter within +/-3.5% around 1.0", walk_pitch_ok and walk_vol_ok and walk_cues.size() == 5)
 	var first_seq: Array = []
 	var first_pitch: Array = []
 	helper.reset_step_sequence()
 	helper.clear_history()
 	for i in 4:
+		helper.tick(0.2)
 		first_seq.append(helper.play_footstep("walk", "concrete"))
 	for c in helper.get_cues():
 		first_pitch.append(float((c as Dictionary).get("pitch", 0.0)))
@@ -4495,58 +4538,110 @@ func _test_gameplay_audio() -> void:
 	helper.reset_step_sequence()
 	helper.clear_history()
 	for i in 4:
+		helper.tick(0.2)
 		second_seq.append(helper.play_footstep("walk", "concrete"))
 	for c in helper.get_cues():
 		second_pitch.append(float((c as Dictionary).get("pitch", 0.0)))
 	_check("footstep variation + pitch jitter are deterministic (same sequence after reset_step_sequence)", first_seq == second_seq and first_pitch == second_pitch and first_seq.size() == 4, "%s %s" % [str(first_pitch), str(second_pitch)])
-	helper.clear_history()
-	var sprint_step: String = str(helper.play_footstep("sprint", "concrete"))
-	var crouch_step: String = str(helper.play_footstep("crouch", "concrete"))
-	var metal_walk: String = str(helper.play_footstep("walk", "metal"))
-	var metal_sprint: String = str(helper.play_footstep("sprint", "metal"))
-	var metal_crouch: String = str(helper.play_footstep("crouch", "metal"))
-	var mode_cues: Array = helper.get_cues()
-	_check("mode base ids: sprint -> footstep_sprint_*, crouch -> footstep_crouch_*, metal walk/sprint -> footstep_metal_*, metal crouch -> footstep_crouch_*", sprint_step.begins_with("footstep_sprint_") and crouch_step.begins_with("footstep_crouch_") and metal_walk.begins_with("footstep_metal_") and metal_sprint.begins_with("footstep_metal_") and metal_crouch.begins_with("footstep_crouch_"), "%s %s %s %s %s" % [sprint_step, crouch_step, metal_walk, metal_sprint, metal_crouch])
-	var c_vols: Array = []
-	for c in mode_cues:
-		c_vols.append(snappedf(float((c as Dictionary).get("volume_db", 0.0)), 0.01))
-	_check("footstep trims: sprint -5.5, crouch -15, metal walk -6.5, metal sprint -5, metal crouch -14 (crouch clearly quiet)", c_vols == [-5.5, -15.0, -6.5, -5.0, -14.0], str(c_vols))
-	var last_c: Dictionary = helper.get_last_cue()
-	_check("ArtAudio playback node created under the helper (ArtSfx_<id>, SFX bus, matching volume/pitch)", str(last_c.get("node_name", "")) == "ArtSfx_" + metal_crouch and str(last_c.get("bus", "")) == "SFX" and is_equal_approx(float(last_c.get("volume_db", 0.0)), -14.0))
 
-	# --- 2) Local controller: one footstep per avatar gait foot-plant event (walk / crouch / sprint / metal) ---
+	# Surface/mode selection: concrete / metal / water x walk / sprint / crouch.
+	helper.clear_history()
+	helper.reset_step_sequence()
+	var probe_specs: Array = [["sprint", "concrete"], ["crouch", "concrete"], ["walk", "metal"], ["sprint", "metal"], ["crouch", "metal"], ["walk", "water"], ["sprint", "water"], ["crouch", "water"]]
+	var probe_ids: Array = []
+	for spec in probe_specs:
+		helper.tick(0.2)
+		probe_ids.append(str(helper.play_footstep(str(spec[0]), str(spec[1]))))
+	var p_sprint_c: String = str(probe_ids[0])
+	var p_crouch_c: String = str(probe_ids[1])
+	var p_walk_m: String = str(probe_ids[2])
+	var p_sprint_m: String = str(probe_ids[3])
+	var p_crouch_m: String = str(probe_ids[4])
+	var p_walk_w: String = str(probe_ids[5])
+	var p_sprint_w: String = str(probe_ids[6])
+	var p_crouch_w: String = str(probe_ids[7])
+	_check("mode/surface base ids: concrete sprint -> footstep_sprint_*, concrete crouch -> footstep_crouch_*, metal walk/sprint -> footstep_metal_*, metal crouch -> footstep_crouch_*, water crouch -> footstep_crouch_*", p_sprint_c.begins_with("footstep_sprint_") and p_crouch_c.begins_with("footstep_crouch_") and p_walk_m.begins_with("footstep_metal_") and p_sprint_m.begins_with("footstep_metal_") and p_crouch_m.begins_with("footstep_crouch_") and p_crouch_w.begins_with("footstep_crouch_"), "%s %s %s %s %s %s" % [p_sprint_c, p_crouch_c, p_walk_m, p_sprint_m, p_crouch_m, p_crouch_w])
+	if water_ids_ready:
+		_check("water walk/sprint use the dedicated footstep_water_1..4 set (Art pack landed)", p_walk_w.begins_with("footstep_water_") and p_sprint_w.begins_with("footstep_water_") and int(helper.get_state().get("steps_fallback", 0)) == 0, "%s %s" % [p_walk_w, p_sprint_w])
+	else:
+		_check("water walk/sprint: footstep_water_* pack pending from Art, so water surface audibly falls back to concrete walk/sprint with water trim/pitch (never silent, no missing-id error)", p_walk_w.begins_with("footstep_walk_") and p_sprint_w.begins_with("footstep_sprint_") and int(helper.get_state().get("steps_fallback", 0)) == 2 and (helper.get_missed() as Array).is_empty(), "%s %s missed=%s" % [p_walk_w, p_sprint_w, str(helper.get_missed())])
+	var c_vols: Array = []
+	for c in helper.get_cues():
+		c_vols.append(snappedf(float((c as Dictionary).get("volume_db", 0.0)), 0.01))
+	_check("footstep trims applied per surface/mode: concrete sprint -13, crouch -25; metal walk -15.5, sprint -12, crouch -23; water walk -15, sprint -11.5, crouch -23", c_vols == [-13.0, -25.0, -15.5, -12.0, -23.0, -15.0, -11.5, -23.0], str(c_vols))
+	var w_cues: Array = helper.get_cues()
+	var w_pitch_ok := true
+	for idx_w in [5, 6]:
+		var wc: Dictionary = w_cues[idx_w] as Dictionary
+		var wbase: float = 0.98 if idx_w == 5 else 1.10
+		var wp: float = float(wc.get("pitch", 0.0))
+		if wp < wbase * (1.0 - float(PLAYER_AUDIO_LIB.STEP_PITCH_JITTER)) - 1e-5 or wp > wbase * (1.0 + float(PLAYER_AUDIO_LIB.STEP_PITCH_JITTER)) + 1e-5:
+			w_pitch_ok = false
+	_check("water pitch: walk ~0.98, sprint pitched up ~1.10 (+/- seeded jitter); splash/sprint steps feel faster than walk", w_pitch_ok and float((w_cues[6] as Dictionary).get("pitch", 0.0)) > float((w_cues[5] as Dictionary).get("pitch", 0.0)))
+	var last_c: Dictionary = helper.get_last_cue()
+	_check("ArtAudio playback node created under the helper (ArtSfx_<id>, SFX bus, matching quiet trim)", str(last_c.get("node_name", "")) == "ArtSfx_" + p_crouch_w and str(last_c.get("id", "")) == p_crouch_w and str(last_c.get("bus", "")) == "SFX" and is_equal_approx(float(last_c.get("volume_db", 0.0)), -23.0), str(last_c))
+	var gear_played: bool = false
+	helper.clear_history()
+	helper.tick(1.0)
+	gear_played = helper.play_gear_shift("sprint")
+	_check("player_gear_shift plays at the reduced -18 dB trim (pitch 1.07 sprint)", gear_played and str(helper.get_last_cue().get("id", "")) == "player_gear_shift" and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -18.0) and is_equal_approx(float(helper.get_last_cue().get("pitch", 0.0)), 1.07), str(helper.get_last_cue()))
+
+	# Rate guard: at most one footstep per 0.10 s (one per real foot plant; stacked events coalesced).
+	helper.clear_history()
+	helper.reset_step_sequence()
+	helper.tick(0.5)
+	var rg1: String = str(helper.play_footstep("walk", "concrete"))
+	var rg2: String = str(helper.play_footstep("walk", "concrete"))
+	helper.tick(0.05)
+	var rg3: String = str(helper.play_footstep("walk", "concrete"))
+	helper.tick(0.06)
+	var rg4: String = str(helper.play_footstep("walk", "concrete"))
+	helper.tick(0.05)
+	var rg5: String = str(helper.play_footstep("walk", "concrete"))
+	var rg_state: Dictionary = helper.get_state()
+	_check("footstep rate guard: same-tick duplicate + 0.05 s follow-up are coalesced (one cue per >= 0.10 s foot plant), a 0.11 s gap plays normally - no stacked loud bursts", rg1 != "" and rg2 == "" and rg3 == "" and rg4 != "" and rg5 == "" and int(rg_state.get("steps_played", 0)) == 2 and int(rg_state.get("steps_suppressed", 0)) == 3 and helper.count_cues("footstep_", true) == 2, "ids=%s %s %s %s %s played=%s suppressed=%s" % [rg1, rg2, rg3, rg4, rg5, str(rg_state.get("steps_played", -1)), str(rg_state.get("steps_suppressed", -1))])
+	helper.clear_history()
+
+	# --- 2) Local controller: one quiet footstep per avatar gait foot-plant (walk / crouch / sprint) ---
+	var dt60: float = 1.0 / 60.0
 	p.sprinting = false
 	p._set_crouched(false)
 	p.avatar.reset_locomotion(false)
 	helper.clear_history()
 	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
-	for i in 20:
-		p.avatar.advance_locomotion(0.05)   # 4.0 m at walk stride 1.25 -> 3.2 strides
-	var ev_walk: int = p.avatar.get_step_events()
-	var ev_walk_expected: int = int(p.avatar.get_locomotion_state()["step_events"])
-	p._update_local_audio(0.016)
+	for i in 60:
+		p.avatar.advance_locomotion(dt60)   # 1.0 s at 4.0 m/s = 4.0 m (stride 1.25 -> 6 plants)
+		helper.tick(dt60)
+		p._update_local_audio(dt60)
+	var ev_walk: int = int(p.avatar.get_locomotion_state()["step_events_total"])
 	var walk_foot_cues: Array = helper.get_cue_ids()
 	var all_walk_steps := true
 	for cid in walk_foot_cues:
 		if not str(cid).begins_with("footstep_walk_"):
 			all_walk_steps = false
-	_check("local walk: one footstep_walk_* cue per foot-plant event (6 plants for 4.0 m), events drained afterwards", ev_walk == 6 and ev_walk == ev_walk_expected and walk_foot_cues.size() == 6 and all_walk_steps and p.avatar.get_step_events() == 0, "events=%d cues=%s" % [ev_walk, str(walk_foot_cues)])
-	_check("servo loop engages while the local gait moves (ArtLoop_player_servo_loop under the helper, walk ratio 4.0/6.4)", helper.is_servo_active() and (helper.get_servo_node() as AudioStreamPlayer).name == "ArtLoop_player_servo_loop" and is_equal_approx(float(helper.get_state().get("servo_ratio", 0.0)), 0.625))
+	var walk_quiet_ok := true
+	for c in helper.get_cues():
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -18.0):
+			walk_quiet_ok = false
+	_check("local walk: one quiet (-18 dB) footstep_walk_* cue per real foot-plant event (6 plants for 4.0 m, drained each tick, none suppressed), events drained", ev_walk == 6 and walk_foot_cues.size() == 6 and all_walk_steps and walk_quiet_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0 and p.avatar.get_step_events() == 0, "events=%d cues=%s suppressed=%s" % [ev_walk, str(walk_foot_cues), str(helper.get_state().get("steps_suppressed", -1))])
+	_check("servo loop engages while the local gait moves at the lowered bed trim (ArtLoop_player_servo_loop, walk ratio 4.0/6.4 -> -31.5 dB; range -34..-30)", helper.is_servo_active() and (helper.get_servo_node() as AudioStreamPlayer).name == "ArtLoop_player_servo_loop" and is_equal_approx(float(helper.get_state().get("servo_ratio", 0.0)), 0.625) and is_equal_approx(float(helper.call("_servo_volume", 0.625)), -31.5) and is_equal_approx(float(helper.call("_servo_volume", 0.0)), -34.0) and is_equal_approx(float(helper.call("_servo_volume", 1.0)), -30.0))
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(0.016)
 	_check("servo loop stops and is freed when the local gait goes idle", not helper.is_servo_active() and helper.get_servo_node() == null)
-	# Crouch-walk: smaller stride, quiet crouch steps.
+	# Crouch-walk: smaller stride, very quiet crouch steps (-25 dB concrete).
 	p._set_crouched(true)
 	p.avatar.set_locomotion_override(2.2, false, true, 0.0)
 	for i in 25:
 		p.avatar.advance_locomotion(0.05)   # settle crouch blend + stride
 	p.avatar.get_and_clear_step_events()
 	helper.clear_history()
-	for i in 22:
-		p.avatar.advance_locomotion(0.0392562)   # 1.9 m = 2 crouch strides (0.95 m)
-	var ev_crouch: int = p.avatar.get_step_events()
-	p._update_local_audio(0.016)
+	var crouch_total_before: int = int(p.avatar.get_locomotion_state()["step_events_total"])
+	for i in 60:
+		p.avatar.advance_locomotion(dt60)   # 1.0 s at 2.2 m/s = 2.2 m (~4-5 crouch plants, 0.216 s apart)
+		helper.tick(dt60)
+		p._update_local_audio(dt60)
+	var ev_crouch: int = int(p.avatar.get_locomotion_state()["step_events_total"]) - crouch_total_before
 	var crouch_ids: Array = helper.get_cue_ids()
 	var crouch_all_ok: bool = crouch_ids.size() == ev_crouch and ev_crouch >= 4
 	for cid in crouch_ids:
@@ -4554,37 +4649,39 @@ func _test_gameplay_audio() -> void:
 			crouch_all_ok = false
 	var crouch_vols_ok := true
 	for c in helper.get_cues():
-		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -15.0):
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -25.0):
 			crouch_vols_ok = false
-	_check("crouch-walk: quiet footstep_crouch_* cues at -15 dB, one per plant event (2 strides of 0.95 m), crouch gait engaged", crouch_all_ok and crouch_vols_ok and bool(p.avatar.get_locomotion_state()["crouched"]) and ev_crouch >= 4, "ev=%d ids=%s" % [ev_crouch, str(crouch_ids)])
+	_check("crouch-walk: very quiet footstep_crouch_* cues at -25 dB, one per plant event (crouch stride 0.95 m), crouch gait engaged, none suppressed", crouch_all_ok and crouch_vols_ok and bool(p.avatar.get_locomotion_state()["crouched"]) and ev_crouch >= 4 and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_crouch, str(crouch_ids)])
 	p._set_crouched(false)
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(0.016)
-	# Sprint.
+	# Sprint: louder than walk but still restrained (-13 dB), one cue per plant.
 	helper.clear_history()
 	p.avatar.set_locomotion_override(6.4, true, false, 0.0)
-	for i in 30:
-		p.avatar.advance_locomotion(0.05)   # 9.6 m sprinting
-	var ev_sprint: int = p.avatar.get_step_events()
-	p._update_local_audio(0.016)
+	for i in 60:
+		p.avatar.advance_locomotion(dt60)   # 1.0 s at 6.4 m/s = 6.4 m sprinting
+		helper.tick(dt60)
+		p._update_local_audio(dt60)
+	var ev_sprint: int = int(p.avatar.get_locomotion_state()["step_events_total"])
 	var sprint_ids: Array = helper.get_cue_ids()
-	var sprint_all_ok: bool = sprint_ids.size() == ev_sprint and ev_sprint >= 8
+	var sprint_all_ok: bool = sprint_ids.size() == ev_sprint and ev_sprint >= 6
 	for cid in sprint_ids:
 		if not str(cid).begins_with("footstep_sprint_"):
 			sprint_all_ok = false
 	var sprint_vol_ok := true
 	for c in helper.get_cues():
-		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -5.5):
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -13.0):
 			sprint_vol_ok = false
-	_check("sprint: footstep_sprint_* cues at -5.5 dB, one per plant event, more plants than walk for the same distance; avatar gait fallback detects sprint", sprint_all_ok and sprint_vol_ok and ev_sprint > ev_walk and p.sprinting == false, "ev=%d ids=%s" % [ev_sprint, str(sprint_ids)])
+	_check("sprint: quiet footstep_sprint_* cues at -13 dB, one per plant event (6.4 m -> >= 6 plants), none suppressed; avatar gait fallback detects sprint", sprint_all_ok and sprint_vol_ok and ev_sprint >= 6 and int(helper.get_state().get("steps_suppressed", -1)) == 0 and p.sprinting == false, "ev=%d ids=%s suppressed=%s" % [ev_sprint, str(sprint_ids), str(helper.get_state().get("steps_suppressed", -1))])
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(0.016)
-	# Metal surface via Hub / Airlock scene detection + override.
+	# --- Surface detection: hub/airlock metal, facility surface query, overrides ---
 	var gs_audio: Node = get_node_or_null("/root/GameSession")
 	var saved_scene_id: String = str(gs_audio.get("scene_id")) if gs_audio != null else ""
 	if gs_audio != null:
+		p._audio_surface_source = null
 		gs_audio.set("scene_id", "hub")
 		var hub_surf: String = p._footstep_surface()
 		gs_audio.set("scene_id", "airlock")
@@ -4592,24 +4689,156 @@ func _test_gameplay_audio() -> void:
 		gs_audio.set("scene_id", "facility")
 		var fac_surf: String = p._footstep_surface()
 		gs_audio.set("scene_id", saved_scene_id)
-		_check("footstep surface auto-detect: hub + airlock -> metal, facility -> concrete", hub_surf == "metal" and air_surf == "metal" and fac_surf == "concrete", "%s/%s/%s" % [hub_surf, air_surf, fac_surf])
+		_check("footstep surface auto-detect (no facility provider): hub + airlock -> metal, facility -> concrete fallback", hub_surf == "metal" and air_surf == "metal" and fac_surf == "concrete", "%s/%s/%s" % [hub_surf, air_surf, fac_surf])
+	p.set_audio_surface_override("bogus")
+	var ov_bogus: String = p._footstep_surface()
+	p.set_audio_surface_override("water")
+	var ov_water: String = p._footstep_surface()
+	p.set_audio_surface_override("metal")
+	var ov_metal: String = p._footstep_surface()
+	p.set_audio_surface_override("concrete")
+	var ov_concrete: String = p._footstep_surface()
+	p.set_audio_surface_override("lava")
+	var ov_lava_cleared: bool = p._audio_surface_override == ""
+	p.set_audio_surface_override("")
+	_check("audio surface override accepts water / metal / concrete, ignores unknown values (back to auto), empty restores auto-detect", ov_bogus != "bogus" and ov_water == "water" and ov_metal == "metal" and ov_concrete == "concrete" and ov_lava_cleared and p._audio_surface_override == "", "%s %s %s %s" % [ov_bogus, ov_water, ov_metal, ov_concrete])
+	# Metal deck (Hub/Airlock override): quiet -15.5 dB metal steps.
 	p.set_audio_surface_override("metal")
 	helper.clear_history()
 	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
-	for i in 20:
-		p.avatar.advance_locomotion(0.05)
-	var ev_metal: int = p.avatar.get_step_events()
-	p._update_local_audio(0.016)
+	for i in 60:
+		p.avatar.advance_locomotion(dt60)
+		helper.tick(dt60)
+		p._update_local_audio(dt60)
+	var ev_metal: int = int(p.avatar.get_locomotion_state()["step_events_total"])
 	var metal_ids: Array = helper.get_cue_ids()
-	var metal_ok: bool = metal_ids.size() == ev_metal and ev_metal >= 6 and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -6.5)
+	var metal_ok: bool = metal_ids.size() == ev_metal and ev_metal >= 6 and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -15.5)
 	for cid in metal_ids:
 		if not str(cid).begins_with("footstep_metal_"):
 			metal_ok = false
-	_check("hub/airlock metal deck: local walk plays footstep_metal_* (one per plant event, -6.5 dB)", metal_ok, str(metal_ids))
+	_check("hub/airlock metal deck: local walk plays quiet footstep_metal_* (-15.5 dB), one per plant event, none suppressed", metal_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_metal, str(metal_ids)])
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_local_audio(dt60)
+	# Water override: walk uses footstep_water_* (-15 dB) when the Art pack has it; otherwise the
+	# concrete fallback with water trim/pitch (never silent, no missing-id error).
+	p.set_audio_surface_override("water")
+	helper.clear_history()
+	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 60:
+		p.avatar.advance_locomotion(dt60)
+		helper.tick(dt60)
+		p._update_local_audio(dt60)
+	var ev_water: int = int(p.avatar.get_locomotion_state()["step_events_total"])
+	var water_cues: Array = helper.get_cue_ids()
+	var water_ok: bool = water_cues.size() == 6 and ev_water == 6
+	var water_cue_prefix: String = "footstep_water_" if water_ids_ready else "footstep_walk_"
+	for cid in water_cues:
+		if not str(cid).begins_with(water_cue_prefix):
+			water_ok = false
+	var water_vol_ok := true
+	for c in helper.get_cues():
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -15.0):
+			water_vol_ok = false
+	_check("surface override 'water': walk plays %s at -15 dB, one per plant event (water ids present=%s)" % [water_cue_prefix + "*", str(water_ids_ready)], water_ok and water_vol_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_water, str(water_cues)])
 	p.set_audio_surface_override("")
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
+	p._update_local_audio(dt60)
+
+	# --- Facility get_surface_at(world_pos) provider (Level API) + crossing surfaces ---
+	var stub := FootstepSurfaceStub.new()
+	stub.name = "FootstepSurfaceStub"
+	host_add(stub)
+	stub.add_to_group("facility_map")
+	p._audio_surface_source = null
+	var saved_pos: Vector3 = p.global_position
+	if gs_audio != null:
+		gs_audio.set("scene_id", "facility")
+	p.global_position = Vector3(4.25, 0.0, -2.5)
+	stub.surface = "water"
+	var fs_water: String = p._footstep_surface()
+	var fs_pos_ok: bool = stub.last_pos.distance_to(p.global_position) < 0.001
+	var fs_cached: bool = p._audio_surface_source == stub
+	p.global_position = Vector3(-1.5, 0.0, 3.25)
+	stub.surface = "metal"
+	var fs_metal: String = p._footstep_surface()
+	var fs_pos2_ok: bool = stub.last_pos.distance_to(p.global_position) < 0.001
+	stub.surface = "concrete"
+	var fs_concrete: String = p._footstep_surface()
+	var calls_before: int = stub.calls
+	p.set_audio_surface_override("water")
+	var fs_override_water: String = p._footstep_surface()
+	var fs_override_no_call: bool = stub.calls == calls_before
+	p.set_audio_surface_override("")
+	stub.surface = "lava"
+	var fs_unknown: String = p._footstep_surface()
+	stub.surface = " Metal "
+	var fs_case: String = p._footstep_surface()
+	_check("facility surface query: _footstep_surface() calls get_surface_at(player world pos) per lookup -> water / metal / concrete, caches the provider node, normalises answers, unknown -> concrete fallback; override bypasses the query", fs_water == "water" and fs_pos_ok and fs_cached and fs_metal == "metal" and fs_pos2_ok and fs_concrete == "concrete" and fs_override_water == "water" and fs_override_no_call and fs_unknown == "concrete" and fs_case == "metal" and stub.calls >= 5, "water=%s metal=%s concrete=%s unknown=%s case=%s calls=%d" % [fs_water, fs_metal, fs_concrete, fs_unknown, fs_case, stub.calls])
+	# A facility_map node without get_surface_at is ignored safely (concrete fallback, no crash).
+	stub.remove_from_group("facility_map")
+	var dummy_map := Node.new()
+	dummy_map.name = "FootstepMapNoMethod"
+	host_add(dummy_map)
+	dummy_map.add_to_group("facility_map")
+	p._audio_surface_source = null
+	var no_method_surf: String = p._footstep_surface()
+	stub.add_to_group("facility_map")
+	dummy_map.remove_from_group("facility_map")
+	dummy_map.queue_free()
+	_check("facility_map node without get_surface_at is ignored safely -> concrete fallback (no crash)", no_method_surf == "concrete")
+	# Crossing surfaces: every footstep re-evaluates get_surface_at -> the next step changes cue set/trim.
+	var cross_seq: Array = []
+	var cross_ok := true
+	var cross_surfaces: Array = ["concrete", "water", "metal"]
+	var cross_expect_vol: Array = [-18.0, -15.0, -15.5]
+	for ci in 3:
+		stub.surface = str(cross_surfaces[ci])
+		p.avatar.clear_locomotion_override()
+		p.avatar.reset_locomotion(false)
+		helper.clear_history()
+		p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+		for k in 12:   # 0.2 s * 4 m/s = 0.8 m -> exactly one plant (plants 0.625 m apart)
+			p.avatar.advance_locomotion(dt60)
+			helper.tick(dt60)
+			p._update_local_audio(dt60)
+		var seg_cues: Array = helper.get_cue_ids()
+		var seg_last: Dictionary = helper.get_last_cue()
+		cross_seq.append(str(seg_cues[0]) if seg_cues.size() > 0 else "")
+		var want_prefix: String = "footstep_walk_"
+		if ci == 2:
+			want_prefix = "footstep_metal_"
+		elif ci == 1:
+			want_prefix = "footstep_water_" if water_ids_ready else "footstep_walk_"
+		if seg_cues.size() != 1 or not str(cross_seq[ci]).begins_with(want_prefix) or not is_equal_approx(float(seg_last.get("volume_db", 0.0)), float(cross_expect_vol[ci])):
+			cross_ok = false
+	_check("surface re-evaluated per footstep: walking concrete -> water -> metal changes the very next step's cue set and trim (-18 / -15 / -15.5 dB)", cross_ok, str(cross_seq))
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_local_audio(dt60)
+	# Controller hitch coalescing: 6 plants accumulated then drained in one tick -> exactly one cue.
+	helper.clear_history()
+	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
+	for i in 20:
+		p.avatar.advance_locomotion(0.05)   # 4.0 m worth of plants accumulated (6 events)
+	var hitch_events: int = p.avatar.get_step_events()
+	p._update_local_audio(0.016)            # drains all 6 at the same clock instant
+	var hitch_state: Dictionary = helper.get_state()
+	_check("controller hitch coalescing: 6 gait plants drained in a single tick play exactly 1 footstep cue (5 suppressed), events drained - no stacked loud burst", hitch_events == 6 and helper.count_cues("footstep_", true) == 1 and int(hitch_state.get("steps_played", 0)) == 1 and int(hitch_state.get("steps_suppressed", 0)) == 5 and p.avatar.get_step_events() == 0, "events=%d cues=%d played=%s suppressed=%s" % [hitch_events, helper.count_cues("footstep_", true), str(hitch_state.get("steps_played", -1)), str(hitch_state.get("steps_suppressed", -1))])
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
 	p._update_local_audio(0.016)
+	# Cleanup facility stub / restore state before the remaining audio checks.
+	stub.remove_from_group("facility_map")
+	stub.surface = "concrete"
+	stub.queue_free()
+	p._audio_surface_source = null
+	if gs_audio != null:
+		gs_audio.set("scene_id", saved_scene_id)
+	p.global_position = saved_pos
+	await get_tree().process_frame
+	helper.clear_history()
 	# Idle: no steps.
 	helper.clear_history()
 	for i in 10:

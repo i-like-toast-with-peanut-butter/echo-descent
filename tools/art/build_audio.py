@@ -19,8 +19,11 @@ Sources (all in tools/art/):
     build_audio.py      this orchestrator: registry, WAV writer, orphan pruning, level report
 
 Pack contract (mirrored by scripts/art/audio_library.gd::SOUND_IDS / LOOP_SAFE_IDS):
-    129 ids = 10 boot + 16 footsteps + 6 player + 12 items + 7 radio + 23 world + 31 monsters
+    133 ids = 10 boot + 20 footsteps + 6 player + 12 items + 7 radio + 23 world + 31 monsters
               (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6) + 8 UI + 14 ambience + 2 music.
+    Footsteps (20): walk / metal / sprint / crouch / water x 4 variants - tight mechanical robot
+    boot contacts (crisp taps, short plate rings, restrained low body, no booms) normalised to
+    about -5..-4 dBFS peak.
     15 loop-safe ids: boot_psu_hum, boot_static_bed, player_servo_loop, radio_static_loop,
     elevator_motor_loop, tripwire_hum_loop, gas_hiss_loop, ghost_whisper_bed and 7 amb_*_loop ids.
 

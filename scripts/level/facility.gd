@@ -21,6 +21,7 @@ const GLOAM_ENEMY_PATH := "res://scripts/enemies/gloam_enemy.gd"
 const ITEM_GROUND_Y := FacilityGenerator.WORLD_ITEM_GROUND_Y
 const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
 const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
+const SURFACE_QUERY := preload("res://scripts/level/surface_query.gd")
 const AMBIENCE_MIN_GAP := 4.5
 const AMBIENCE_MAX_GAP := 9.0
 const AMBIENCE_DRIP_CHANCE := 0.68
@@ -65,6 +66,12 @@ var _sync_confirm_cue_done: bool = false
 var _elevator_arrive_cue_done: bool = false
 var _art_atmo: Script = null
 var _atmo_checked: bool = false
+# Ground-surface zones copied from FacilityGenerator.build_geometry() (footstep material query):
+# puddles (x, z, radius*0.9), corridor drain strips, metal-decked hero room rects.
+var _surface_puddles: PackedVector3Array = PackedVector3Array()
+var _surface_drains: Array = []
+var _surface_metal_rects: Array = []
+var _surface_bounds: Rect2 = Rect2()
 
 # Host-only console arming state.
 var _host_clock: float = 0.0
@@ -429,6 +436,24 @@ func _ready() -> void:
 	var geo: Dictionary = generator.build_geometry(self, plan)
 	_world_root = geo.get("world_root", null) as Node3D
 	_spawn_points.assign(geo.get("spawn_points", []))
+	# Footstep ground-surface zones recorded by the geometry builder from the existing seeded
+	# puddle discs / corridor drains / metal-decked hero rooms (no extra RNG draws).
+	_surface_puddles = PackedVector3Array()
+	_surface_drains.clear()
+	_surface_metal_rects.clear()
+	var zones_v: Variant = geo.get("surface_zones", null)
+	if zones_v is Dictionary:
+		var zones_d: Dictionary = zones_v
+		var pv: Variant = zones_d.get("puddles", null)
+		if pv is PackedVector3Array:
+			_surface_puddles = pv as PackedVector3Array
+		var dv: Variant = zones_d.get("drains", null)
+		if dv is Array:
+			_surface_drains = dv as Array
+		var mv: Variant = zones_d.get("metal_rects", null)
+		if mv is Array:
+			_surface_metal_rects = mv as Array
+	_compute_surface_bounds(rooms)
 
 	_items_root = _make_container("Items")
 	_enemies_root = _make_container("Enemies")
@@ -1677,6 +1702,58 @@ func get_player_spawn_points() -> Array[Transform3D]:
 	var out: Array[Transform3D] = []
 	out.assign(_spawn_points)
 	return out
+
+
+# ---- Ground-surface query (footstep material feedback) ----------------------
+
+func _compute_surface_bounds(rooms: Array) -> void:
+	if rooms.is_empty():
+		_surface_bounds = Rect2()
+		return
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	for r_v in rooms:
+		var r: Dictionary = r_v
+		var c: Vector3 = r["center"]
+		var sz: Vector2 = r["size"]
+		min_x = minf(min_x, c.x - sz.x * 0.5 - 2.0)
+		max_x = maxf(max_x, c.x + sz.x * 0.5 + 2.0)
+		min_z = minf(min_z, c.z - sz.y * 0.5 - 2.0)
+		max_z = maxf(max_z, c.z + sz.y * 0.5 + 2.0)
+	_surface_bounds = Rect2(min_x, min_z, max_x - min_x, max_z - min_z)
+
+
+## Ground surface at a world position: "water" (inside a generated floor puddle, radius*0.9),
+## else "metal" (corridor centre drain strip ±0.19 m, or a metal-decked hero room
+## reactor_hall / lift_bay), else "concrete". Out-of-facility positions -> "concrete".
+## Allocation-free loop query over the zones recorded by build_geometry().
+func get_surface_at(world_pos: Vector3) -> String:
+	return SURFACE_QUERY.surface_at(world_pos, _surface_puddles, _surface_drains, _surface_metal_rects, _surface_bounds)
+
+
+## Diagnostics/test helper: recorded surface zones (puddles/drains/metal_rects/bounds/counts).
+func get_surface_zones() -> Dictionary:
+	return {
+		"puddles": _surface_puddles,
+		"drains": _surface_drains,
+		"metal_rects": _surface_metal_rects,
+		"bounds": _surface_bounds,
+		"counts": {
+			"puddles": _surface_puddles.size(),
+			"drains": _surface_drains.size(),
+			"metal_rects": _surface_metal_rects.size(),
+		},
+	}
+
+
+func get_surface_zone_counts() -> Dictionary:
+	return {
+		"puddles": _surface_puddles.size(),
+		"drains": _surface_drains.size(),
+		"metal_rects": _surface_metal_rects.size(),
+	}
 
 
 # ---- Extra debug / test helpers ---------------------------------------------

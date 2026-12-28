@@ -44,6 +44,10 @@ const STEP_PITCH := {
 }
 const STEP_PITCH_JITTER := 0.035          # +/- 3.5 % deterministic seeded jitter
 const STEP_JITTER_SEED := 0xED6501
+## Concrete fallback base per mode when a surface pack is not present in the audio registry yet
+## (e.g. `footstep_water_*` pending in the sound pack): the step still uses the surface's trim /
+## pitch but plays the concrete set instead of going silent / logging a missing id.
+const STEP_FALLBACK_BASE := {"walk": "footstep_walk", "sprint": "footstep_sprint", "crouch": "footstep_crouch"}
 ## Minimum spacing (s) between two footstep cues: gait plants at walk/sprint/crouch cadence are
 ## >= ~0.14 s apart, so a shorter gap means stacked/duplicate events from one tick or a frame
 ## hitch (coalesced to one cue so footsteps never pile up into a loud burst).
@@ -113,6 +117,7 @@ var _step_seq: Dictionary = {}            # base id -> number of steps already p
 var _last_step_t: float = -1.0e9          # clock of the last played footstep (rate guard)
 var _steps_played: int = 0
 var _steps_suppressed: int = 0
+var _steps_fallback: int = 0
 
 var _last_hurt_t: float = -1000.0
 var _last_stun_t: float = -1000.0
@@ -249,6 +254,15 @@ func play_footstep(mode: String = "walk", surface: String = "concrete") -> Strin
 	var n: int = int(_step_seq.get(base, 0)) + 1
 	_step_seq[base] = n
 	var id: String = str(AUDIO_LIB.variation_id(base, ((n - 1) % STEP_VARIANTS) + 1, STEP_VARIANTS))
+	if id == "" or not bool(AUDIO_LIB.has_sound(id)):
+		# Surface set missing from the sound pack / not loadable yet (e.g. footstep_water_*
+		# registry ids without audio yet): fall back to the concrete set for this mode, keeping
+		# the surface trim/pitch, so footsteps never go silent or log missing-id errors.
+		var fb_base: String = str(STEP_FALLBACK_BASE.get(m, "footstep_walk"))
+		_steps_fallback += 1
+		var fn: int = int(_step_seq.get(fb_base, 0)) + 1
+		_step_seq[fb_base] = fn
+		id = str(AUDIO_LIB.variation_id(fb_base, ((fn - 1) % STEP_VARIANTS) + 1, STEP_VARIANTS))
 	var jitter: float = _rng.randf_range(-STEP_PITCH_JITTER, STEP_PITCH_JITTER)
 	var pitch: float = float((STEP_PITCH[s] as Dictionary)[m]) * (1.0 + jitter)
 	var vol: float = float((STEP_VOLUME_DB[s] as Dictionary)[m])
@@ -482,6 +496,7 @@ func clear_history() -> void:
 	_last_step_t = -1.0e9
 	_steps_played = 0
 	_steps_suppressed = 0
+	_steps_fallback = 0
 
 
 ## Restarts the numbered footstep variation rotation (tests).
@@ -505,6 +520,7 @@ func get_state() -> Dictionary:
 		"whisper_volume_db": WHISPER_VOLUME_DB,
 		"steps_played": _steps_played,
 		"steps_suppressed": _steps_suppressed,
+		"steps_fallback": _steps_fallback,
 		"last_step_t": _last_step_t,
 		"last_id": get_last_id(),
 		"history_size": _history.size(),

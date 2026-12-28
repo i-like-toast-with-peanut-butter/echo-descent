@@ -13,63 +13,135 @@ from audio_dsp import (SR, TAU, add_buzz, add_chitter, add_click, add_growl, add
 
 
 # ===========================================================================
-# FOOTSTEPS (16): walk / metal / sprint / crouch x 4 variants
+# FOOTSTEPS (20): walk / metal / sprint / crouch / water x 4 variants
+# Tight mechanical robot boot contacts: crisp taps, short rings, restrained low body - no booms.
+# Peaks are normalised to about -5..-4 dBFS; Gameplay applies the in-game trims.
 # ===========================================================================
 
+def _foot_servo_tick(out, rnd, v, amp=0.16, t=0.002):
+    """Tiny servo/actuator tick just before the boot-pad contact."""
+    add_click(out, t, amp, rnd, f_lo=1900.0 + 90.0 * v, f_hi=3200.0 + 120.0 * v, decay=0.004, noise=0.45, dur=0.016)
+
+
+def _foot_servo_settle(out, t, dur, f0, f1, amp, v=0):
+    """Quiet actuator settle after the foot has landed."""
+    add_tone(out, t, dur, lambda tt: f0 + (f1 - f0) * sm(tt / max(dur * 0.7, 1e-4)),
+             lambda tt: amp * env_ar(tt, dur, 0.012, dur * 0.55),
+             harm=((1.0, 1.0), (2.0, 0.42), (3.0, 0.2), (4.0, 0.09)), fm=26.0 + 2.0 * v, fm_amp=2.4, fm_ratio=1.0)
+
+
+def _foot_ring(out, t, amp, partials, decay, spread=0.3, rnd=None, max_len=1.4):
+    """Amp-scaled inharmonic metallic ring (add_ring takes partial gains directly)."""
+    add_ring(out, t, 1.0, [(f, g * amp) for f, g in partials], decay=decay, spread=spread, rnd=rnd, max_len=max_len)
+
+
 def _foot_walk(v):
-    """Heavy concrete/steel robot step: low thud + boot clank + short steel ring + grit + servo tick."""
+    """Damp concrete / plain steel floor: crisp metal-on-stone boot-pad tap + sole tick + tiny weight."""
     rnd = random.Random(1100 + v)
-    dur = 0.46 + 0.015 * v
+    dur = 0.26 + 0.015 * v
     out = buf(dur)
-    add_thud(out, 0.004, 1.0, f_start=92.0 + 7.0 * v, f_end=46.0 + v, dur=0.2, decay=0.05 + 0.006 * v, drive=0.5)
-    add_click(out, 0.006, 0.55, rnd, f_lo=520.0 + 60 * v, f_hi=1150.0 + 110 * v, decay=0.018, noise=0.6, dur=0.07)
-    add_ring(out, 0.008, 0.30, [(410.0 + 20 * v, 1.0), (688.0 + 35 * v, 0.7), (1115.0 + 50 * v, 0.45)], decay=0.07, rnd=rnd)
-    add_noise(out, 0.0, 0.24, lambda t: 0.55 * sm(t / 0.004) * math.exp(-t / 0.06), rnd, lpf=950.0 + 60 * v, hpf=130.0)
-    add_noise(out, 0.02, 0.22, lambda t: 0.10 * sm(t / 0.03) * math.exp(-t / 0.09), rnd, lpf=2600.0, hpf=900.0)
-    add_click(out, 0.028, 0.16, rnd, f_lo=1550.0 + 80 * v, f_hi=2700.0 + 120 * v, decay=0.008, noise=0.5, dur=0.03)
-    return finish("footstep_walk_%d" % (v + 1), out, peak_db=-3.0, fade_in_ms=1.0, fade_out_ms=25.0)
+    _foot_servo_tick(out, rnd, v, 0.16)
+    # main boot-pad tap (crisp metallic sole on stone/steel) + secondary heel tick
+    add_click(out, 0.010, 0.50, rnd, f_lo=1250.0 + 70.0 * v, f_hi=2500.0 + 120.0 * v, decay=0.008, noise=0.55, dur=0.032)
+    add_click(out, 0.019, 0.22, rnd, f_lo=2550.0 + 120.0 * v, f_hi=4100.0 + 140.0 * v, decay=0.004, noise=0.45, dur=0.016)
+    # short sole-plate ring (high, tight - not a long boom)
+    _foot_ring(out, 0.012, 0.24, [(790.0 + 40.0 * v, 1.0), (1290.0 + 65.0 * v, 0.6), (2150.0 + 90.0 * v, 0.32)],
+               decay=0.026 + 0.004 * v, spread=0.3, rnd=rnd)
+    # very light low body (foot-pad weight only)
+    add_thud(out, 0.011, 0.24, f_start=134.0 + 6.0 * v, f_end=90.0, dur=0.065, decay=0.017)
+    # tiny floor grit tick (short, not a wash)
+    add_noise(out, 0.009, 0.026, lambda t: 0.20 * math.exp(-t / 0.006), rnd, lpf=3200.0 + 150.0 * v, hpf=900.0)
+    # actuator settle
+    _foot_servo_settle(out, 0.046, 0.085, 250.0 + 12.0 * v, 300.0 + 14.0 * v, 0.048, v)
+    return finish("footstep_walk_%d" % (v + 1), out, peak_db=-4.5, fade_in_ms=1.0, fade_out_ms=22.0, rms_floor_db=-40.0)
 
 
 def _foot_metal(v):
-    """Hub / airlock deck-plate step: lighter thud + long inharmonic steel plate ring."""
+    """Metal deck / grating: crisp impact tick + short inharmonic plate ring + grate sizzle + joint click."""
     rnd = random.Random(1200 + v)
-    dur = 0.58
+    dur = 0.32 + 0.022 * v
     out = buf(dur)
-    add_thud(out, 0.004, 0.55, f_start=124.0 + 8 * v, f_end=72.0, dur=0.14, decay=0.035)
-    base = (286.0, 431.0, 697.0, 1046.0, 1523.0)
-    gains = (1.0, 0.85, 0.7, 0.5, 0.35)
-    parts = [(f * (1.0 + 0.035 * (v - 1.5) + 0.01 * k), g) for k, (f, g) in enumerate(zip(base, gains))]
-    add_ring(out, 0.006, 0.46, parts, decay=0.22 + 0.03 * v, spread=0.4, rnd=rnd)
-    add_click(out, 0.004, 0.50, rnd, f_lo=1500.0, f_hi=3000.0, decay=0.010, noise=0.55, dur=0.04)
-    add_noise(out, 0.0, 0.12, lambda t: 0.32 * math.exp(-t / 0.02), rnd, lpf=5200.0, hpf=800.0, am=180.0, am_depth=0.4)
-    return finish("footstep_metal_%d" % (v + 1), out, peak_db=-3.5, fade_in_ms=1.0, fade_out_ms=40.0)
+    _foot_servo_tick(out, rnd, v, 0.16)
+    add_click(out, 0.008, 0.58, rnd, f_lo=1700.0 + 90.0 * v, f_hi=3400.0 + 120.0 * v, decay=0.008, noise=0.55, dur=0.035)
+    add_click(out, 0.012, 0.26, rnd, f_lo=3100.0 + 140.0 * v, f_hi=4900.0 + 100.0 * v, decay=0.004, noise=0.4, dur=0.016)
+    # inharmonic steel deck / grating partials (short ring; pitch + decay shift per variant)
+    base = (342.0, 597.0, 941.0, 1487.0, 2210.0, 3180.0)
+    gains = (1.0, 0.82, 0.66, 0.50, 0.36, 0.22)
+    k = 1.0 + 0.045 * (v - 1.5)
+    parts = [(f * k * (1.0 + 0.008 * ((i * 7 + v * 3) % 5 - 2)), g) for i, (f, g) in enumerate(zip(base, gains))]
+    _foot_ring(out, 0.009, 0.26, parts, decay=0.070 + 0.011 * v, spread=0.35, rnd=rnd, max_len=0.5)
+    # grate sizzle (brief AM metallic noise)
+    add_noise(out, 0.010, 0.07, lambda t: 0.22 * sm(t / 0.003) * math.exp(-t / 0.017), rnd, lpf=4900.0, hpf=1100.0,
+              am=190.0 + 16.0 * v, am_depth=0.5)
+    # restrained plate body + tiny foot-pad weight
+    add_thud(out, 0.009, 0.26, f_start=152.0 + 8.0 * v, f_end=98.0, dur=0.09, decay=0.02)
+    add_tone(out, 0.010, 0.17, 170.0 + 7.0 * v, lambda t: 0.13 * (1.0 - math.exp(-t / 0.002)) * math.exp(-t / 0.045),
+             harm=((1.0, 1.0), (2.0, 0.3), (2.76, 0.2)))
+    _foot_servo_settle(out, 0.07, 0.09, 240.0 + 12.0 * v, 290.0 + 14.0 * v, 0.04, v)
+    return finish("footstep_metal_%d" % (v + 1), out, peak_db=-4.2, fade_in_ms=1.0, fade_out_ms=35.0, rms_floor_db=-40.0)
 
 
 def _foot_sprint(v):
-    """Fast heavy sprint step: hotter thud, hard clank, stronger grit, strained servo blip."""
+    """Fast hard mechanical concrete/steel footfall: stronger click/clank transient, tight and dry."""
     rnd = random.Random(1300 + v)
-    dur = 0.30
+    dur = 0.215 + 0.014 * v
     out = buf(dur)
-    add_thud(out, 0.003, 1.0, f_start=118.0 + 9 * v, f_end=58.0, dur=0.14, decay=0.03, drive=0.7)
-    add_click(out, 0.004, 0.62, rnd, f_lo=700.0 + 80 * v, f_hi=1600.0 + 150 * v, decay=0.012, noise=0.65, dur=0.05)
-    add_ring(out, 0.006, 0.30, [(560.0 + 45 * v, 1.0), (930.0 + 60 * v, 0.7), (1490.0 + 80 * v, 0.4)], decay=0.055, rnd=rnd)
-    add_noise(out, 0.0, 0.16, lambda t: 0.62 * sm(t / 0.003) * math.exp(-t / 0.04), rnd, lpf=1700.0 + 120 * v, hpf=180.0)
-    add_tone(out, 0.012, 0.09, lambda t: 220.0 + 150.0 * sm(t / 0.08), lambda t: 0.10 * env_ar(t, 0.09, 0.01, 0.04),
+    _foot_servo_tick(out, rnd, v, 0.18)
+    add_click(out, 0.007, 0.70, rnd, f_lo=1420.0 + 80.0 * v, f_hi=2900.0 + 130.0 * v, decay=0.009, noise=0.6, dur=0.04)
+    _foot_ring(out, 0.009, 0.22, [(630.0 + 40.0 * v, 1.0), (1020.0 + 60.0 * v, 0.75), (1680.0 + 90.0 * v, 0.5),
+                                   (2490.0 + 110.0 * v, 0.3)], decay=0.038 + 0.005 * v, spread=0.3, rnd=rnd)
+    add_thud(out, 0.008, 0.36, f_start=142.0 + 7.0 * v, f_end=86.0, dur=0.08, decay=0.021, drive=0.2)
+    add_noise(out, 0.007, 0.04, lambda t: 0.30 * sm(t / 0.002) * math.exp(-t / 0.009), rnd, lpf=3500.0 + 150.0 * v, hpf=750.0)
+    # strained actuator blip + tiny hydraulic puff
+    add_tone(out, 0.016, 0.085, lambda t: 240.0 + 150.0 * sm(t / 0.07), lambda t: 0.10 * env_ar(t, 0.085, 0.012, 0.04),
              harm=((1.0, 1.0), (2.0, 0.4), (3.0, 0.2)))
-    return finish("footstep_sprint_%d" % (v + 1), out, peak_db=-2.8, fade_in_ms=1.0, fade_out_ms=20.0)
+    add_hiss(out, 0.03, 0.1, 0.09, rnd, lpf=3600.0, hpf=1400.0, atk=0.012, decay=0.035)
+    return finish("footstep_sprint_%d" % (v + 1), out, peak_db=-4.5, fade_in_ms=1.0, fade_out_ms=20.0, rms_floor_db=-40.0)
 
 
 def _foot_crouch(v):
-    """Crouch step: soft weight shift thump + muted cloth/hydraulic rustle + quiet servo whirr."""
+    """Very soft mechanical weight shift / quiet foot-pad touch + faint hydraulic-servo whisper."""
     rnd = random.Random(1400 + v)
-    dur = 0.40
+    dur = 0.25 + 0.015 * v
     out = buf(dur)
-    add_thud(out, 0.02, 0.55, f_start=74.0 + 5 * v, f_end=52.0, dur=0.2, decay=0.07)
-    add_noise(out, 0.0, 0.34, lambda t: 0.30 * sm(t / 0.06) * (1.0 - sm((t - 0.12) / 0.2)), rnd, lpf=620.0 + 40 * v, hpf=90.0)
-    add_tone(out, 0.04, 0.28, lambda t: 138.0 + 46.0 * sm(t / 0.2), lambda t: 0.16 * env_ar(t, 0.28, 0.05, 0.12),
-             harm=((1.0, 1.0), (2.0, 0.45), (3.0, 0.2), (4.0, 0.1)), fm=19.0, fm_amp=2.0, fm_ratio=1.0)
-    add_click(out, 0.05 + 0.01 * v, 0.12, rnd, f_lo=900.0, f_hi=1700.0, decay=0.008, noise=0.4, dur=0.025)
-    return finish("footstep_crouch_%d" % (v + 1), out, peak_db=-5.0, fade_in_ms=4.0, fade_out_ms=30.0)
+    # soft pad contact (muffled click + tiny pad ring + very light weight)
+    add_click(out, 0.030, 0.42, rnd, f_lo=900.0 + 60.0 * v, f_hi=1800.0 + 100.0 * v, decay=0.006, noise=0.3, dur=0.024)
+    _foot_ring(out, 0.032, 0.06, [(520.0 + 30.0 * v, 1.0), (880.0 + 45.0 * v, 0.55)], decay=0.024, spread=0.25, rnd=rnd)
+    add_thud(out, 0.030, 0.07, f_start=106.0 + 5.0 * v, f_end=78.0, dur=0.075, decay=0.022)
+    # quiet hydraulic / servo whisper (main body of the sound, low level under the pad touch)
+    add_tone(out, 0.008, 0.23, lambda t: 150.0 + 45.0 * sm(t / 0.18), lambda t: 0.012 * env_ar(t, 0.23, 0.045, 0.1),
+             harm=((1.0, 1.0), (2.0, 0.42), (3.0, 0.2), (4.0, 0.09)), fm=22.0, fm_amp=2.2, fm_ratio=1.0)
+    add_hiss(out, 0.01, 0.23, 0.014, rnd, lpf=2200.0, hpf=520.0, atk=0.05, decay=0.09)
+    add_click(out, 0.105 + 0.008 * v, 0.05, rnd, f_lo=1600.0, f_hi=2800.0, decay=0.004, noise=0.4, dur=0.018)
+    return finish("footstep_crouch_%d" % (v + 1), out, peak_db=-5.0, fade_in_ms=4.0, fade_out_ms=28.0, rms_floor_db=-28.8)
+
+
+def _foot_water(v):
+    """Shallow puddle / wet concrete: wet slap + soft boot contact + squelch bubble + tiny drip tail."""
+    rnd = random.Random(1500 + v)
+    dur = 0.34 + 0.02 * v
+    out = buf(dur)
+    _foot_servo_tick(out, rnd, v, 0.12)
+    # soft mechanical boot contact
+    add_click(out, 0.008, 0.38, rnd, f_lo=960.0 + 60.0 * v, f_hi=1900.0 + 100.0 * v, decay=0.008, noise=0.5, dur=0.03)
+    _foot_ring(out, 0.010, 0.10, [(560.0 + 30.0 * v, 1.0), (920.0 + 40.0 * v, 0.5)], decay=0.026, spread=0.3, rnd=rnd)
+    add_thud(out, 0.009, 0.20, f_start=122.0 + 5.0 * v, f_end=82.0, dur=0.075, decay=0.02)
+    # wet slap (short band noise, fast decay) + squelch flutter + rising bubble blip
+    add_noise(out, 0.008, 0.06, lambda t: 0.32 * sm(t / 0.003) * math.exp(-t / 0.016), rnd,
+              lpf=2700.0 + 180.0 * v, hpf=380.0, am=150.0 + 12.0 * v, am_depth=0.5)
+    add_noise(out, 0.02, 0.17, lambda t: 0.46 * sm(t / 0.01) * math.exp(-t / 0.052) * (0.6 + 0.4 * math.sin(TAU * (34.0 + 4.0 * v) * t + 1.0)),
+              rnd, lpf=1850.0, hpf=420.0)
+    add_tone(out, 0.038 + 0.006 * v, 0.07, lambda t: 420.0 + 190.0 * sm(t / 0.05), lambda t: 0.11 * bell(t, 0.07, 0.3),
+             harm=((1.0, 1.0), (2.0, 0.25)))
+    # tiny drip / ripple tail (two soft water plips + faint ripple noise)
+    t1 = 0.145 + 0.022 * v
+    add_tone(out, t1, 0.12, lambda t: (640.0 + 45.0 * v) * (1.0 + 0.55 * sm(t / 0.03)),
+             lambda t: 0.085 * (1.0 - math.exp(-t / 0.0015)) * math.exp(-t / 0.03), harm=((1.0, 1.0), (2.0, 0.2)))
+    add_tone(out, t1 + 0.085 + 0.01 * v, 0.1, lambda t: (880.0 + 55.0 * v) * (1.0 + 0.4 * sm(t / 0.025)),
+             lambda t: 0.050 * (1.0 - math.exp(-t / 0.0015)) * math.exp(-t / 0.026), harm=((1.0, 1.0), (2.0, 0.18)))
+    add_noise(out, 0.12, 0.21, lambda t: 0.085 * sm(t / 0.035) * math.exp(-t / 0.085), rnd, lpf=2500.0, hpf=650.0,
+              am=27.0, am_depth=0.4)
+    return finish("footstep_water_%d" % (v + 1), out, peak_db=-4.5, fade_in_ms=1.0, fade_out_ms=35.0, rms_floor_db=-40.0)
 
 
 # ===========================================================================
@@ -1314,6 +1386,8 @@ SOUNDS = [
     ("footstep_sprint_3", lambda: _foot_sprint(2)), ("footstep_sprint_4", lambda: _foot_sprint(3)),
     ("footstep_crouch_1", lambda: _foot_crouch(0)), ("footstep_crouch_2", lambda: _foot_crouch(1)),
     ("footstep_crouch_3", lambda: _foot_crouch(2)), ("footstep_crouch_4", lambda: _foot_crouch(3)),
+    ("footstep_water_1", lambda: _foot_water(0)), ("footstep_water_2", lambda: _foot_water(1)),
+    ("footstep_water_3", lambda: _foot_water(2)), ("footstep_water_4", lambda: _foot_water(3)),
     # player / robot
     ("player_gear_shift", make_player_gear_shift), ("player_servo_loop", make_player_servo_loop),
     ("robot_hurt", make_robot_hurt), ("robot_stun", make_robot_stun),

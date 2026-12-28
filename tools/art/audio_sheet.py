@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Echo Descent - waveform contact sheet for the 129-sound pack (stdlib only PNG writer).
+"""Echo Descent - waveform contact sheet for the 133-sound pack (stdlib only PNG writer).
 
 Renders every WAV in the registry as a small oscilloscope tile (row-major in registry order),
 colour-coded by category, with a white corner tick on loop-safe ids. Written to
-`assets/previews/preview_sound_pack.png` (1600 x 1000, 12 x 11 tile grid) by `build_audio.py`.
+`assets/previews/preview_sound_pack.png` (1600 x 1086, 12 x 12 tile grid) by `build_audio.py`.
 """
 import array
 import os
@@ -13,7 +13,7 @@ import wave
 import zlib
 
 COLS = 12
-ROWS = 11
+ROWS = 12
 CELL_W = 124
 CELL_H = 76
 GAP_X = 6
@@ -22,7 +22,7 @@ MARGIN_X = 23
 MARGIN_TOP = 22
 MARGIN_BOTTOM = 42
 W = MARGIN_X * 2 + COLS * CELL_W + (COLS - 1) * GAP_X      # 1600
-H = MARGIN_TOP + ROWS * CELL_H + (ROWS - 1) * GAP_Y + MARGIN_BOTTOM   # 1000
+H = MARGIN_TOP + ROWS * CELL_H + (ROWS - 1) * GAP_Y + MARGIN_BOTTOM   # 1086
 
 COLORS = {
     "boot": (232, 156, 66),
@@ -55,7 +55,7 @@ def _category(sid):
         return "radio"
     if sid.startswith("ui_"):
         return "ui"
-    if sid.startswith(("mimic_", "listener_", "watcher_", "lurker_")):
+    if sid.startswith(("mimic_", "listener_", "watcher_", "lurker_", "gloam_")):
         return "monsters"
     if sid in ("amb_chase_tension_loop", "amb_airlock_relief_loop"):
         return "music"

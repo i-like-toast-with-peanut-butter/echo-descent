@@ -22,6 +22,8 @@ const PLAYER_AUDIO_SCRIPT := preload("res://scripts/player/player_audio.gd")
 const SENSOR_PING_INTERVAL := 2.0          # motion sensor scan ping cadence while active (s)
 const ROBOT_HURT_MIN_DAMAGE := 1.0         # ignore tiny DoT ticks for robot_hurt
 const LAMP_FLICKER_RATIO := 0.12           # chest-lamp low-battery flicker threshold
+## Footstep ground surfaces: concrete facility floors, metal decks/drains, water puddles.
+const AUDIO_SURFACES: Array[String] = ["concrete", "metal", "water"]
 
 # ---- Movement / feel ------------------------------------------------------
 const WALK_SPEED := 4.0
@@ -342,7 +344,8 @@ var _audio: PLAYER_AUDIO_SCRIPT = null
 var _audio_slots: Array[Dictionary] = []   # last seen {id, count} per hotbar slot (consumption cues)
 var _audio_suppress_slots: int = 0         # >0 while intentional removals must not cue swipe/insert
 var _audio_keycard_swiped: bool = false    # set by slot tracking while a cache interaction resolves
-var _audio_surface_override: String = ""   # tests: force "concrete" / "metal" footstep surface
+var _audio_surface_override: String = ""   # tests: force "concrete" / "metal" / "water" footstep surface
+var _audio_surface_source: Node = null     # cached facility root exposing get_surface_at(world_pos)
 var _sensor_ping_timer: float = 0.0        # motion sensor periodic ping accumulator
 
 # Remote proxy state
@@ -1699,26 +1702,73 @@ func play_audio_cue(id: String, volume_db: float = NAN, pitch_scale: float = 1.0
 	return _audio.play_cue(id, volume_db, pitch_scale)
 
 
-## Tests: force the footstep surface ("concrete" / "metal"); empty string restores auto-detect.
+## Tests: force the footstep surface ("concrete" / "metal" / "water"); empty string restores
+## auto-detect from the current scene / facility surface query.
 func set_audio_surface_override(surface: String) -> void:
 	var s: String = surface.strip_edges().to_lower()
-	_audio_surface_override = s if s in ["concrete", "metal"] else ""
+	_audio_surface_override = s if s in AUDIO_SURFACES else ""
 
 
-## Footstep surface from the current scene: Hub / Airlock decks are metal, facility floors concrete.
+## Queries the facility's ground surface at `world_pos` (Level's `get_surface_at(world_pos) ->
+## "metal" | "water" | "concrete"` on the facility scene root / `facility_map` group /
+## GameSession.current_scene_root). The source node is cached lightly and re-resolved when it
+## leaves the tree; returns "" when no provider exists / the answer is unknown.
+func _facility_surface_at(world_pos: Vector3) -> String:
+	if not is_inside_tree():
+		return ""
+	var src: Node = null
+	if _audio_surface_source != null and is_instance_valid(_audio_surface_source) and _audio_surface_source.is_inside_tree() and _audio_surface_source.has_method("get_surface_at"):
+		src = _audio_surface_source
+	else:
+		_audio_surface_source = null
+		var cs: Node = get_tree().current_scene
+		if cs != null and is_instance_valid(cs) and cs.has_method("get_surface_at"):
+			src = cs
+		if src == null:
+			var g: Node = get_tree().get_first_node_in_group("facility_map")
+			if g != null and is_instance_valid(g) and g.has_method("get_surface_at"):
+				src = g
+		if src == null and has_node("/root/GameSession"):
+			var gsr: Variant = GameSession.get("current_scene_root")
+			if gsr is Node and is_instance_valid(gsr as Node) and (gsr as Node).has_method("get_surface_at"):
+				src = gsr as Node
+		if src != null:
+			_audio_surface_source = src
+	if src == null:
+		return ""
+	var raw: Variant = src.call("get_surface_at", world_pos)
+	if raw == null:
+		return ""
+	var s: String = str(raw).strip_edges().to_lower()
+	if s == "metal" or s == "water" or s == "concrete":
+		return s
+	return ""
+
+
+## Footstep surface at the player's current position (evaluated per footstep so moving from
+## concrete onto a drain grate / puddle changes the next step):
+##  - Hub / Airlock decks -> "metal";
+##  - Facility (GameSession.scene_id == "facility", or any scene exposing get_surface_at)
+##    -> facility query at the player's world position; absent/unknown falls back to "concrete";
+##  - other scenes -> existing fallback (scene name containing hub/airlock -> metal, else concrete).
 func _footstep_surface() -> String:
 	if _audio_surface_override != "":
 		return _audio_surface_override
+	var sid: String = ""
 	if is_inside_tree() and has_node("/root/GameSession"):
-		var sid: String = str(GameSession.get("scene_id"))
-		if sid == "hub" or sid == "airlock":
-			return "metal"
-		if sid != "":
+		sid = str(GameSession.get("scene_id"))
+	if sid == "hub" or sid == "airlock":
+		return "metal"
+	if sid == "facility" or sid == "" or sid == "main_menu":
+		var surf: String = _facility_surface_at(global_position)
+		if surf != "":
+			return surf
+		if sid == "facility":
 			return "concrete"
 	if is_inside_tree():
-		var cs: Node = get_tree().current_scene
-		if cs != null:
-			var nm: String = cs.name.to_lower()
+		var cs2: Node = get_tree().current_scene
+		if cs2 != null:
+			var nm: String = cs2.name.to_lower()
 			if nm.find("hub") >= 0 or nm.find("airlock") >= 0:
 				return "metal"
 	return "concrete"
