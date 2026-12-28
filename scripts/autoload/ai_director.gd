@@ -20,7 +20,14 @@ signal director_action(action: Dictionary)
 signal transcription_done(clip_id: String, ok: bool)
 ## Extra convenience signal fired before transcription_done when a transcription fails.
 signal transcription_failed(clip_id: String, error: String)
+## Fired after every AI pipeline log line is appended (ring buffer + file + stdout).
+signal ai_log_appended(line: String)
 
+const AI_LOG_PATH := "user://ai_director_log.txt"
+const AI_LOG_MAX_BYTES := 393216
+const AI_LOG_RING_MAX := 240
+const AI_LOG_LINE_MAX := 320
+const TTS_DEFAULT_CLOUDFLARE_MODEL := "@cf/deepgram/aura-2-en"
 const SETTINGS_PATH := "user://host_settings.cfg"
 const SETTINGS_SECTION := "host_ai"
 const DEFAULT_SETTINGS := {
@@ -141,8 +148,20 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 ## Never persisted, never sent to clients, only honoured for plain-HTTP loopback origins.
 var whisper_test_url_override: String = ""
 
+# ---- AI pipeline logger (ring buffer + user://ai_director_log.txt, never logs secrets) ----
+var _ai_log_ring: Array[String] = []
+var _ai_log_total: int = 0
+var _ai_log_counts: Dictionary = {}
+var _ai_log_last_kind: String = ""
+var _last_busy_log_msec: int = 0
+var _diag_last_llm_error: String = ""
+var _diag_last_tts_error: String = ""
+var _diag_last_whisper_error: String = ""
+var _diag_last_delivery: String = ""
+
 
 func _ready() -> void:
+	_trim_ai_log_file()
 	_rng.randomize()
 	_settings = DEFAULT_SETTINGS.duplicate(true)
 	load_settings()
@@ -151,6 +170,7 @@ func _ready() -> void:
 		var cb: Callable = Callable(self, "_on_live_snippet_ready")
 		if not vp.is_connected("live_snippet_ready", cb):
 			vp.connect("live_snippet_ready", cb)
+	log_ai_event("session", "ready", _config_summary())
 
 
 # ===========================================================================
@@ -185,8 +205,10 @@ func save_settings(patch: Dictionary) -> bool:
 	_settings = merge_settings(_settings, patch)
 	if not _write_settings_to_disk():
 		_settings = previous
+		log_ai_event("settings", "settings save failed", {"path": SETTINGS_PATH})
 		return false
 	settings_changed.emit(get_settings())
+	log_ai_event("settings", "saved", _config_summary())
 	return true
 
 
@@ -196,6 +218,7 @@ func reset_settings() -> void:
 	_loaded = true
 	_write_settings_to_disk()
 	settings_changed.emit(get_settings())
+	log_ai_event("settings", "reset", _config_summary())
 
 
 func is_whisper_configured() -> bool:
@@ -237,7 +260,7 @@ static func sanitize_settings(raw: Dictionary) -> Dictionary:
 	out["llm_enabled"] = _to_bool(raw.get("llm_enabled", true), true)
 	out["whisper_enabled"] = _to_bool(raw.get("whisper_enabled", true), true)
 	var provider: String = _clean_str(raw.get("tts_provider", "local_http"), 32).to_lower()
-	if provider != "local_http" and provider != "openai":
+	if provider != "local_http" and provider != "openai" and provider != "cloudflare":
 		provider = "local_http"
 	out["tts_provider"] = provider
 	var tts_url: String = _clean_str(raw.get("tts_url", ""), 512)
@@ -250,7 +273,9 @@ static func sanitize_settings(raw: Dictionary) -> Dictionary:
 	out["tts_url"] = tts_url
 	out["tts_api_key"] = _clean_str(raw.get("tts_api_key", ""), 512)
 	var tts_model: String = _clean_str(raw.get("tts_model", ""), 128)
-	out["tts_model"] = tts_model if not tts_model.is_empty() else str(DEFAULT_SETTINGS["tts_model"])
+	if tts_model.is_empty():
+		tts_model = TTS_DEFAULT_CLOUDFLARE_MODEL if provider == "cloudflare" else str(DEFAULT_SETTINGS["tts_model"])
+	out["tts_model"] = tts_model
 	out["tts_timeout_sec"] = _clamp_float(raw.get("tts_timeout_sec", 12.0), 12.0, TTS_TIMEOUT_MIN, TTS_TIMEOUT_MAX)
 	out["director_interval_sec"] = _clamp_float(raw.get("director_interval_sec", 11.0), 11.0, DIRECTOR_INTERVAL_MIN, DIRECTOR_INTERVAL_MAX)
 	return out
@@ -321,6 +346,511 @@ static func _clamp_float(v: Variant, fallback: float, min_v: float, max_v: float
 
 
 # ===========================================================================
+# AI pipeline logger — ring buffer + user://ai_director_log.txt + [AI] stdout.
+# NEVER logs secrets: configured key/token values, Bearer headers, query strings and
+# URL userinfo are redacted/sanitized before a line is stored or printed.
+# ===========================================================================
+
+## Append one pipeline log line. `kind` is an uppercase tag (LLM_CALL, DELIVER_OK, ...).
+## `data` becomes `key=value` pairs. Never throws and never writes secret values.
+func log_ai_event(kind: String, message: String, data: Dictionary = {}) -> void:
+	var line: String = _format_ai_log_line(kind, message, data)
+	_ai_log_ring.append(line)
+	while _ai_log_ring.size() > AI_LOG_RING_MAX:
+		_ai_log_ring.pop_front()
+	_append_ai_log_line(line)
+	var kind_tag: String = _sanitize_log_kind(kind)
+	_ai_log_total += 1
+	_ai_log_counts[kind_tag] = int(_ai_log_counts.get(kind_tag, 0)) + 1
+	_ai_log_last_kind = kind_tag
+	print("[AI] " + line)
+	ai_log_appended.emit(line)
+
+
+## Oldest -> newest, at most `limit` lines (default 40).
+func get_recent_log(limit: int = 40) -> Array[String]:
+	var out: Array[String] = []
+	if limit <= 0:
+		return out
+	var start: int = maxi(0, _ai_log_ring.size() - limit)
+	for i in range(start, _ai_log_ring.size()):
+		out.append(_ai_log_ring[i])
+	return out
+
+
+## Absolute path of the persistent AI log file.
+func get_ai_log_path() -> String:
+	return ProjectSettings.globalize_path(AI_LOG_PATH)
+
+
+## Clear the ring buffer, diagnostics counters and truncate the log file.
+func clear_ai_log() -> void:
+	_ai_log_ring.clear()
+	_ai_log_total = 0
+	_ai_log_counts.clear()
+	_ai_log_last_kind = ""
+	_diag_last_llm_error = ""
+	_diag_last_tts_error = ""
+	_diag_last_whisper_error = ""
+	_diag_last_delivery = ""
+	var f: FileAccess = FileAccess.open(AI_LOG_PATH, FileAccess.WRITE)
+	if f != null:
+		f.close()
+
+
+## Compact diagnostics for tests and HostSettingsUI (no secrets).
+func get_ai_diagnostics() -> Dictionary:
+	var counts: Dictionary = {}
+	for k_v in _ai_log_counts.keys():
+		counts[str(k_v)] = int(_ai_log_counts[k_v])
+	return {
+		"log_path": get_ai_log_path(),
+		"ring_size": _ai_log_ring.size(),
+		"ring_max": AI_LOG_RING_MAX,
+		"total_events": _ai_log_total,
+		"event_counts": counts,
+		"last_kind": _ai_log_last_kind,
+		"last_line": _ai_log_ring[_ai_log_ring.size() - 1] if not _ai_log_ring.is_empty() else "",
+		"last_llm_error": _diag_last_llm_error,
+		"last_tts_error": _diag_last_tts_error,
+		"last_whisper_error": _diag_last_whisper_error,
+		"last_delivery": _diag_last_delivery,
+		"config": get_config_summary(),
+	}
+
+
+## Resolved configuration summary with secrets omitted and URLs sanitized.
+func get_config_summary() -> Dictionary:
+	if not _loaded:
+		get_settings()
+	return _config_summary()
+
+
+func _config_summary() -> Dictionary:
+	var s: Dictionary = _settings if _settings is Dictionary else DEFAULT_SETTINGS
+	var llm_url: String = _sanitize_log_url(_as_string(s.get("llm_endpoint_url", "")))
+	var tts_url: String = _sanitize_log_url(_as_string(s.get("tts_url", "")))
+	return {
+		"host": _is_host(),
+		"director_enabled": bool(s.get("director_enabled", true)),
+		"llm_enabled": bool(s.get("llm_enabled", true)),
+		"llm_configured": _cfg_llm_configured(s),
+		"llm_model": _clip_text(_as_string(s.get("llm_model", "")), 20),
+		"llm_endpoint": _clip_text(llm_url, 39),
+		"whisper_enabled": bool(s.get("whisper_enabled", true)),
+		"whisper_configured": _cfg_whisper_configured(s),
+		"tts_provider": _as_string(s.get("tts_provider", "local_http")),
+		"tts_url": _clip_text(tts_url, 21),
+		"tts_model": _clip_text(_as_string(s.get("tts_model", "")), 17),
+	}
+
+
+func _cfg_llm_configured(s: Dictionary) -> bool:
+	return not _as_string(s.get("llm_endpoint_url", "")).is_empty() and not _as_string(s.get("llm_api_key", "")).is_empty()
+
+
+func _cfg_whisper_configured(s: Dictionary) -> bool:
+	return not _as_string(s.get("cloudflare_account_id", "")).is_empty() and not _as_string(s.get("cloudflare_api_token", "")).is_empty()
+
+
+func _format_ai_log_line(kind: String, message: String, data: Dictionary) -> String:
+	var kind_tag: String = _sanitize_log_kind(kind)
+	var msg: String = _sanitize_log_text(message, 220)
+	if msg.is_empty():
+		msg = "-"
+	var dt: Dictionary = Time.get_datetime_dict_from_system()
+	var stamp: String = "%04d-%02d-%02d %02d:%02d:%02d" % [
+		int(dt.get("year", 0)), int(dt.get("month", 0)), int(dt.get("day", 0)),
+		int(dt.get("hour", 0)), int(dt.get("minute", 0)), int(dt.get("second", 0)),
+	]
+	var parts: PackedStringArray = PackedStringArray()
+	if data is Dictionary:
+		for key_v in (data as Dictionary).keys():
+			var key: String = _sanitize_log_key(str(key_v))
+			if key.is_empty():
+				continue
+			var val_txt: String = ""
+			if _is_secret_log_key(key):
+				val_txt = "***"
+			else:
+				val_txt = _format_log_data_value((data as Dictionary)[key_v])
+			parts.append("%s=%s" % [key, val_txt])
+	var line: String = "[%s] [%s] %s" % [stamp, kind_tag, msg]
+	if not parts.is_empty():
+		line += " " + " ".join(parts)
+	if line.length() > AI_LOG_LINE_MAX:
+		line = line.substr(0, AI_LOG_LINE_MAX - 3).strip_edges() + "..."
+	return line
+
+
+func _sanitize_log_kind(kind: String) -> String:
+	var raw: String = kind.strip_edges().to_upper()
+	var out: String = ""
+	for i in range(raw.length()):
+		var ch: String = raw.substr(i, 1)
+		var c: int = ch.unicode_at(0)
+		if (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95:
+			out += ch
+		elif c == 32 or c == 45:
+			out += "_"
+		if out.length() >= 24:
+			break
+	return out if not out.is_empty() else "INFO"
+
+
+func _sanitize_log_key(key: String) -> String:
+	var raw: String = key.strip_edges().to_lower()
+	var out: String = ""
+	for i in range(raw.length()):
+		var ch: String = raw.substr(i, 1)
+		var c: int = ch.unicode_at(0)
+		if (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95:
+			out += ch
+	if out.length() > 32:
+		out = out.substr(0, 32)
+	return out
+
+
+func _is_secret_log_key(key: String) -> bool:
+	var low: String = key.to_lower()
+	if low == "key" or low == "api_key" or low == "authorization" or low == "auth":
+		return true
+	if low.find("token") != -1 or low.find("secret") != -1 or low.find("password") != -1:
+		return true
+	return low.ends_with("_key")
+
+
+func _format_log_data_value(v: Variant) -> String:
+	if v == null:
+		return "null"
+	if v is bool:
+		return "true" if (v as bool) else "false"
+	if v is int:
+		return str(v as int)
+	if v is float:
+		var f: float = v as float
+		if is_finite(f) and is_equal_approx(f, roundf(f)) and absf(f) < 1000000.0:
+			return str(int(roundf(f)))
+		return str(snappedf(f, 0.01))
+	if v is Vector3:
+		var p: Vector3 = v as Vector3
+		return "%s,%s,%s" % [str(snappedf(p.x, 0.01)), str(snappedf(p.y, 0.01)), str(snappedf(p.z, 0.01))]
+	if v is Array:
+		var items: PackedStringArray = PackedStringArray()
+		var arr: Array = v as Array
+		for i in range(arr.size()):
+			if i >= 12:
+				items.append("...")
+				break
+			items.append(_format_log_inline_value(arr[i]))
+		return "[" + ",".join(items) + "]"
+	if v is Dictionary:
+		# Nested dictionaries are summarized as key=value pairs; secret-like keys are masked.
+		var sub: PackedStringArray = PackedStringArray()
+		var d: Dictionary = v as Dictionary
+		var n: int = 0
+		for k_v in d.keys():
+			if n >= 8:
+				sub.append("...")
+				break
+			var ks: String = _sanitize_log_key(str(k_v))
+			if ks.is_empty():
+				continue
+			if _is_secret_log_key(ks):
+				sub.append("%s=***" % ks)
+			else:
+				sub.append("%s=%s" % [ks, _format_log_inline_value(d[k_v])])
+			n += 1
+		return "{" + ",".join(sub) + "}"
+	return _format_log_string_value(str(v), 180)
+
+
+func _format_log_inline_value(v: Variant) -> String:
+	if v is String or v is StringName:
+		return _format_log_string_value(str(v), 80).replace(" ", "_")
+	if v is Array or v is Dictionary:
+		return str(v).substr(0, 80)
+	return _format_log_data_value(v)
+
+
+func _format_log_string_value(raw: String, max_len: int) -> String:
+	var s: String = raw
+	if _looks_like_url(s.strip_edges()):
+		s = _sanitize_log_url(s)
+		if s.length() > max_len + 40:
+			s = s.substr(0, max_len + 37) + "..."
+	else:
+		s = _sanitize_log_text(s, max_len)
+	if s.is_empty():
+		return "\"\""
+	var needs_quote: bool = s.find(" ") != -1 or s.find("=") != -1 or s.find("\"") != -1
+	if needs_quote:
+		return "\"" + s.replace("\"", "'") + "\""
+	return s
+
+
+func _looks_like_url(s: String) -> bool:
+	var sep: int = s.find("://")
+	if sep <= 0:
+		return false
+	for i in range(sep):
+		var c: int = s.unicode_at(i)
+		var ok: bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46
+		if not ok:
+			return false
+	var c0: int = s.unicode_at(0)
+	return (c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122)
+
+
+## Single-line text: newlines collapsed, secrets/Bearer/query redacted, absolute URLs reduced to
+## scheme://host[:port]/path, clipped to `max_len` characters.
+func _sanitize_log_text(text: String, max_len: int = 240) -> String:
+	if text.is_empty():
+		return ""
+	var s: String = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+	while s.find("  ") != -1:
+		s = s.replace("  ", " ")
+	s = s.strip_edges()
+	s = _redact_secrets(s)
+	s = _replace_urls_sanitized(s)
+	s = _redact_bearer(s)
+	s = _redact_query_params(s)
+	if max_len > 0 and s.length() > max_len:
+		if max_len > 3:
+			s = s.substr(0, max_len - 3).strip_edges() + "..."
+		else:
+			s = s.substr(0, max_len)
+	return s
+
+
+## Reduce an absolute URL to `scheme://host[:port]/path` (drops userinfo, query and fragment).
+func _sanitize_log_url(raw: String) -> String:
+	var s: String = raw.strip_edges()
+	var sep: int = s.find("://")
+	if sep <= 0:
+		return _redact_secrets(s)
+	var scheme: String = s.substr(0, sep)
+	for i in range(scheme.length()):
+		var c: int = scheme.unicode_at(i)
+		var ok: bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46
+		if not ok:
+			return _redact_secrets(s)
+	var rest: String = s.substr(sep + 3)
+	var hash_i: int = rest.find("#")
+	if hash_i != -1:
+		rest = rest.substr(0, hash_i)
+	var query_i: int = rest.find("?")
+	if query_i != -1:
+		rest = rest.substr(0, query_i)
+	var slash_i: int = rest.find("/")
+	var authority: String = rest if slash_i == -1 else rest.substr(0, slash_i)
+	var path: String = "" if slash_i == -1 else rest.substr(slash_i)
+	var space_i: int = authority.find(" ")
+	if space_i != -1:
+		path = authority.substr(space_i) + path
+		authority = authority.substr(0, space_i)
+	var at_i: int = authority.rfind("@")
+	if at_i != -1:
+		authority = authority.substr(at_i + 1)
+	authority = _redact_secrets(authority)
+	path = _redact_secrets(path)
+	return (scheme.to_lower() + "://" + authority + path).strip_edges()
+
+
+func _redact_secrets(text: String) -> String:
+	var s: String = text
+	if not (_settings is Dictionary):
+		return s
+	for key in ["llm_api_key", "cloudflare_api_token", "tts_api_key"]:
+		var secret: String = _as_string((_settings as Dictionary).get(key, "")).strip_edges()
+		if secret.is_empty():
+			continue
+		s = s.replace(secret, "***")
+		# Also catch URL-encoded forms of the secret (query strings).
+		var enc: String = secret.uri_encode()
+		if enc != secret and not enc.is_empty():
+			s = s.replace(enc, "***")
+	# Cloudflare account ids are not API secrets, but they appear inside endpoint URLs; mask
+	# them too so account-bearing paths (LLM/TTS/Whisper URLs) never land in the log.
+	var acct: String = _as_string((_settings as Dictionary).get("cloudflare_account_id", "")).strip_edges()
+	if acct.length() >= 6:
+		s = s.replace(acct, "<acct>")
+	return s
+
+
+func _replace_urls_sanitized(text: String) -> String:
+	var re: RegEx = RegEx.new()
+	if re.compile("[A-Za-z][A-Za-z0-9+.\\-]*://[^\\s\"'<>]+") != OK:
+		return text
+	var matches: Array = re.search_all(text)
+	if matches.is_empty():
+		return text
+	var out: String = ""
+	var last: int = 0
+	var punct: String = ".,;:!?)]}"
+	for m_v in matches:
+		var m: RegExMatch = m_v as RegExMatch
+		out += text.substr(last, m.get_start() - last)
+		var token: String = m.get_string()
+		var tail: String = ""
+		while token.length() > 0 and punct.find(token.substr(token.length() - 1)) != -1:
+			tail = token.substr(token.length() - 1) + tail
+			token = token.substr(0, token.length() - 1)
+		out += _sanitize_log_url(token) + tail
+		last = m.get_end()
+	out += text.substr(last)
+	return out
+
+
+func _redact_bearer(text: String) -> String:
+	var re: RegEx = RegEx.new()
+	if re.compile("(?i)\\bBearer\\s+[^\\s,;\"'<>]+") != OK:
+		return text
+	var matches: Array = re.search_all(text)
+	if matches.is_empty():
+		return text
+	var out: String = ""
+	var last: int = 0
+	for m_v in matches:
+		var m: RegExMatch = m_v as RegExMatch
+		out += text.substr(last, m.get_start() - last)
+		out += "Bearer ***"
+		last = m.get_end()
+	out += text.substr(last)
+	# Authorization header without Bearer (e.g. "Authorization: token ...").
+	var re2: RegEx = RegEx.new()
+	if re2.compile("(?i)\\b(?:Proxy-)?Authorization\\s*[:=]\\s*[^\\s,;\"']+") == OK:
+		var matches2: Array = re2.search_all(out)
+		if not matches2.is_empty():
+			var out2: String = ""
+			var last2: int = 0
+			for m2_v in matches2:
+				var m2: RegExMatch = m2_v as RegExMatch
+				out2 += out.substr(last2, m2.get_start() - last2)
+				out2 += "Authorization=***"
+				last2 = m2.get_end()
+			out2 += out.substr(last2)
+			out = out2
+	return out
+
+
+func _redact_query_params(text: String) -> String:
+	var re: RegEx = RegEx.new()
+	if re.compile("(?i)([?&](?:key|api_key|apikey|api-key|token|access_token|auth|password|passwd|secret|sig|signature)=)[^&\\s\"'<>]+") != OK:
+		return text
+	var matches: Array = re.search_all(text)
+	if matches.is_empty():
+		return text
+	var out: String = ""
+	var last: int = 0
+	for m_v in matches:
+		var m: RegExMatch = m_v as RegExMatch
+		out += text.substr(last, m.get_start() - last)
+		out += m.get_string(1) + "***"
+		last = m.get_end()
+	out += text.substr(last)
+	return out
+
+
+func _append_ai_log_line(line: String) -> void:
+	if line.is_empty():
+		return
+	if FileAccess.file_exists(AI_LOG_PATH):
+		var f: FileAccess = FileAccess.open(AI_LOG_PATH, FileAccess.READ_WRITE)
+		if f == null:
+			return
+		f.seek_end()
+		f.store_string(line + "\n")
+		f.close()
+		return
+	var f2: FileAccess = FileAccess.open(AI_LOG_PATH, FileAccess.WRITE)
+	if f2 == null:
+		return
+	f2.store_string(line + "\n")
+	f2.close()
+
+
+## At startup: if user://ai_director_log.txt exceeds AI_LOG_MAX_BYTES, rotate the previous file
+## to `.old` and keep only the newest half (starting on a line boundary).
+func _trim_ai_log_file() -> void:
+	if not FileAccess.file_exists(AI_LOG_PATH):
+		return
+	var rf: FileAccess = FileAccess.open(AI_LOG_PATH, FileAccess.READ)
+	if rf == null:
+		return
+	var size: int = rf.get_length()
+	if size <= AI_LOG_MAX_BYTES:
+		rf.close()
+		return
+	var keep: int = AI_LOG_MAX_BYTES / 2
+	rf.seek(size - keep)
+	var tail: String = rf.get_buffer(keep).get_string_from_utf8()
+	rf.close()
+	var nl: int = tail.find("\n")
+	if nl != -1 and nl < tail.length() - 1:
+		tail = tail.substr(nl + 1)
+	var dir: DirAccess = DirAccess.open("user://")
+	if dir != null:
+		if dir.file_exists("ai_director_log.txt.old"):
+			dir.remove("ai_director_log.txt.old")
+		dir.rename("ai_director_log.txt", "ai_director_log.txt.old")
+	var wf: FileAccess = FileAccess.open(AI_LOG_PATH, FileAccess.WRITE)
+	if wf != null:
+		wf.store_string(tail)
+		wf.close()
+
+
+## Throttled (max once per second) busy-skip log shared by timer/request paths.
+func _log_busy_skip(trigger: String, active_count: int) -> void:
+	var now: int = Time.get_ticks_msec()
+	if now - _last_busy_log_msec < 1000:
+		return
+	_last_busy_log_msec = now
+	log_ai_event("skip", "director busy; trigger ignored", {"reason": "director_busy", "trigger": trigger, "active_mimics": active_count})
+
+
+func _mimic_debug_names() -> Array:
+	var names: Array = []
+	for m_v in _active_mimics():
+		if m_v is Node:
+			names.append(str((m_v as Node).name))
+		if names.size() >= 8:
+			break
+	return names
+
+
+## Effective TTS endpoint for diagnostics, with any account id replaced by `<acct>` and any
+## credentials/query removed. Never contains secret values.
+func _tts_log_endpoint(provider: String, snapshot: Dictionary) -> String:
+	var prov: String = provider.strip_edges().to_lower()
+	if prov == "cloudflare":
+		# Mirrors VoiceCloneProvider.cloudflare_tts_url(): non-@cf/ models use the Aura-2 default.
+		var model: String = _as_string(snapshot.get("tts_model", "")).strip_edges()
+		if not model.begins_with("@cf/"):
+			model = TTS_DEFAULT_CLOUDFLARE_MODEL
+		return _sanitize_log_url("https://api.cloudflare.com/client/v4/accounts/<acct>/ai/run/" + model)
+	var base: String = _as_string(snapshot.get("tts_url", "")).strip_edges()
+	if base.is_empty():
+		return ""
+	while base.ends_with("/"):
+		base = base.substr(0, base.length() - 1)
+	var suffix: String = "/audio/speech" if prov == "openai" else "/synthesize"
+	var full: String = base if base.ends_with(suffix) else base + suffix
+	return _sanitize_log_url(full)
+
+
+## Whisper endpoint for diagnostics: host+path only, account id replaced by `<acct>`.
+func _whisper_log_endpoint(snapshot: Dictionary) -> String:
+	var origin: String = "https://api.cloudflare.com"
+	var override_url: String = _as_string(snapshot.get("cloudflare_test_url", ""))
+	if not override_url.is_empty():
+		var loop_origin: String = WhisperClient._loopback_origin(override_url)
+		if not loop_origin.is_empty():
+			origin = loop_origin
+	return _sanitize_log_url(origin + "/client/v4/accounts/<acct>/ai/run/@cf/openai/whisper-large-v3-turbo")
+
+
+# ===========================================================================
 # Host-only transcription queue (serial, max 2 in flight, one retry on HTTP errors)
 # ===========================================================================
 
@@ -328,29 +858,40 @@ static func _clamp_float(v: Variant, fallback: float, min_v: float, max_v: float
 ## clips are transcribed concurrently. Not configured → finishes gracefully with ok=false.
 func queue_transcription(clip_id: String) -> void:
 	if not _is_host():
+		log_ai_event("whisper_queue", "clip not queued", {"clip_id": clip_id, "result": "not_host"})
 		return
 	if clip_id.is_empty() or clip_id.length() > 64:
+		log_ai_event("whisper_queue", "clip not queued", {"clip_id": clip_id, "result": "invalid_clip_id"})
 		return
 	if _transcribe_enqueued.has(clip_id) or _transcribe_inflight.has(clip_id):
+		log_ai_event("whisper_queue", "clip already queued or in flight", {"clip_id": clip_id, "result": "duplicate"})
 		return
 	var vp: Node = _voice_pool()
 	if vp == null or not vp.has_method("get_clip_meta"):
+		log_ai_event("whisper_queue", "clip not queued", {"clip_id": clip_id, "result": "no_voicepool"})
 		return
 	var meta_v: Variant = vp.call("get_clip_meta", clip_id)
 	if not (meta_v is Dictionary) or (meta_v as Dictionary).is_empty():
+		log_ai_event("whisper_queue", "clip not queued", {"clip_id": clip_id, "result": "no_meta"})
 		return
 	var meta: Dictionary = meta_v as Dictionary
 	if bool(meta.get("transcribed", false)):
 		# Already transcribed: notify listeners (and release any pending live event) without
 		# spending another API call.
+		log_ai_event("whisper_queue", "clip already transcribed; reusing text", {"clip_id": clip_id, "result": "already_transcribed", "text_len": _as_string(meta.get("text", "")).length()})
 		_finish_transcription(clip_id, true, _as_string(meta.get("text", "")), _as_array(meta.get("segments", [])), "")
 		return
 	if not _whisper_available():
 		# Whisper disabled / not configured: degrade gracefully without any network call.
+		var w_enabled: bool = bool(_settings.get("whisper_enabled", true))
+		var w_configured: bool = is_whisper_configured()
+		log_ai_event("whisper_queue", "clip not queued", {"clip_id": clip_id, "result": "not_configured", "whisper_enabled": w_enabled, "whisper_configured": w_configured})
+		log_ai_event("whisper_not_configured", "whisper disabled or missing Cloudflare credentials", {"clip_id": clip_id, "reason": "disabled" if not w_enabled else "not_configured"})
 		call_deferred("_finish_transcription", clip_id, false, "", [], "not_configured")
 		return
 	_transcribe_enqueued[clip_id] = true
 	_transcribe_queue.append(clip_id)
+	log_ai_event("whisper_queue", "clip queued", {"clip_id": clip_id, "result": "queued", "queue_len": _transcribe_queue.size(), "inflight": _transcribe_inflight.size()})
 	_pump_transcription_queue()
 
 
@@ -379,50 +920,65 @@ func _run_transcription(clip_id: String) -> void:
 		if bytes_v is PackedByteArray:
 			wav = bytes_v as PackedByteArray
 	if wav.is_empty():
+		log_ai_event("whisper_call", "transcription skipped", {"clip_id": clip_id, "bytes": 0, "result": "audio_missing"})
 		_finish_transcription(clip_id, false, "", [], "audio_missing")
 		return
 	if not _is_host():
+		log_ai_event("whisper_call", "transcription skipped", {"clip_id": clip_id, "bytes": wav.size(), "result": "not_host"})
 		_finish_transcription(clip_id, false, "", [], "not_host")
 		return
 	var snapshot: Dictionary = get_settings()
 	if not whisper_test_url_override.is_empty():
 		snapshot["cloudflare_test_url"] = whisper_test_url_override
+	var w_endpoint: String = _whisper_log_endpoint(snapshot)
+	log_ai_event("whisper_call", "requesting transcription", {"clip_id": clip_id, "bytes": wav.size(), "endpoint": w_endpoint})
+	var w_t0: int = Time.get_ticks_msec()
 	var res: Dictionary = await WhisperClient.transcribe(wav, snapshot)
+	var w_elapsed: int = Time.get_ticks_msec() - w_t0
 	if not _is_host():
+		log_ai_event("whisper_result", "transcription ignored (no longer host)", {"clip_id": clip_id, "ok": false, "elapsed_ms": w_elapsed, "error": "not_host"})
 		_finish_transcription(clip_id, false, "", [], "not_host")
 		return
 	if bool(res.get("ok", false)):
 		var text: String = _as_string(res.get("text", ""))
 		var segs: Array = _as_array(res.get("segments", []))
+		log_ai_event("whisper_result", "transcription ok", {"clip_id": clip_id, "ok": true, "elapsed_ms": w_elapsed, "text_len": text.length(), "segments": segs.size(), "preview": _clip_text(text, 120)})
 		var vp2: Node = _voice_pool()
 		if vp2 != null and vp2.has_method("apply_transcript"):
 			vp2.call("apply_transcript", clip_id, text, segs)
 		_finish_transcription(clip_id, true, text, segs, "")
 		return
 	var err: String = _as_string(res.get("error", "unknown error"))
+	_diag_last_whisper_error = err
 	var retries: int = int(_transcribe_retries.get(clip_id, 0))
 	if retries < WHISPER_RETRY_LIMIT and _is_transient_error(err):
 		# Retry once on HTTP / network errors, then give up gracefully.
 		_transcribe_retries[clip_id] = retries + 1
 		_transcribe_inflight.erase(clip_id)
+		log_ai_event("whisper_result", "transcription failed; retry scheduled", {"clip_id": clip_id, "ok": false, "elapsed_ms": w_elapsed, "error": err, "retry": retries + 1})
 		var tree: SceneTree = get_tree()
 		if tree != null:
 			await tree.create_timer(TRANSCRIBE_RETRY_DELAY_SEC).timeout
 		if not _is_host() or not _transcribe_enqueued.has(clip_id):
+			log_ai_event("whisper_retry", "retry aborted", {"clip_id": clip_id, "reason": "not_host" if not _is_host() else "dropped"})
 			_finish_transcription(clip_id, false, "", [], err)
 			return
+		log_ai_event("whisper_retry", "clip requeued", {"clip_id": clip_id, "attempt": retries + 1, "delay_sec": TRANSCRIBE_RETRY_DELAY_SEC})
 		_transcribe_queue.append(clip_id)
 		_pump_transcription_queue()
 		return
+	log_ai_event("whisper_result", "transcription failed", {"clip_id": clip_id, "ok": false, "elapsed_ms": w_elapsed, "error": err, "retries": retries})
 	if err != "not_host":
 		transcription_failed.emit(clip_id, err)
 	_finish_transcription(clip_id, false, "", [], err)
 
 
-func _finish_transcription(clip_id: String, ok: bool, text: String, segments: Array, _error: String) -> void:
+func _finish_transcription(clip_id: String, ok: bool, text: String, segments: Array, error_text: String) -> void:
 	_transcribe_inflight.erase(clip_id)
 	_transcribe_enqueued.erase(clip_id)
 	_transcribe_retries.erase(clip_id)
+	var w_live_pending: bool = _live_pending.has(clip_id)
+	log_ai_event("whisper_finish", "transcription finished", {"clip_id": clip_id, "ok": ok, "error": error_text, "text_len": text.length(), "segments": segments.size(), "preview": _clip_text(text, 120), "live_pending": w_live_pending})
 	transcription_done.emit(clip_id, ok)
 	if _live_pending.has(clip_id):
 		var pending_v: Variant = _live_pending[clip_id]
@@ -468,17 +1024,24 @@ func ingest_live_snippet(clip: Dictionary, _wav_bytes: PackedByteArray, meta: Di
 	if not _is_host():
 		return
 	if not (clip is Dictionary) or not (meta is Dictionary):
+		log_ai_event("live_gate", "clip ignored", {"reason": "invalid_payload"})
 		return
 	var clip_id: String = _as_string(clip.get("clip_id", ""))
 	if clip_id.is_empty() or clip_id.length() > 64:
+		log_ai_event("live_gate", "clip ignored", {"clip_id": clip_id, "reason": "invalid_clip_id"})
 		return
 	if _live_pending.has(clip_id) or _transcribe_enqueued.has(clip_id):
+		log_ai_event("live_gate", "clip already pending", {"clip_id": clip_id, "result": "duplicate"})
 		return
+	var radio_flag: bool = bool(meta.get("radio", false))
 	if not _is_live_gated(meta):
 		# Silently defer: no live response, transcribed later in the Airlock harvest batch.
-		if not _deferred_harvest.has(clip_id):
+		var added: bool = not _deferred_harvest.has(clip_id)
+		if added:
 			_deferred_harvest.append(clip_id)
+		log_ai_event("live_gate", "clip deferred to airlock harvest", {"clip_id": clip_id, "gated": false, "radio": radio_flag, "active_mimics": _active_mimics().size(), "deferred_total": _deferred_harvest.size()})
 		return
+	log_ai_event("live_gate", "clip gated for live transcription", {"clip_id": clip_id, "gated": true, "radio": radio_flag, "active_mimics": _active_mimics().size()})
 	_live_pending[clip_id] = {"clip": clip.duplicate(true), "meta": meta.duplicate(true)}
 	if not _whisper_available():
 		_deferred_live_empty(clip_id)
@@ -539,6 +1102,8 @@ func _is_live_gated(meta: Dictionary) -> bool:
 func on_airlock_harvest() -> void:
 	if not _is_host():
 		return
+	var h_pending: int = _deferred_harvest.size()
+	var h_enq_before: int = _transcribe_enqueued.size()
 	var pending_ids: Array = _deferred_harvest.duplicate()
 	_deferred_harvest.clear()
 	for cid_v in pending_ids:
@@ -548,9 +1113,11 @@ func on_airlock_harvest() -> void:
 		queue_transcription(cid)
 	var vp: Node = _voice_pool()
 	if vp == null or not vp.has_method("get_all_clips"):
+		log_ai_event("airlock_harvest", "harvest batch done", {"pending": h_pending, "queued": _transcribe_enqueued.size() - h_enq_before, "scanned": 0, "reason": "no_voicepool"})
 		return
 	var clips_v: Variant = vp.call("get_all_clips")
 	if not (clips_v is Array):
+		log_ai_event("airlock_harvest", "harvest batch done", {"pending": h_pending, "queued": _transcribe_enqueued.size() - h_enq_before, "scanned": 0, "reason": "no_clips"})
 		return
 	var scanned: int = 0
 	for clip_v in (clips_v as Array):
@@ -569,6 +1136,7 @@ func on_airlock_harvest() -> void:
 			continue
 		scanned += 1
 		queue_transcription(cid2)
+	log_ai_event("airlock_harvest", "harvest batch done", {"pending": h_pending, "queued": _transcribe_enqueued.size() - h_enq_before, "scanned": scanned})
 
 
 # ===========================================================================
@@ -598,6 +1166,18 @@ func _process(delta: float) -> void:
 		_was_in_facility = true
 		_timer_accum = 0.0
 		_recent_speech.clear()
+		var fe_floor: int = 1
+		var fd_v: Variant = gs.get("floor_depth")
+		if fd_v is int or fd_v is float:
+			fe_floor = int(fd_v)
+		var fe_data: Dictionary = {
+			"phase": _as_string(phase_v, ""), "run_active": true, "floor": fe_floor,
+			"interval_sec": _director_interval(), "active_mimics": _active_mimics().size(),
+		}
+		var fe_cfg: Dictionary = _config_summary()
+		for k_v in fe_cfg.keys():
+			fe_data[k_v] = fe_cfg[k_v]
+		log_ai_event("floor_enter", "entered facility floor", fe_data)
 	if not _loaded:
 		get_settings()
 	if not bool(_settings.get("director_enabled", true)):
@@ -608,6 +1188,7 @@ func _process(delta: float) -> void:
 		return
 	_timer_accum = 0.0
 	if _director_busy:
+		_log_busy_skip("timer", _active_mimics().size())
 		return
 	request_director_action("timer", {})
 
@@ -615,18 +1196,29 @@ func _process(delta: float) -> void:
 ## Host-only. Trigger the director loop (one decision at a time; overlapping triggers ignored).
 func request_director_action(trigger: String = "timer", context: Dictionary = {}) -> void:
 	if not _is_host():
+		log_ai_event("skip", "director request ignored", {"reason": "not_host", "trigger": trigger})
 		return
 	if _director_busy:
+		_log_busy_skip(trigger, _active_mimics().size())
 		return
 	if not _loaded:
 		get_settings()
 	if not bool(_settings.get("director_enabled", true)):
+		log_ai_event("skip", "director request ignored", {"reason": "director_disabled", "trigger": trigger, "active_mimics": _active_mimics().size()})
 		return
 	_director_busy = true
 	_timer_accum = 0.0
 	var ctx: Dictionary = {}
 	if context is Dictionary:
 		ctx = context.duplicate(true)
+	var trig_data: Dictionary = {"trigger": trigger, "active_mimics": _active_mimics().size(), "mimic_names": _mimic_debug_names()}
+	if ctx.has("text"):
+		trig_data["speech_len"] = _as_string(ctx.get("text", "")).length()
+		trig_data["radio"] = bool(ctx.get("radio", false))
+		var trig_cid: String = _as_string(ctx.get("clip_id", ""))
+		if not trig_cid.is_empty():
+			trig_data["clip_id"] = trig_cid
+	log_ai_event("trigger", "director action requested", trig_data)
 	_run_director_action(trigger, ctx)  # async; resets _director_busy on every exit path
 
 
@@ -647,13 +1239,16 @@ func _handle_live_speech(text: String, clip: Dictionary, meta: Dictionary) -> vo
 		while _recent_speech.size() > MAX_RECENT_SPEECH:
 			_recent_speech.pop_front()
 	var cid: String = _as_string(clip.get("clip_id", ""))
+	log_ai_event("live_speech", "speech reached director", {"text_len": clean.length(), "radio": bool(meta.get("radio", false)), "speaker": _as_string(meta.get("speaker_name", "")), "clip_id": cid, "active_mimics": _active_mimics().size()})
 	if not cid.is_empty():
 		_deferred_harvest.erase(cid)
 	if not _loaded:
 		get_settings()
 	if not bool(_settings.get("director_enabled", true)):
+		log_ai_event("skip", "live speech ignored", {"reason": "director_disabled", "trigger": "live_speech", "text_len": clean.length()})
 		return
 	if _active_mimics().is_empty():
+		log_ai_event("skip", "live speech ignored", {"reason": "no_active_mimics", "trigger": "live_speech", "text_len": clean.length()})
 		return
 	var context: Dictionary = {
 		"text": clean,
@@ -670,35 +1265,69 @@ func _handle_live_speech(text: String, clip: Dictionary, meta: Dictionary) -> vo
 
 func _run_director_action(trigger: String, context: Dictionary) -> void:
 	var final_action: Dictionary = await _decide_director_action(trigger, context)
-	if not _is_host() or final_action.is_empty():
+	if not _is_host():
+		_diag_last_delivery = "fail:not_host"
+		log_ai_event("deliver_fail", "action dropped; no longer host", {"reason": "not_host", "trigger": trigger})
+		_director_busy = false
+		return
+	if final_action.is_empty():
+		_diag_last_delivery = "fail:no_action"
+		log_ai_event("deliver_fail", "no action decided", {"reason": "empty_action", "trigger": trigger})
 		_director_busy = false
 		return
 	if _as_string(final_action.get("type", "")) == "silent":
+		_diag_last_delivery = "silent"
+		log_ai_event("deliver_skip", "silent action; nothing delivered", {"trigger": trigger, "type": "silent"})
 		_director_busy = false
 		return
 	var voice_uuid: String = _as_string(final_action.get("voice_uuid", ""))
 	var line: String = _as_string(final_action.get("line", ""))
+	var act_type: String = _as_string(final_action.get("type", "speak"))
+	var act_peer: int = int(_as_number(final_action.get("target_peer", 0), 0.0))
+	var act_mode: String = _as_string(final_action.get("mode", "proximity"))
+	log_ai_event("deliver_start", "delivering director action", {"trigger": trigger, "type": act_type, "target_peer": act_peer, "mode": act_mode, "line": line, "voice_uuid": voice_uuid})
 	var voice_res: Dictionary = await _voice_line(line, voice_uuid)
 	if not _is_host():
+		_diag_last_delivery = "fail:not_host"
+		log_ai_event("deliver_fail", "voice resolution aborted; no longer host", {"reason": "not_host", "trigger": trigger})
 		_director_busy = false
 		return
 	var clip_id: String = _as_string(voice_res.get("clip_id", ""))
-	if bool(voice_res.get("generated", false)) and not clip_id.is_empty():
+	var clip_txt: String = clip_id if not clip_id.is_empty() else "<none>"
+	var segs_n: int = 0
+	var segs_v: Variant = voice_res.get("segments", [])
+	if segs_v is Array:
+		segs_n = (segs_v as Array).size()
+	var voice_audio: bool = bool(voice_res.get("audio", false))
+	var voice_generated: bool = bool(voice_res.get("generated", false))
+	log_ai_event("deliver_voice", "voice line resolved", {"trigger": trigger, "clip_id": clip_txt, "generated": voice_generated, "audio": voice_audio, "segments": segs_n})
+	if not voice_audio:
+		log_ai_event("no_audio", "action has no voice audio; delivered voice-less", {"trigger": trigger, "voice_uuid": voice_uuid, "clip_id": clip_txt, "generated": voice_generated})
+	if voice_generated and not clip_id.is_empty():
 		# Give VoicePool's download RPCs a moment to reach clients before the Mimic speaks.
 		var tree: SceneTree = get_tree()
 		if tree != null:
 			await tree.create_timer(VOICE_DOWNLOAD_GRACE_SEC).timeout
 		if not _is_host():
+			_diag_last_delivery = "fail:not_host"
+			log_ai_event("deliver_fail", "delivery aborted after download grace; no longer host", {"reason": "not_host", "trigger": trigger})
 			_director_busy = false
 			return
 	var mimic: Node = _pick_mimic_for_action(final_action)
 	if mimic == null:
+		_diag_last_delivery = "fail:no_mimic"
+		log_ai_event("deliver_fail", "no mimic available", {"reason": "no_mimic", "trigger": trigger, "type": act_type, "active_mimics": _active_mimics().size()})
 		_director_busy = false
 		return
+	var pick_dist: String = "n/a"
+	var pick_target_node: Node = _player_node(act_peer)
+	if pick_target_node != null and pick_target_node is Node3D and mimic is Node3D:
+		pick_dist = str(snappedf(_node_position(mimic).distance_to(_node_position(pick_target_node)), 0.01))
+	log_ai_event("mimic_pick", "mimic selected", {"node": mimic.name, "target": act_peer, "mode": act_mode, "distance": pick_dist, "radio_hijack": _mimic_radio_flag(mimic)})
 	var out: Dictionary = {
-		"type": _as_string(final_action.get("type", "speak")),
-		"target_peer": int(_as_number(final_action.get("target_peer", 0), 0.0)),
-		"mode": _as_string(final_action.get("mode", "proximity")),
+		"type": act_type,
+		"target_peer": act_peer,
+		"mode": act_mode,
 		"line": line,
 		"voice_uuid": voice_uuid,
 		"duration": _as_number(final_action.get("duration", 3.5), 3.5),
@@ -706,52 +1335,122 @@ func _run_director_action(trigger: String, context: Dictionary) -> void:
 		"display_name": _as_string(final_action.get("display_name", "")),
 	}
 	_last_action = out.duplicate(true)
-	if mimic.has_method("receive_director_action"):
-		mimic.call("receive_director_action", out.duplicate(true))
+	if not mimic.has_method("receive_director_action"):
+		_diag_last_delivery = "fail:method_missing"
+		log_ai_event("deliver_fail", "mimic lacks receive_director_action", {"reason": "method_missing", "node": mimic.name, "trigger": trigger})
+		_director_busy = false
+		return
+	mimic.call("receive_director_action", out.duplicate(true))
+	_diag_last_delivery = "ok:%s" % act_type
+	log_ai_event("deliver_ok", "director action delivered to mimic", {"trigger": trigger, "node": mimic.name, "type": act_type, "mode": act_mode, "target_peer": act_peer, "line": line, "clip_id": clip_txt})
 	director_action.emit(out.duplicate(true))
 	_director_busy = false
 
 
 func _decide_director_action(trigger: String, context: Dictionary) -> Dictionary:
+	if not _loaded:
+		get_settings()
+	var llm_enabled: bool = bool(_settings.get("llm_enabled", true))
+	var llm_configured: bool = is_llm_configured()
+	var mimics_n: int = _active_mimics().size()
 	var state: Dictionary = _build_director_state()
+	log_ai_event("decide", "evaluating director action", {"trigger": trigger, "llm_enabled": llm_enabled, "llm_configured": llm_configured, "active_mimics": mimics_n})
 	if state.is_empty():
+		var no_state_reason: String = "no_active_mimics" if mimics_n == 0 else "no_state"
+		_diag_last_delivery = "skip:%s" % no_state_reason
+		log_ai_event("skip", "no director state", {"reason": no_state_reason, "trigger": trigger, "active_mimics": mimics_n})
 		return {}
 	var action: Dictionary = {}
-	if bool(_settings.get("llm_enabled", true)) and is_llm_configured():
+	var action_source: String = "heuristic"
+	if llm_enabled and llm_configured:
 		var llm_action: Dictionary = await _ask_llm(state, trigger, context)
 		if not _is_host():
+			log_ai_event("skip", "llm decision dropped; no longer host", {"reason": "not_host", "trigger": trigger})
 			return {}
 		if not llm_action.is_empty():
 			action = llm_action
+			action_source = "llm"
+		else:
+			log_ai_event("llm_fallback", "llm gave no usable action; using heuristic", {"trigger": trigger})
+	else:
+		log_ai_event("heuristic", "llm skipped; using heuristic", {"reason": "llm_disabled" if not llm_enabled else "llm_not_configured", "trigger": trigger})
 	if action.is_empty():
+		action_source = "heuristic"
 		action = _heuristic_action(state, trigger, context)
 	if action.is_empty():
+		_diag_last_delivery = "skip:empty_action"
+		log_ai_event("skip", "no action available", {"reason": "empty_action", "source": action_source, "trigger": trigger})
 		return {}
 	if _as_string(action.get("type", "")) == "silent":
+		log_ai_event("action", "director chose silence", {"source": action_source, "trigger": trigger, "type": "silent"})
 		return {"type": "silent"}
 	var final_action: Dictionary = _finalize_action(action, state)
-	if final_action.is_empty():
-		# LLM action could not be validated against the current state: fall back to heuristic.
+	if final_action.is_empty() and action_source == "llm":
+		log_ai_event("llm_reject", "llm action failed finalize", {"reason": "finalize_failed", "trigger": trigger})
 		var fallback: Dictionary = _heuristic_action(state, trigger, context)
 		if not fallback.is_empty():
 			final_action = _finalize_action(fallback, state)
+			if not final_action.is_empty():
+				action_source = "heuristic"
+				log_ai_event("llm_fallback", "heuristic fallback after rejected llm action", {"trigger": trigger})
+	if final_action.is_empty():
+		_diag_last_delivery = "skip:finalize_failed"
+		log_ai_event("skip", "action failed validation", {"reason": "finalize_failed", "source": action_source, "trigger": trigger})
+		return {}
+	log_ai_event("action", "director action finalized", {
+		"source": action_source, "trigger": trigger,
+		"type": _as_string(final_action.get("type", "")),
+		"target_peer": int(_as_number(final_action.get("target_peer", 0), 0.0)),
+		"mode": _as_string(final_action.get("mode", "")),
+		"voice_uuid": _as_string(final_action.get("voice_uuid", "")),
+		"line": _as_string(final_action.get("line", "")),
+		"duration": _as_number(final_action.get("duration", 3.5), 3.5),
+	})
 	return final_action
 
 
 func _ask_llm(state: Dictionary, trigger: String, context: Dictionary) -> Dictionary:
 	if not _is_host():
+		log_ai_event("llm_result", "llm call skipped", {"ok": false, "error": "not_host", "trigger": trigger})
 		return {}
 	var snapshot: Dictionary = get_settings()
 	var messages: Array = _build_llm_messages(state, trigger, context)
+	var req_chars: int = 0
+	for m_v in messages:
+		if m_v is Dictionary:
+			req_chars += _as_string((m_v as Dictionary).get("content", "")).length()
+	var llm_model: String = _as_string(snapshot.get("llm_model", ""))
+	var llm_endpoint: String = _sanitize_log_url(_as_string(snapshot.get("llm_endpoint_url", "")))
+	if messages.is_empty():
+		log_ai_event("llm_reject", "no llm messages built", {"reason": "empty_messages", "trigger": trigger})
+		return {}
+	log_ai_event("llm_call", "requesting llm action", {"trigger": trigger, "model": llm_model, "endpoint": llm_endpoint, "messages": messages.size(), "request_chars": req_chars})
+	var llm_t0: int = Time.get_ticks_msec()
 	var res: Dictionary = await LLMClient.complete(snapshot, messages, 300)
+	var llm_elapsed: int = Time.get_ticks_msec() - llm_t0
 	if not _is_host():
+		log_ai_event("llm_result", "llm reply ignored (no longer host)", {"ok": false, "elapsed_ms": llm_elapsed, "error": "not_host"})
 		return {}
-	if not bool(res.get("ok", false)):
+	var res_ok: bool = bool(res.get("ok", false))
+	var content: String = _as_string(res.get("content", ""))
+	var err: String = _as_string(res.get("error", ""))
+	if not res_ok:
+		_diag_last_llm_error = err
+		log_ai_event("llm_result", "llm request failed", {"ok": false, "elapsed_ms": llm_elapsed, "error": err})
 		return {}
-	var parsed: Dictionary = _extract_json_object(_as_string(res.get("content", "")))
+	_diag_last_llm_error = ""
+	log_ai_event("llm_result", "llm replied", {"ok": true, "elapsed_ms": llm_elapsed, "response_chars": content.length(), "preview": _clip_text(content, 140)})
+	var parsed: Dictionary = _extract_json_object(content)
 	if parsed.is_empty():
+		log_ai_event("llm_reject", "llm reply contained no json object", {"reason": "no_json", "trigger": trigger, "preview": _clip_text(content, 100)})
 		return {}
-	return _validate_llm_action(parsed, trigger)
+	var validated: Dictionary = _validate_llm_action(parsed, trigger)
+	if validated.is_empty():
+		log_ai_event("llm_reject", "llm action failed validation", {"reason": "invalid_action", "trigger": trigger, "preview": _clip_text(content, 100)})
+		return {}
+	if _as_string(validated.get("type", "")) == "silent":
+		log_ai_event("llm_result", "llm chose silent", {"ok": true, "trigger": trigger, "type": "silent"})
+	return validated
 
 
 func _build_llm_messages(state: Dictionary, trigger: String, context: Dictionary) -> Array:
@@ -1333,12 +2032,16 @@ func _pick_mimic_for_action(action: Dictionary) -> Node:
 func _voice_line(line: String, voice_uuid: String) -> Dictionary:
 	var no_audio: Dictionary = {"clip_id": "", "generated": false, "audio": false, "segments": []}
 	if not _is_host():
+		log_ai_event("voice_skip", "voice line skipped", {"reason": "not_host"})
 		return no_audio
 	var clean_line: String = line.strip_edges()
 	var uuid: String = _sanitize_uuid(voice_uuid)
 	var vp: Node = _voice_pool()
 	if clean_line.is_empty() or uuid.is_empty() or vp == null:
+		var skip_reason: String = "empty_line" if clean_line.is_empty() else ("empty_voice_uuid" if uuid.is_empty() else "voicepool_missing")
+		log_ai_event("voice_skip", "voice line skipped", {"reason": skip_reason, "voice_uuid": uuid, "line_len": clean_line.length()})
 		return no_audio
+	var splice_reason: String = "no_cached_clips"
 
 	# 1. Splice cached clips from the voice pool.
 	if vp.has_method("get_decoded_clips_for_uuid"):
@@ -1350,6 +2053,7 @@ func _voice_line(line: String, voice_uuid: String) -> Dictionary:
 			var comp: Dictionary = AudioSplicer.compose(clean_line, decoded)
 			var full_id: String = _as_string(comp.get("full_clip_id", ""))
 			if bool(comp.get("ok", false)) and not full_id.is_empty():
+				log_ai_event("splice_hit", "cached splice covers the whole line", {"clip_id": full_id, "voice_uuid": uuid, "decoded_clips": decoded.size()})
 				return {"clip_id": full_id, "generated": false, "audio": true, "segments": []}
 			var comp_samples: PackedFloat32Array = PackedFloat32Array()
 			var cs_v: Variant = comp.get("samples", null)
@@ -1366,30 +2070,91 @@ func _voice_line(line: String, voice_uuid: String) -> Dictionary:
 				if clip_v is Dictionary and not (clip_v as Dictionary).is_empty():
 					var spliced_cid: String = _as_string((clip_v as Dictionary).get("clip_id", ""))
 					if not spliced_cid.is_empty():
+						log_ai_event("splice_generated", "partial splice generated clip", {"clip_id": spliced_cid, "coverage": snappedf(coverage, 0.01), "duration_sec": snappedf(dur_splice, 0.01), "decoded_clips": decoded.size()})
 						return {"clip_id": spliced_cid, "generated": true, "audio": true, "segments": synth}
+					splice_reason = "add_clip_missing_id"
+					log_ai_event("splice_miss", "cached splice incomplete", {"reason": splice_reason, "coverage": snappedf(coverage, 0.01)})
+				else:
+					splice_reason = "add_clip_failed"
+					log_ai_event("splice_miss", "cached splice incomplete", {"reason": splice_reason, "coverage": snappedf(coverage, 0.01)})
+			elif not bool(comp.get("ok", false)):
+				splice_reason = "coverage_too_low" if coverage < 0.6 else "compose_failed"
+				log_ai_event("splice_miss", "cached splice incomplete", {"reason": splice_reason, "coverage": snappedf(coverage, 0.01), "decoded_clips": decoded.size()})
+			elif coverage < 0.6:
+				splice_reason = "coverage_too_low"
+				log_ai_event("splice_miss", "cached splice incomplete", {"reason": splice_reason, "coverage": snappedf(coverage, 0.01), "decoded_clips": decoded.size()})
+			elif comp_samples.is_empty():
+				splice_reason = "no_samples"
+				log_ai_event("splice_miss", "cached splice incomplete", {"reason": splice_reason, "coverage": snappedf(coverage, 0.01)})
+			else:
+				splice_reason = "add_clip_unavailable"
+				log_ai_event("splice_miss", "cached splice incomplete", {"reason": splice_reason, "coverage": snappedf(coverage, 0.01)})
+		else:
+			log_ai_event("splice_miss", "no cached clips for voice", {"reason": "no_cached_clips", "voice_uuid": uuid})
+	else:
+		log_ai_event("splice_miss", "voice pool lacks splice API", {"reason": "splice_api_missing", "voice_uuid": uuid})
 
 	# 2. Fall back to the TTS / voice-clone provider (host only).
 	if not _is_host():
+		log_ai_event("no_audio", "voice line aborted; no longer host", {"reason": "not_host_after_splice"})
 		return no_audio
 	var snapshot: Dictionary = get_settings()
 	var ref_path: String = _calibration_wav_path(uuid, vp)
+	var tts_provider: String = _as_string(snapshot.get("tts_provider", ""))
+	var tts_log_url: String = _tts_log_endpoint(tts_provider, snapshot)
+	var tts_call_data: Dictionary = {
+		"provider": tts_provider, "url": tts_log_url, "voice_uuid": uuid,
+		"line_len": clean_line.length(), "has_reference_audio": not ref_path.is_empty(),
+	}
+	if tts_provider == "cloudflare":
+		var cf_tts_model: String = _as_string(snapshot.get("tts_model", "")).strip_edges()
+		if not cf_tts_model.begins_with("@cf/"):
+			cf_tts_model = TTS_DEFAULT_CLOUDFLARE_MODEL
+		tts_call_data["model"] = cf_tts_model
+	log_ai_event("tts_call", "requesting tts voice", tts_call_data)
+	var tts_t0: int = Time.get_ticks_msec()
 	var tts_res: Dictionary = await VoiceCloneProvider.synthesize(snapshot, clean_line, uuid, ref_path)
+	var tts_elapsed: int = Time.get_ticks_msec() - tts_t0
 	if not _is_host():
+		log_ai_event("tts_result", "tts ignored (no longer host)", {"ok": false, "provider": tts_provider, "elapsed_ms": tts_elapsed, "error": "not_host"})
 		return no_audio
-	if bool(tts_res.get("ok", false)) and vp.has_method("host_add_generated_clip"):
-		var samples_v: Variant = tts_res.get("samples", null)
-		if samples_v is PackedFloat32Array and not (samples_v as PackedFloat32Array).is_empty():
-			var tts_samples: PackedFloat32Array = samples_v as PackedFloat32Array
-			var dur_tts: float = float(tts_samples.size()) / 16000.0
-			var synth2: Array = AudioSplicer.build_synthetic_segments(clean_line, dur_tts)
-			var clip_v2: Variant = vp.call("host_add_generated_clip", tts_samples, {
-				"uuid": uuid, "text": clean_line, "segments": synth2,
-				"source": "generated", "purpose": "generated", "transcribed": true,
-			})
-			if clip_v2 is Dictionary and not (clip_v2 as Dictionary).is_empty():
-				var tts_cid: String = _as_string((clip_v2 as Dictionary).get("clip_id", ""))
-				if not tts_cid.is_empty():
-					return {"clip_id": tts_cid, "generated": true, "audio": true, "segments": synth2}
+	var tts_ok: bool = bool(tts_res.get("ok", false))
+	var tts_err: String = _as_string(tts_res.get("error", ""))
+	var tts_samples_v: Variant = tts_res.get("samples", null)
+	var tts_sample_count: int = 0
+	if tts_samples_v is PackedFloat32Array:
+		tts_sample_count = (tts_samples_v as PackedFloat32Array).size()
+	var tts_sample_sec: float = float(tts_sample_count) / 16000.0
+	if not tts_ok:
+		_diag_last_tts_error = tts_err
+		log_ai_event("tts_result", "tts failed", {"ok": false, "provider": tts_provider, "elapsed_ms": tts_elapsed, "error": tts_err, "sample_sec": snappedf(tts_sample_sec, 0.01)})
+		log_ai_event("no_audio", "no voice audio available", {"reason": "splice_miss_tts_failed", "splice_reason": splice_reason, "tts_error": tts_err, "voice_uuid": uuid})
+		return no_audio
+	log_ai_event("tts_result", "tts ok", {"ok": true, "provider": tts_provider, "elapsed_ms": tts_elapsed, "sample_sec": snappedf(tts_sample_sec, 0.01)})
+	_diag_last_tts_error = ""
+	if tts_samples_v is PackedFloat32Array and not (tts_samples_v as PackedFloat32Array).is_empty() and vp.has_method("host_add_generated_clip"):
+		var tts_samples: PackedFloat32Array = tts_samples_v as PackedFloat32Array
+		var dur_tts: float = float(tts_samples.size()) / 16000.0
+		var synth2: Array = AudioSplicer.build_synthetic_segments(clean_line, dur_tts)
+		var clip_v2: Variant = vp.call("host_add_generated_clip", tts_samples, {
+			"uuid": uuid, "text": clean_line, "segments": synth2,
+			"source": "generated", "purpose": "generated", "transcribed": true,
+		})
+		if clip_v2 is Dictionary and not (clip_v2 as Dictionary).is_empty():
+			var tts_cid: String = _as_string((clip_v2 as Dictionary).get("clip_id", ""))
+			if not tts_cid.is_empty():
+				log_ai_event("voice_ready", "tts clip stored in voice pool", {"clip_id": tts_cid, "provider": tts_provider, "duration_sec": snappedf(dur_tts, 0.01), "segments": synth2.size()})
+				return {"clip_id": tts_cid, "generated": true, "audio": true, "segments": synth2}
+			log_ai_event("no_audio", "no voice audio available", {"reason": "tts_clip_id_missing", "provider": tts_provider, "voice_uuid": uuid})
+			return no_audio
+		log_ai_event("no_audio", "no voice audio available", {"reason": "tts_store_failed", "provider": tts_provider, "voice_uuid": uuid})
+		return no_audio
+	var no_audio_reason: String = "tts_no_samples"
+	if not (tts_samples_v is PackedFloat32Array) or (tts_samples_v as PackedFloat32Array).is_empty():
+		no_audio_reason = "tts_no_samples"
+	elif not vp.has_method("host_add_generated_clip"):
+		no_audio_reason = "voicepool_add_missing"
+	log_ai_event("no_audio", "no voice audio available", {"reason": no_audio_reason, "provider": tts_provider, "voice_uuid": uuid})
 	return no_audio
 
 

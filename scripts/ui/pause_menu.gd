@@ -24,7 +24,10 @@ const CONTROLS: Array = [
 	["G", "Drop selected item"],
 	["1 – 4", "Select hotbar slot"],
 	["V (hold)", "Radio push-to-talk (needs Walkie-Talkie)"],
-	["Esc", "Resume"],
+	["A / D · Wheel", "While dead: spectate previous / next living unit"],
+	["Mouse (dead)", "While dead: orbit the spectator camera"],
+	["V (hold, dead)", "Dead channel push-to-talk (only dead units hear you)"],
+	["Esc", "Resume / pause menu (settings)"],
 ]
 
 var _open: bool = false
@@ -41,6 +44,9 @@ var _frame: PanelContainer = null
 var _status_label: Label = null
 var _controls_button: Button = null
 var _controls_panel: PanelContainer = null
+var _settings_button: Button = null
+var _settings_panel: PanelContainer = null
+var _settings_menu: SettingsMenu = null
 var _resume_button: Button = null
 var _leave_button: Button = null
 var _confirm_label: Label = null
@@ -91,6 +97,17 @@ func is_leave_armed() -> bool:
 	return _leave_armed
 
 
+## True while the in-pause audio & input settings inset is expanded.
+func is_settings_open() -> bool:
+	return _open and _settings_panel != null and _settings_panel.visible
+
+
+## The embedded reusable audio/input SettingsMenu (close button hidden; toggled by SETTINGS).
+func get_settings_menu() -> SettingsMenu:
+	_ensure_built()
+	return _settings_menu
+
+
 func open_menu() -> void:
 	_ensure_built()
 	if _open:
@@ -99,6 +116,8 @@ func open_menu() -> void:
 	_leave_armed = false
 	_controls_panel.visible = false
 	_controls_button.text = "CONTROLS"
+	_settings_panel.visible = false
+	_settings_button.text = "SETTINGS"
 	_refresh_role()
 	_apply_button_kind(_leave_button, "default")
 	_set_confirm("", false)
@@ -303,19 +322,28 @@ func _ensure_built() -> void:
 
 	_resume_button = _make_button("RESUME", "primary", 14)
 	_resume_button.name = "ResumeButton"
+	_resume_button.custom_minimum_size = Vector2(126, 40)
 	_resume_button.tooltip_text = "Return to the game (Esc)."
 	_resume_button.pressed.connect(close_menu)
 	buttons.add_child(_resume_button)
 
 	_controls_button = _make_button("CONTROLS", "default", 14)
 	_controls_button.name = "ControlsButton"
+	_controls_button.custom_minimum_size = Vector2(132, 40)
 	_controls_button.tooltip_text = "Show or hide the control reference."
 	_controls_button.pressed.connect(_on_controls_pressed)
 	buttons.add_child(_controls_button)
 
+	_settings_button = _make_button("SETTINGS", "default", 14)
+	_settings_button.name = "SettingsButton"
+	_settings_button.custom_minimum_size = Vector2(132, 40)
+	_settings_button.tooltip_text = "Adjust sound levels, microphone gain and sensitivity, and mouse look."
+	_settings_button.pressed.connect(_on_settings_pressed)
+	buttons.add_child(_settings_button)
+
 	_leave_button = _make_button("LEAVE LOBBY", "default", 14)
 	_leave_button.name = "LeaveButton"
-	_leave_button.custom_minimum_size = Vector2(196, 40)
+	_leave_button.custom_minimum_size = Vector2(176, 40)
 	_leave_button.pressed.connect(_on_leave_pressed)
 	buttons.add_child(_leave_button)
 
@@ -345,6 +373,20 @@ func _ensure_built() -> void:
 		k.custom_minimum_size = Vector2(96, 0)
 		grid.add_child(k)
 		grid.add_child(_label(str(pair[1]), 13, Color(0.80, 0.78, 0.70, 1.0), false, "display_regular"))
+
+	# Expandable audio & input settings inset (shares the frame with the control reference;
+	# only one of ControlsPanel / SettingsPanel is open at a time).
+	_settings_panel = PanelContainer.new()
+	_settings_panel.name = "SettingsPanel"
+	_settings_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_panel.visible = false
+	UIArt.style_panel(_settings_panel, "inset")
+	box.add_child(_settings_panel)
+	_settings_menu = SettingsMenu.new()
+	_settings_menu.name = "SettingsMenu"
+	_settings_menu.show_close_button = false
+	_settings_menu.closed.connect(_on_settings_closed)
+	_settings_panel.add_child(_settings_menu)
 
 	# Full-screen restrained CRT overlay (scanlines / grain / vignette; ignores the mouse).
 	var crt: ColorRect = UIArt.crt_overlay_rect(0.40, "CrtOverlay", "pause")
@@ -391,8 +433,36 @@ func _refresh_role() -> void:
 func _on_controls_pressed() -> void:
 	if _controls_panel == null:
 		return
-	_controls_panel.visible = not _controls_panel.visible
-	_controls_button.text = "HIDE CONTROLS" if _controls_panel.visible else "CONTROLS"
+	var show: bool = not _controls_panel.visible
+	_controls_panel.visible = show
+	_controls_button.text = "HIDE CONTROLS" if show else "CONTROLS"
+	if show and _settings_panel != null:
+		_settings_panel.visible = false
+		if _settings_button != null:
+			_settings_button.text = "SETTINGS"
+
+
+func _on_settings_pressed() -> void:
+	if _settings_panel == null:
+		return
+	var show: bool = not _settings_panel.visible
+	_settings_panel.visible = show
+	if _settings_button != null:
+		_settings_button.text = "HIDE SETTINGS" if show else "SETTINGS"
+	if show:
+		if _controls_panel != null:
+			_controls_panel.visible = false
+			_controls_button.text = "CONTROLS"
+		if _settings_menu != null:
+			_settings_menu.refresh_from_manager()
+
+
+func _on_settings_closed() -> void:
+	if _settings_panel == null:
+		return
+	_settings_panel.visible = false
+	if _settings_button != null:
+		_settings_button.text = "SETTINGS"
 
 
 func _on_leave_pressed() -> void:

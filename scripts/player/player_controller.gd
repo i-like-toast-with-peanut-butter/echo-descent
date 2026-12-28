@@ -41,6 +41,21 @@ const MOUSE_SENSITIVITY := 0.0022
 const PITCH_LIMIT := 1.45
 const BASE_FOV := 75.0
 
+# ---- Dead spectating -------------------------------------------------------
+## When the local chassis dies it leaves the body camera and follows a living squad
+## member in a collision-safe third-person orbit. A/D (or Left/Right, mouse wheel)
+## cycles living units; the mouse orbits; ESC opens the field terminal as usual.
+## With no living unit left, the local camera stays at the body until the host's
+## emergency squad reboot fires (GameSession).
+const SPECTATE_DISTANCE := 3.4
+const SPECTATE_PIVOT_HEIGHT := 1.45
+const SPECTATE_MIN_DISTANCE := 0.55
+const SPECTATE_PITCH_MIN := -1.15
+const SPECTATE_PITCH_MAX := 1.05
+const SPECTATE_DEFAULT_PITCH := -0.14
+const SPECTATE_FOV := 70.0
+const SPECTATE_WALL_MARGIN := 0.22
+
 # ---- Stamina / battery / flashlight --------------------------------------
 const STAMINA_DRAIN := 14.0
 const STAMINA_REGEN := 12.0
@@ -220,6 +235,9 @@ var player_uuid: String = ""
 var callsign: String = "Operator"
 var is_local_player: bool = false
 var alive: bool = true
+## Local dead spectating state (read-only for HUD/tests; use get_spectate_state()).
+var spectating: bool = false
+var spectate_target_peer: int = 0
 var health: float = 100.0
 var max_health: float = 100.0
 var stamina: float = 100.0
@@ -358,6 +376,15 @@ var _net_battery_ratio: float = 1.0
 var _has_remote_state: bool = false
 var _avatar_rot_y: float = 0.0
 var _avatar_pitch: float = 0.0
+
+# ---- Dead spectating (local only) -----------------------------------------
+var _spectate_camera: Camera3D = null
+var _spectate_listener: AudioListener3D = null
+var _spectate_yaw: float = 0.0
+var _spectate_pitch: float = SPECTATE_DEFAULT_PITCH
+var _spectate_targets_override: Array[int] = []
+var _spectate_override_active: bool = false
+var _spectate_switch_cooldown: float = 0.0
 
 # Scene-ready handshake state
 var _peer_scene_ready: bool = false      # host proxy: this peer's local player node is live
@@ -663,6 +690,9 @@ func apply_restore_state(state: Dictionary) -> void:
 		return
 	# A restored / revived victim is whole again: drop any feeding / dismemberment state.
 	_clear_dismember()
+	# Revive / restore always leaves the dead spectator camera and returns to the body camera.
+	if spectating or _spectate_camera != null:
+		_exit_spectate()
 	if not _built or inventory == null:
 		_pending_restore = state.duplicate(true)
 		_restored = true
@@ -734,6 +764,301 @@ func apply_restore_state(state: Dictionary) -> void:
 			# In-run revive / respawn: power-back-up cue once. (The intro boot cutscene has its
 			# own boot_* sound bed, so _finish_boot_standup does not duplicate robot_reboot.)
 			_audio.play_cue("robot_reboot")
+
+
+# ===========================================================================
+# Dead spectating + emergency squad respawn (local player)
+# ===========================================================================
+
+## Living squad members the dead local player may spectate, in ascending peer order.
+## Real sessions use NetworkManager's roster (alive flag + live player node); tests can
+## inject peer ids via set_spectate_targets_for_tests().
+func get_spectate_targets() -> Array[int]:
+	var out: Array[int] = []
+	if not is_local_player:
+		return out
+	if _spectate_override_active:
+		for v in _spectate_targets_override:
+			var pid: int = int(v)
+			if pid <= 0 or pid == peer_id or out.has(pid):
+				continue
+			if _spectate_node_alive(pid):
+				out.append(pid)
+		return out
+	var roster: Dictionary = _get_roster()
+	var keys: Array = roster.keys()
+	keys.sort()
+	for k in keys:
+		var pid: int = int(k)
+		if pid == peer_id or out.has(pid):
+			continue
+		var info_v: Variant = roster[k]
+		if info_v is Dictionary and not bool((info_v as Dictionary).get("alive", true)):
+			continue
+		if _spectate_node_alive(pid):
+			out.append(pid)
+	return out
+
+
+func _spectate_node_alive(pid: int) -> bool:
+	var node: Node = _find_spectate_node(pid)
+	if node == null or not (node is Node3D) or not (node as Node3D).is_inside_tree():
+		return false
+	var av: Variant = node.get("alive")
+	if typeof(av) == TYPE_BOOL and not bool(av):
+		return false
+	return true
+
+
+func _find_spectate_node(pid: int) -> Node:
+	if is_inside_tree() and has_node("/root/GameSession"):
+		var gs: Node = get_node_or_null("/root/GameSession")
+		if gs != null:
+			var nodes_v: Variant = gs.get("player_nodes")
+			if nodes_v is Dictionary:
+				var n_v: Variant = (nodes_v as Dictionary).get(pid, null)
+				if n_v != null and n_v is Node and is_instance_valid(n_v):
+					var n: Node = n_v as Node
+					if n != self and n.is_inside_tree():
+						return n
+	if not is_inside_tree():
+		return null
+	for node in get_tree().get_nodes_in_group("players"):
+		if node == null or not is_instance_valid(node) or node == self or not (node is Node3D):
+			continue
+		if not (node as Node3D).is_inside_tree():
+			continue
+		var pv: Variant = node.get("peer_id")
+		if (pv is int or pv is float) and int(pv) == pid:
+			return node
+	return null
+
+
+func get_spectate_target_name(pid: int) -> String:
+	var node: Node = _find_spectate_node(pid)
+	if node != null:
+		var cs: Variant = node.get("callsign")
+		if typeof(cs) == TYPE_STRING and str(cs).strip_edges() != "":
+			return str(cs).strip_edges()
+	var roster: Dictionary = _get_roster()
+	if roster.has(pid):
+		var info_v: Variant = roster[pid]
+		if info_v is Dictionary:
+			var nm_v: Variant = (info_v as Dictionary).get("name", "")
+			if typeof(nm_v) == TYPE_STRING and str(nm_v).strip_edges() != "":
+				return str(nm_v).strip_edges()
+	return "Operator %d" % pid
+
+
+## Snapshot for HUD / tests.
+func get_spectate_state() -> Dictionary:
+	var targets: Array[int] = get_spectate_targets()
+	var active: bool = is_local_player and not alive and spectating and _spectate_camera != null and is_instance_valid(_spectate_camera)
+	var tpid: int = spectate_target_peer if active else 0
+	var tname: String = get_spectate_target_name(tpid) if tpid > 0 else ""
+	return {
+		"active": active,
+		"spectating": active,
+		"target_peer": tpid,
+		"target_name": tname,
+		"target_count": targets.size(),
+		"can_spectate": not targets.is_empty(),
+		"yaw": _spectate_yaw,
+		"pitch": _spectate_pitch,
+		"targets": targets.duplicate(),
+	}
+
+
+## Test hook: override spectatable peers (peer ids of nodes in group "players" / player_nodes).
+## Empty clears the override and returns to the live roster.
+func set_spectate_targets_for_tests(peers: Array = []) -> void:
+	_spectate_targets_override.clear()
+	_spectate_override_active = not peers.is_empty()
+	for p in peers:
+		_spectate_targets_override.append(int(p))
+
+
+## Cycles to the next (>0) or previous (<0) living spectate target. Returns false when no
+## living unit exists to spectate.
+func cycle_spectate_target(dir: int = 1) -> bool:
+	if not is_local_player:
+		return false
+	var targets: Array[int] = get_spectate_targets()
+	if targets.is_empty():
+		return false
+	if not spectating:
+		_enter_spectate()
+		if not spectating:
+			return false
+	var idx: int = targets.find(spectate_target_peer)
+	if idx < 0:
+		_select_spectate_target(targets[0], true)
+		return true
+	var step: int = 1 if dir >= 0 else -1
+	var next_idx: int = posmod(idx + step, targets.size())
+	_select_spectate_target(targets[next_idx], true)
+	return true
+
+
+func _target_view_yaw(pid: int) -> float:
+	var node: Node = _find_spectate_node(pid)
+	if node == null:
+		return 0.0
+	var yaw: float = 0.0
+	if node is Node3D:
+		yaw = (node as Node3D).global_rotation.y
+	var av_v: Variant = node.get("avatar")
+	if av_v != null and av_v is Node3D and is_instance_valid(av_v) and (av_v as Node3D).is_inside_tree():
+		yaw = (av_v as Node3D).global_rotation.y
+	return wrapf(yaw, -PI, PI)
+
+
+func _select_spectate_target(pid: int, snap_view: bool = true) -> void:
+	var changed: bool = pid != spectate_target_peer
+	spectate_target_peer = pid
+	if snap_view or changed:
+		_spectate_yaw = _target_view_yaw(pid)
+		_spectate_pitch = SPECTATE_DEFAULT_PITCH
+
+
+func _ensure_spectate_camera() -> void:
+	if _spectate_camera != null and is_instance_valid(_spectate_camera):
+		return
+	var cam := Camera3D.new()
+	cam.name = "SpectatorCamera"
+	cam.fov = SPECTATE_FOV
+	cam.near = 0.05
+	cam.far = 160.0
+	cam.current = false
+	add_child(cam)
+	cam.top_level = true
+	cam.global_transform = Transform3D(Basis.IDENTITY, global_position + Vector3(0.0, SPECTATE_PIVOT_HEIGHT + 1.2, SPECTATE_DISTANCE))
+	var listener := AudioListener3D.new()
+	listener.name = "SpectatorListener"
+	cam.add_child(listener)
+	_spectate_camera = cam
+	_spectate_listener = listener
+	cam.current = true
+	if _spectate_listener != null and is_instance_valid(_spectate_listener):
+		_spectate_listener.make_current()
+	if camera != null and is_instance_valid(camera):
+		camera.current = false
+
+
+func _enter_spectate() -> void:
+	if not is_local_player or alive:
+		return
+	var targets: Array[int] = get_spectate_targets()
+	if targets.is_empty():
+		spectating = false
+		spectate_target_peer = 0
+		return
+	_ensure_spectate_camera()
+	if _spectate_camera == null or not is_instance_valid(_spectate_camera):
+		spectating = false
+		return
+	spectating = true
+	_select_spectate_target(targets[0], true)
+
+
+## Leaves spectator mode and restores the body camera + body audio listener.
+func _exit_spectate() -> void:
+	spectating = false
+	spectate_target_peer = 0
+	if camera != null and is_instance_valid(camera):
+		camera.current = true
+	if audio_listener != null and is_instance_valid(audio_listener) and audio_listener.is_inside_tree():
+		audio_listener.make_current()
+	if _spectate_camera != null and is_instance_valid(_spectate_camera):
+		_spectate_camera.queue_free()
+	_spectate_camera = null
+	_spectate_listener = null
+
+
+func _spectate_view_dir() -> Vector3:
+	var cp: float = cos(_spectate_pitch)
+	return Vector3(-sin(_spectate_yaw) * cp, sin(_spectate_pitch), -cos(_spectate_yaw) * cp)
+
+
+## Pulls the spectator camera in front of world geometry so it never sits inside walls.
+func _spectate_safe_position(pivot: Vector3, desired: Vector3) -> Vector3:
+	if not is_inside_tree():
+		return desired
+	var world: World3D = get_world_3d()
+	if world == null:
+		return desired
+	var space: PhysicsDirectSpaceState3D = world.direct_space_state
+	if space == null:
+		return desired
+	var query := PhysicsRayQueryParameters3D.create(pivot, desired, GameConfig.COLLISION_WORLD | GameConfig.COLLISION_DOOR)
+	query.exclude = [get_rid()]
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	var hit: Dictionary = space.intersect_ray(query)
+	if hit.is_empty():
+		return desired
+	var hit_pos: Vector3 = hit.get("position", pivot)
+	var hit_normal: Vector3 = hit.get("normal", (pivot - desired).normalized())
+	var safe: Vector3 = hit_pos + hit_normal * SPECTATE_WALL_MARGIN
+	if safe.distance_to(pivot) < SPECTATE_MIN_DISTANCE:
+		var away: Vector3 = safe - pivot
+		if away.length() < 0.001:
+			away = desired - pivot
+		if away.length() < 0.001:
+			away = Vector3(0.0, 0.0, 1.0)
+		safe = pivot + away.normalized() * SPECTATE_MIN_DISTANCE
+	return safe
+
+
+func _update_spectate(_delta: float) -> void:
+	if not is_local_player or alive:
+		return
+	var targets: Array[int] = get_spectate_targets()
+	if targets.is_empty():
+		if spectating or _spectate_camera != null:
+			_exit_spectate()
+		return
+	if not spectating or _spectate_camera == null or not is_instance_valid(_spectate_camera):
+		_enter_spectate()
+		if not spectating:
+			return
+	if not targets.has(spectate_target_peer):
+		_select_spectate_target(targets[0], true)
+	var target_v: Node = _find_spectate_node(spectate_target_peer)
+	if target_v == null or not (target_v is Node3D):
+		_exit_spectate()
+		return
+	var target: Node3D = target_v as Node3D
+	var pivot: Vector3 = target.global_position + Vector3(0.0, SPECTATE_PIVOT_HEIGHT, 0.0)
+	var view_dir: Vector3 = _spectate_view_dir()
+	var desired: Vector3 = pivot - view_dir * SPECTATE_DISTANCE
+	var cam_pos: Vector3 = _spectate_safe_position(pivot, desired)
+	_spectate_camera.global_transform = Transform3D(Basis.looking_at(view_dir, Vector3.UP), cam_pos)
+
+
+## Host-ordered emergency squad reboot: teleport to the scene spawn point and revive with
+## the supplied fresh-chassis state (never keeps dropped items / old battery).
+func respawn_from_squad(spawn_xf: Transform3D, state: Dictionary) -> void:
+	if not is_local_player:
+		return
+	_exit_spectate()
+	velocity = Vector3.ZERO
+	global_transform = spawn_xf
+	_yaw = wrapf(spawn_xf.basis.get_euler().y, -PI, PI)
+	_pitch = 0.0
+	rotation = Vector3(0.0, _yaw, 0.0)
+	if head != null and is_instance_valid(head):
+		head.rotation.x = 0.0
+		head.position.y = STAND_EYE_HEIGHT
+	if is_inside_tree():
+		reset_physics_interpolation()
+	var st: Dictionary = state.duplicate(true) if state != null else {}
+	if st.is_empty():
+		st = {"inventory": _default_kit(), "health": 50.0, "battery": 50.0, "walkie_charge": 100.0, "walkie_on": false}
+	apply_restore_state(st)
+	_capture_frame = Engine.get_process_frames()
+	_snap_light_aim()
+	_apply_local_light()
 
 
 # ===========================================================================
@@ -920,7 +1245,12 @@ func _refresh_max_stats() -> void:
 func _process(delta: float) -> void:
 	if not _built or not is_local_player:
 		return
-	_update_head_and_camera(delta)
+	if alive:
+		if spectating or _spectate_camera != null:
+			_exit_spectate()
+		_update_head_and_camera(delta)
+	else:
+		_update_spectate(delta)
 	_update_hallucination(delta)
 	_stats_poll_timer += delta
 	if _stats_poll_timer >= 0.3:
@@ -1005,8 +1335,11 @@ func _handle_action_input() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not _built or not is_local_player:
 		return
+	if not alive:
+		_handle_dead_input(event)
+		return
 	if event is InputEventMouseMotion:
-		if not alive or _is_ui_blocked():
+		if _is_ui_blocked():
 			return
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			return
@@ -1015,12 +1348,64 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
 		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-			if not alive or _is_ui_blocked():
+			if _is_ui_blocked():
 				return
 			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 				_capture_frame = Engine.get_process_frames()
 				get_viewport().set_input_as_handled()
+
+
+## Dead-player input: orbit/cycle the spectator camera, or re-capture the mouse for look.
+func _handle_dead_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		if not spectating or _is_ui_blocked():
+			return
+		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+			return
+		apply_spectate_look((event as InputEventMouseMotion).relative)
+		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		if not mb.pressed:
+			return
+		if _is_ui_blocked():
+			return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			cycle_spectate_target(-1)
+			get_viewport().set_input_as_handled()
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			cycle_spectate_target(1)
+			get_viewport().set_input_as_handled()
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not _is_ui_blocked():
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+				_capture_frame = Engine.get_process_frames()
+				get_viewport().set_input_as_handled()
+	elif event is InputEventKey:
+		var key_ev: InputEventKey = event
+		if not key_ev.pressed or key_ev.echo or _is_ui_blocked():
+			return
+		var code: int = key_ev.physical_keycode if key_ev.physical_keycode != 0 else key_ev.keycode
+		if code == KEY_A or code == KEY_LEFT:
+			cycle_spectate_target(-1)
+			get_viewport().set_input_as_handled()
+		elif code == KEY_D or code == KEY_RIGHT:
+			cycle_spectate_target(1)
+			get_viewport().set_input_as_handled()
+
+
+## Look sensitivity multiplier source (SettingsManager mouse sensitivity, default 1.0).
+func _look_sensitivity() -> float:
+	if is_inside_tree() and has_node("/root/SettingsManager"):
+		var sm: Node = get_node_or_null("/root/SettingsManager")
+		if sm != null and sm.has_method("get_mouse_sensitivity"):
+			var v: Variant = sm.call("get_mouse_sensitivity")
+			if typeof(v) == TYPE_FLOAT or typeof(v) == TYPE_INT:
+				var s: float = float(v)
+				if is_finite(s) and s > 0.0:
+					return MOUSE_SENSITIVITY * clampf(s, 0.1, 5.0)
+	return MOUSE_SENSITIVITY
 
 
 ## Applies a mouse-look delta (pixels). Public so tests/tools can drive look without OS mouse capture.
@@ -1029,8 +1414,9 @@ func apply_look_delta(relative: Vector2) -> void:
 		return
 	if boot_active:
 		return   # look is locked during the boot stand-up
-	_yaw = wrapf(_yaw - relative.x * MOUSE_SENSITIVITY, -PI, PI)
-	_pitch = clampf(_pitch - relative.y * MOUSE_SENSITIVITY, -PITCH_LIMIT, PITCH_LIMIT)
+	var sens: float = _look_sensitivity()
+	_yaw = wrapf(_yaw - relative.x * sens, -PI, PI)
+	_pitch = clampf(_pitch - relative.y * sens, -PITCH_LIMIT, PITCH_LIMIT)
 	rotation.y = _yaw
 	if head != null and is_instance_valid(head):
 		head.rotation.x = _pitch
@@ -1038,6 +1424,15 @@ func apply_look_delta(relative: Vector2) -> void:
 	_vm_look_lag += relative
 	_vm_look_lag.x = clampf(_vm_look_lag.x, -260.0, 260.0)
 	_vm_look_lag.y = clampf(_vm_look_lag.y, -260.0, 260.0)
+
+
+## Applies a spectator orbit delta (pixels). Public for tests / automation.
+func apply_spectate_look(relative: Vector2) -> void:
+	if not is_local_player or alive:
+		return
+	var sens: float = _look_sensitivity()
+	_spectate_yaw = wrapf(_spectate_yaw - relative.x * sens, -PI, PI)
+	_spectate_pitch = clampf(_spectate_pitch - relative.y * sens, SPECTATE_PITCH_MIN, SPECTATE_PITCH_MAX)
 
 
 func _update_head_and_camera(delta: float) -> void:
@@ -2923,6 +3318,9 @@ func _update_radio() -> void:
 			VoiceService.set_walkie_state(is_walkie_on(), walkie_equipped)
 		if VoiceService.has_method("request_radio_transmit"):
 			VoiceService.request_radio_transmit(radio_active)
+		if VoiceService.has_method("set_dead_ptt"):
+			var want_dead_ptt: bool = (not alive) and not _is_ui_blocked() and InputMap.has_action("radio_transmit") and Input.is_action_pressed("radio_transmit")
+			VoiceService.set_dead_ptt(want_dead_ptt)
 
 
 # ===========================================================================
@@ -3242,8 +3640,13 @@ func _die_local(source_name: String) -> void:
 	if source_name != "":
 		_notify("You were killed by %s." % source_name)
 	local_player_died.emit()
-	if has_node("/root/VoiceService") and VoiceService.has_method("request_radio_transmit"):
-		VoiceService.request_radio_transmit(false)
+	# Leave the dead body camera and follow a living squad member (if one remains).
+	_enter_spectate()
+	if has_node("/root/VoiceService"):
+		if VoiceService.has_method("request_radio_transmit"):
+			VoiceService.request_radio_transmit(false)
+		if VoiceService.has_method("set_dead_ptt"):
+			VoiceService.set_dead_ptt(false)
 
 
 func _report_now() -> void:

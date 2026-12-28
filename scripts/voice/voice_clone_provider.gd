@@ -11,6 +11,10 @@ extends RefCounted
 ##        JSON {text, voice_id, format:"wav", reference_audio_base64?: <calibration wav>}
 ##   "openai": POST <tts_url>/audio/speech
 ##        JSON {model, input, voice, response_format:"wav"}   (Bearer tts_api_key)
+##   "cloudflare": Cloudflare Workers AI TTS (Deepgram Aura-2 by default)
+##        POST https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/<model>
+##        JSON {text, speaker, encoding:"linear16", container:"wav", sample_rate:16000}
+##        Bearer cloudflare_api_token (same account/token as Whisper); no local server needed.
 ## Adding a provider = new branch in synthesize().
 ##
 ## synthesize(settings, text, voice_uuid, reference_wav_path = "") ->
@@ -34,6 +38,12 @@ const WAV_UTILS_PATH := "res://scripts/util/wav_utils.gd"
 ## or an unroutable address) is reported within ~0.45 s instead of waiting for the HTTP timeout.
 const PREFLIGHT_TIMEOUT_SEC := 0.45
 const UNREACHABLE_ERROR := "TTS endpoint unreachable"
+const CLOUDFLARE_TTS_HOST := "https://api.cloudflare.com"
+const CLOUDFLARE_TTS_MODEL_DEFAULT := "@cf/deepgram/aura-2-en"
+## Aura-2 English speakers; a voice_uuid maps deterministically to one so each unit/player
+## keeps a consistent synthetic voice even without a cloned reference.
+const CLOUDFLARE_TTS_SPEAKERS: Array[String] = ["amalthea", "andromeda", "apollo", "arcas", "aries", "asteria", "athena", "atlas", "aurora", "callista", "cora", "cordelia", "delia", "draco", "electra", "harmonia", "helena", "hera", "hermes", "hyperion", "iris", "janus", "juno", "jupiter", "luna", "mars", "minerva", "neptune", "odysseus", "ophelia", "orion", "orpheus", "pandora", "phoebe", "pluto", "saturn", "thalia", "theia", "vesta", "zeus"]
+const CLOUDFLARE_TTS_MAX_TEXT := 2000
 
 
 ## Synthesize `text` with the configured provider. Never throws; failures return ok=false.
@@ -50,7 +60,28 @@ static func synthesize(settings: Dictionary, text: String, voice_uuid: String, r
 	var url: String = ""
 	var headers: PackedStringArray = PackedStringArray(["Content-Type: application/json", "Accept: application/json, audio/wav, */*"])
 	var payload: Dictionary = {}
+	var needs_preflight: bool = true
 	match provider:
+		"cloudflare":
+			needs_preflight = false
+			var account_id: String = _setting_string(settings, "cloudflare_account_id", "")
+			var cf_token: String = _setting_string(settings, "cloudflare_api_token", "")
+			if account_id.is_empty() or cf_token.is_empty():
+				return _failure("Cloudflare TTS not configured")
+			url = cloudflare_tts_url(settings, account_id)
+			if url.is_empty():
+				return _failure("Cloudflare TTS not configured")
+			if clean_text.length() > CLOUDFLARE_TTS_MAX_TEXT:
+				clean_text = clean_text.substr(0, CLOUDFLARE_TTS_MAX_TEXT)
+			var speaker: String = cloudflare_tts_speaker(voice_uuid, _setting_string(settings, "tts_voice", ""))
+			payload = {
+				"text": clean_text,
+				"speaker": speaker,
+				"encoding": "linear16",
+				"container": "wav",
+				"sample_rate": 16000,
+			}
+			headers.append("Authorization: Bearer %s" % cf_token)
 		"local_http":
 			url = base_url if base_url.ends_with("/synthesize") else base_url + "/synthesize"
 			payload = {
@@ -89,14 +120,15 @@ static func synthesize(settings: Dictionary, text: String, voice_uuid: String, r
 		return _failure("Scene tree unavailable")
 	# Fast-fail preflight: probe the endpoint's TCP port for at most ~0.45 s across frames so an
 	# unconfigured local TTS server (refused / unreachable) returns immediately instead of
-	# stalling the director for the full HTTP timeout.
-	var endpoint: Dictionary = parse_endpoint(url)
-	if bool(endpoint.get("ok", false)):
-		var host: String = str(endpoint.get("host", ""))
-		var port: int = int(endpoint.get("port", 0))
-		var reachable: bool = await _preflight_tcp(tree, host, port, PREFLIGHT_TIMEOUT_SEC)
-		if not reachable:
-			return _failure(UNREACHABLE_ERROR)
+	# stalling the director for the full HTTP timeout. Public Cloudflare Workers AI skips this.
+	if needs_preflight:
+		var endpoint: Dictionary = parse_endpoint(url)
+		if bool(endpoint.get("ok", false)):
+			var host: String = str(endpoint.get("host", ""))
+			var port: int = int(endpoint.get("port", 0))
+			var reachable: bool = await _preflight_tcp(tree, host, port, PREFLIGHT_TIMEOUT_SEC)
+			if not reachable:
+				return _failure(UNREACHABLE_ERROR)
 	var body: PackedByteArray = JSON.stringify(payload).to_utf8_buffer()
 	var http: Dictionary = await _http_post(tree, url, headers, body, timeout_sec)
 	if not bool(http.get("ok", false)):
@@ -238,7 +270,10 @@ static func extract_wav_bytes(resp_body: PackedByteArray) -> Dictionary:
 			var decoded: PackedByteArray = Marshalls.base64_to_raw(encoded)
 			if decoded.size() >= 12 and _has_riff_magic(decoded):
 				return {"ok": true, "wav_bytes": decoded, "error": ""}
-	# Surface a server-side error message when present.
+	# Surface a server-side error message when present (incl. Cloudflare `errors` arrays).
+	var cf_err: String = _errors_array_text(parsed)
+	if not cf_err.is_empty():
+		return {"ok": false, "wav_bytes": PackedByteArray(), "error": cf_err}
 	var err_v: Variant = parsed.get("error", null)
 	if err_v is String and not (err_v as String).strip_edges().is_empty():
 		return {"ok": false, "wav_bytes": PackedByteArray(), "error": (err_v as String).strip_edges()}
@@ -247,6 +282,22 @@ static func extract_wav_bytes(resp_body: PackedByteArray) -> Dictionary:
 		if msg_v is String and not (msg_v as String).strip_edges().is_empty():
 			return {"ok": false, "wav_bytes": PackedByteArray(), "error": (msg_v as String).strip_edges()}
 	return {"ok": false, "wav_bytes": PackedByteArray(), "error": "TTS response contained no WAV audio"}
+
+
+static func _errors_array_text(parsed: Dictionary) -> String:
+	var errs_v: Variant = parsed.get("errors", null)
+	if errs_v is Array:
+		var parts: PackedStringArray = PackedStringArray()
+		for e_v in (errs_v as Array):
+			if e_v is Dictionary:
+				var m_v: Variant = (e_v as Dictionary).get("message", "")
+				if m_v is String and not (m_v as String).strip_edges().is_empty():
+					parts.append((m_v as String).strip_edges())
+			elif e_v is String and not (e_v as String).strip_edges().is_empty():
+				parts.append((e_v as String).strip_edges())
+		if not parts.is_empty():
+			return ", ".join(parts)
+	return ""
 
 
 ## Decode RIFF WAV bytes into 16 kHz mono float samples using WavUtils when available
@@ -263,6 +314,49 @@ static func decode_wav_to_16k_mono(wav_bytes: PackedByteArray) -> PackedFloat32A
 				if out_v is PackedFloat32Array:
 					return out_v as PackedFloat32Array
 	return _fallback_decode_16k(wav_bytes)
+
+
+# ---------------------------------------------------------------------------
+# Cloudflare Workers AI TTS helpers (host-only; token never logged/persisted here)
+# ---------------------------------------------------------------------------
+
+## Workers AI run URL for the configured TTS model (default @cf/deepgram/aura-2-en).
+## Account ids are alphanumeric; model ids allow @ / . - _ and alphanumerics only.
+static func cloudflare_tts_url(settings: Dictionary, account_id: String = "") -> String:
+	var acc: String = account_id.strip_edges()
+	if acc.is_empty():
+		acc = _setting_string(settings, "cloudflare_account_id", "")
+	var clean_acc: String = ""
+	for i in range(acc.length()):
+		var ch: String = acc.substr(i, 1)
+		if not ((ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9")):
+			return ""
+		clean_acc += ch
+	if clean_acc.is_empty() or clean_acc.length() > 64:
+		return ""
+	var model: String = _setting_string(settings, "tts_model", "")
+	if model.is_empty() or not model.begins_with("@cf/"):
+		model = CLOUDFLARE_TTS_MODEL_DEFAULT
+	var clean_model: String = ""
+	for i in range(model.length()):
+		var ch2: String = model.substr(i, 1)
+		if (ch2 >= "a" and ch2 <= "z") or (ch2 >= "A" and ch2 <= "Z") or (ch2 >= "0" and ch2 <= "9") or ch2 == "@" or ch2 == "/" or ch2 == "." or ch2 == "-" or ch2 == "_":
+			clean_model += ch2
+	if clean_model.is_empty() or not clean_model.begins_with("@cf/") or clean_model.find("..") != -1:
+		clean_model = CLOUDFLARE_TTS_MODEL_DEFAULT
+	return "%s/client/v4/accounts/%s/ai/run/%s" % [CLOUDFLARE_TTS_HOST, clean_acc, clean_model]
+
+
+## Deterministic Aura-2 speaker for a voice uuid (override with settings["tts_voice"] if valid).
+static func cloudflare_tts_speaker(voice_uuid: String, override: String = "") -> String:
+	var want: String = override.strip_edges().to_lower()
+	if not want.is_empty() and CLOUDFLARE_TTS_SPEAKERS.has(want):
+		return want
+	var acc: int = 0
+	var v: String = voice_uuid.strip_edges()
+	for i in range(v.length()):
+		acc = (acc * 31 + v.unicode_at(i)) % 1000003
+	return CLOUDFLARE_TTS_SPEAKERS[acc % CLOUDFLARE_TTS_SPEAKERS.size()]
 
 
 # ---------------------------------------------------------------------------
@@ -397,6 +491,9 @@ static func _http_error(status: int, resp_body: PackedByteArray) -> String:
 	var parsed_v: Variant = _parse_json(txt)
 	if parsed_v is Dictionary:
 		var parsed: Dictionary = parsed_v as Dictionary
+		var errs_txt: String = _errors_array_text(parsed)
+		if not errs_txt.is_empty():
+			return "TTS HTTP %d: %s" % [status, errs_txt]
 		for key in ["error", "message", "detail"]:
 			var v: Variant = parsed.get(key, null)
 			if v is String and not (v as String).strip_edges().is_empty():

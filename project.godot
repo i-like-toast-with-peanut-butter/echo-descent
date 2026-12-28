@@ -23,6 +23,7 @@ buses/default_bus_layout="res://default_bus_layout.tres"
 
 NetworkManager="*res://scripts/autoload/network_manager.gd"
 VoiceService="*res://scripts/autoload/voice_service.gd"
+SettingsManager="*res://scripts/autoload/settings_manager.gd"
 VoicePool="*res://scripts/autoload/voice_pool_manager.gd"
 AIDirector="*res://scripts/autoload/ai_director.gd"
 SaveManager="*res://scripts/autoload/save_manager.gd"

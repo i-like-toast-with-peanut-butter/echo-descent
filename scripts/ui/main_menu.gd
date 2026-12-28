@@ -49,6 +49,10 @@ var _join_port: LineEdit = null
 var _join_button: Button = null
 var _tailnet_hint_label: Label = null
 var _settings_button: Button = null
+var _audio_settings_button: Button = null
+var _settings_overlay: Control = null
+var _settings_frame: PanelContainer = null
+var _settings_menu: SettingsMenu = null
 var _replay_button: Button = null
 var _status_label: Label = null
 
@@ -91,6 +95,12 @@ func _lost_session_reason() -> String:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and (event as InputEventKey).echo:
+		return
+	# Esc closes the audio & input settings overlay first.
+	if is_settings_open() and event.is_action_pressed("ui_cancel"):
+		close_settings()
+		if get_viewport() != null:
+			get_viewport().set_input_as_handled()
 		return
 	# Esc aborts a pending client connection attempt while the menu is still interactive.
 	if _busy == "join" and event.is_action_pressed("ui_cancel"):
@@ -428,6 +438,116 @@ func _on_host_settings_closed() -> void:
 
 
 # ===========================================================================
+# Audio & input settings overlay (sound levels / microphone / mouse look)
+# ===========================================================================
+
+func is_settings_open() -> bool:
+	return _settings_overlay != null and is_instance_valid(_settings_overlay) and _settings_overlay.visible
+
+
+## Opens the modal audio & input overlay above every other menu element.
+func open_settings() -> void:
+	_ensure_settings_overlay()
+	if _callsign_edit != null:
+		_callsign_edit.release_focus()
+	if _join_ip != null:
+		_join_ip.release_focus()
+	if _join_port != null:
+		_join_port.release_focus()
+	if _settings_overlay.get_parent() == self:
+		move_child(_settings_overlay, get_child_count() - 1)
+	if _settings_menu != null:
+		_settings_menu.refresh_from_manager()
+	_settings_overlay.visible = true
+
+
+func close_settings() -> void:
+	if _settings_overlay != null and is_instance_valid(_settings_overlay):
+		_settings_overlay.visible = false
+
+
+func get_settings_menu() -> SettingsMenu:
+	_ensure_settings_overlay()
+	return _settings_menu
+
+
+func _on_audio_settings_pressed() -> void:
+	if is_settings_open():
+		close_settings()
+	else:
+		open_settings()
+
+
+func _on_settings_closed() -> void:
+	close_settings()
+
+
+func _ensure_settings_overlay() -> void:
+	if _settings_overlay != null and is_instance_valid(_settings_overlay):
+		return
+	_settings_overlay = Control.new()
+	_settings_overlay.name = "SettingsOverlay"
+	_settings_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_overlay.visible = false
+	_settings_overlay.z_index = 60
+	add_child(_settings_overlay)
+	_settings_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var dim := ColorRect.new()
+	dim.name = "SettingsDim"
+	dim.color = Color(0.012, 0.016, 0.014, 0.86)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_overlay.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var center := CenterContainer.new()
+	center.name = "SettingsCenter"
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_settings_overlay.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_settings_frame = PanelContainer.new()
+	_settings_frame.name = "SettingsFrame"
+	_settings_frame.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_frame.custom_minimum_size = Vector2(660, 0)
+	UIArt.style_crt_screen(_settings_frame, "dialog", 0.08, 5)
+	center.add_child(_settings_frame)
+
+	var box := VBoxContainer.new()
+	box.name = "SettingsBox"
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 8)
+	_settings_frame.add_child(box)
+
+	var header_row := HBoxContainer.new()
+	header_row.name = "SettingsHeaderRow"
+	header_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	header_row.add_theme_constant_override("separation", 10)
+	box.add_child(header_row)
+	header_row.add_child(UIArt.icon_rect("terminal", 16.0, COL_ACCENT))
+	var title := _label("AUDIO & INPUT SETTINGS", 22, COL_ACCENT, false, "display_bold")
+	title.name = "SettingsTitle"
+	header_row.add_child(title)
+	var osd := _label("● CH 08  ·  AUDIO", 10, Color(0.50, 0.62, 0.55, 0.60), false, "mono")
+	osd.name = "SettingsOsdLabel"
+	osd.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header_row.add_child(osd)
+
+	var rule := ColorRect.new()
+	rule.color = Color(0.290, 0.306, 0.267, 0.70)
+	rule.custom_minimum_size = Vector2(0, 1)
+	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(rule)
+
+	_settings_menu = SettingsMenu.new()
+	_settings_menu.name = "SettingsMenu"
+	_settings_menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_menu.closed.connect(_on_settings_closed)
+	box.add_child(_settings_menu)
+
+
+# ===========================================================================
 # Replay intro (subtle ghost button in the status footer)
 # ===========================================================================
 
@@ -607,6 +727,16 @@ func _build_ui() -> void:
 	_settings_button.pressed.connect(_on_host_settings_pressed)
 	right_col.add_child(_settings_button)
 
+	_audio_settings_button = _make_button("AUDIO & INPUT SETTINGS", "ghost", 12)
+	_audio_settings_button.name = "AudioSettingsButton"
+	_audio_settings_button.icon = UIArt.icon("terminal")
+	if _audio_settings_button.icon != null:
+		_audio_settings_button.add_theme_constant_override("icon_max_width", 18)
+	_audio_settings_button.custom_minimum_size = Vector2(0, 36)
+	_audio_settings_button.tooltip_text = "Adjust sound levels, microphone gain and sensitivity, and mouse look."
+	_audio_settings_button.pressed.connect(_on_audio_settings_pressed)
+	right_col.add_child(_audio_settings_button)
+
 	var tip := _label("Host runs AI & transcription. Clients only need the game.", 12, COL_MUTED, true)
 	tip.name = "FooterTip"
 	right_col.add_child(tip)
@@ -639,6 +769,9 @@ func _build_ui() -> void:
 
 	# --- CRT scanline / grain / vignette overlay (pure ambience, ignores the mouse) ---
 	_add_crt_overlay()
+
+	# --- Modal audio & input settings overlay (built hidden; always the top-most child) ---
+	_ensure_settings_overlay()
 
 
 func _add_crt_overlay() -> void:
@@ -911,7 +1044,9 @@ func _build_controls_panel() -> PanelContainer:
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 16)
-	grid.add_theme_constant_override("v_separation", 5)
+	# Compact row pitch leaves room for the AUDIO & INPUT SETTINGS button so the footer
+	# keeps its bottom margin at 1280x720.
+	grid.add_theme_constant_override("v_separation", 3)
 	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(grid)
 	for pair in CONTROLS:

@@ -404,6 +404,47 @@ class MPWorker extends Node:
 		var fac2: Node = GameSession.current_scene_root
 
 		# ------------------------------------------------------------------
+		_section("3b. Dead spectating + all-dead emergency squad reboot over ENet")
+		# Client dies first while the host is alive: client must spectate the host.
+		var die_res: Dictionary = await _await_cmd(client_peer, "die", {}, 5.0)
+		var cl_spec: Dictionary = die_res.get("spectate", {}) as Dictionary
+		_check("dead client starts spectating the living host (target peer 1, soldier name)", bool(die_res.get("ok", false)) and not bool(die_res.get("alive", true)) and bool(cl_spec.get("active", false)) and int(cl_spec.get("target_peer", 0)) == 1 and str(cl_spec.get("target_name", "")) == str(NetworkManager.get_player(1).get("name", "")), "ack=%s" % str(die_res))
+		await get_tree().create_timer(0.25).timeout
+		_check("host roster records the client as dead (no reboot yet: host still alive)", not bool(NetworkManager.get_player(client_peer).get("alive", true)) and not bool(GameSession.get_squad_respawn_state().get("pending", false)), str(GameSession.get_squad_respawn_state()))
+		# Host dies too -> all units dead -> host starts the emergency reboot countdown.
+		var host_lp2: Node = GameSession.local_player
+		host_lp2.call("_die_local", "Probe hazard")
+		var wipe_started: bool = await _wait_until(func() -> bool: return bool(GameSession.get_squad_respawn_state().get("pending", false)), 3.0)
+		_check("all units dead starts the host emergency squad reboot countdown", wipe_started and not bool(host_lp2.get("alive")), str(GameSession.get_squad_respawn_state()))
+		await get_tree().create_timer(0.15).timeout
+		var cl_wipe: Dictionary = await _await_cmd(client_peer, "query_respawn", {}, 4.0)
+		_check("client receives the synced squad reboot countdown", bool(cl_wipe.get("pending", false)) and int(cl_wipe.get("seconds", 0)) >= 1 and not bool(cl_wipe.get("can_spectate", true)), str(cl_wipe))
+		# Speed the countdown for the probe.
+		GameSession.squad_respawn_remaining = 0.25
+		var host_back: bool = await _wait_until(func() -> bool: return bool(host_lp2.get("alive")) and int(GameSession.get_squad_respawn_state().get("count", 0)) >= 1, 4.0)
+		var host_hp2: float = float(host_lp2.get("health"))
+		var host_bat2: float = float(host_lp2.get("flashlight_battery"))
+		var host_inv2: Variant = host_lp2.get("inventory")
+		var spawn_host: Transform3D = GameSession.spawn_transforms[0] if GameSession.spawn_transforms.size() > 0 else Transform3D.IDENTITY
+		var host_spawn_dist: float = Vector2(host_lp2.global_position.x - spawn_host.origin.x, host_lp2.global_position.z - spawn_host.origin.z).length()
+		_check("squad reboot revives the host at spawn 0 with 50 HP / 50 battery / default walkie kit", host_back and absf(host_hp2 - 50.0) < 0.15 and absf(host_bat2 - 50.0) < 0.15 and host_inv2 != null and host_inv2.has_item("walkie_talkie") and host_spawn_dist < 1.6 and not bool(host_lp2.call("get_spectate_state").get("active", true)), "hp=%.1f bat=%.1f dist=%.2f pos=%s" % [host_hp2, host_bat2, host_spawn_dist, str(host_lp2.global_position)])
+		# Client must revive on the same reboot RPC (spawn 1 on the 2-player ring).
+		var cl_alive: Dictionary = {}
+		var cl_back: bool = false
+		var cl_wait_ms: int = Time.get_ticks_msec()
+		while Time.get_ticks_msec() - cl_wait_ms < 4000:
+			cl_alive = await _await_cmd(client_peer, "query_alive", {}, 3.0)
+			if bool(cl_alive.get("alive", false)):
+				cl_back = true
+				break
+			await get_tree().create_timer(0.15).timeout
+		var spawn_client: Transform3D = GameSession.spawn_transforms[1] if GameSession.spawn_transforms.size() > 1 else Transform3D.IDENTITY
+		var cl_pos: Vector3 = cl_alive.get("pos", Vector3.ZERO) as Vector3
+		var cl_spawn_dist: float = Vector2(cl_pos.x - spawn_client.origin.x, cl_pos.z - spawn_client.origin.z).length()
+		_check("squad reboot revives the client at spawn 1 with 50 HP / 50 battery / default kit and clears spectating", cl_back and absf(float(cl_alive.get("health", 0.0)) - 50.0) < 0.15 and absf(float(cl_alive.get("battery", 0.0)) - 50.0) < 0.15 and bool(cl_alive.get("inv_ok", false)) and cl_spawn_dist < 1.6 and not bool(cl_alive.get("spectating", true)), "ack=%s spawn=%s dist=%.2f" % [str(cl_alive), str(spawn_client.origin), cl_spawn_dist])
+		_check("roster + proxy alive again after squad reboot", bool(NetworkManager.get_player(1).get("alive", false)) and bool(NetworkManager.get_player(client_peer).get("alive", false)), str(GameSession.get_squad_respawn_state()))
+
+		# ------------------------------------------------------------------
 		if late_enabled:
 			_section("4. Client leave + late join with unlocked facility progress")
 			var old_peer: int = client_peer
@@ -621,6 +662,27 @@ class MPWorker extends Node:
 				result = await _client_toggle_ready()
 			"query_facility":
 				result = _client_query_facility()
+			"die":
+				var lp_d: Node = GameSession.local_player
+				if lp_d != null and lp_d.has_method("_die_local"):
+					lp_d.call("_die_local", "Probe hazard")
+					await get_tree().create_timer(0.2).timeout
+					result = {"ok": true, "alive": bool(lp_d.get("alive")), "spectate": lp_d.call("get_spectate_state")}
+				else:
+					result = {"ok": false}
+			"query_respawn":
+				var rs: Dictionary = GameSession.get_squad_respawn_state()
+				var lp_s: Node = GameSession.local_player
+				var spec_s: Dictionary = lp_s.call("get_spectate_state") as Dictionary if lp_s != null and lp_s.has_method("get_spectate_state") else {}
+				result = {"pending": bool(rs.get("pending", false)), "seconds": int(rs.get("seconds", 0)), "can_spectate": bool(spec_s.get("can_spectate", false)), "alive": bool(lp_s.get("alive")) if lp_s != null else false}
+			"query_alive":
+				var lp_a: Node = GameSession.local_player
+				if lp_a != null:
+					var inv_a: Variant = lp_a.get("inventory")
+					var spec_a: Dictionary = lp_a.call("get_spectate_state") as Dictionary if lp_a.has_method("get_spectate_state") else {}
+					result = {"ok": true, "alive": bool(lp_a.get("alive")), "health": float(lp_a.get("health")), "battery": float(lp_a.get("flashlight_battery")), "pos": (lp_a as Node3D).global_position, "inv_ok": inv_a != null and inv_a.has_item("walkie_talkie"), "spectating": bool(spec_a.get("active", false))}
+				else:
+					result = {"ok": false, "alive": false}
 			"leave":
 				result = {"ok": true}
 			_:

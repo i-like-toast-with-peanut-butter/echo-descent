@@ -63,6 +63,7 @@ const FRAME_SAMPLES := GameConfig.VOIP_FRAME_SAMPLES           # 320 samples = 2
 const VOICE_CHUNK_MAX_BYTES := GameConfig.VOIP_FRAME_SAMPLES * 2   # 640 bytes PCM16 mono
 const CHANNEL_PROXIMITY := 0
 const CHANNEL_RADIO := 1
+const CHANNEL_DEAD := 2
 const DB_FLOOR := -80.0
 const CALIBRATION_GRACE_SECONDS := 5.0
 const VAD_HANGOVER_FRAMES := 8                                 # ~160 ms tail hangover for proximity chunks
@@ -117,6 +118,13 @@ const RADIO_LP_RESONANCE := 0.5
 	set(value):
 		vad_threshold_db = clampf(value, -90.0, 0.0)
 
+## Microphone input gain in dB (-24..+24). Applied as a linear gain (db_to_linear) to
+## every 16 kHz sample of each frame before RMS/VAD, transmission and segmentation.
+## 0 dB (default) leaves the frame pipeline untouched.
+@export var mic_input_gain_db: float = 0.0:
+	set(value):
+		mic_input_gain_db = clampf(value, -24.0, 24.0)
+
 ## User-facing microphone toggle.
 @export var mic_enabled: bool = true:
 	set(value):
@@ -152,6 +160,8 @@ var _ctx_walkie_on: bool = true
 var _ctx_walkie_equipped: bool = true
 var _radio_transmitting: bool = false
 var _radio_requested: bool = false
+var _dead_ptt_requested: bool = false
+var _dead_vad_active: bool = false
 
 # Audio buses / capture state.
 var _capture: AudioEffectCapture = null
@@ -192,6 +202,7 @@ var _preroll_frames: Array[PackedFloat32Array] = []
 # Receive-side playback state.
 var _rx_prox: Dictionary = {}          # peer_id -> {player, playback, root, spatial}
 var _rx_radio: Dictionary = {}         # peer_id -> {player, playback, root, spatial}
+var _rx_dead: Dictionary = {}          # peer_id -> {player, playback, root, spatial}
 var _receiver_scene_root: Node = null
 var _applied_max_distance: float = 0.0
 var _radio_rng := RandomNumberGenerator.new()
@@ -225,6 +236,7 @@ var _stat_chunks_sent_rpc: int = 0
 var _stat_chunks_tx_dropped: int = 0
 var _stat_prox_chunks_sent: int = 0
 var _stat_radio_chunks_sent: int = 0
+var _stat_dead_chunks_sent: int = 0
 var _stat_chunks_vad_skipped: int = 0
 var _stat_chunks_mic: int = 0
 var _stat_chunks_sim: int = 0
@@ -239,7 +251,9 @@ var _stat_chunks_dropped: int = 0
 var _stat_chunks_echo_dropped: int = 0
 var _stat_chunks_played_prox: int = 0
 var _stat_chunks_played_radio: int = 0
+var _stat_dead_chunks_played: int = 0
 var _stat_radio_unheard: int = 0
+var _stat_dead_chunks_unheard: int = 0
 var _stat_radio_clips_gated: int = 0
 var _stat_radio_chunks_purged: int = 0
 var _stat_chunks_audio_pushed: int = 0
@@ -613,7 +627,7 @@ func _update_scene_state() -> void:
 	if root != null:
 		_scene_root_was_active = true
 		return
-	if _scene_root_was_active or _radio_transmitting or _radio_requested or not _tx_queue.is_empty() or _live_capture_active:
+	if _scene_root_was_active or _radio_transmitting or _radio_requested or _dead_ptt_requested or not _tx_queue.is_empty() or _live_capture_active:
 		_on_left_gameplay_scene()
 	_scene_root_was_active = false
 
@@ -624,6 +638,8 @@ func _update_scene_state() -> void:
 func _on_left_gameplay_scene() -> void:
 	_local_context_set = false
 	_radio_requested = false
+	_dead_ptt_requested = false
+	_dead_vad_active = false
 	if _radio_transmitting:
 		_radio_transmitting = false
 		_play_audio_cue(CUE_PTT_UP, CUE_PTT_VOLUME_DB, "SFX")
@@ -725,11 +741,24 @@ func _stop_mic_player() -> void:
 ## allocations, no RPCs, signals only when the effective radio state changes.
 ## Walkie power/equip state is tracked separately via set_walkie_state().
 func set_local_player_context(peer_id: int, world_pos: Vector3, alive: bool, has_walkie: bool) -> void:
+	var was_dead: bool = _is_dead_context()
 	_local_context_set = true
 	_local_peer_id = peer_id
 	_local_world_pos = world_pos
 	_local_alive = alive
 	_local_has_walkie = has_walkie
+	if not _is_dead_context():
+		# Alive (or context unset): dead PTT is released and dead receivers are freed.
+		_dead_ptt_requested = false
+		_dead_vad_active = false
+		if was_dead or not _rx_dead.is_empty():
+			_cleanup_dead_receivers()
+	elif not was_dead:
+		# Entering dead context: drop any open alive segment/hangover so nothing leaks
+		# onto the dead channel or into the segmenter.
+		_reset_segmenter()
+		_vad_hangover_frames = 0
+		_dead_vad_active = false
 	_apply_radio_state()
 
 
@@ -803,6 +832,47 @@ func set_radio_transmit(enabled: bool) -> void:
 
 func is_radio_transmitting() -> bool:
 	return _radio_transmitting
+
+
+## True when the local context has been set and the local player is dead. Before any
+## context is set (menus, standalone tests) the default is alive.
+func _is_dead_context() -> bool:
+	return _local_context_set and not _local_alive
+
+
+## Dead-player PTT request (PlayerController calls this while dead and V is held). Only
+## effective while dead; dead transmission is continuous on CHANNEL_DEAD with no VAD,
+## walkie or inventory requirements and never plays radio PTT cues. Reset on scene leave
+## and when the local context becomes alive again.
+func set_dead_ptt(enabled: bool) -> void:
+	_dead_ptt_requested = enabled
+
+
+func _dead_voice_transmitting() -> bool:
+	return _is_dead_context() and (_dead_ptt_requested or _vad_hangover_frames > 0 or _dead_vad_active)
+
+
+## Snapshot of the dead-voice channel (HUD / diagnostics): {dead, ptt, transmitting,
+## active, vad_active, chunks_sent, chunks_played, chunks_unheard}.
+func get_dead_voice_state() -> Dictionary:
+	var dead: bool = _is_dead_context()
+	var vad_active: bool = _vad_hangover_frames > 0 or _dead_vad_active
+	var transmitting: bool = dead and (_dead_ptt_requested or vad_active)
+	return {
+		"dead": dead,
+		"ptt": _dead_ptt_requested,
+		"transmitting": transmitting,
+		"active": transmitting,
+		"vad_active": vad_active,
+		"chunks_sent": _stat_dead_chunks_sent,
+		"chunks_played": _stat_dead_chunks_played,
+		"chunks_unheard": _stat_dead_chunks_unheard,
+	}
+
+
+## Current microphone input gain in dB (clamped -24..+24).
+func get_mic_input_gain_db() -> float:
+	return mic_input_gain_db
 
 
 ## Recomputes effective PTT from request + alive + has_walkie + walkie ON + equipped.
@@ -1114,6 +1184,16 @@ func _process_frame(frame: PackedFloat32Array, origin: String, radio_override: b
 		_stat_chunks_mic += 1
 	else:
 		_stat_chunks_sim += 1
+	# Microphone input gain: linear gain applied to every 16 kHz sample of the frame
+	# BEFORE RMS/VAD, transmission/segmentation, clamped to [-1, 1]. At the default
+	# 0 dB the frame is left untouched (bit-identical legacy pipeline).
+	if mic_input_gain_db != 0.0:
+		var gain_linear: float = db_to_linear(mic_input_gain_db)
+		var gained := PackedFloat32Array()
+		gained.resize(FRAME_SAMPLES)
+		for i in FRAME_SAMPLES:
+			gained[i] = clampf(frame[i] * gain_linear, -1.0, 1.0)
+		frame = gained
 	var sum_sq: float = 0.0
 	for i in FRAME_SAMPLES:
 		var s: float = frame[i]
@@ -1124,14 +1204,33 @@ func _process_frame(frame: PackedFloat32Array, origin: String, radio_override: b
 	if vad_now:
 		_stat_vad_active_frames += 1
 	var radio_on: bool = _radio_transmitting or _sim_radio_override or radio_override
+	var dead_ctx: bool = _is_dead_context()
+	if not dead_ctx:
+		_dead_vad_active = false
 
 	# --- Chunk transmission ---------------------------------------------------
 	# Radio PTT is exclusive: while transmitting, frames go on the radio channel
 	# continuously (intentional PTT, no VAD gate, no proximity duplicate). Chunks are
 	# queued and paced out by _drain_tx_queue() (one per frame, two when catching up).
+	# Dead players send only on CHANNEL_DEAD (dead PTT continuous, or VAD + hangover);
+	# dead speech never emits noise or feeds the segmenter.
 	if radio_on:
 		_vad_hangover_frames = 0
 		_enqueue_chunk(CHANNEL_RADIO, _frame_to_pcm16(frame))
+	elif dead_ctx:
+		_dead_vad_active = vad_now
+		if _dead_ptt_requested or vad_now:
+			if vad_now:
+				_vad_hangover_frames = VAD_HANGOVER_FRAMES
+			_enqueue_chunk(CHANNEL_DEAD, _frame_to_pcm16(frame))
+		elif _vad_hangover_frames > 0:
+			_vad_hangover_frames -= 1
+			_enqueue_chunk(CHANNEL_DEAD, _frame_to_pcm16(frame))
+		else:
+			_stat_chunks_vad_skipped += 1
+		_reset_segmenter()
+		_voice_noise_counter = VOICE_NOISE_INTERVAL_FRAMES
+		return
 	elif vad_now:
 		_vad_hangover_frames = VAD_HANGOVER_FRAMES
 		_enqueue_chunk(CHANNEL_PROXIMITY, _frame_to_pcm16(frame))
@@ -1140,6 +1239,13 @@ func _process_frame(frame: PackedFloat32Array, origin: String, radio_override: b
 		_enqueue_chunk(CHANNEL_PROXIMITY, _frame_to_pcm16(frame))
 	else:
 		_stat_chunks_vad_skipped += 1
+	if dead_ctx:
+		# Dead speech (even under a test radio override) never attracts Listeners,
+		# feeds Mimic/AIDirector or creates harvest/live segments.
+		_dead_vad_active = false
+		_reset_segmenter()
+		_voice_noise_counter = VOICE_NOISE_INTERVAL_FRAMES
+		return
 
 	# --- Live speech noise for Listeners (every ~0.25 s while VAD is active) ---
 	if vad_now:
@@ -1367,7 +1473,13 @@ func simulate_capture_16k(samples: PackedFloat32Array, as_radio: bool = false) -
 ##  tx_queue               frames still waiting in the outgoing pacing queue (0 = all dispatched)
 ##  prox_chunks_sent       proximity-channel frames sent (VAD + hangover)
 ##  radio_chunks_sent      radio-channel frames sent (effective PTT / simulated radio)
-##  chunks_vad_skipped     proximity frames not sent because VAD+hangover was below threshold
+##  dead_chunks_sent       dead-channel (channel 2) frames sent (dead PTT / VAD + hangover)
+##  dead_chunks_played     dead-channel frames accepted for dead-listener playback
+##  dead_chunks_unheard    dead-channel frames dropped because the listener is alive
+##  dead_ptt               raw dead-player PTT request flag
+##  dead_channel_active    dead context AND (dead PTT or VAD hangover/activity)
+##  mic_input_gain_db      microphone input gain in dB (-24..+24)
+##  chunks_vad_skipped     frames not sent because VAD+hangover was below threshold
 ##  chunks_mic             frames produced by the real microphone capture
 ##  chunks_sim             frames injected through simulate_capture_16k()
 ##  frames_ingested        chunks_mic + chunks_sim
@@ -1412,6 +1524,12 @@ func get_voip_stats() -> Dictionary:
 		"tx_queue": _tx_queue.size(),
 		"prox_chunks_sent": _stat_prox_chunks_sent,
 		"radio_chunks_sent": _stat_radio_chunks_sent,
+		"dead_chunks_sent": _stat_dead_chunks_sent,
+		"dead_chunks_played": _stat_dead_chunks_played,
+		"dead_chunks_unheard": _stat_dead_chunks_unheard,
+		"dead_ptt": _dead_ptt_requested,
+		"dead_channel_active": _dead_voice_transmitting(),
+		"mic_input_gain_db": mic_input_gain_db,
 		"chunks_vad_skipped": _stat_chunks_vad_skipped,
 		"chunks_mic": _stat_chunks_mic,
 		"chunks_sim": _stat_chunks_sim,
@@ -1458,6 +1576,7 @@ func reset_voip_stats() -> void:
 	_stat_chunks_tx_dropped = 0
 	_stat_prox_chunks_sent = 0
 	_stat_radio_chunks_sent = 0
+	_stat_dead_chunks_sent = 0
 	_stat_chunks_vad_skipped = 0
 	_stat_chunks_mic = 0
 	_stat_chunks_sim = 0
@@ -1472,7 +1591,9 @@ func reset_voip_stats() -> void:
 	_stat_chunks_echo_dropped = 0
 	_stat_chunks_played_prox = 0
 	_stat_chunks_played_radio = 0
+	_stat_dead_chunks_played = 0
 	_stat_radio_unheard = 0
+	_stat_dead_chunks_unheard = 0
 	_stat_radio_clips_gated = 0
 	_stat_radio_chunks_purged = 0
 	_stat_chunks_audio_pushed = 0
@@ -1576,7 +1697,7 @@ static func _normalize_noise_kind(kind: String) -> String:
 # ===========================================================================
 
 func _is_valid_voice_chunk(channel: int, data: PackedByteArray) -> bool:
-	if channel != CHANNEL_PROXIMITY and channel != CHANNEL_RADIO:
+	if channel != CHANNEL_PROXIMITY and channel != CHANNEL_RADIO and channel != CHANNEL_DEAD:
 		return false
 	if data.is_empty() or data.size() > VOICE_CHUNK_MAX_BYTES:
 		return false
@@ -1593,6 +1714,8 @@ func _enqueue_chunk(channel: int, data: PackedByteArray) -> void:
 	_stat_chunks_sent += 1
 	if channel == CHANNEL_RADIO:
 		_stat_radio_chunks_sent += 1
+	elif channel == CHANNEL_DEAD:
+		_stat_dead_chunks_sent += 1
 	else:
 		_stat_prox_chunks_sent += 1
 	if _tx_queue.size() >= TX_QUEUE_LIMIT:
@@ -1713,6 +1836,8 @@ func _deliver_to_local(sender_peer: int, channel: int, data: PackedByteArray) ->
 		_deliver_proximity(sender_peer, data)
 	elif channel == CHANNEL_RADIO:
 		_deliver_radio(sender_peer, data)
+	elif channel == CHANNEL_DEAD:
+		_deliver_dead(sender_peer, data)
 
 
 func _deliver_proximity(sender_peer: int, data: PackedByteArray) -> void:
@@ -1766,6 +1891,29 @@ func _deliver_radio(sender_peer: int, data: PackedByteArray) -> void:
 	_push_chunk(rx, data, true)
 
 
+## Dead-channel frames are only heard by dead players (dead spectators): alive players
+## (or unset context) drop them unheard. Dead playback is non-spatial and dry on the
+## VOIP bus (no Radio coloration/static/squelch) via a per-speaker generator receiver.
+func _deliver_dead(sender_peer: int, data: PackedByteArray) -> void:
+	if not _is_dead_context():
+		_stat_chunks_dropped += 1
+		_stat_dead_chunks_unheard += 1
+		return
+	if _is_headless():
+		_stat_dead_chunks_played += 1
+		return
+	var root: Node = _current_scene_root()
+	if root == null:
+		_stat_chunks_dropped += 1
+		return
+	var rx: Dictionary = _ensure_receiver(_rx_dead, sender_peer, false, root, true)
+	if rx.is_empty():
+		_stat_chunks_dropped += 1
+		return
+	_stat_dead_chunks_played += 1
+	_push_chunk(rx, data, false)
+
+
 ## Resolves the speaker's player node: GameSession.player_nodes[peer_id] first, then
 ## any node in group "players" whose `peer_id` property matches. Null when absent.
 func _find_speaker_node(peer_id: int) -> Node3D:
@@ -1793,7 +1941,7 @@ func _find_speaker_node(peer_id: int) -> Node3D:
 
 ## Returns a live receiver for `peer_id` in `table`, creating one under `root` when
 ## missing/stale. Cleans up all receivers first if the gameplay scene root changed.
-func _ensure_receiver(table: Dictionary, peer_id: int, spatial: bool, root: Node) -> Dictionary:
+func _ensure_receiver(table: Dictionary, peer_id: int, spatial: bool, root: Node, dead: bool = false) -> Dictionary:
 	if _is_headless() or root == null or not is_instance_valid(root) or not root.is_inside_tree():
 		return {}
 	if _receiver_scene_root != null and _receiver_scene_root != root:
@@ -1810,15 +1958,16 @@ func _ensure_receiver(table: Dictionary, peer_id: int, spatial: bool, root: Node
 				return existing
 			_free_receiver(existing)
 		table.erase(peer_id)
-	var created: Dictionary = _create_receiver(peer_id, spatial, root)
+	var created: Dictionary = _create_receiver(peer_id, spatial, root, dead)
 	if not created.is_empty():
 		table[peer_id] = created
 	return created
 
 
-## Creates a per-speaker AudioStreamGenerator receiver (spatial proximity player or
-## non-spatial radio player) parented under the current gameplay scene root.
-func _create_receiver(peer_id: int, spatial: bool, root: Node) -> Dictionary:
+## Creates a per-speaker AudioStreamGenerator receiver (spatial proximity player,
+## non-spatial radio player, or dry non-spatial dead-channel player on the VOIP bus)
+## parented under the current gameplay scene root.
+func _create_receiver(peer_id: int, spatial: bool, root: Node, dead: bool = false) -> Dictionary:
 	var generator := AudioStreamGenerator.new()
 	generator.mix_rate = float(VOIP_SAMPLE_RATE)
 	generator.buffer_length = RX_BUFFER_SECONDS
@@ -1839,9 +1988,9 @@ func _create_receiver(peer_id: int, spatial: bool, root: Node) -> Dictionary:
 		p3.queue_free()
 		return {}
 	var p := AudioStreamPlayer.new()
-	p.name = "VoiceRxRadio_%d" % peer_id
+	p.name = "VoiceRxDead_%d" % peer_id if dead else "VoiceRxRadio_%d" % peer_id
 	p.stream = generator
-	p.bus = _get_playback_bus(RADIO_BUS)
+	p.bus = _get_playback_bus(VOIP_BUS if dead else RADIO_BUS)
 	p.volume_db = -1.0
 	root.add_child(p)
 	p.play()
@@ -1906,14 +2055,22 @@ func _cleanup_receivers() -> void:
 	for pid in _rx_radio.keys():
 		_free_receiver(_rx_radio[pid])
 	_rx_radio.clear()
+	_cleanup_dead_receivers()
 	_receiver_scene_root = null
+
+
+## Frees every non-spatial dead-channel receiver player (context revived / scene end).
+func _cleanup_dead_receivers() -> void:
+	for pid in _rx_dead.keys():
+		_free_receiver(_rx_dead[pid])
+	_rx_dead.clear()
 
 
 ## Per-frame receiver upkeep: drops receivers when the session ends or the gameplay
 ## scene changes, frees receivers whose speaker node vanished, and keeps spatial
 ## receivers at speaker position + 1.5 m with the current max_distance.
 func _update_receivers() -> void:
-	if _rx_prox.is_empty() and _rx_radio.is_empty():
+	if _rx_prox.is_empty() and _rx_radio.is_empty() and _rx_dead.is_empty():
 		_receiver_scene_root = null
 		return
 	if not _is_online():
@@ -1952,10 +2109,20 @@ func _update_receivers() -> void:
 		if r_player == null or not is_instance_valid(r_player) or r_root != root or not (r_player is Node) or not (r_player as Node).is_inside_tree():
 			_free_receiver(rx_r)
 			_rx_radio.erase(pid)
+	for pid in _rx_dead.keys():
+		var rx_d: Dictionary = _rx_dead[pid]
+		var d_player: Variant = rx_d.get("player", null)
+		var d_root: Variant = rx_d.get("root", null)
+		if d_player == null or not is_instance_valid(d_player) or d_root != root or not (d_player is Node) or not (d_player as Node).is_inside_tree():
+			_free_receiver(rx_d)
+			_rx_dead.erase(pid)
 	# Radio audio is only audible while the local player can hear radio (walkie ON,
 	# carried, alive); free radio receivers as soon as that stops being true.
 	if not _radio_receive_allowed() and not _rx_radio.is_empty():
 		_cleanup_radio_receivers()
+	# Dead-channel audio is only audible while the local player is dead.
+	if not _is_dead_context() and not _rx_dead.is_empty():
+		_cleanup_dead_receivers()
 
 
 ## Frees every non-spatial radio receiver player (walkie turned off / lost / scene end).

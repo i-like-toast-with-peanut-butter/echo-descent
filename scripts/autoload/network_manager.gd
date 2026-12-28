@@ -1109,6 +1109,25 @@ func set_player_alive(peer_id: int, alive: bool) -> void:
 	roster_updated.emit(get_players())
 
 
+## Host only: sets every registered player's alive flag in one roster broadcast (used by
+## the emergency squad reboot when all units were dead).
+func set_all_players_alive(alive: bool) -> void:
+	if not is_host():
+		return
+	var changed: bool = false
+	for pid in _players.keys():
+		var entry: Dictionary = _players[pid]
+		if bool(entry.get("alive", true)) != alive:
+			entry["alive"] = alive
+			_players[pid] = entry
+			changed = true
+		if int(pid) == 1:
+			_local_alive = alive
+	if changed:
+		_broadcast_roster()
+		roster_updated.emit(get_players())
+
+
 func _broadcast_roster() -> void:
 	if not is_host():
 		return

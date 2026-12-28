@@ -7,8 +7,10 @@ extends Control
 signal closed
 
 const SETTINGS_PATH := "user://host_settings.cfg"
-const INFO_TEXT := "Host only — keys stay in user://host_settings.cfg and are never sent to clients. No keys? The heuristic Director and subtitle-only Mimic lines still work; Whisper, LLM and TTS are optional extras."
-const TTS_PROVIDERS: Array[String] = ["local_http", "openai"]
+const INFO_TEXT := "Host only — keys stay in user://host_settings.cfg and are never sent to clients. No keys? The heuristic Director still issues actions and Mimic dialogue is voice-only (no subtitle or chat text is shown for Mimic lines); Whisper, LLM and TTS are optional extras."
+const TTS_PROVIDERS: Array[String] = ["local_http", "openai", "cloudflare"]
+const AI_LOG_VIEW_LINES := 14
+const AI_LOG_POLL_SEC := 0.5
 
 const DEFAULT_SETTINGS := {
 	"cloudflare_account_id": "",
@@ -80,6 +82,15 @@ var _status_tts_badge: PanelContainer = null
 var _status_tts_label: Label = null
 var _mode_summary_label: Label = null
 
+# Live AI CALL LOG diagnostics panel (read-only; never shows secrets).
+var _ai_log_scroll: ScrollContainer = null
+var _ai_log_text: Label = null
+var _ai_log_path_label: Label = null
+var _ai_log_refresh_button: Button = null
+var _ai_log_clear_button: Button = null
+var _ai_log_poll_accum: float = 0.0
+var _ai_log_rendered: String = ""
+
 
 func _ready() -> void:
 	_ensure_built()
@@ -93,10 +104,16 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if _fx_kind == "idle":
+	if _fx_kind != "idle":
+		_step_panel_fx(delta)
+	if _open and visible:
+		# Live AI CALL LOG refresh (poll only while the panel is visible).
+		_ai_log_poll_accum += maxf(0.0, delta)
+		if _ai_log_poll_accum >= AI_LOG_POLL_SEC:
+			_ai_log_poll_accum = 0.0
+			_refresh_ai_log_view(false)
+	elif _fx_kind == "idle":
 		set_process(false)
-		return
-	_step_panel_fx(delta)
 
 
 func _exit_tree() -> void:
@@ -142,9 +159,13 @@ func open_panel() -> void:
 		if gs != null and gs.has_method("push_ui_block"):
 			gs.call("push_ui_block")
 			_pushed_block = true
+	_ai_log_poll_accum = 0.0
+	_refresh_ai_log_view(true)
 	if not was_open:
 		# Explicit open (user action / terminal): CRT power-on chirp, skipped on duplicate open_panel().
 		_start_panel_open_fx()
+	else:
+		set_process(true)
 
 
 func close_panel(silent: bool = false) -> void:
@@ -184,14 +205,16 @@ func _start_panel_open_fx() -> void:
 
 func _step_panel_fx(delta: float) -> void:
 	if _fx_kind == "idle":
-		set_process(false)
+		if not (_open and visible):
+			set_process(false)
 		return
 	_fx_t += maxf(0.0, delta)
 	var running: bool = UIArt.apply_modal_fx(_frame, _fx_t, UIArt.MODAL_FX_DURATION, false)
 	if not running:
 		_fx_kind = "idle"
 		_fx_t = 0.0
-		set_process(false)
+		if not (_open and visible):
+			set_process(false)
 
 
 ## Motion snapshot for tests / automation.
@@ -320,7 +343,7 @@ func _ensure_built() -> void:
 	_scroll.name = "FormScroll"
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_scroll.custom_minimum_size = Vector2(0, 430)
+	_scroll.custom_minimum_size = Vector2(0, 230)
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	root.add_child(_scroll)
@@ -343,6 +366,75 @@ func _ensure_built() -> void:
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status_label.custom_minimum_size = Vector2(0, 18)
 	root.add_child(_status_label)
+
+	# Live AI CALL LOG diagnostics (read-only; secrets are never written to the log).
+	var log_panel := PanelContainer.new()
+	log_panel.name = "AiLogPanel"
+	log_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	log_panel.mouse_filter = Control.MOUSE_FILTER_PASS
+	UIArt.style_panel(log_panel, "panel")
+	root.add_child(log_panel)
+	var log_v := VBoxContainer.new()
+	log_v.name = "AiLogBox"
+	log_v.add_theme_constant_override("separation", 4)
+	log_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	log_panel.add_child(log_v)
+	var log_head := HBoxContainer.new()
+	log_head.name = "AiLogHeader"
+	log_head.add_theme_constant_override("separation", 8)
+	log_head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	log_v.add_child(log_head)
+	var log_title := _label("AI CALL LOG", 13, COL_ACCENT, false, "display_bold")
+	log_title.tooltip_text = "Live read-only trace of the host AI pipeline: settings, trigger, LLM, TTS, Whisper and Mimic delivery. Secrets are redacted."
+	log_head.add_child(log_title)
+	var log_sub := _label("LIVE  ·  LAST %d LINES  ·  SECRETS REDACTED" % AI_LOG_VIEW_LINES, 9, COL_FAINT, false, "mono")
+	log_sub.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	log_head.add_child(log_sub)
+	var log_spacer := Control.new()
+	log_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	log_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	log_head.add_child(log_spacer)
+	_ai_log_refresh_button = _make_button("REFRESH", "ghost")
+	_ai_log_refresh_button.name = "AiLogRefreshButton"
+	_ai_log_refresh_button.custom_minimum_size = Vector2(92, 26)
+	_ai_log_refresh_button.tooltip_text = "Reload the AI CALL LOG now."
+	UIArt.set_button_font_size(_ai_log_refresh_button, 10)
+	UIArt.set_button_sfx(_ai_log_refresh_button, "none")
+	_ai_log_refresh_button.pressed.connect(_on_ai_log_refresh_pressed)
+	log_head.add_child(_ai_log_refresh_button)
+	_ai_log_clear_button = _make_button("CLEAR LOG", "ghost")
+	_ai_log_clear_button.name = "AiLogClearButton"
+	_ai_log_clear_button.custom_minimum_size = Vector2(100, 26)
+	_ai_log_clear_button.tooltip_text = "Clear the in-memory AI log buffer and empty the log file."
+	UIArt.set_button_font_size(_ai_log_clear_button, 10)
+	UIArt.set_button_sfx(_ai_log_clear_button, "none")
+	_ai_log_clear_button.pressed.connect(_on_ai_log_clear_pressed)
+	log_head.add_child(_ai_log_clear_button)
+	_ai_log_path_label = _label("", 9, COL_FAINT, false, "mono")
+	_ai_log_path_label.name = "AiLogPathLabel"
+	_ai_log_path_label.clip_text = true
+	_ai_log_path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_ai_log_path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ai_log_path_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	log_v.add_child(_ai_log_path_label)
+	_ai_log_scroll = ScrollContainer.new()
+	_ai_log_scroll.name = "AiLogScroll"
+	_ai_log_scroll.custom_minimum_size = Vector2(0, 112)
+	_ai_log_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ai_log_scroll.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_ai_log_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_ai_log_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	log_v.add_child(_ai_log_scroll)
+	_ai_log_text = Label.new()
+	_ai_log_text.name = "AiLogText"
+	_ai_log_text.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_ai_log_text.add_theme_font_override("font", UIArt.font("mono"))
+	_ai_log_text.add_theme_font_size_override("font_size", 10)
+	_ai_log_text.add_theme_color_override("font_color", Color(0.72, 0.82, 0.74, 1.0))
+	_ai_log_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ai_log_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ai_log_text.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_ai_log_scroll.add_child(_ai_log_text)
 
 	# Buttons
 	var buttons := HBoxContainer.new()
@@ -387,6 +479,7 @@ func _ensure_built() -> void:
 	_close_button.name = "CloseButton"
 	_save_button.name = "SaveButton"
 	_update_status_badges()
+	_refresh_ai_log_view(true)
 
 	# Restrained full-screen CRT overlay (ignores the mouse; hidden with this panel).
 	var crt: ColorRect = UIArt.crt_overlay_rect(0.36, "CrtOverlay", "modal")
@@ -400,7 +493,7 @@ func _build_whisper_section() -> void:
 	var grid := _build_section(
 		_form_box,
 		"CLOUDFLARE WHISPER — SPEECH TO TEXT",
-		"Optional. With an account ID + API token (and Whisper enabled) gated squad speech is transcribed so the Director can react to it. Without keys nothing is uploaded: Mimics still act and every line still appears as a subtitle.",
+		"Optional. With an account ID + API token (and Whisper enabled) gated squad speech is transcribed so the Director can react to it. Without keys nothing is uploaded: the heuristic Director still issues Mimic actions, and Mimic dialogue stays voice-only (no subtitles or chat text for Mimic lines).",
 		COL_WHISPER
 	)
 	_acc_id_edit = _make_line_edit("Cloudflare account ID")
@@ -415,7 +508,7 @@ func _build_llm_section() -> void:
 	var grid := _build_section(
 		_form_box,
 		"LLM DIRECTOR — MIMIC REASONING",
-		"Optional. Any OpenAI-compatible chat completions endpoint. With an endpoint + API key (and LLM enabled) the Director asks this model when Mimics lure, ambush or hijack the radio. Without keys the built-in heuristic picks those moments; Mimics and subtitles work the same.",
+		"Optional. Any OpenAI-compatible chat completions endpoint. With an endpoint + API key (and LLM enabled) the Director asks this model when Mimics lure, ambush or hijack the radio. Without keys the built-in heuristic picks those moments; either way Mimic lines are voice-only — the LLM only chooses what the Mimic says, it never prints chat or subtitle text.",
 		COL_LLM
 	)
 	_llm_url_edit = _make_line_edit("https://your-endpoint/v1")
@@ -451,14 +544,14 @@ func _build_tts_section() -> void:
 	var grid := _build_section(
 		_form_box,
 		"TTS VOICE CLONE — MIMIC SPEECH",
-		"Optional. When spliced/cached clips cannot cover a line, the host asks this provider to synthesize it. Without one — or when the endpoint is unreachable (the probe fails fast in ~0.5 s) — the line falls back to subtitles only.",
+		"Optional. When spliced/cached clips cannot cover a line, the host asks this provider to synthesize it (local HTTP, OpenAI-compatible, or Cloudflare Workers AI Aura-2 TTS with @cf/deepgram/aura-2-en). Without a working provider — or when the endpoint is unreachable (the probe fails fast in ~0.5 s) — nothing falls back to subtitles: Mimic dialogue is voice-only, so the Mimic simply has no voice for that line.",
 		COL_TTS
 	)
 	_tts_provider_opt = OptionButton.new()
 	_tts_provider_opt.name = "TtsProviderOption"
 	_tts_provider_opt.custom_minimum_size = Vector2(180, 32)
 	for provider_id in TTS_PROVIDERS:
-		_tts_provider_opt.add_item(provider_id)
+		_tts_provider_opt.add_item(_tts_provider_label(provider_id))
 	_tts_provider_opt.tooltip_text = "local_http posts to <url>/synthesize. openai posts to <url>/audio/speech."
 	UIArt.attach_button_sfx(_tts_provider_opt)
 	_add_row(grid, "TTS provider", _tts_provider_opt)
@@ -669,7 +762,10 @@ func _on_save_pressed() -> void:
 	if str(patch.get("llm_model", "")) == "":
 		patch["llm_model"] = str(DEFAULT_SETTINGS["llm_model"])
 	if str(patch.get("tts_model", "")) == "":
-		patch["tts_model"] = str(DEFAULT_SETTINGS["tts_model"])
+		if str(patch.get("tts_provider", "local_http")) == "cloudflare":
+			patch["tts_model"] = "@cf/deepgram/aura-2-en"
+		else:
+			patch["tts_model"] = str(DEFAULT_SETTINGS["tts_model"])
 	if str(patch.get("tts_provider", "local_http")) == "local_http" and str(patch.get("tts_url", "")) == "":
 		patch["tts_url"] = str(DEFAULT_SETTINGS["tts_url"])
 	patch["director_interval_sec"] = clampf(float(patch.get("director_interval_sec", 11.0)), 3.0, 180.0)
@@ -754,7 +850,7 @@ func _ai_flag(ai: Node, method: String, fallback: bool) -> bool:
 
 ## One-line read-out of what the SAVED configuration will actually do (purely local, no
 ## network). Used under the status badges so degraded mode is explicit, e.g.
-## "ACTIVE  ·  DIRECTOR: HEURISTIC  ·  TRANSCRIPTION: OFF  ·  TTS: OFF  ·  SUBTITLES ALWAYS ON".
+## "ACTIVE  ·  DIRECTOR: HEURISTIC  ·  TRANSCRIPTION: OFF  ·  TTS: OFF  ·  MIMIC VOICE ONLY".
 func get_mode_summary() -> String:
 	var ai: Node = _autoload_node("AIDirector")
 	var s: Dictionary = _current_settings()
@@ -784,14 +880,100 @@ func get_mode_summary() -> String:
 			tts_txt = "TTS: OPENAI"
 		elif tts_url != "" or tts_key != "":
 			tts_txt = "TTS: OPENAI (KEY NEEDED)"
+	elif provider == "cloudflare":
+		var cf_acc: String = _str_val(s, "cloudflare_account_id")
+		var cf_tok: String = _str_val(s, "cloudflare_api_token")
+		if cf_acc != "" and cf_tok != "":
+			tts_txt = "TTS: CLOUDFLARE"
+		else:
+			tts_txt = "TTS: CLOUDFLARE (KEY NEEDED)"
 	elif tts_url != "":
 		tts_txt = "TTS: LOCAL HTTP"
-	return "ACTIVE  ·  %s  ·  %s  ·  %s  ·  SUBTITLES ALWAYS ON" % [director_txt, trans_txt, tts_txt]
+	return "ACTIVE  ·  %s  ·  %s  ·  %s  ·  MIMIC VOICE ONLY" % [director_txt, trans_txt, tts_txt]
 
 
 ## Refreshes the three status badges from the SAVED AIDirector settings (what the
 ## next Whisper / LLM / TTS call will actually use). Unsaved edits do not count
 ## until SAVE SETTINGS is pressed. Purely local reads; never performs a request.
+func _tts_provider_label(provider_id: String) -> String:
+	if provider_id == "cloudflare":
+		return "cloudflare — Cloudflare Workers AI (Aura-2 TTS)"
+	return provider_id
+
+
+# ---------------------------------------------------------------------------
+# Live AI CALL LOG panel (read-only diagnostics; secrets are redacted by AIDirector)
+# ---------------------------------------------------------------------------
+
+func _format_ai_config_line(cfg: Dictionary) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	parts.append("host=%s" % ("true" if bool(cfg.get("host", false)) else "false"))
+	parts.append("director=%s" % ("true" if bool(cfg.get("director_enabled", false)) else "false"))
+	parts.append("llm=%s" % ("true" if bool(cfg.get("llm_enabled", false)) else "false"))
+	parts.append("llm_configured=%s" % ("true" if bool(cfg.get("llm_configured", false)) else "false"))
+	parts.append("model=%s" % str(cfg.get("llm_model", "")))
+	parts.append("endpoint=%s" % str(cfg.get("llm_endpoint", "")))
+	parts.append("whisper=%s" % ("true" if bool(cfg.get("whisper_enabled", false)) else "false"))
+	parts.append("whisper_configured=%s" % ("true" if bool(cfg.get("whisper_configured", false)) else "false"))
+	parts.append("tts=%s" % str(cfg.get("tts_provider", "")))
+	parts.append("tts_url=%s" % str(cfg.get("tts_url", "")))
+	parts.append("tts_model=%s" % str(cfg.get("tts_model", "")))
+	return " ".join(parts)
+
+
+func _refresh_ai_log_view(jump_to_bottom: bool = false) -> void:
+	if _ai_log_text == null:
+		return
+	var ai: Node = _autoload_node("AIDirector")
+	var lines: Array[String] = []
+	var cfg_line: String = ""
+	var log_path: String = ""
+	if ai != null:
+		if ai.has_method("get_recent_log"):
+			var rv: Variant = ai.call("get_recent_log", AI_LOG_VIEW_LINES)
+			if rv is Array:
+				for l_v in (rv as Array):
+					lines.append(str(l_v))
+		if ai.has_method("get_config_summary"):
+			var cv: Variant = ai.call("get_config_summary")
+			if cv is Dictionary:
+				cfg_line = _format_ai_config_line(cv as Dictionary)
+		if ai.has_method("get_ai_log_path"):
+			log_path = str(ai.call("get_ai_log_path"))
+	if _ai_log_path_label != null:
+		if _ai_log_path_label.text != log_path:
+			_ai_log_path_label.text = log_path
+		if _ai_log_path_label.tooltip_text != log_path:
+			_ai_log_path_label.tooltip_text = log_path
+	var parts: PackedStringArray = PackedStringArray()
+	if cfg_line != "":
+		parts.append("CONFIG  " + cfg_line)
+	if lines.is_empty():
+		parts.append("(no AI log entries yet)")
+	else:
+		for i in range(lines.size()):
+			parts.append(lines[i])
+	var body: String = "\n".join(parts)
+	if body != _ai_log_rendered or _ai_log_text.text != body:
+		_ai_log_rendered = body
+		_ai_log_text.text = body
+	if jump_to_bottom and _ai_log_scroll != null:
+		var vbar: VScrollBar = _ai_log_scroll.get_v_scroll_bar()
+		if vbar != null:
+			_ai_log_scroll.scroll_vertical = int(vbar.max_value)
+
+
+func _on_ai_log_refresh_pressed() -> void:
+	_refresh_ai_log_view(true)
+
+
+func _on_ai_log_clear_pressed() -> void:
+	var ai: Node = _autoload_node("AIDirector")
+	if ai != null and ai.has_method("clear_ai_log"):
+		ai.call("clear_ai_log")
+	_refresh_ai_log_view(true)
+
+
 func _update_status_badges() -> void:
 	if _status_whisper_label == null or _status_llm_label == null or _status_tts_label == null:
 		return
@@ -808,27 +990,27 @@ func _update_status_badges() -> void:
 	# --- Whisper ---
 	if whisper_ok and whisper_enabled:
 		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER CONFIGURED", COL_OK,
-			"Cloudflare account ID and API token are saved and Whisper is enabled. Gated speech is transcribed on this host; every line still appears as a subtitle.")
+			"Cloudflare account ID and API token are saved and Whisper is enabled. Gated speech is transcribed on this host; Mimic dialogue stays voice-only (no subtitle or chat text for Mimic lines).")
 	elif whisper_ok and not whisper_enabled:
 		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER SAVED · DISABLED", COL_WARN,
-			"Cloudflare credentials are saved, but 'Whisper enabled' is off. Live speech-to-text is skipped: the heuristic Director runs and subtitles still cover every line.")
+			"Cloudflare credentials are saved, but 'Whisper enabled' is off. Live speech-to-text is skipped: the heuristic Director runs and Mimic lines remain voice-only (no subtitle text).")
 	else:
 		_paint_badge(_status_whisper_badge, _status_whisper_label, "WHISPER NOT CONFIGURED", COL_MUTED,
-			"No Cloudflare account ID / API token saved. Nothing is uploaded and live transcription is skipped: Mimics fall back to spliced/cached clips and subtitles still cover every line.")
+			"No Cloudflare account ID / API token saved. Nothing is uploaded and live transcription is skipped: Mimics fall back to spliced/cached voice clips, and lines without audio stay silent (voice-only; no subtitles are shown for Mimic lines).")
 
 	# --- LLM Director ---
 	if not director_enabled:
 		_paint_badge(_status_llm_badge, _status_llm_label, "DIRECTOR DISABLED", COL_MUTED,
-			"'Director enabled' is off in the saved configuration: Mimics receive no new AI directives. Subtitles still show every Mimic line.")
+			"'Director enabled' is off in the saved configuration: Mimics receive no new AI directives. Mimic dialogue is voice-only; no subtitle or chat text is shown for Mimic lines.")
 	elif llm_ok and llm_enabled:
 		_paint_badge(_status_llm_badge, _status_llm_label, "LLM CONFIGURED", COL_OK,
-			"Endpoint and API key are saved and the LLM is enabled. The Director asks this endpoint for Mimic actions; subtitles still mirror every line.")
+			"Endpoint and API key are saved and the LLM is enabled. The Director asks this endpoint which Mimic action to take; the line is spoken through the voice pipeline only (voice-only, no subtitle text).")
 	elif llm_ok and not llm_enabled:
 		_paint_badge(_status_llm_badge, _status_llm_label, "LLM SAVED · HEURISTIC MODE", COL_WARN,
-			"LLM credentials are saved, but 'LLM enabled' is off. The built-in heuristic picks lures, ambushes and radio hijacks; subtitles still cover every line.")
+			"LLM credentials are saved, but 'LLM enabled' is off. The built-in heuristic picks lures, ambushes and radio hijacks; Mimic lines are voice-only (no subtitle or chat text).")
 	else:
 		_paint_badge(_status_llm_badge, _status_llm_label, "LLM NOT CONFIGURED · HEURISTIC", COL_WARN,
-			"No endpoint / API key saved. The built-in heuristic line picker runs instead — Mimics still act and every line still appears as a subtitle.")
+			"No endpoint / API key saved. The built-in heuristic line picker runs instead — Mimics still act, and their lines are voice-only (no subtitle or chat text is ever printed for Mimic lines).")
 
 	# --- TTS voice clone ---
 	var provider: String = _str_val(s, "tts_provider")
@@ -837,16 +1019,28 @@ func _update_status_badges() -> void:
 	if provider == "openai":
 		if tts_url != "" and tts_key != "":
 			_paint_badge(_status_tts_badge, _status_tts_label, "TTS OPENAI CONFIGURED", COL_OK,
-				"OpenAI-compatible TTS endpoint and API key are saved. Used only when spliced/cached clips cannot cover a line; failures fall back to subtitles.")
+				"OpenAI-compatible TTS endpoint and API key are saved. Used only when spliced/cached clips cannot cover a line; if synthesis fails the Mimic has no voice for that line (Mimic dialogue is voice-only, no subtitle/chat text).")
 		else:
 			_paint_badge(_status_tts_badge, _status_tts_label, "TTS OPENAI · KEY NEEDED", COL_WARN,
-				"Provider is openai but the URL or API key is blank. Without them Mimics speak through spliced/cached clips and subtitles only.")
+				"Provider is openai but the URL or API key is blank. Without them only spliced/cached clips can give the Mimic a voice; there is no subtitle/chat fallback.")
+	elif provider == "cloudflare":
+		var cf_acc: String = _str_val(s, "cloudflare_account_id")
+		var cf_tok: String = _str_val(s, "cloudflare_api_token")
+		var cf_model: String = _str_val(s, "tts_model").strip_edges()
+		if not cf_model.begins_with("@cf/"):
+			cf_model = "@cf/deepgram/aura-2-en"
+		if cf_acc != "" and cf_tok != "":
+			_paint_badge(_status_tts_badge, _status_tts_label, "TTS CLOUDFLARE CONFIGURED", COL_OK,
+				"Cloudflare Workers AI TTS (Aura-2; @cf/deepgram/aura-2-en, model %s) uses the saved Cloudflare account ID and API token. Used only when spliced/cached clips cannot cover a line; if it fails the Mimic has no voice for that line — Mimic dialogue is voice-only, never subtitle/chat text." % cf_model)
+		else:
+			_paint_badge(_status_tts_badge, _status_tts_label, "TTS CLOUDFLARE · KEY NEEDED", COL_WARN,
+				"Provider is cloudflare (Cloudflare Workers AI TTS, Aura-2; @cf/deepgram/aura-2-en, model %s) but the Cloudflare account ID or API token is blank. Without them only spliced/cached clips can give the Mimic a voice; there is no subtitle/chat fallback." % cf_model)
 	elif tts_url != "":
 		_paint_badge(_status_tts_badge, _status_tts_label, "TTS LOCAL HTTP", COL_ACCENT,
-			"Local HTTP TTS endpoint saved (%s). Used only when spliced/cached clips cannot cover a line; if the server is unreachable the probe fails fast (~0.5 s) and the line falls back to subtitles." % tts_url)
+			"Local HTTP TTS endpoint saved (%s). Used only when spliced/cached clips cannot cover a line; if the server is unreachable the probe fails fast (~0.5 s) and the Mimic has no voice for that line — Mimic dialogue is voice-only and never falls back to subtitles/chat text." % tts_url)
 	else:
 		_paint_badge(_status_tts_badge, _status_tts_label, "TTS NOT CONFIGURED", COL_MUTED,
-			"No TTS endpoint saved. Nothing is synthesized: Mimics speak through spliced/cached clips and subtitles only.")
+			"No TTS endpoint saved. Nothing is synthesized: if spliced/cached clips cannot cover a line, the Mimic has no voice for it — Mimic dialogue is voice-only, with no subtitle/chat fallback.")
 	if _mode_summary_label != null:
 		_mode_summary_label.text = get_mode_summary()
 

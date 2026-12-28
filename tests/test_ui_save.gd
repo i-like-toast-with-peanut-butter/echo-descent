@@ -40,6 +40,7 @@ func _initialize() -> void:
 	await _probe_hud_declutter()
 	await _probe_host_join_panel()
 	await _probe_tailnet_host()
+	await _probe_death_spectate_ui()
 	await _probe_intro_cutscene()
 	await _probe_m5_saves_rewards_vending()
 	await _probe_motion_polish()
@@ -1023,6 +1024,23 @@ class _LegacyPlayer:
 	var selected_slot: int = 0
 	var inventory: _FakeInventory = null
 	var alive: bool = true
+
+
+## Player double with a scripted spectate snapshot for the dead-overlay HUD probe.
+class _FakeSpectatePlayer:
+	extends Node
+	var selected_slot: int = 0
+	var inventory: _FakeInventory = null
+	var alive: bool = true
+	var walkie_on: bool = false
+	var walkie_charge: float = 100.0
+	var walkie_equipped: bool = false
+	var radio_active: bool = false
+	var current_prompt: String = ""
+	var spectate_state_override: Dictionary = {"active": false, "spectating": false, "target_peer": 0, "target_name": "", "target_count": 0, "targets": []}
+
+	func get_spectate_state() -> Dictionary:
+		return spectate_state_override.duplicate(true)
 
 
 
@@ -3211,7 +3229,7 @@ func _probe_host_settings_m4() -> void:
 	var all_labels: String = _collect_labels(hs)
 	_check(all_labels.contains("Without keys") and all_labels.contains("falls back to subtitles") and all_labels.contains("fails fast"), "M4 settings: section captions explain degraded mode (no Whisper upload, heuristic LLM fallback, TTS fast-fail to subtitles)")
 	var summary_lbl: Label = _find(hs, "ModeSummaryLabel") as Label
-	_check(summary_lbl != null and summary_lbl.text == str(hs.call("get_mode_summary")) and summary_lbl.text.begins_with("ACTIVE  ·  ") and summary_lbl.text.contains("SUBTITLES ALWAYS ON"), "M4 settings: active-mode summary line matches get_mode_summary() ('%s')" % (summary_lbl.text if summary_lbl != null else "<missing>"))
+	_check(summary_lbl != null and summary_lbl.text == str(hs.call("get_mode_summary")) and summary_lbl.text.begins_with("ACTIVE  ·  ") and summary_lbl.text.contains("MIMIC VOICE ONLY") and not summary_lbl.text.contains("SUBTITLES"), "M4 settings: active-mode summary line matches get_mode_summary() and says MIMIC VOICE ONLY ('%s')" % (summary_lbl.text if summary_lbl != null else "<missing>"))
 	# Secret fields are masked.
 	var acc_edit: LineEdit = _find(hs, "CloudflareAccountEdit") as LineEdit
 	var cf_edit: LineEdit = _find(hs, "CloudflareTokenEdit") as LineEdit
@@ -3232,7 +3250,7 @@ func _probe_host_settings_m4() -> void:
 	var tl: Label = _find(hs, "TtsStatusLabel") as Label
 	_check(wl != null and ll != null and tl != null and wl.text == "WHISPER NOT CONFIGURED" and ll.text == "LLM NOT CONFIGURED · HEURISTIC" and tl.text == "TTS LOCAL HTTP", "M4 settings: no-keys badges show Whisper off, heuristic LLM and local TTS ('%s' / '%s' / '%s')" % [wl.text if wl != null else "<missing>", ll.text if ll != null else "<missing>", tl.text if tl != null else "<missing>"])
 	var sum0: String = str(hs.call("get_mode_summary"))
-	_check(sum0.contains("DIRECTOR: HEURISTIC") and sum0.contains("TRANSCRIPTION: OFF") and sum0.contains("TTS: LOCAL HTTP") and summary_lbl != null and summary_lbl.text == sum0, "M4 settings: no-keys summary reads heuristic Director + transcription off + subtitles ('%s')" % sum0)
+	_check(sum0.contains("DIRECTOR: HEURISTIC") and sum0.contains("TRANSCRIPTION: OFF") and sum0.contains("TTS: LOCAL HTTP") and sum0.contains("MIMIC VOICE ONLY") and summary_lbl != null and summary_lbl.text == sum0, "M4 settings: no-keys summary reads heuristic Director + transcription off + voice-only Mimic ('%s')" % sum0)
 	var wb: PanelContainer = _find(hs, "WhisperStatusBadge") as PanelContainer
 	var lb: PanelContainer = _find(hs, "LlmStatusBadge") as PanelContainer
 	var tb: PanelContainer = _find(hs, "TtsStatusBadge") as PanelContainer
@@ -3282,7 +3300,7 @@ func _probe_host_settings_m4() -> void:
 	await _frames(1)
 	_check(wl != null and ll != null and tl != null and wl.text == "WHISPER SAVED · DISABLED" and ll.text == "DIRECTOR DISABLED" and tl.text == "TTS OPENAI CONFIGURED", "M4 settings: disabled flags show saved-but-disabled Whisper, Director off, TTS still configured ('%s' / '%s' / '%s')" % [wl.text if wl != null else "<missing>", ll.text if ll != null else "<missing>", tl.text if tl != null else "<missing>"])
 	var sum2: String = str(hs.call("get_mode_summary"))
-	_check(sum2.contains("DIRECTOR: OFF") and sum2.contains("TRANSCRIPTION: OFF (SAVED)") and sum2.contains("SUBTITLES ALWAYS ON"), "M4 settings: flags-off summary reflects disabled Director/Whisper while subtitles stay on ('%s')" % sum2)
+	_check(sum2.contains("DIRECTOR: OFF") and sum2.contains("TRANSCRIPTION: OFF (SAVED)") and sum2.contains("MIMIC VOICE ONLY") and not sum2.contains("SUBTITLES"), "M4 settings: flags-off summary reflects disabled Director/Whisper while Mimic stays voice-only ('%s')" % sum2)
 	_check(bool(ai.call("save_settings", {"director_enabled": true, "llm_enabled": false, "whisper_enabled": true})), "M4 settings: heuristic-mode patch saved")
 	await _frames(1)
 	_check(wl != null and ll != null and wl.text == "WHISPER CONFIGURED" and ll.text == "LLM SAVED · HEURISTIC MODE", "M4 settings: LLM saved but disabled shows heuristic mode ('%s' / '%s')" % [wl.text if wl != null else "<missing>", ll.text if ll != null else "<missing>"])
@@ -5969,3 +5987,116 @@ func _probe_ui_audio() -> void:
 	UIArt.reset_ui_sfx_stats()
 	await _frames(2)
 	_check(_block_count(gs) == 0 and str(gs.get("phase")) == "menu" and not bool(nm.call("is_online")), "M6.5 audio: probe finished cleanly on the menu with 0 UI blocks and networking offline")
+
+
+# ===========================================================================
+# Dead spectate / squad reboot / dead-channel HUD overlay probe
+# ===========================================================================
+
+func _probe_death_spectate_ui() -> void:
+	print("[test_ui_save] dead spectate + squad reboot + dead-channel HUD probe")
+	var gs: Node = _autoload_node("GameSession")
+	var vs: Node = _autoload_node("VoiceService")
+	if gs == null:
+		_check(false, "dead HUD: GameSession autoload required")
+		return
+	var saved_lp: Node = gs.get("local_player") as Node
+	var saved_pending: bool = bool(gs.get("squad_respawn_pending")) if gs.get("squad_respawn_pending") != null else false
+	var saved_remaining: float = float(gs.get("squad_respawn_remaining")) if gs.get("squad_respawn_remaining") != null else 0.0
+	var old_ctx: Dictionary = {}
+	if vs != null and vs.has_method("get_local_player_context"):
+		old_ctx = (vs.call("get_local_player_context") as Dictionary).duplicate(true)
+
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "DeadSpectateHUD"
+	root.add_child(thud)
+	await _frames(2)
+
+	var fp := _FakeSpectatePlayer.new()
+	fp.name = "DeadSpectatePlayer"
+	fp.inventory = _FakeInventory.new()
+	fp.inventory.slots = [{"id": "walkie_talkie", "count": 1}, null, null, null]
+	fp.alive = true
+	root.add_child(fp)
+	gs.set("local_player", fp)
+	thud.call("_poll_state")
+	await _frames(1)
+
+	var ov: Control = thud.get_node_or_null("HUDRoot/DeathOverlay") as Control
+	var base_ui: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+	_check(ov != null and not ov.visible and not bool(base_ui.get("visible", true)) and not bool(base_ui.get("spectating", true)), "dead HUD: overlay hidden + baseline diagnostics while alive (%s)" % str(base_ui))
+
+	# Dead, spectating a living teammate.
+	fp.alive = false
+	fp.spectate_state_override = {"active": true, "spectating": true, "target_peer": 2, "target_name": "Dana", "target_count": 2, "targets": [2, 3]}
+	thud.call("_poll_state")
+	await _frames(1)
+	var spec: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+	var spec_txt: String = str(spec.get("spectate_text", ""))
+	var sub_txt: String = str(spec.get("spectate_sub", ""))
+	var chan_txt: String = str(spec.get("dead_channel_text", ""))
+	var ov_txt: String = _collect_labels(ov)
+	_check(bool(spec.get("visible", false)) and bool(spec.get("spectating", false)) and spec_txt == "SPECTATING  DANA  ·  UNIT 1 / 2" and sub_txt.contains("A / D or MOUSE WHEEL") and sub_txt.contains("MOUSE look") and sub_txt.contains("ESC field terminal") and ov_txt.contains("SPECTATING  DANA  ·  UNIT 1 / 2"),
+		"dead HUD: overlay visible with SPECTATING <name> · UNIT 1 / 2 and clear controls (A/D or wheel switch, mouse look, Esc) (state=%s sub='%s')" % [str(spec), sub_txt])
+	_check(chan_txt.contains("DEAD CHANNEL") and chan_txt.contains("SPEAK OR HOLD V") and chan_txt.contains("ONLY DEAD UNITS HEAR YOU") and ov_txt.contains("DEAD CHANNEL"),
+		"dead HUD: dead-only voice channel line shown (speak or hold V; only dead units hear you) ('%s')" % chan_txt)
+	_check(ov_txt.contains("UNIT LOST") and ov_txt.contains("CHASSIS OFFLINE") and ov_txt.contains("TELEMETRY ARCHIVED") and ov_txt.contains("AWAITING RECOVERY AT AIRLOCK") and ov_txt.contains("recorders still hear") and ov_txt.contains("Dead units' voices can still be used by the Mimic"),
+		"dead HUD: unit-lost framing kept (UNIT LOST / CHASSIS OFFLINE / TELEMETRY ARCHIVED / AWAITING RECOVERY AT AIRLOCK / recorders still hear) (%s)" % ov_txt.substr(0, 180))
+	var resp_off: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+	_check(not bool(resp_off.get("respawn_visible", true)) and str(resp_off.get("respawn_text", "x")) == "", "dead HUD: emergency reboot line hidden when no squad reboot is pending (%s)" % str(resp_off))
+
+	# Text formatting without an index: 3 targets, unknown current peer -> unit count suffix.
+	fp.spectate_state_override = {"active": true, "spectating": true, "target_peer": 99, "target_name": "Kai", "target_count": 3, "targets": [2, 3, 4]}
+	thud.call("_poll_state")
+	await _frames(1)
+	var spec_many: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+	_check(str(spec_many.get("spectate_text", "")) == "SPECTATING  KAI  ·  3 UNITS", "dead HUD: spectate banner falls back to '<n> UNITS' when the current peer index is unknown (%s)" % str(spec_many.get("spectate_text", "")))
+
+	# No living units left (all dead) -> waiting for squad reboot.
+	fp.spectate_state_override = {"active": false, "spectating": false, "target_peer": 0, "target_name": "", "target_count": 0, "targets": []}
+	thud.call("_poll_state")
+	await _frames(1)
+	var none: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+	_check(str(none.get("spectate_text", "")) == "NO LIVING UNITS  ·  AWAITING EMERGENCY REBOOT" and str(none.get("spectate_sub", "")).contains("ESC field terminal") and not bool(none.get("spectating", true)),
+		"dead HUD: all units dead -> NO LIVING UNITS · AWAITING EMERGENCY REBOOT with Esc-only hint (%s)" % str(none))
+
+	# Squad reboot pending -> countdown line visible, formatting seconds.
+	gs.set("squad_respawn_pending", true)
+	gs.set("squad_respawn_remaining", 4.2)
+	thud.call("_refresh_death_overlay_runtime", fp)
+	await _frames(1)
+	var resp: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+	_check(bool(resp.get("respawn_visible", false)) and str(resp.get("respawn_text", "")) == "EMERGENCY REBOOT IN 5 s  ·  ALL UNITS REDEPLOY AT ENTRY",
+		"dead HUD: pending emergency reboot shows countdown 'EMERGENCY REBOOT IN 5 s · ALL UNITS REDEPLOY AT ENTRY' (%s)" % str(resp))
+
+	# Dead channel transmitting via VoiceService (dead context + dead PTT) changes the line colour/text.
+	var dead_voice_ok: bool = true
+	if vs != null and vs.has_method("set_local_player_context") and vs.has_method("set_dead_ptt") and vs.has_method("get_dead_voice_state"):
+		vs.call("set_local_player_context", 1, Vector3.ZERO, false, false)
+		vs.call("set_dead_ptt", true)
+		thud.call("_refresh_death_overlay_runtime", fp)
+		var tx: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+		dead_voice_ok = bool(tx.get("dead_channel_transmitting", false)) and str(tx.get("dead_channel_text", "")) == "DEAD CHANNEL  ·  TRANSMITTING  ·  ONLY DEAD UNITS HEAR YOU"
+		vs.call("set_dead_ptt", false)
+		vs.call("set_local_player_context", int(old_ctx.get("peer_id", 1)), old_ctx.get("position", Vector3.ZERO), bool(old_ctx.get("alive", true)), bool(old_ctx.get("has_walkie", true)))
+	_check(dead_voice_ok, "dead HUD: dead-channel line switches to TRANSMITTING while dead PTT / voice is active")
+
+	# Revive -> overlay hides again, diagnostics cleared of visible state.
+	gs.set("squad_respawn_pending", saved_pending)
+	gs.set("squad_respawn_remaining", saved_remaining)
+	fp.alive = true
+	fp.spectate_state_override = {"active": false, "spectating": false, "target_peer": 0, "target_name": "", "target_count": 0, "targets": []}
+	thud.call("_poll_state")
+	await _frames(1)
+	var revived: Dictionary = thud.call("get_spectate_ui_state") as Dictionary
+	_check(ov != null and not ov.visible and not bool(revived.get("visible", true)) and not bool(revived.get("spectating", true)), "dead HUD: revive hides the overlay and clears spectating state (%s)" % str(revived))
+
+	# Restore tree state.
+	gs.set("squad_respawn_pending", saved_pending)
+	gs.set("squad_respawn_remaining", saved_remaining)
+	gs.set("local_player", saved_lp)
+	root.remove_child(fp)
+	fp.free()
+	thud.queue_free()
+	await _frames(2)

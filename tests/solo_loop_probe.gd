@@ -375,6 +375,24 @@ class ProbeWorker extends Node:
 				(e as Node).set_process(false)
 				(e as Node).set_physics_process(false)
 
+		# Emergency squad reboot: when every unit is dead, the host counts down and respawns all.
+		f2_player.call("_die_local", "Probe hazard")
+		await _frames(3)
+		var wipe_state: Dictionary = GameSession.get_squad_respawn_state()
+		var f2_spec: Dictionary = f2_player.call("get_spectate_state") as Dictionary
+		_check("All-dead starts the emergency squad reboot countdown", not bool(f2_player.get("alive")) and bool(wipe_state.get("pending", false)) and int(wipe_state.get("seconds", 0)) >= 1, str(wipe_state))
+		_check("Dead solo unit has no living spectate target and waits for the reboot", not bool(f2_spec.get("can_spectate", true)) and not bool(f2_spec.get("active", true)), str(f2_spec))
+		GameSession.squad_respawn_remaining = 0.25
+		var respawned_ok: bool = await _wait_until(func() -> bool: return bool(f2_player.get("alive")) and not bool(GameSession.get_squad_respawn_state().get("pending", true)), 4.0)
+		_check("Squad reboot respawns the last unit alive", respawned_ok, "pending=%s" % str(GameSession.get_squad_respawn_state()))
+		var f2_hp: float = float(f2_player.get("health"))
+		var f2_bat: float = float(f2_player.get("flashlight_battery"))
+		var f2_inv_after = f2_player.get("inventory")
+		var spawn0: Transform3D = GameSession.spawn_transforms[0] if GameSession.spawn_transforms.size() > 0 else Transform3D.IDENTITY
+		var spawn_dist: float = Vector2(f2_player.global_position.x - spawn0.origin.x, f2_player.global_position.z - spawn0.origin.z).length()
+		_check("Squad reboot respawns at the floor spawn ring with 50 HP / 50 battery / default walkie kit", bool(f2_player.get("alive")) and absf(f2_hp - 50.0) < 0.1 and absf(f2_bat - 50.0) < 0.1 and f2_inv_after != null and f2_inv_after.has_item("walkie_talkie") and spawn_dist < 1.5 and int(GameSession.get_squad_respawn_state().get("count", 0)) >= 1, "hp=%.1f bat=%.1f dist=%.2f pos=%s spawn=%s" % [f2_hp, f2_bat, spawn_dist, str(f2_player.global_position), str(spawn0.origin)])
+		_check("Roster alive again after squad reboot", bool(NetworkManager.get_player(NetworkManager.get_local_peer_id()).get("alive", false)))
+
 		# Force an airlock visit on floor 2 to test autosave & host override.
 		_section("4. Floor 2 airlock, Host override -> floor 3, save/load resume")
 		GameSession.facility_request_airlock()

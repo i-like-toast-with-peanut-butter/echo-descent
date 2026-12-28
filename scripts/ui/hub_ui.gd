@@ -959,7 +959,7 @@ func _on_mic_device_selected(index: int) -> void:
 func _mic_no_mic_help() -> String:
 	if _mic_available:
 		return ""
-	return "\nNo usable microphone? You can still play: subtitles cover every Mimic line, and the Director falls back to spliced clips or text-only taunts. Connect a mic, press REFRESH and record whenever you are ready."
+	return "\nNo usable microphone? You can still play: Mimic speech is voice-only (the host uses Cloudflare TTS or cached voice clips, never chat text). Connect a mic, press REFRESH and record whenever you are ready."
 
 
 func _update_mic_widgets() -> void:

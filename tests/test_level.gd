@@ -64,6 +64,7 @@ static func run_all() -> Dictionary:
 		test_hub_airlock_info_screens(),
 		test_console_physics(),
 		test_surface_query(),
+		test_lift_hide_room_contract(),
 		test_world_animation(),
 		test_level_audio(),
 	]
@@ -90,7 +91,7 @@ static func run_all_failures() -> Array[String]:
 
 ## Detailed per-test entry points (each returns {passed, failed, failures}).
 static func get_test_functions() -> Array[String]:
-	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy", "test_hub_airlock_info_screens", "test_console_physics", "test_surface_query", "test_world_animation", "test_level_audio"]
+	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy", "test_hub_airlock_info_screens", "test_console_physics", "test_surface_query", "test_lift_hide_room_contract", "test_world_animation", "test_level_audio"]
 
 
 static func _result(failures: Array[String], passed: int) -> Dictionary:
@@ -3850,4 +3851,517 @@ static func test_surface_query() -> Dictionary:
 			and sq_src.find("bounds.size.x <= 0.0") != -1,
 			"surface_query.gd precedence/bounds contract incomplete"):
 		passed += 1
+	return _result(failures, passed)
+
+
+# ---------------------------------------------------------------------------
+# 18b. Airlock Elevator lift vestibule (enclosed lift-car hide room)
+# ---------------------------------------------------------------------------
+# The exit-room Airlock Elevator is a real enclosed lift-car vestibule built around the
+# `elevator_arch` art: worn concrete/steel shell, one world-layer StaticBody3D (`LiftRoomBody`)
+# with seven box colliders, and a 3.3 m x 2.95 m doorway facing the approach direction (local
+# -Z). Standing inside hides players from enemies (BaseEnemy._is_player_alive()); the doorway
+# threshold and the outside approach are NOT hidden.
+
+const LIFT_FACILITY_SCRIPT_PATH := "res://scripts/level/facility.gd"
+
+
+static func _lift_room_script() -> Script:
+	var res: Resource = load(LIFT_FACILITY_SCRIPT_PATH)
+	return res as Script if res is Script else null
+
+
+static func test_lift_hide_room_contract() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	var scr: Script = _lift_room_script()
+	if not _expect(failures, scr != null, "facility.gd script missing for lift hide room contract"):
+		return _result(failures, passed)
+	var consts: Dictionary = scr.get_script_constant_map()
+	var c_half_w: float = float(consts.get("LIFT_ROOM_HALF_W", -1.0))
+	var c_front_z: float = float(consts.get("LIFT_ROOM_FRONT_Z", 99.0))
+	var c_back_z: float = float(consts.get("LIFT_ROOM_BACK_Z", -99.0))
+	var c_height: float = float(consts.get("LIFT_ROOM_HEIGHT", -1.0))
+	var c_wall_t: float = float(consts.get("LIFT_ROOM_WALL_T", -1.0))
+	var c_open_half_w: float = float(consts.get("LIFT_ROOM_OPEN_HALF_W", -1.0))
+	var c_open_height: float = float(consts.get("LIFT_ROOM_OPEN_HEIGHT", -1.0))
+	if _expect(failures, is_equal_approx(c_half_w, 2.8) and is_equal_approx(c_front_z, -2.0) and is_equal_approx(c_back_z, 2.4)
+			and is_equal_approx(c_height, 3.5) and is_equal_approx(c_wall_t, 0.24) and is_equal_approx(c_open_half_w, 1.65)
+			and is_equal_approx(c_open_height, 2.95),
+			"lift room constants mismatch: half_w=%.2f front_z=%.2f back_z=%.2f height=%.2f wall_t=%.2f open_half_w=%.2f open_h=%.2f" % [c_half_w, c_front_z, c_back_z, c_height, c_wall_t, c_open_half_w, c_open_height]):
+		passed += 1
+	if _expect(failures, c_open_half_w * 2.0 >= 3.3 - 0.001 and c_open_half_w < c_half_w and c_open_height >= 2.9 and c_open_height < c_height
+			and c_front_z < 0.0 and c_back_z > 0.0,
+			"lift room doorway/interior proportions invalid"):
+		passed += 1
+	# Fits inside the 16 x 16 lift bay and inside the generator's 4.2 m lift_bay loot keep-out
+	# radius around the exit-room centre, so generated loot never lands inside the lift room.
+	var outer_half_x: float = c_half_w + c_wall_t
+	var outer_half_z: float = c_back_z + c_wall_t
+	var outer_corner_r: float = Vector2(outer_half_x, outer_half_z).length()
+	if _expect(failures, outer_half_x * 2.0 <= 16.0 - 2.0 and outer_half_z * 2.0 <= 16.0 - 2.0 and outer_corner_r <= 4.2
+			and (c_front_z - c_wall_t) < 0.0 and (c_front_z + c_wall_t) < 0.0,
+			"lift room footprint does not fit the lift bay / generator keep-out (corner r=%.2f)" % outer_corner_r):
+		passed += 1
+	if _expect(failures, c_back_z - c_wall_t > 0.0 and c_height - c_wall_t > 0.0 and c_half_w - c_wall_t > 0.0,
+			"lift room wall thickness intrudes into the interior"):
+		passed += 1
+
+	# ---- Instance-level hiding API without a tree (pure query math) ---------------------------
+	var fac_v: Variant = scr.new()
+	if not _expect(failures, fac_v is Node, "facility.gd could not be instantiated for lift room contract"):
+		return _result(failures, passed)
+	var fac: Node = fac_v as Node
+	var api_ok: bool = fac.has_method("has_lift_hide_room") and fac.has_method("get_lift_room_bounds") and fac.has_method("is_point_in_lift_room")
+	if _expect(failures, api_ok, "facility.gd missing lift hide room API (has_lift_hide_room/get_lift_room_bounds/is_point_in_lift_room)"):
+		passed += 1
+	if api_ok:
+		if _expect(failures, bool(fac.call("has_lift_hide_room")) == false and bool(fac.call("is_point_in_lift_room", Vector3.ZERO)) == false,
+				"unbuilt facility must report no lift hide room and hide no points"):
+			passed += 1
+		var faces: Array[Vector3] = [Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, 1.0), Vector3(0.6, 0.0, -0.8).normalized()]
+		var origins: Array[Vector3] = [Vector3(12.0, 0.0, 34.0), Vector3(40.0, 0.0, -40.0), Vector3(10.0, 0.0, -20.0)]
+		for oi in faces.size():
+			var face: Vector3 = faces[oi]
+			var origin: Vector3 = origins[oi]
+			var xf := Transform3D(Basis.looking_at(face, Vector3.UP), origin)
+			fac.set("_lift_room_xf", xf)
+			fac.set("_lift_room_built", true)
+			if not _expect(failures, bool(fac.call("has_lift_hide_room")) == true, "has_lift_hide_room false after build (%d)" % oi):
+				continue
+			passed += 1
+			# Local -Z is the approach / doorway direction.
+			var doorway_dir: Vector3 = xf.basis * Vector3(0.0, 0.0, -1.0)
+			if _expect(failures, doorway_dir.distance_to(face) < 0.001 and (xf.basis * Vector3(0.0, 0.0, 1.0)).distance_to(-face) < 0.001,
+					"lift room basis does not put the doorway on local -Z toward the approach (%d)" % oi):
+				passed += 1
+			var b_v: Variant = fac.call("get_lift_room_bounds")
+			var bounds: Dictionary = b_v if b_v is Dictionary else {}
+			var keys_ok: bool = true
+			for k in ["origin", "basis", "half_width", "front_z", "back_z", "height", "wall_t", "open_half_width", "open_height"]:
+				if not bounds.has(k):
+					keys_ok = false
+			if _expect(failures, keys_ok and bounds.get("origin") == origin and bounds.get("basis") == xf.basis
+					and is_equal_approx(float(bounds.get("half_width", -1.0)), c_half_w)
+					and is_equal_approx(float(bounds.get("front_z", 99.0)), c_front_z)
+					and is_equal_approx(float(bounds.get("back_z", -99.0)), c_back_z)
+					and is_equal_approx(float(bounds.get("height", -1.0)), c_height)
+					and is_equal_approx(float(bounds.get("wall_t", -1.0)), c_wall_t)
+					and is_equal_approx(float(bounds.get("open_half_width", -1.0)), c_open_half_w)
+					and is_equal_approx(float(bounds.get("open_height", -1.0)), c_open_height),
+					"get_lift_room_bounds keys/values mismatch (%d): %s" % [oi, str(bounds)]):
+				passed += 1
+			# Duplicate-safe: mutating the returned dictionary must not affect the facility.
+			if not bounds.is_empty():
+				bounds["origin"] = Vector3(999.0, 999.0, 999.0)
+				bounds["basis"] = Basis.IDENTITY
+				bounds["half_width"] = -5.0
+				var b2: Dictionary = fac.call("get_lift_room_bounds") as Dictionary
+				if _expect(failures, b2.get("origin") == origin and b2.get("basis") == xf.basis and is_equal_approx(float(b2.get("half_width", -1.0)), c_half_w),
+						"get_lift_room_bounds is not duplicate-safe (%d)" % oi):
+					passed += 1
+			# --- Inside points (hidden) ---
+			var inside_cases: Array = [
+				["elevator origin", Vector3.ZERO],
+				["inside near left wall", Vector3(-(c_half_w - 0.30), 0.0, 1.0)],
+				["inside near right wall", Vector3(c_half_w - 0.30, 0.0, 1.0)],
+				["inside behind the arch", Vector3(0.0, 0.0, c_back_z - 0.30)],
+				["just inside the front threshold", Vector3(0.0, 0.0, c_front_z + 0.13)],
+				["under the roof", Vector3(0.0, c_height - 0.12, 0.5)],
+			]
+			for ic_v in inside_cases:
+				var ic: Array = ic_v
+				var wpos: Vector3 = xf * (ic[1] as Vector3)
+				if _expect(failures, bool(fac.call("is_point_in_lift_room", wpos)) == true,
+						"lift hide zone must include '%s' (local %s) (%d)" % [str(ic[0]), str(ic[1]), oi]):
+					passed += 1
+			# --- Outside points (not hidden) ---
+			var outside_cases: Array = [
+				["threshold plane (front_z)", Vector3(0.0, 0.0, c_front_z)],
+				["just outside the front wall", Vector3(0.0, 0.0, c_front_z - 0.05)],
+				["inside front inset (too close to doorway)", Vector3(0.0, 0.0, c_front_z + 0.05)],
+				["outside left wall", Vector3(-(c_half_w + 0.30), 0.0, 1.0)],
+				["outside right wall", Vector3(c_half_w + 0.30, 0.0, 1.0)],
+				["hugging the left wall (inset margin)", Vector3(-(c_half_w - 0.10), 0.0, 1.0)],
+				["hugging the right wall (inset margin)", Vector3(c_half_w - 0.10, 0.0, 1.0)],
+				["behind the back wall", Vector3(0.0, 0.0, c_back_z + 0.30)],
+				["hugging the back wall (inset margin)", Vector3(0.0, 0.0, c_back_z - 0.10)],
+				["above the roof", Vector3(0.0, c_height + 0.20, 0.5)],
+				["below the floor", Vector3(0.0, -0.05, 0.5)],
+			]
+			for oc_v in outside_cases:
+				var oc: Array = oc_v
+				var wpos2: Vector3 = xf * (oc[1] as Vector3)
+				if _expect(failures, bool(fac.call("is_point_in_lift_room", wpos2)) == false,
+						"lift hide zone must exclude '%s' (local %s) (%d)" % [str(oc[0]), str(oc[1]), oi]):
+					passed += 1
+			for dist_f in [2.0, 2.5, 4.0, 9.0]:
+				var approach_pt: Vector3 = origin + face * float(dist_f)
+				if _expect(failures, bool(fac.call("is_point_in_lift_room", approach_pt)) == false,
+						"front approach point %.1f m toward start room must not hide player (%d)" % [float(dist_f), oi]):
+					passed += 1
+			if _expect(failures, bool(fac.call("is_point_in_lift_room", Vector3(NAN, 0.0, 0.0))) == false,
+					"non-finite point must not count as hidden (%d)" % oi):
+				passed += 1
+	fac.free()
+
+	# ---- Source wiring contract -----------------------------------------------------------------
+	var src: String = _source_text(LIFT_FACILITY_SCRIPT_PATH)
+	var body_block: String = _fn_block(src, "func _build_lift_hide_room(", "func _lift_room_piece(")
+	var src_ok: bool = body_block != ""
+	for tok in ["LiftHideRoom", "LiftRoomBody", "collision_layer = GameConfig.COLLISION_WORLD", "collision_mask = 0",
+			"FrontPillarL", "FrontPillarR", "FrontHeader", "LeftWall", "RightWall", "BackWall", "Roof",
+			"ThresholdStrip", "StandardMaterial3D.new()", "LIFT_ROOM_OPEN_HALF_W", "LIFT_ROOM_OPEN_HEIGHT", "LIFT_ROOM_WALL_T"]:
+		if body_block.find(tok) == -1:
+			src_ok = false
+			failures.append("facility.gd _build_lift_hide_room missing token '%s'" % tok)
+	if body_block.find("OmniLight3D") != -1 or body_block.find("SpotLight3D") != -1:
+		src_ok = false
+		failures.append("facility.gd _build_lift_hide_room must not add new lights (reuses elevator light)")
+	var src_tail: String = src.substr(src.find("func _lift_room_piece(")) if src.find("func _lift_room_piece(") != -1 else ""
+	if src.find("func has_lift_hide_room() -> bool") == -1 or src.find("func get_lift_room_bounds() -> Dictionary") == -1 or src.find("func is_point_in_lift_room(world_pos: Vector3) -> bool") == -1:
+		src_ok = false
+		failures.append("facility.gd lift hide room query API signatures missing")
+	if src.find("_build_lift_hide_room(_elevator.transform)") == -1:
+		src_ok = false
+		failures.append("facility.gd _build_elevator must build the lift hide room around the elevator transform")
+	# Build order: world population first, lift room last (inside _build_elevator in _ready).
+	var ready_at: int = src.find("func _ready() -> void:")
+	var idx_items: int = src.find("_build_items()", ready_at) if ready_at != -1 else -1
+	var idx_enemies: int = src.find("_build_enemies()", ready_at) if ready_at != -1 else -1
+	var idx_elev: int = src.find("_build_elevator()", ready_at) if ready_at != -1 else -1
+	if ready_at == -1 or idx_items == -1 or idx_enemies == -1 or idx_elev == -1 or not (idx_items < idx_elev and idx_enemies < idx_elev):
+		src_ok = false
+		failures.append("facility.gd must build the lift room in _build_elevator after _build_items/_build_enemies")
+	if src_tail.find("BoxShape3D.new()") == -1 or src_tail.find("CollisionShape3D.new()") == -1 or src_tail.find("BoxMesh.new()") == -1:
+		src_ok = false
+		failures.append("facility.gd lift room helper block missing box mesh/collider creation")
+	if _expect(failures, src_ok, "facility.gd lift hide room source wiring incomplete"):
+		passed += 1
+	return _result(failures, passed)
+
+
+static func _lift_probe_ray(space: PhysicsDirectSpaceState3D, from: Vector3, to: Vector3) -> Dictionary:
+	## World-layer (1) raycast used by `run_lift_room_probe`; empty dictionary == unobstructed.
+	if space == null:
+		return {}
+	var params := PhysicsRayQueryParameters3D.create(from, to, GameConfig.COLLISION_WORLD)
+	params.collide_with_areas = false
+	params.collide_with_bodies = true
+	params.hit_from_inside = false
+	return space.intersect_ray(params)
+
+
+static func _lift_probe_hit_local(xf: Transform3D, hit: Dictionary) -> Vector3:
+	return xf.affine_inverse() * (hit.get("position", Vector3.ZERO) as Vector3)
+
+
+## Tree/physics-backed probe (windowed or headless): builds a REAL Facility in `p_host`'s tree and
+## verifies the lift vestibule end to end: LiftRoomBody layer 1 / mask 0 with >= 7 box shapes,
+## hiding-zone membership in world space, doorway ray clearance from the approach point to the
+## elevator, and blocking rays through the side walls / back wall / roof / pillars / header.
+## Usage from a harness with a SceneTree + autoloads:
+##   var res: Dictionary = await load("res://tests/test_level.gd").run_lift_room_probe(host_node)
+## Returns {passed, failed, failures}; restores the GameSession fields it touches.
+static func run_lift_room_probe(p_host: Node, seed_val: int = 1234, floor_num: int = 1) -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	if p_host == null or not p_host.is_inside_tree():
+		failures.append("lift room probe needs a host node inside the SceneTree")
+		return _result(failures, passed)
+	var tree: SceneTree = p_host.get_tree()
+	var scr: Script = _lift_room_script()
+	if not _expect(failures, scr != null and scr.can_instantiate(), "facility.gd script missing / not instantiable for lift room probe"):
+		return _result(failures, passed)
+	var prev_seed: int = int(GameSession.run_seed)
+	var prev_floor: int = int(GameSession.floor_depth)
+	var prev_scene_root: Node = GameSession.current_scene_root
+	var prev_local_player: Node = GameSession.local_player
+	var prev_spawn: Array = GameSession.spawn_transforms.duplicate()
+	var prev_player_nodes: Dictionary = GameSession.player_nodes.duplicate()
+	GameSession.run_seed = seed_val
+	GameSession.floor_depth = floor_num
+	var fac_v: Variant = scr.new()
+	if not (fac_v is Node3D):
+		GameSession.run_seed = prev_seed
+		GameSession.floor_depth = prev_floor
+		failures.append("facility.gd instance is not a Node3D")
+		return _result(failures, passed)
+	var fac: Node3D = fac_v as Node3D
+	fac.name = "LiftProbeFacility"
+	p_host.add_child(fac)
+	# Let the physics server register the freshly added body shapes before raycasting.
+	for _i in 4:
+		await tree.physics_frame
+
+	var built: bool = fac.has_method("has_lift_hide_room") and bool(fac.call("has_lift_hide_room"))
+	if _expect(failures, built, "real facility has_lift_hide_room() must be true after _ready"):
+		passed += 1
+
+	# ---- Elevator interactable unchanged/outside the hide room, at exit-room centre ----
+	var epos: Vector3 = fac.call("get_elevator_position") as Vector3
+	var plan: Dictionary = fac.call("get_plan") as Dictionary
+	var rooms: Array = plan.get("rooms", []) as Array
+	var exit_center: Vector3 = Vector3.ZERO
+	var start_center: Vector3 = Vector3.ZERO
+	if int(plan.get("exit_room", -1)) >= 0 and int(plan.get("exit_room", -1)) < rooms.size():
+		exit_center = (rooms[int(plan.get("exit_room", 0))] as Dictionary).get("center", Vector3.ZERO) as Vector3
+	if int(plan.get("start_room", -1)) >= 0 and int(plan.get("start_room", -1)) < rooms.size():
+		start_center = (rooms[int(plan.get("start_room", 0))] as Dictionary).get("center", Vector3.ZERO) as Vector3
+	var epos_ok: bool = Vector2(epos.x - exit_center.x, epos.z - exit_center.z).length() < 0.01
+	# Approach direction toward the start room (same rule as _build_elevator).
+	var face := Vector3(0.0, 0.0, -1.0)
+	var pts: PackedVector3Array = FacilityGenerator.compute_path(plan, epos, start_center)
+	if pts.size() >= 2:
+		var dd := Vector3(pts[1].x - epos.x, 0.0, pts[1].z - epos.z)
+		if dd.length_squared() > 0.01:
+			face = dd.normalized()
+	var elev: Node = fac.get_node_or_null("AirlockElevator")
+	var elev_area: Area3D = elev as Area3D
+	var elev_prompt: String = str(elev.call("get_interact_prompt")) if elev != null and elev.has_method("get_interact_prompt") else ""
+	if _expect(failures, epos_ok and elev_area != null and elev_area.collision_layer == GameConfig.COLLISION_INTERACT and elev_area.collision_mask == 0
+			and elev_area.global_transform.origin.distance_to(epos) < 0.01 and fac.call("get_elevator_node") == elev and elev_prompt != "",
+			"AirlockElevator interactable must stay at exit-room centre with its interact layer/prompt (elev=%s prompt='%s')" % [str(elev != null), elev_prompt]):
+		passed += 1
+	var elev_xf: Transform3D = elev_area.global_transform if elev_area != null else Transform3D.IDENTITY
+
+	# ---- Bounds + alignment ----
+	var b_v: Variant = fac.call("get_lift_room_bounds")
+	var bounds: Dictionary = b_v if b_v is Dictionary else {}
+	var half_w: float = float(bounds.get("half_width", 0.0))
+	var front_z: float = float(bounds.get("front_z", 0.0))
+	var back_z: float = float(bounds.get("back_z", 0.0))
+	var height: float = float(bounds.get("height", 0.0))
+	var wall_t: float = float(bounds.get("wall_t", 0.0))
+	var open_half_w: float = float(bounds.get("open_half_width", 0.0))
+	var open_h: float = float(bounds.get("open_height", 0.0))
+	var basis: Basis = bounds.get("basis", Basis.IDENTITY) as Basis
+	var origin: Vector3 = bounds.get("origin", Vector3.ZERO) as Vector3
+	var xf := Transform3D(basis, origin)
+	if _expect(failures, origin.distance_to(epos) < 0.01 and basis.z.distance_to(elev_xf.basis.z) < 0.001
+			and (basis * Vector3(0.0, 0.0, -1.0)).distance_to(face) < 0.01
+			and is_equal_approx(half_w, 2.8) and is_equal_approx(front_z, -2.0) and is_equal_approx(back_z, 2.4)
+			and is_equal_approx(height, 3.5) and is_equal_approx(wall_t, 0.24) and is_equal_approx(open_half_w, 1.65) and is_equal_approx(open_h, 2.95),
+			"lift room bounds mismatch or not aligned with elevator frame (origin=%s basis.z=%s face=%s)" % [str(origin), str(basis.z), str(face)]):
+		passed += 1
+
+	# ---- LiftHideRoom + LiftRoomBody ----
+	var room := fac.get_node_or_null("LiftHideRoom") as Node3D
+	var body := fac.find_child("LiftRoomBody", true, false) as StaticBody3D
+	if _expect(failures, room != null and room.is_inside_tree() and room.global_transform.origin.distance_to(epos) < 0.01
+			and room.global_transform.basis.z.distance_to(elev_xf.basis.z) < 0.001,
+			"LiftHideRoom Node3D missing or not at the elevator transform"):
+		passed += 1
+	var shapes: Array[CollisionShape3D] = []
+	if body != null:
+		for ch in body.get_children():
+			if ch is CollisionShape3D:
+				shapes.append(ch as CollisionShape3D)
+	var all_boxes: bool = shapes.size() > 0
+	for cs in shapes:
+		var bs := cs.shape as BoxShape3D
+		if bs == null or bs.size.x <= 0.0 or bs.size.y <= 0.0 or bs.size.z <= 0.0 or not cs.position.is_finite():
+			all_boxes = false
+	if _expect(failures, body != null and room != null and body.get_parent() == room and body.collision_layer == GameConfig.COLLISION_WORLD
+			and body.collision_mask == 0 and shapes.size() >= 7 and all_boxes,
+			"LiftRoomBody must be one StaticBody3D under LiftHideRoom, layer %d mask 0, >= 7 box shapes (found %s, shapes=%d, all_boxes=%s)" % [GameConfig.COLLISION_WORLD, str(body != null), shapes.size(), str(all_boxes)]):
+		passed += 1
+	var static_body_count := 0
+	if room != null:
+		for ch2 in room.get_children():
+			if ch2 is StaticBody3D:
+				static_body_count += 1
+	if _expect(failures, room != null and static_body_count == 1, "LiftHideRoom must contain exactly one StaticBody3D (LiftRoomBody), found %d" % static_body_count):
+		passed += 1
+	# The elevator arch/pad at local origin sits inside the room; the lift bay floor is the floor.
+	var arch_node: Node = elev.find_child("ArtElevatorArch", true, false) if elev != null else null
+	var arch_inside: bool = arch_node is Node3D and bool(fac.call("is_point_in_lift_room", (arch_node as Node3D).global_position))
+	if _expect(failures, arch_inside, "elevator arch must sit inside the lift hide room interior"):
+		passed += 1
+
+	# ---- Hiding-zone membership in world space ----
+	var inside_ok: bool = bool(fac.call("is_point_in_lift_room", epos)) \
+		and bool(fac.call("is_point_in_lift_room", xf * Vector3(0.0, 0.0, back_z - 0.4))) \
+		and bool(fac.call("is_point_in_lift_room", xf * Vector3(0.0, 0.0, front_z + 0.3)))
+	if _expect(failures, inside_ok, "hide zone must include the elevator position and interior points"):
+		passed += 1
+	var walls_in: bool = bool(fac.call("is_point_in_lift_room", xf * Vector3(-(half_w - 0.45), 0.0, 1.0))) \
+		and bool(fac.call("is_point_in_lift_room", xf * Vector3(half_w - 0.45, 0.0, 1.0))) \
+		and bool(fac.call("is_point_in_lift_room", xf * Vector3(-(half_w - 0.30), 0.0, -1.2))) \
+		and bool(fac.call("is_point_in_lift_room", xf * Vector3(half_w - 0.30, 0.0, -1.2)))
+	if _expect(failures, walls_in, "interior points near the left/right walls inside the inset bounds must be hidden"):
+		passed += 1
+	var front_hidden_any := false
+	for dist2 in [2.5, 3.0, 4.0, 6.0]:
+		if bool(fac.call("is_point_in_lift_room", epos + face * float(dist2))):
+			front_hidden_any = true
+	if _expect(failures, not front_hidden_any, "front approach points (2.5 m+ toward start room, epos + face*d) must not be hidden"):
+		passed += 1
+	var outside_ok: bool = not bool(fac.call("is_point_in_lift_room", xf * Vector3(half_w + 0.35, 0.0, 1.0))) \
+		and not bool(fac.call("is_point_in_lift_room", xf * Vector3(-(half_w + 0.35), 0.0, 1.0))) \
+		and not bool(fac.call("is_point_in_lift_room", xf * Vector3(0.0, 0.0, back_z + 0.35))) \
+		and not bool(fac.call("is_point_in_lift_room", xf * Vector3(0.0, height + 0.25, 0.5))) \
+		and not bool(fac.call("is_point_in_lift_room", xf * Vector3(0.0, 0.0, front_z))) \
+		and not bool(fac.call("is_point_in_lift_room", xf * Vector3(0.0, 0.0, front_z + 0.05)))
+	if _expect(failures, outside_ok, "points outside the side/back walls, above the roof or on/just inside the doorway plane must not be hidden"):
+		passed += 1
+
+	# ---- World-space physics rays ----
+	var world: World3D = fac.get_world_3d()
+	var space: PhysicsDirectSpaceState3D = world.direct_space_state if world != null else null
+	if not _expect(failures, space != null, "lift room probe needs a physics world / direct_space_state"):
+		space = null
+	if space != null:
+		# Doorway: approach point 3 m in front of the arch (local front_z - 1.0) at y = 1.2 to the
+		# elevator position must be unobstructed, plus a lane sweep through the 3.3 x 2.95 opening.
+		var approach: Vector3 = xf * Vector3(0.0, 1.2, front_z - 1.0)
+		var target: Vector3 = xf * Vector3(0.0, 1.2, 0.0)
+		var hit_door: Dictionary = _lift_probe_ray(space, approach, target)
+		var door_clear: bool = hit_door.is_empty()
+		if not hit_door.is_empty():
+			failures.append("approach -> elevator doorway ray blocked at %s" % str(hit_door.get("position", "?")))
+		var lanes: Array = [
+			Vector3(-1.25, 1.0, 0.0), Vector3(1.25, 1.0, 0.0),
+			Vector3(-1.25, 2.5, 0.0), Vector3(1.25, 2.5, 0.0),
+			Vector3(0.0, 2.55, 0.0), Vector3(-1.25, 1.0, 0.6), Vector3(1.25, 1.0, 0.6),
+		]
+		for lane_v in lanes:
+			var lane: Vector3 = lane_v
+			var h_lane: Dictionary = _lift_probe_ray(space, xf * Vector3(lane.x, lane.y, front_z - 1.0), xf * Vector3(lane.x, lane.y, lane.z))
+			if not h_lane.is_empty():
+				door_clear = false
+				failures.append("doorway lane %s blocked at %s (opening must stay clear)" % [str(lane), str(h_lane.get("position", "?"))])
+		var h_through: Dictionary = _lift_probe_ray(space, approach, xf * Vector3(0.0, 1.2, back_z - 0.5))
+		if not h_through.is_empty():
+			door_clear = false
+			failures.append("straight approach through the doorway to behind the arch blocked at %s" % str(h_through.get("position", "?")))
+		if _expect(failures, door_clear, "lift room doorway must be unobstructed from the approach point to the elevator"):
+			passed += 1
+
+		# Side walls: rays from the interior centre into both side walls hit the inner faces.
+		var side_ok := true
+		var hit_r: Dictionary = _lift_probe_ray(space, xf * Vector3(0.0, 1.2, 0.0), xf * Vector3(half_w + 1.2, 1.2, 0.0))
+		if hit_r.is_empty():
+			side_ok = false
+			failures.append("ray into the right side wall was not blocked")
+		else:
+			var lr: Vector3 = _lift_probe_hit_local(xf, hit_r)
+			if absf(lr.x - half_w) > 0.08 or absf(lr.y - 1.2) > 0.08:
+				side_ok = false
+				failures.append("right side wall hit at local %s (expected inner face x=%.2f)" % [str(lr), half_w])
+		var hit_l: Dictionary = _lift_probe_ray(space, xf * Vector3(0.0, 1.2, 0.0), xf * Vector3(-(half_w + 1.2), 1.2, 0.0))
+		if hit_l.is_empty():
+			side_ok = false
+			failures.append("ray into the left side wall was not blocked")
+		else:
+			var ll: Vector3 = _lift_probe_hit_local(xf, hit_l)
+			if absf(ll.x + half_w) > 0.08 or absf(ll.y - 1.2) > 0.08:
+				side_ok = false
+				failures.append("left side wall hit at local %s (expected inner face x=%.2f)" % [str(ll), -half_w])
+		# Outside-in side wall rays hit the outer wall faces.
+		var hit_ro: Dictionary = _lift_probe_ray(space, xf * Vector3(half_w + 1.2, 1.2, 1.0), xf * Vector3(0.0, 1.2, 1.0))
+		if hit_ro.is_empty():
+			side_ok = false
+			failures.append("outside-in ray through the right side wall was not blocked")
+		else:
+			var lro: Vector3 = _lift_probe_hit_local(xf, hit_ro)
+			if absf(lro.x - (half_w + wall_t)) > 0.08:
+				side_ok = false
+				failures.append("outside-in right wall hit at local %s (expected outer face x=%.2f)" % [str(lro), half_w + wall_t])
+		if _expect(failures, side_ok, "rays through the left/right side walls must be blocked at the wall planes"):
+			passed += 1
+
+		# Back wall: inside-out and outside-in rays.
+		var back_ok := true
+		var hit_b: Dictionary = _lift_probe_ray(space, xf * Vector3(0.0, 1.2, 0.0), xf * Vector3(0.0, 1.2, back_z + 1.2))
+		if hit_b.is_empty():
+			back_ok = false
+			failures.append("ray into the back wall was not blocked")
+		else:
+			var lb: Vector3 = _lift_probe_hit_local(xf, hit_b)
+			if absf(lb.z - back_z) > 0.08:
+				back_ok = false
+				failures.append("back wall hit at local %s (expected inner face z=%.2f)" % [str(lb), back_z])
+		var hit_bo: Dictionary = _lift_probe_ray(space, xf * Vector3(1.6, 1.1, back_z + 1.4), xf * Vector3(1.6, 1.1, 0.0))
+		if hit_bo.is_empty():
+			back_ok = false
+			failures.append("outside-in ray through the back wall was not blocked")
+		else:
+			var lbo: Vector3 = _lift_probe_hit_local(xf, hit_bo)
+			if absf(lbo.z - (back_z + wall_t)) > 0.08:
+				back_ok = false
+				failures.append("outside-in back wall hit at local %s (expected outer face z=%.2f)" % [str(lbo), back_z + wall_t])
+		if _expect(failures, back_ok, "rays through the back wall must be blocked at the wall planes"):
+			passed += 1
+
+		# Roof: up from inside and down from above the room.
+		var roof_ok := true
+		var hit_t: Dictionary = _lift_probe_ray(space, xf * Vector3(0.0, 1.0, 0.5), xf * Vector3(0.0, height + 1.4, 0.5))
+		if hit_t.is_empty():
+			roof_ok = false
+			failures.append("upward ray into the roof was not blocked")
+		else:
+			var lt: Vector3 = _lift_probe_hit_local(xf, hit_t)
+			if absf(lt.y - height) > 0.08:
+				roof_ok = false
+				failures.append("roof hit at local %s (expected inner face y=%.2f)" % [str(lt), height])
+		var hit_to: Dictionary = _lift_probe_ray(space, xf * Vector3(1.2, height + 1.2, 0.8), xf * Vector3(1.2, 1.0, 0.8))
+		if hit_to.is_empty():
+			roof_ok = false
+			failures.append("downward ray through the roof was not blocked")
+		else:
+			var lto: Vector3 = _lift_probe_hit_local(xf, hit_to)
+			if absf(lto.y - (height + wall_t)) > 0.08:
+				roof_ok = false
+				failures.append("outside roof hit at local %s (expected outer face y=%.2f)" % [str(lto), height + wall_t])
+		if _expect(failures, roof_ok, "rays through the roof (inside-up and above-down) must be blocked at the roof planes"):
+			passed += 1
+
+		# Front wall around the doorway: pillars block outside the 3.3 m opening; header blocks above 2.95 m.
+		var front_ok := true
+		var pillar_x: float = (open_half_w + half_w) * 0.5
+		for sx in [-1.0, 1.0]:
+			var hit_p: Dictionary = _lift_probe_ray(space, xf * Vector3(sx * pillar_x, 1.2, front_z - 1.0), xf * Vector3(sx * pillar_x, 1.2, 0.0))
+			if hit_p.is_empty():
+				front_ok = false
+				failures.append("front pillar ray (sx=%.0f) was not blocked" % sx)
+			else:
+				var lp2: Vector3 = _lift_probe_hit_local(xf, hit_p)
+				if absf(lp2.z - (front_z - wall_t)) > 0.08:
+					front_ok = false
+					failures.append("front pillar hit at local %s (expected outer face z=%.2f)" % [str(lp2), front_z - wall_t])
+		var hit_hd: Dictionary = _lift_probe_ray(space, xf * Vector3(0.0, (open_h + height) * 0.5, front_z - 1.0), xf * Vector3(0.0, (open_h + height) * 0.5, 0.0))
+		if hit_hd.is_empty():
+			front_ok = false
+			failures.append("front header ray (above the doorway) was not blocked")
+		else:
+			var lhd: Vector3 = _lift_probe_hit_local(xf, hit_hd)
+			if absf(lhd.z - (front_z - wall_t)) > 0.08:
+				front_ok = false
+				failures.append("front header hit at local %s (expected outer face z=%.2f)" % [str(lhd), front_z - wall_t])
+		# The interior floor (lift bay floor) is solid at the elevator position.
+		var hit_floor: Dictionary = _lift_probe_ray(space, xf * Vector3(0.0, 1.5, 0.0), xf * Vector3(0.0, -0.8, 0.0))
+		if hit_floor.is_empty():
+			front_ok = false
+			failures.append("interior floor ray under the elevator hit nothing")
+		else:
+			var fy: float = (hit_floor.get("position", Vector3.ZERO) as Vector3).y
+			if fy < -0.15 or fy > 0.15:
+				front_ok = false
+				failures.append("interior floor under the elevator at y=%.3f (expected ~0.0)" % fy)
+		if _expect(failures, front_ok, "front pillars/header and the interior floor must block rays as built"):
+			passed += 1
+
+	# ---- Cleanup: free the probe facility and restore GameSession fields ----
+	# Restore the GameSession fields BEFORE awaiting frames so nothing observes a dangling
+	# current_scene_root while the probe facility is being freed.
+	GameSession.run_seed = prev_seed
+	GameSession.floor_depth = prev_floor
+	GameSession.current_scene_root = prev_scene_root
+	GameSession.local_player = prev_local_player
+	GameSession.spawn_transforms = prev_spawn
+	GameSession.player_nodes = prev_player_nodes
+	fac.queue_free()
+	for _i in 2:
+		await tree.process_frame
 	return _result(failures, passed)

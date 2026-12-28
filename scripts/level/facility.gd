@@ -26,6 +26,20 @@ const AMBIENCE_MIN_GAP := 4.5
 const AMBIENCE_MAX_GAP := 9.0
 const AMBIENCE_DRIP_CHANCE := 0.68
 
+# ---- Airlock Elevator lift vestibule (enclosed lift-car hide room) ----------
+# Layout in the elevator's frame (`Basis.looking_at(face, Vector3.UP)`): local -Z is the
+# approach/front direction (the doorway faces the start room), local +Z extends behind the arch.
+# Interior: x in [-HALF_W, HALF_W], y in [0, HEIGHT], z in [FRONT_Z, BACK_Z]; the walls are
+# WALL_T thick and sit outside those interior planes. The doorway cut into the front wall is
+# 2 * OPEN_HALF_W wide and OPEN_HEIGHT tall. Standing inside hides players from enemies.
+const LIFT_ROOM_HALF_W := 2.8
+const LIFT_ROOM_FRONT_Z := -2.0
+const LIFT_ROOM_BACK_Z := 2.4
+const LIFT_ROOM_HEIGHT := 3.5
+const LIFT_ROOM_WALL_T := 0.24
+const LIFT_ROOM_OPEN_HALF_W := 1.65
+const LIFT_ROOM_OPEN_HEIGHT := 2.95
+
 # ---- Public state (synced on all peers; mutated on host only) --------------
 var run_seed: int = 0
 var floor_num: int = 1
@@ -48,6 +62,10 @@ var _caches_root: Node3D = null
 var _decor_root: Node3D = null
 var _elevator: ElevatorInteractable = null
 var _elevator_pos: Vector3 = Vector3.ZERO
+# World transform of the lift vestibule (same frame as the AirlockElevator arch); valid once
+# `_lift_room_built` is true (set by `_build_lift_hide_room` inside `_build_elevator`).
+var _lift_room_xf: Transform3D = Transform3D.IDENTITY
+var _lift_room_built: bool = false
 var _console_room_ids: Array[int] = []
 var _console_nodes: Array = []
 var _cache_nodes: Dictionary = {}
@@ -699,6 +717,130 @@ func _build_elevator() -> void:
 	_elevator.facility = self
 	_elevator.transform = Transform3D(Basis.looking_at(face, Vector3.UP), epos)
 	add_child(_elevator)
+	# Build the enclosed lift vestibule (hide room) around the arch. Runs last (after items,
+	# enemies, traps, consoles and caches were placed) so it never perturbs world population.
+	_build_lift_hide_room(_elevator.transform)
+
+
+## Builds the enclosed lift-car vestibule ("LiftHideRoom") around the Airlock Elevator arch:
+## a worn concrete/steel shell with a 3.3 m x 2.95 m doorway facing local -Z (the approach
+## direction) and ONE world-layer StaticBody3D (`LiftRoomBody`) carrying seven box colliders
+## (left/right/back walls, roof, front-left/right pillars, front header). Purely deterministic;
+## no RNG, no new lights (the elevator's own glow lights the interior). Visual-only threshold
+## and wall trim never collide. The arch/pad stay at local origin inside the room.
+func _build_lift_hide_room(xf: Transform3D) -> void:
+	var half_w: float = LIFT_ROOM_HALF_W
+	var front_z: float = LIFT_ROOM_FRONT_Z
+	var back_z: float = LIFT_ROOM_BACK_Z
+	var height: float = LIFT_ROOM_HEIGHT
+	var wall_t: float = LIFT_ROOM_WALL_T
+	var open_half_w: float = LIFT_ROOM_OPEN_HALF_W
+	var open_h: float = LIFT_ROOM_OPEN_HEIGHT
+	var outer_half_w: float = half_w + wall_t
+	var outer_front_z: float = front_z - wall_t
+	var outer_back_z: float = back_z + wall_t
+	var outer_depth: float = outer_back_z - outer_front_z
+	var outer_width: float = outer_half_w * 2.0
+	var mid_z: float = (outer_front_z + outer_back_z) * 0.5
+	var pillar_w: float = half_w - open_half_w
+	var pillar_cx: float = (half_w + open_half_w) * 0.5
+	var header_h: float = height - open_h
+	var front_wall_cz: float = front_z - wall_t * 0.5
+	var interior_depth: float = back_z - front_z
+	var interior_cz: float = (front_z + back_z) * 0.5
+
+	var room := Node3D.new()
+	room.name = "LiftHideRoom"
+	room.transform = xf
+	add_child(room)
+
+	# Worn dark bunker materials: dirty concrete shell, rust-steel casing/ribs, dark trim.
+	var mat_concrete := StandardMaterial3D.new()
+	mat_concrete.resource_name = "LiftRoomDirtyConcrete"
+	mat_concrete.albedo_color = Color(0.165, 0.16, 0.145)
+	mat_concrete.roughness = 0.94
+	mat_concrete.metallic = 0.04
+	var mat_steel := StandardMaterial3D.new()
+	mat_steel.resource_name = "LiftRoomRustSteel"
+	mat_steel.albedo_color = Color(0.2, 0.15, 0.115)
+	mat_steel.roughness = 0.74
+	mat_steel.metallic = 0.55
+	var mat_trim := StandardMaterial3D.new()
+	mat_trim.resource_name = "LiftRoomDarkTrim"
+	mat_trim.albedo_color = Color(0.08, 0.078, 0.074)
+	mat_trim.roughness = 0.82
+	mat_trim.metallic = 0.35
+	var mat_hazard := StandardMaterial3D.new()
+	mat_hazard.resource_name = "LiftRoomHazardStrip"
+	mat_hazard.albedo_color = Color(0.44, 0.32, 0.06)
+	mat_hazard.roughness = 0.86
+	mat_hazard.metallic = 0.1
+
+	var visuals := Node3D.new()
+	visuals.name = "Visuals"
+	room.add_child(visuals)
+
+	var body := StaticBody3D.new()
+	body.name = "LiftRoomBody"
+	body.collision_layer = GameConfig.COLLISION_WORLD
+	body.collision_mask = 0
+	room.add_child(body)
+
+	# ---- Structural shell (mesh + collider): seven box colliders ----------------
+	# Side walls span the full outer depth; back wall and roof span the full outer width.
+	_lift_room_piece(visuals, body, "LeftWall", Vector3(-(half_w + wall_t * 0.5), height * 0.5, mid_z), Vector3(wall_t, height, outer_depth), mat_concrete, true)
+	_lift_room_piece(visuals, body, "RightWall", Vector3(half_w + wall_t * 0.5, height * 0.5, mid_z), Vector3(wall_t, height, outer_depth), mat_concrete, true)
+	_lift_room_piece(visuals, body, "BackWall", Vector3(0.0, height * 0.5, back_z + wall_t * 0.5), Vector3(outer_width, height, wall_t), mat_concrete, true)
+	_lift_room_piece(visuals, body, "Roof", Vector3(0.0, height + wall_t * 0.5, mid_z), Vector3(outer_width, wall_t, outer_depth), mat_concrete, true)
+	# Front wall cut into two pillars flanking the doorway plus a header above it.
+	_lift_room_piece(visuals, body, "FrontPillarL", Vector3(-pillar_cx, open_h * 0.5, front_wall_cz), Vector3(pillar_w, open_h, wall_t), mat_concrete, true)
+	_lift_room_piece(visuals, body, "FrontPillarR", Vector3(pillar_cx, open_h * 0.5, front_wall_cz), Vector3(pillar_w, open_h, wall_t), mat_concrete, true)
+	_lift_room_piece(visuals, body, "FrontHeader", Vector3(0.0, open_h + header_h * 0.5, front_wall_cz), Vector3(outer_width, header_h, wall_t), mat_concrete, true)
+
+	# ---- Visual-only dressing (no colliders) -----------------------------------
+	# Rust-steel casing wrapping the doorway edges (flush with the 3.3 m opening).
+	_lift_room_piece(visuals, body, "DoorJambL", Vector3(-(open_half_w + 0.07), (open_h + 0.06) * 0.5, front_wall_cz), Vector3(0.14, open_h + 0.06, wall_t + 0.05), mat_steel, false)
+	_lift_room_piece(visuals, body, "DoorJambR", Vector3(open_half_w + 0.07, (open_h + 0.06) * 0.5, front_wall_cz), Vector3(0.14, open_h + 0.06, wall_t + 0.05), mat_steel, false)
+	_lift_room_piece(visuals, body, "DoorLintel", Vector3(0.0, open_h + 0.05, front_wall_cz), Vector3((open_half_w + 0.14) * 2.0, 0.1, wall_t + 0.06), mat_steel, false)
+	# Thin hazard threshold strip across the doorway floor (22 mm tall, visual only).
+	_lift_room_piece(visuals, body, "ThresholdStrip", Vector3(0.0, 0.011, front_z + 0.02), Vector3(open_half_w * 2.0 - 0.28, 0.022, 0.16), mat_hazard, false)
+	# Rust-steel skirting along the three solid interior walls.
+	_lift_room_piece(visuals, body, "LeftSkirt", Vector3(-(half_w - 0.03), 0.16, interior_cz), Vector3(0.06, 0.32, interior_depth), mat_steel, false)
+	_lift_room_piece(visuals, body, "RightSkirt", Vector3(half_w - 0.03, 0.16, interior_cz), Vector3(0.06, 0.32, interior_depth), mat_steel, false)
+	_lift_room_piece(visuals, body, "BackSkirt", Vector3(0.0, 0.16, back_z - 0.03), Vector3(half_w * 2.0 - 0.12, 0.32, 0.06), mat_steel, false)
+	# Vertical ribs on the side walls and a closed lift hatch panel on the back wall.
+	for rib_i in 2:
+		var rib_z: float = -0.8 + float(rib_i) * 1.9
+		_lift_room_piece(visuals, body, "LeftRib%d" % rib_i, Vector3(-(half_w - 0.035), height * 0.5, rib_z), Vector3(0.07, height, 0.22), mat_trim, false)
+		_lift_room_piece(visuals, body, "RightRib%d" % rib_i, Vector3(half_w - 0.035, height * 0.5, rib_z), Vector3(0.07, height, 0.22), mat_trim, false)
+	_lift_room_piece(visuals, body, "BackHatch", Vector3(0.0, 1.32, back_z - 0.022), Vector3(2.4, 2.64, 0.044), mat_trim, false)
+	_lift_room_piece(visuals, body, "BackHatchBand", Vector3(0.0, 2.36, back_z - 0.05), Vector3(2.5, 0.12, 0.04), mat_steel, false)
+	_lift_room_piece(visuals, body, "BackHatchSeam", Vector3(0.0, 1.32, back_z - 0.048), Vector3(0.06, 2.52, 0.02), mat_hazard, false)
+
+	_lift_room_xf = xf
+	_lift_room_built = true
+
+
+## Adds one box mesh (under `visuals`) and, when `collide` is true, one matching BoxShape3D
+## CollisionShape3D child (under `body`). Used by `_build_lift_hide_room`.
+func _lift_room_piece(visuals: Node3D, body: StaticBody3D, piece_name: String, center: Vector3, size: Vector3, mat: Material, collide: bool) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = piece_name
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = center
+	visuals.add_child(mi)
+	if collide:
+		var shape := BoxShape3D.new()
+		shape.size = size
+		var col := CollisionShape3D.new()
+		col.name = piece_name + "Shape"
+		col.shape = shape
+		col.position = center
+		body.add_child(col)
+	return mi
 
 
 func _approach_direction_for_room(rid: int) -> Vector3:
@@ -1696,6 +1838,50 @@ func get_objective_text() -> String:
 
 func get_elevator_position() -> Vector3:
 	return _elevator_pos
+
+
+# ---- Airlock Elevator lift vestibule hiding query ---------------------------
+
+## True once the enclosed lift vestibule (hide room) around the elevator arch has been built.
+func has_lift_hide_room() -> bool:
+	return _lift_room_built
+
+
+## Lift vestibule layout in world space (duplicate-safe dictionary):
+## {origin: Vector3, basis: Basis, half_width, front_z, back_z, height, wall_t,
+##  open_half_width, open_height}. Local -Z is the doorway/approach side, local +Z the back wall.
+func get_lift_room_bounds() -> Dictionary:
+	return {
+		"origin": _lift_room_xf.origin,
+		"basis": _lift_room_xf.basis,
+		"half_width": LIFT_ROOM_HALF_W,
+		"front_z": LIFT_ROOM_FRONT_Z,
+		"back_z": LIFT_ROOM_BACK_Z,
+		"height": LIFT_ROOM_HEIGHT,
+		"wall_t": LIFT_ROOM_WALL_T,
+		"open_half_width": LIFT_ROOM_OPEN_HALF_W,
+		"open_height": LIFT_ROOM_OPEN_HEIGHT,
+	}
+
+
+## True only for world points inside the lift vestibule's interior (inset from the walls, above
+## the floor and under the roof). The doorway plane, the threshold and the outside approach are
+## NOT hidden — one step inside is. Enemies consult this through
+## BaseEnemy._is_player_alive(), so a player standing inside cannot be perceived or attacked.
+## False before the room is built.
+func is_point_in_lift_room(world_pos: Vector3) -> bool:
+	if not _lift_room_built:
+		return false
+	if not world_pos.is_finite():
+		return false
+	var lp: Vector3 = _lift_room_xf.affine_inverse() * world_pos
+	if absf(lp.x) > LIFT_ROOM_HALF_W - 0.18:
+		return false
+	if lp.z < LIFT_ROOM_FRONT_Z + 0.12 or lp.z > LIFT_ROOM_BACK_Z - 0.12:
+		return false
+	if lp.y < 0.0 or lp.y > LIFT_ROOM_HEIGHT - 0.10:
+		return false
+	return true
 
 
 func get_player_spawn_points() -> Array[Transform3D]:

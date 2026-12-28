@@ -666,9 +666,14 @@ func receive_director_action(action: Dictionary) -> void:
 	## Host-only entry point from AIDirector.
 	## action keys: type, target_peer, mode ("proximity"|"radio"), line, clip_id,
 	## voice_uuid, display_name, duration.
+	## Voice-only: director lines are spoken through voice clips; no subtitle/chat text is emitted.
 	if action.is_empty() or not _is_host_mode():
+		var reject_reason: String = "empty_action" if action.is_empty() else "not_host_mode"
+		_ai_log("director action rejected", {"reason": reject_reason, "alive": alive, "initialized": _initialized})
 		return
 	if not alive or not _initialized or not _setup_done:
+		var reject_state: String = "not_alive" if not alive else ("not_initialized" if not _initialized else "not_setup")
+		_ai_log("director action rejected", {"reason": reject_state, "alive": alive, "initialized": _initialized, "setup_done": _setup_done})
 		return
 	var type_s: String = _as_string(action.get("type", "silent"), "silent").strip_edges().to_lower()
 	var mode_s: String = _as_string(action.get("mode", "proximity"), "proximity").strip_edges().to_lower()
@@ -684,6 +689,7 @@ func receive_director_action(action: Dictionary) -> void:
 	if disp_name.length() > 48:
 		disp_name = disp_name.substr(0, 48)
 	var duration: float = clampf(_as_float(action.get("duration", 3.5), 3.5), 1.0, 20.0)
+	_ai_log("director action accepted", {"type": type_s, "mode": mode_s, "target_peer": target_peer, "line": line, "clip_id": clip_id if clip_id != "" else "<none>", "voice_uuid": want_voice_uuid, "duration": snappedf(duration, 0.01)})
 	_director_actions += 1
 
 	# If the director picked another roster voice, wear that player's appearance.
@@ -714,6 +720,7 @@ func receive_director_action(action: Dictionary) -> void:
 				_state_dirty = true
 				_host_send_state()
 			_host_event("director", {"type": "silent"})
+			_ai_log("silent directive applied", {"type": "silent"})
 			return
 		"lure":
 			_directive_type = "lure"
@@ -754,15 +761,16 @@ func receive_director_action(action: Dictionary) -> void:
 		_broadcast_flags_reliable()
 	_state_dirty = true
 	_host_send_state()
-	# Subtitle for every peer (even when no voice audio was produced).
-	if line != "":
-		_host_show_subtitle(disp_name, line, maxf(2.5, duration))
+	# Voice-only Mimic: no subtitle/chat text is emitted for director actions. The line is
+	# spoken exclusively through the voice clip pipeline below (subtitles elsewhere stay intact).
 	# Voice playback: VoicePool clip bytes only; never any external API call from clients.
 	if clip_id != "":
+		_ai_log("voice clip dispatch requested", {"clip_id": clip_id, "mode": mode_s, "radio": is_radio, "line_len": line.length()})
 		_host_dispatch_voice(clip_id, line, mode_s, disp_name, target_peer, duration, is_radio)
 	else:
 		# An action without audio still supersedes a clip that is waiting on a retry.
 		_voice_seq += 1
+		_ai_log("no voice clip for action", {"clip_id": "", "mode": mode_s, "radio": is_radio, "reason": "empty_clip_id", "line_len": line.length()})
 	_host_event("director", {"type": type_s, "mode": mode_s, "target_peer": target_peer, "duration": duration})
 
 
@@ -1293,16 +1301,19 @@ func _process(delta: float) -> void:
 # Voice playback (VoicePool clips only; no external APIs on any peer)
 # ===========================================================================
 
-func _host_show_subtitle(speaker: String, text: String, duration: float) -> void:
-	var gs: Node = _autoload_node("GameSession")
-	if gs == null:
+## Safe host-AI logger bridge: logs through /root/AIDirector.log_ai_event("mimic", ...) when the
+## autoload exists, and silently does nothing in standalone tests without AIDirector.
+func _ai_log(message: String, data: Dictionary = {}) -> void:
+	var loop: MainLoop = Engine.get_main_loop()
+	if loop == null or not (loop is SceneTree):
 		return
-	if _is_online_mode():
-		if gs.has_method("net_show_subtitle"):
-			gs.call("net_show_subtitle", speaker, text, duration)
-	elif gs.has_signal("subtitle_shown"):
-		# Offline local preview: GameSession.net_show_subtitle is host-only, so emit locally.
-		gs.emit_signal("subtitle_shown", speaker, text, duration)
+	var tree_root: Window = (loop as SceneTree).root
+	if tree_root == null or not tree_root.has_node("AIDirector"):
+		return
+	var ai: Node = tree_root.get_node_or_null("AIDirector")
+	if ai == null or not ai.has_method("log_ai_event"):
+		return
+	ai.call("log_ai_event", "mimic", "%s: %s" % [name, message], data)
 
 
 func _fetch_clip_bytes(clip_id: String) -> PackedByteArray:
@@ -1321,12 +1332,13 @@ func _fetch_clip_bytes(clip_id: String) -> PackedByteArray:
 func _host_dispatch_voice(clip_id: String, line: String, mode: String, disp_name: String, target_peer: int, duration: float, is_radio: bool) -> void:
 	## Host: fetch bytes once; if present mirror to clients reliably and play locally.
 	## If the bytes are not there yet (clip still being committed / manifest beat the bytes),
-	## retry briefly before giving up — the subtitle has already been shown either way. A newer
+	## retry briefly before giving up — the directive is already applied either way. A newer
 	## voice action (or a silent order) bumps `_voice_seq` and supersedes a pending retry.
 	_voice_seq += 1
 	var token: int = _voice_seq
 	var bytes: PackedByteArray = _fetch_clip_bytes(clip_id)
 	if bytes.is_empty():
+		_ai_log("voice clip bytes missing; retrying", {"clip_id": clip_id, "bytes": 0, "mode": mode, "radio": is_radio, "retry_attempts": VOICE_RETRY_ATTEMPTS})
 		_host_await_clip(clip_id, line, mode, disp_name, target_peer, duration, is_radio, token, VOICE_RETRY_WAIT)
 		return
 	_deliver_voice(clip_id, line, mode, disp_name, target_peer, duration, is_radio, token, bytes)
@@ -1340,16 +1352,19 @@ func _host_await_clip(clip_id: String, line: String, mode: String, disp_name: St
 		if not is_inside_tree() or not alive or not _is_host_mode():
 			return
 		if token != _voice_seq:
+			_ai_log("voice clip retry superseded", {"clip_id": clip_id, "bytes": 0, "reason": "newer_action"})
 			return
 		var bytes: PackedByteArray = _fetch_clip_bytes(clip_id)
 		if not bytes.is_empty():
 			_deliver_voice(clip_id, line, mode, disp_name, target_peer, duration, is_radio, token, bytes)
 			return
+	_ai_log("voice clip bytes unavailable; audio skipped", {"clip_id": clip_id, "bytes": 0, "mode": mode, "radio": is_radio, "reason": "retry_exhausted"})
 
 
 func _deliver_voice(clip_id: String, line: String, mode: String, disp_name: String, target_peer: int, duration: float, is_radio: bool, token: int, bytes: PackedByteArray) -> void:
 	if token != _voice_seq or bytes.is_empty():
 		return
+	_ai_log("voice clip dispatched", {"clip_id": clip_id, "bytes": bytes.size(), "mode": mode, "radio": is_radio, "speaker": disp_name})
 	_radio_speaker_id = 900 + (absi(hash(clip_id)) % 1000)
 	if _can_rpc():
 		rpc("_rpc_mimic_voice", clip_id, line, mode, disp_name, target_peer, duration)
@@ -1359,8 +1374,8 @@ func _deliver_voice(clip_id: String, line: String, mode: String, disp_name: Stri
 @rpc("authority", "call_remote", "reliable")
 func _rpc_mimic_voice(clip_id: String, line: String, mode: String, display_name_in: String, target_peer: int, duration: float) -> void:
 	## Clients: fetch the same clip from the local VoicePool and play it locally.
-	## (`line`, `display_name_in` and `target_peer` arrive for parity/subtitle fallback;
-	## the subtitle itself is broadcast through GameSession.net_show_subtitle.)
+	## (`line`, `display_name_in` and `target_peer` arrive for parity only; Mimic lines are
+	## voice-only and never emit subtitle/chat text.)
 	if _is_host_mode():
 		return
 	if not alive:
@@ -1380,7 +1395,7 @@ func _rpc_mimic_voice(clip_id: String, line: String, mode: String, display_name_
 		return
 	# The clip may still be arriving through VoicePool's chunked transfer (or the manifest
 	# beat the bytes): ask for it again and retry briefly. A newer voice action supersedes
-	# this one; if the bytes never arrive, audio is skipped safely (subtitle already fired).
+	# this one; if the bytes never arrive, audio is skipped safely (voice-only, no chat text).
 	_client_await_clip(clip_id, token, is_radio, VOICE_RETRY_WAIT)
 
 

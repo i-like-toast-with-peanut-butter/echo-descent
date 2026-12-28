@@ -50,6 +50,11 @@ try {
     Write-Host $testOut.Trim()
     if ($LASTEXITCODE -ne 0 -or $testOut -notmatch 'ALL TESTS PASSED') { Write-Host 'Test runner failed.' -ForegroundColor Red; $failed = $true }
 
+    Write-Host "`n[3b/6] AI call log diagnostics (tests/test_ai_log.tscn)" -ForegroundColor Cyan
+    $aiLogOut = & $godot --headless --path $root res://tests/test_ai_log.tscn 2>&1 | Out-String
+    Write-Host $aiLogOut.Trim()
+    if ($LASTEXITCODE -ne 0 -or $aiLogOut -notmatch 'AI LOG TESTS PASSED') { Write-Host 'AI log diagnostics test failed.' -ForegroundColor Red; $failed = $true }
+
     Write-Host "`n[4/5] Solo integration probe (Hub -> Facility -> Airlock -> save/load)" -ForegroundColor Cyan
     $probeOut = & $godot --headless --path $root res://tests/solo_loop_probe.tscn 2>&1 | Out-String
     Write-Host $probeOut.Trim()

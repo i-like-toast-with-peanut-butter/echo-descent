@@ -1340,12 +1340,46 @@ func _get_living_players() -> Array[Node]:
 	return out
 
 
+func _is_player_in_lift_hide_room(p: Node) -> bool:
+	## True when `p` is standing inside the Airlock Elevator lift vestibule (the enclosed lift-car
+	## hide room around the elevator arch). That vestibule is a HIDE ROOM: enemies cannot perceive,
+	## target, hear-as-a-target or attack units inside it; stepping out makes them targetable
+	## again. Never errors when the facility is absent or lacks the hiding query (returns false).
+	if p == null or not is_instance_valid(p):
+		return false
+	if not is_inside_tree() or not p.is_inside_tree() or not (p is Node3D):
+		return false
+	var facility: Node = null
+	var tree: SceneTree = get_tree()
+	if tree != null:
+		facility = tree.get_first_node_in_group("facility_map")
+	if facility == null or not is_instance_valid(facility):
+		# Fallback: the active scene root registered with the /root/GameSession autoload.
+		var gs: Node = _autoload_node("GameSession")
+		if gs != null:
+			var root_v: Variant = gs.get("current_scene_root")
+			if root_v is Node and is_instance_valid(root_v) and (root_v as Node).is_inside_tree():
+				facility = root_v as Node
+	if facility == null or not is_instance_valid(facility):
+		return false
+	if not facility.has_method("is_point_in_lift_room"):
+		return false
+	var res: Variant = facility.call("is_point_in_lift_room", (p as Node3D).global_position)
+	return res is bool and bool(res)
+
+
 func _is_player_alive(p: Node) -> bool:
+	## Single choke point for player target/attack validity across all enemy kinds: a unit is a
+	## valid target only while its `alive` flag is true AND it is not hidden inside the lift
+	## vestibule hide room (see `_is_player_in_lift_hide_room`).
 	if p == null or not is_instance_valid(p):
 		return false
 	var av: Variant = p.get("alive")
-	if av is bool:
-		return bool(av)
+	if av is bool and not bool(av):
+		return false
+	# Alive (or no alive flag): a player standing inside the lift vestibule hides from every enemy.
+	if _is_player_in_lift_hide_room(p):
+		return false
 	return true
 
 

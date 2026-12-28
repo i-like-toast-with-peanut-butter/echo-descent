@@ -13,6 +13,7 @@ signal economy_changed(research: int, scrap: int)
 signal run_upgrades_changed(upgrades: Dictionary)
 signal phase_changed(phase: String)
 signal airlock_state_changed(state: Dictionary)
+signal squad_respawn_changed(state: Dictionary)
 
 const SCENE_PATHS := {
 	"main_menu": "res://scenes/main_menu.tscn",
@@ -84,6 +85,20 @@ var airlock_ready: Dictionary = {}        # peer_id -> bool (synced snapshot)
 var airlock_countdown: float = -1.0       # seconds, synced snapshot
 var airlock_override_used: bool = false
 
+# ---- Emergency squad reboot (all units dead -> respawn) --------------------
+## Host-authoritative: when every roster member is dead during an active run, a short
+## countdown starts and the whole squad reboots at the scene's spawn ring with a fresh
+## default kit, 50 health and 50 battery. Dropped items stay where they fell.
+const SQUAD_RESPAWN_HEALTH := 50.0
+const SQUAD_RESPAWN_BATTERY := 50.0
+const SQUAD_RESPAWN_DEFAULT_DELAY := 5.0
+var squad_respawn_delay: float = SQUAD_RESPAWN_DEFAULT_DELAY
+var squad_respawn_pending: bool = false
+var squad_respawn_remaining: float = 0.0
+var squad_respawn_count: int = 0
+var _squad_respawn_seq: int = 0
+var _squad_respawn_last_bucket: int = -1
+
 # ---- Internal UI / scene plumbing ----------------------------------------
 var _players_container: Node = null
 var _world_items_container: Node = null
@@ -150,6 +165,16 @@ func _ensure_input_actions() -> void:
 
 
 func _process(delta: float) -> void:
+	# Emergency squad reboot countdown (host drives; clients receive synced snapshots).
+	if squad_respawn_pending and NetworkManager.is_host():
+		squad_respawn_remaining = maxf(0.0, squad_respawn_remaining - delta)
+		var respawn_bucket := int(ceil(squad_respawn_remaining))
+		if respawn_bucket != _squad_respawn_last_bucket:
+			_squad_respawn_last_bucket = respawn_bucket
+			_broadcast_squad_respawn_state()
+			_squad_respawn_emit_state()
+		if squad_respawn_remaining <= 0.0:
+			_host_squad_respawn()
 	if phase != "airlock":
 		return
 	if not NetworkManager.is_host():
@@ -779,6 +804,175 @@ func _host_set_peer_alive(peer_id: int, alive: bool) -> void:
 	if phase == "airlock":
 		# A dead player cannot hold up the airlock; re-evaluate readiness totals.
 		_after_airlock_ready_change()
+	if NetworkManager.is_host():
+		_host_check_squad_wipe()
+
+
+# ===========================================================================
+# Emergency squad reboot (all units dead -> respawn)
+# ===========================================================================
+
+## Snapshot for HUD / tests.
+func get_squad_respawn_state() -> Dictionary:
+	return {
+		"pending": squad_respawn_pending,
+		"remaining": squad_respawn_remaining,
+		"seconds": int(ceil(maxf(0.0, squad_respawn_remaining))) if squad_respawn_pending else 0,
+		"count": squad_respawn_count,
+		"seq": _squad_respawn_seq,
+		"delay": squad_respawn_delay,
+	}
+
+
+## Pure helper: true when the roster is non-empty and every registered player is dead.
+static func roster_all_dead(roster: Dictionary) -> bool:
+	if roster.is_empty():
+		return false
+	for pid in roster.keys():
+		var info_v: Variant = roster[pid]
+		if info_v is Dictionary and bool((info_v as Dictionary).get("alive", true)):
+			return false
+	return true
+
+
+func _host_all_players_dead() -> bool:
+	if not NetworkManager.is_host():
+		return false
+	return roster_all_dead(NetworkManager.get_players())
+
+
+## Host: start / cancel / finish the all-dead squad reboot. Called whenever a peer's alive
+## state changes, the roster changes, or the countdown expires.
+func _host_check_squad_wipe() -> void:
+	if not NetworkManager.is_host():
+		return
+	var all_dead: bool = _host_all_players_dead()
+	if all_dead and not squad_respawn_pending and run_active and scene_id in ["facility", "airlock", "hub"]:
+		_host_start_squad_respawn_countdown()
+	elif not all_dead and squad_respawn_pending:
+		_host_cancel_squad_respawn()
+
+
+func _host_start_squad_respawn_countdown() -> void:
+	squad_respawn_pending = true
+	squad_respawn_remaining = maxf(0.1, squad_respawn_delay)
+	_squad_respawn_seq += 1
+	_squad_respawn_last_bucket = int(ceil(squad_respawn_remaining))
+	_broadcast_squad_respawn_state()
+	_squad_respawn_emit_state()
+	notify_all("ALL UNITS DOWN — EMERGENCY REBOOT IN %d s" % int(ceil(squad_respawn_remaining)))
+
+
+func _host_cancel_squad_respawn() -> void:
+	if not squad_respawn_pending:
+		return
+	squad_respawn_pending = false
+	squad_respawn_remaining = 0.0
+	_squad_respawn_seq += 1
+	_squad_respawn_last_bucket = -1
+	_broadcast_squad_respawn_state()
+	_squad_respawn_emit_state()
+
+
+func _squad_respawn_emit_state() -> void:
+	squad_respawn_changed.emit(get_squad_respawn_state())
+
+
+func _broadcast_squad_respawn_state() -> void:
+	if not NetworkManager.is_host():
+		return
+	rpc("_rpc_squad_respawn_state", squad_respawn_pending, squad_respawn_remaining, _squad_respawn_seq)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_squad_respawn_state(pending: bool, remaining: float, seq: int) -> void:
+	if NetworkManager.is_host():
+		return
+	if seq < _squad_respawn_seq:
+		return
+	_squad_respawn_seq = seq
+	squad_respawn_pending = pending
+	squad_respawn_remaining = maxf(0.0, remaining) if pending else 0.0
+	_squad_respawn_emit_state()
+
+
+## Host: revive every registered player at the spawn ring with a fresh chassis. Items they
+## dropped on death stay where they fell; host peer cache is reset for saves / late joins.
+func _host_squad_respawn() -> void:
+	if not NetworkManager.is_host() or not squad_respawn_pending:
+		return
+	if not _host_all_players_dead() or not run_active or scene_id not in ["facility", "airlock", "hub"]:
+		_host_cancel_squad_respawn()
+		return
+	squad_respawn_pending = false
+	squad_respawn_remaining = 0.0
+	squad_respawn_count += 1
+	_squad_respawn_seq += 1
+	_squad_respawn_last_bucket = -1
+	var roster: Dictionary = NetworkManager.get_players()
+	var sorted_ids: Array = roster.keys()
+	sorted_ids.sort()
+	var spawns: Dictionary = {}
+	var spawn_count: int = spawn_transforms.size()
+	for i in sorted_ids.size():
+		var pid: int = int(sorted_ids[i])
+		var xf: Transform3D = Transform3D.IDENTITY
+		if spawn_count > 0:
+			xf = spawn_transforms[i % spawn_count]
+		spawns[pid] = xf
+		var st: Dictionary = (peer_states.get(pid, _default_peer_state()) as Dictionary).duplicate(true)
+		st["alive"] = true
+		st["health"] = SQUAD_RESPAWN_HEALTH
+		st["battery"] = SQUAD_RESPAWN_BATTERY
+		st["inventory"] = DEFAULT_INVENTORY.duplicate(true)
+		st["walkie_on"] = false
+		st["walkie_charge"] = 100.0
+		peer_states[pid] = st
+	NetworkManager.set_all_players_alive(true)
+	var restore: Dictionary = {
+		"inventory": DEFAULT_INVENTORY.duplicate(true),
+		"health": SQUAD_RESPAWN_HEALTH,
+		"battery": SQUAD_RESPAWN_BATTERY,
+		"walkie_charge": 100.0,
+		"walkie_on": false,
+	}
+	_broadcast_squad_respawn_state()
+	_squad_respawn_emit_state()
+	_apply_squad_respawn_local(spawns, restore)
+	rpc("_rpc_squad_respawn", spawns, restore)
+	notify_all("EMERGENCY REBOOT COMPLETE — CHASSIS RESTORED")
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_squad_respawn(spawns: Dictionary, restore: Dictionary) -> void:
+	if NetworkManager.is_host():
+		return
+	_squad_respawn_emit_state()
+	_apply_squad_respawn_local(spawns, restore)
+
+
+func _apply_squad_respawn_local(spawns: Dictionary, restore: Dictionary) -> void:
+	var local_id: int = NetworkManager.get_local_peer_id()
+	var spawn_xf: Transform3D = Transform3D.IDENTITY
+	var has_spawn: bool = false
+	if spawns.has(local_id):
+		var sv: Variant = spawns[local_id]
+		if sv is Transform3D:
+			spawn_xf = sv as Transform3D
+			has_spawn = true
+	if local_player == null or not is_instance_valid(local_player):
+		return
+	if not local_player.has_method("respawn_from_squad"):
+		return
+	if not has_spawn and spawn_transforms.size() > 0:
+		spawn_xf = spawn_transforms[0]
+	local_player.call("respawn_from_squad", spawn_xf, restore.duplicate(true))
+
+
+func _reset_squad_respawn_state() -> void:
+	squad_respawn_pending = false
+	squad_respawn_remaining = 0.0
+	_squad_respawn_last_bucket = -1
 
 
 func get_cached_state(peer_id: int) -> Dictionary:
@@ -990,6 +1184,7 @@ func _change_scene_local(target: String, payload: Dictionary) -> void:
 	_world_items_container = null
 	_ui_block_count = 0
 	_queued_notifications.clear()
+	_reset_squad_respawn_state()
 	_last_transition_payload = payload.duplicate(true)
 	_apply_scene_payload_local(target, payload)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -1277,6 +1472,7 @@ func _reset_local_run_state() -> void:
 	_pending_players_by_peer = {}
 	_known_roster_ids = []
 	_reset_airlock_state()
+	_reset_squad_respawn_state()
 
 
 # ===========================================================================
@@ -1304,6 +1500,8 @@ func _on_roster_updated(roster: Dictionary) -> void:
 		for pid in new_ids:
 			if int(pid) != 1:
 				_schedule_late_join(int(pid))
+	if NetworkManager.is_host() and _ready_for_players and scene_id != "main_menu":
+		_host_check_squad_wipe()
 
 
 func _schedule_late_join(peer_id: int) -> void:

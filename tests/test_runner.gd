@@ -40,6 +40,7 @@ func _run_all() -> void:
 	_test_save_manager()
 	_test_autoload_contracts()
 	_test_domain_helpers()
+	_test_settings_suite()
 	print("\n=== RESULT: %d passed, %d failed ===" % [_passes, _failures.size()])
 	if not _failures.is_empty():
 		for f in _failures:
@@ -375,3 +376,20 @@ func _test_domain_helpers() -> void:
 	var helper_paths := ["res://tests/test_net.gd", "res://tests/test_gameplay.gd", "res://tests/test_level.gd", "res://tests/test_enemies.gd", "res://tests/test_voice.gd", "res://tests/test_ui_save.gd", "res://tests/test_art.gd"]
 	for path in helper_paths:
 		_check("Domain helper exists: %s" % path.get_file(), FileAccess.file_exists(path))
+
+
+func _test_settings_suite() -> void:
+	_section("Settings manager / menu suite (tests/test_settings.gd)")
+	if not ResourceLoader.exists("res://tests/test_settings.gd"):
+		_check("tests/test_settings.gd exists", false)
+		return
+	var helper: Variant = load("res://tests/test_settings.gd").new()
+	var ok: bool = bool(helper.call("run_all"))
+	var failures: Array = helper.call("get_failures") as Array if helper.has_method("get_failures") else []
+	if helper is Object:
+		(helper as Object).free()
+	_check("Settings suite executed", true)
+	_check("Settings suite has zero failures", ok and failures.is_empty(), "failures=%d" % failures.size())
+	if not failures.is_empty():
+		for i in range(mini(failures.size(), 12)):
+			print("    settings failure: %s" % str(failures[i]))

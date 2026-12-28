@@ -76,6 +76,18 @@ var _halluc_mat: ShaderMaterial = null
 var _damage_rect: ColorRect = null
 var _radar: _SensorRadar = null
 var _death_overlay: Control = null
+var _death_tint: ColorRect = null
+var _death_spectate_label: Label = null
+var _death_spectate_sub: Label = null
+var _death_respawn_label: Label = null
+var _death_channel_label: Label = null
+var _death_spectate_active: bool = false
+var _death_spec_text: String = ""
+var _death_spec_sub: String = ""
+var _death_respawn_text: String = ""
+var _death_respawn_visible: bool = false
+var _death_channel_text: String = ""
+var _death_channel_transmitting: bool = false
 var _crosshair: Control = null
 var _crt_rect: ColorRect = null
 var _body_status: _ChassisStatus = null
@@ -1153,6 +1165,12 @@ func _build_ui() -> void:
 	# 15) Subtle CRT scanline / grain / vignette overlay (pure ambience, ignores the mouse).
 	_build_crt_overlay()
 
+	# 16) Death / spectate overlay is drawn above every other HUD plate (hotbar, team, prompt,
+	#     notifications) so the spectate target, reboot countdown and dead-channel line stay
+	#     readable over the living squad's HUD.
+	if _death_overlay != null and _death_overlay.get_parent() == _root:
+		_root.move_child(_death_overlay, _root.get_child_count() - 1)
+
 
 ## Full-rect hallucination overlay: ArtMaterials.make_hallucination() shader when available
 ## (warp + chroma split + violet/moss bands, driven by `intensity`), else a pulsing tint.
@@ -1194,6 +1212,9 @@ func _add_panel_trim(panel: Control) -> void:
 
 
 func _build_death_overlay() -> void:
+	# Dead players keep watching the living squad: the overlay is now a light tint with a
+	# compact top header and a bottom spectate / dead-channel / reboot panel so the
+	# spectator camera view stays readable. Mouse input is ignored throughout.
 	_death_overlay = Control.new()
 	_death_overlay.name = "DeathOverlay"
 	_death_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1201,52 +1222,173 @@ func _build_death_overlay() -> void:
 	_root.add_child(_death_overlay)
 	_death_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	var tint := ColorRect.new()
-	tint.color = Color(0.095, 0.018, 0.014, 0.64)
-	tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_death_overlay.add_child(tint)
-	tint.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_death_tint = ColorRect.new()
+	_death_tint.name = "DeathTint"
+	_death_tint.color = Color(0.095, 0.018, 0.014, 0.16)
+	_death_tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_death_overlay.add_child(_death_tint)
+	_death_tint.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	var center := CenterContainer.new()
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_death_overlay.add_child(center)
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# --- Top: compact UNIT LOST header ---
+	var top_box := VBoxContainer.new()
+	top_box.name = "DeathHeader"
+	top_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_box.alignment = BoxContainer.ALIGNMENT_BEGIN
+	top_box.add_theme_constant_override("separation", 2)
+	_death_overlay.add_child(top_box)
+	_anchor_rect(top_box, 0.5, 0.0, 0.5, 0.0, -430.0, 16.0, 430.0, 132.0, Control.GROW_DIRECTION_BOTH, Control.GROW_DIRECTION_END)
 
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.alignment = BoxContainer.ALIGNMENT_CENTER
-	box.add_theme_constant_override("separation", 8)
-	center.add_child(box)
-
-	var skull: TextureRect = UIArt.icon_rect("skull", 76.0, Color(0.86, 0.44, 0.30, 1.0))
+	var header_row := HBoxContainer.new()
+	header_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	header_row.add_theme_constant_override("separation", 10)
+	top_box.add_child(header_row)
+	var skull: TextureRect = UIArt.icon_rect("skull", 34.0, Color(0.86, 0.44, 0.30, 1.0))
 	skull.name = "DeathSkull"
-	skull.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	box.add_child(skull)
-
-	var title := _label("UNIT LOST", 50, Color(0.86, 0.44, 0.30, 1.0), false, "display_bold")
+	skull.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header_row.add_child(skull)
+	var title := _label("UNIT LOST", 32, Color(0.86, 0.44, 0.30, 1.0), false, "display_bold")
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.8))
-	title.add_theme_constant_override("shadow_outline_size", 10)
+	title.add_theme_constant_override("shadow_outline_size", 8)
 	title.add_theme_constant_override("shadow_offset_x", 0)
 	title.add_theme_constant_override("shadow_offset_y", 2)
-	box.add_child(title)
+	header_row.add_child(title)
 
-	var sub := _label("CHASSIS OFFLINE  ·  TELEMETRY ARCHIVED  ·  AWAITING RECOVERY AT AIRLOCK", 14, COL_MUTED, false, "mono")
+	var sub := _label("CHASSIS OFFLINE  ·  TELEMETRY ARCHIVED  ·  AWAITING RECOVERY AT AIRLOCK", 11, Color(0.78, 0.74, 0.66, 0.92), false, "mono")
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(sub)
+	top_box.add_child(sub)
 
-	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0, 10)
-	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(gap)
+	# --- Bottom: spectate target, dead channel, reboot countdown + notes ---
+	var panel := PanelContainer.new()
+	panel.name = "DeathInfoPanel"
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UIArt.style_panel(panel, "inset")
+	_death_overlay.add_child(panel)
+	_anchor_rect(panel, 0.5, 1.0, 0.5, 1.0, -430.0, -184.0, 430.0, -10.0, Control.GROW_DIRECTION_BOTH, Control.GROW_DIRECTION_BEGIN)
 
-	var warn := _label("Await recovery at the Airlock. Dead units' voices can still be used by the Mimic.", 15, Color(0.79, 0.83, 0.66, 1.0))
+	var box := VBoxContainer.new()
+	box.name = "DeathInfoBox"
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 4)
+	panel.add_child(box)
+
+	_death_spectate_label = _label("SPECTATING", 20, COL_ACCENT, false, "display_bold")
+	_death_spectate_label.name = "SpectateLabel"
+	_death_spectate_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_death_spectate_label)
+
+	_death_spectate_sub = _label("A / D  ·  MOUSE WHEEL  SWITCH UNIT  ·  MOUSE  LOOK  ·  ESC  FIELD TERMINAL", 10, COL_MUTED, false, "mono")
+	_death_spectate_sub.name = "SpectateSubLabel"
+	_death_spectate_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_death_spectate_sub)
+
+	_death_respawn_label = _label("", 14, COL_WARN, false, "mono")
+	_death_respawn_label.name = "RespawnLabel"
+	_death_respawn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_respawn_label.visible = false
+	box.add_child(_death_respawn_label)
+
+	_death_channel_label = _label("DEAD CHANNEL  ·  SPEAK OR HOLD V  ·  ONLY DEAD UNITS HEAR YOU", 12, UIArt.PHOSPHOR, false, "mono")
+	_death_channel_label.name = "DeadChannelLabel"
+	_death_channel_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_death_channel_label)
+
+	var warn := _label("Await recovery at the Airlock. Dead units' voices can still be used by the Mimic.", 12, Color(0.79, 0.83, 0.66, 1.0))
+	warn.name = "DeathWarnLabel"
 	warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(warn)
 
-	var hint := _label("This chassis is down; the squad's recorders still hear the things wearing your voice.", 12, COL_DIM)
+	var hint := _label("This chassis is down; the squad's recorders still hear the things wearing your voice.", 10, COL_DIM)
+	hint.name = "DeathHintLabel"
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(hint)
+
+
+## Refreshes the dead overlay's spectate target / reboot countdown / dead-channel line from
+## the local player, GameSession and VoiceService (all guarded; safe with test doubles).
+func _refresh_death_overlay_runtime(player_arg: Node = null, _alive_override: Variant = null) -> void:
+	if _death_overlay == null or not _death_overlay.visible:
+		return
+	var player: Node = player_arg if player_arg != null else _get_local_player()
+	var spec: Dictionary = {}
+	if player != null and is_instance_valid(player) and player.has_method("get_spectate_state"):
+		var sv: Variant = player.call("get_spectate_state")
+		if sv is Dictionary:
+			spec = sv
+	var active: bool = bool(spec.get("active", false)) and bool(spec.get("spectating", false))
+	var target_name: String = str(spec.get("target_name", "")).strip_edges()
+	var target_count: int = int(spec.get("target_count", 0))
+	var target_peer: int = int(spec.get("target_peer", 0))
+	var spectate_text := ""
+	var sub_text := ""
+	if active:
+		spectate_text = "SPECTATING  %s" % target_name.to_upper()
+		if target_count > 1:
+			var idx: int = -1
+			var tv: Variant = spec.get("targets", [])
+			if tv is Array:
+				idx = (tv as Array).find(target_peer)
+			if idx >= 0:
+				spectate_text += "  ·  UNIT %d / %d" % [idx + 1, target_count]
+			else:
+				spectate_text += "  ·  %d UNITS" % target_count
+		sub_text = "A / D or MOUSE WHEEL switch unit  ·  MOUSE look  ·  ESC field terminal"
+	else:
+		spectate_text = "NO LIVING UNITS  ·  AWAITING EMERGENCY REBOOT"
+		sub_text = "ESC field terminal"
+	var respawn_text := ""
+	var respawn_visible := false
+	if is_instance_valid(GameSession) and GameSession.has_method("get_squad_respawn_state"):
+		var rs_v: Variant = GameSession.call("get_squad_respawn_state")
+		if rs_v is Dictionary:
+			var rs: Dictionary = rs_v
+			if bool(rs.get("pending", false)):
+				respawn_visible = true
+				respawn_text = "EMERGENCY REBOOT IN %d s  ·  ALL UNITS REDEPLOY AT ENTRY" % maxi(1, int(rs.get("seconds", 1)))
+	var channel_text := "DEAD CHANNEL  ·  SPEAK OR HOLD V  ·  ONLY DEAD UNITS HEAR YOU"
+	var channel_tx: bool = false
+	if is_instance_valid(VoiceService) and VoiceService.has_method("get_dead_voice_state"):
+		var dv: Variant = VoiceService.call("get_dead_voice_state")
+		if dv is Dictionary:
+			channel_tx = bool((dv as Dictionary).get("transmitting", false)) or bool((dv as Dictionary).get("vad_active", false))
+	if channel_tx:
+		channel_text = "DEAD CHANNEL  ·  TRANSMITTING  ·  ONLY DEAD UNITS HEAR YOU"
+	if _death_tint != null:
+		_death_tint.color = Color(0.095, 0.018, 0.014, 0.12 if active else 0.42)
+	if _death_spectate_label != null and _death_spectate_label.text != spectate_text:
+		_death_spectate_label.text = spectate_text
+	if _death_spectate_sub != null and _death_spectate_sub.text != sub_text:
+		_death_spectate_sub.text = sub_text
+	if _death_respawn_label != null:
+		_death_respawn_label.visible = respawn_visible
+		if _death_respawn_label.text != respawn_text:
+			_death_respawn_label.text = respawn_text
+	if _death_channel_label != null:
+		if _death_channel_label.text != channel_text:
+			_death_channel_label.text = channel_text
+		_death_channel_label.add_theme_color_override("font_color", UIArt.PHOSPHOR_AMBER if channel_tx else UIArt.PHOSPHOR)
+	_death_spectate_active = active
+	_death_spec_text = spectate_text
+	_death_spec_sub = sub_text
+	_death_respawn_text = respawn_text
+	_death_respawn_visible = respawn_visible
+	_death_channel_text = channel_text
+	_death_channel_transmitting = channel_tx
+
+
+## Dead-overlay diagnostics for tests / automation.
+func get_spectate_ui_state() -> Dictionary:
+	return {
+		"visible": _death_overlay != null and _death_overlay.visible,
+		"spectating": _death_spectate_active,
+		"spectate_text": _death_spec_text,
+		"spectate_sub": _death_spec_sub,
+		"respawn_text": _death_respawn_text,
+		"respawn_visible": _death_respawn_visible,
+		"dead_channel_text": _death_channel_text,
+		"dead_channel_transmitting": _death_channel_transmitting,
+	}
 
 
 func _build_body_status() -> void:
@@ -2522,6 +2664,10 @@ func _update_overlays(delta: float) -> void:
 	# Host join panel: COPY / COPIED button feedback timeout.
 	_update_host_join_copied(delta)
 
+	# Dead overlay dynamic text (spectated unit, reboot countdown, dead-channel activity).
+	if _death_overlay != null and _death_overlay.visible:
+		_refresh_death_overlay_runtime()
+
 
 func _update_subtitles(delta: float) -> void:
 	match _sub_phase:
@@ -2863,6 +3009,8 @@ func _update_player_state(player: Node) -> void:
 		_clear_all_subtitles()
 	_player_alive_prev = alive
 	_death_overlay.visible = not alive
+	if not alive:
+		_refresh_death_overlay_runtime(player)
 
 	# Top-left body damage diagram (purely visual: reads health / max_health, never writes).
 	var max_hp: float = _player_max(player, "max_health", "get_max_health", 100.0)

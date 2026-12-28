@@ -272,9 +272,35 @@ class CueFakeMimic extends Node3D:
 		return hijacking
 
 
+## Minimal NetworkManager / GameSession doubles for isolated VoiceService tests
+## (dead voice channel + microphone input gain).
+class FakeDeadVoiceNet extends Node:
+	var hosting: bool = true
+	var online: bool = true
+	var local_peer: int = 1
+	var roster: Dictionary = {2: {"peer_id": 2}}
+
+	func is_host() -> bool:
+		return hosting
+
+	func is_online() -> bool:
+		return online
+
+	func get_local_peer_id() -> int:
+		return local_peer
+
+	func get_players() -> Dictionary:
+		return roster.duplicate(true)
+
+
+class FakeDeadVoiceSession extends Node:
+	var current_scene_root: Node = null
+	var player_nodes: Dictionary = {}
+
+
 func _initialize() -> void:
 	_reset_counts()
-	_suite_expected = 10
+	_suite_expected = 11
 	_test_audio_splicer()
 	await _test_voice_clients_async()
 	_test_director_logic_pure()
@@ -283,6 +309,7 @@ func _initialize() -> void:
 	_test_storage_retention()
 	await _test_voice_cues_async()
 	_test_radio_bus_coloration()
+	_test_dead_voice_and_mic_gain()
 	await _test_director_mock_async()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
@@ -301,7 +328,7 @@ func _initialize() -> void:
 ## mock-HTTP director section run only in the standalone _initialize() pass.
 func run_all() -> bool:
 	_reset_counts()
-	_suite_expected = 9
+	_suite_expected = 10
 	_test_audio_splicer()
 	_test_voice_clients_sync()
 	_test_director_logic_pure()
@@ -311,6 +338,7 @@ func run_all() -> bool:
 	_test_voice_cues()
 	_test_audio_layering()
 	_test_radio_bus_coloration()
+	_test_dead_voice_and_mic_gain()
 	_cleanup_extra_nodes()
 	if _suite_markers < _suite_expected:
 		_check(false, "all test sections completed without aborting", "markers=%d/%d" % [_suite_markers, _suite_expected])
@@ -739,6 +767,20 @@ func _test_voice_clients_sync() -> void:
 	_check(not bool(ex_bad2.get("ok", true)), "TTS non-JSON non-RIFF response graceful")
 	var ex_bad3: Dictionary = VoiceCloneProvider.extract_wav_bytes(PackedByteArray())
 	_check(not bool(ex_bad3.get("ok", true)), "TTS empty response graceful")
+	# Cloudflare Workers AI TTS helpers (Aura-2): URL shape, speaker mapping, envelopes.
+	var cf_url: String = VoiceCloneProvider.cloudflare_tts_url({"cloudflare_account_id": "acc123", "tts_model": "@cf/deepgram/aura-2-en"}, "")
+	_check(cf_url == "https://api.cloudflare.com/client/v4/accounts/acc123/ai/run/@cf/deepgram/aura-2-en", "Cloudflare TTS endpoint uses the Workers AI run URL for the configured model", cf_url)
+	_check(VoiceCloneProvider.cloudflare_tts_url({}, "") == "" and VoiceCloneProvider.cloudflare_tts_url({"cloudflare_account_id": "bad/acc"}, "") == "", "Cloudflare TTS URL rejects missing/unsafe account ids")
+	_check(VoiceCloneProvider.cloudflare_tts_url({"cloudflare_account_id": "acc123", "tts_model": "f5-tts"}, "") == "https://api.cloudflare.com/client/v4/accounts/acc123/ai/run/@cf/deepgram/aura-2-en", "Cloudflare TTS falls back to Aura-2 when tts_model is not a @cf model")
+	var spk_a: String = VoiceCloneProvider.cloudflare_tts_speaker("uuid-player-1", "")
+	var spk_b: String = VoiceCloneProvider.cloudflare_tts_speaker("uuid-player-1", "")
+	var spk_c: String = VoiceCloneProvider.cloudflare_tts_speaker("uuid-player-2", "")
+	_check(VoiceCloneProvider.CLOUDFLARE_TTS_SPEAKERS.has(spk_a) and spk_a == spk_b and VoiceCloneProvider.CLOUDFLARE_TTS_SPEAKERS.has(spk_c), "Cloudflare TTS speaker mapping is deterministic and bounded to Aura-2 speakers")
+	_check(VoiceCloneProvider.cloudflare_tts_speaker("u", "asteria") == "asteria" and VoiceCloneProvider.cloudflare_tts_speaker("u", "not-a-speaker") == VoiceCloneProvider.cloudflare_tts_speaker("u", "") and VoiceCloneProvider.cloudflare_tts_speaker("u", "bad voice") == VoiceCloneProvider.cloudflare_tts_speaker("u", ""), "Cloudflare TTS speaker accepts valid overrides and ignores invalid ones")
+	var cf_env: Dictionary = VoiceCloneProvider.extract_wav_bytes(JSON.stringify({"success": true, "result": {"audio": b64}}).to_utf8_buffer())
+	_check(bool(cf_env.get("ok", false)) and (cf_env.get("wav_bytes", PackedByteArray()) as PackedByteArray) == wav_bytes, "Cloudflare TTS JSON envelope {success, result:{audio(base64 wav)}} decoded")
+	var cf_err_env: Dictionary = VoiceCloneProvider.extract_wav_bytes(JSON.stringify({"success": false, "errors": [{"code": 5006, "message": "model quota exceeded"}]}).to_utf8_buffer())
+	_check(not bool(cf_err_env.get("ok", true)) and str(cf_err_env.get("error", "")).find("model quota exceeded") != -1, "Cloudflare TTS error envelope surfaces the model error message", str(cf_err_env))
 
 	# --- WAV roundtrip (WavUtils when available, provider decoder in all cases) --------
 	if ResourceLoader.exists("res://scripts/util/wav_utils.gd"):
@@ -3004,4 +3046,264 @@ func _test_radio_bus_coloration() -> void:
 	vs.call("reset_audio_cue_stats")
 	vs.call("set_local_player_context", int(old_ctx.get("peer_id", 1)), old_ctx.get("position", Vector3.ZERO), bool(old_ctx.get("alive", true)), bool(old_ctx.get("has_walkie", true)))
 	vs.call("set_walkie_state", bool(old_walkie.get("walkie_on", true)), bool(old_walkie.get("walkie_equipped", true)))
+	_suite_markers += 1
+
+
+# ===========================================================================
+# Dead voice channel (CHANNEL_DEAD) + microphone input gain
+# ===========================================================================
+
+func _reset_isolated_voice(svc: Node) -> void:
+	svc.call("set_dead_ptt", false)
+	svc.call("_on_left_gameplay_scene")
+	(svc.get("_tx_queue") as Array).clear()
+	svc.set("mic_input_gain_db", 0.0)
+	svc.call("reset_voip_stats")
+
+
+## Isolated VoiceService instance (own fake NetworkManager/GameSession overrides, never
+## touched by other tests): microphone input gain clamp/application, 0 dB regression,
+## dead context routing (CHANNEL_DEAD only, no noise/segmenter), dead PTT, dead-channel
+## delivery gating (alive unheard / dead played), and host relay validation.
+func _test_dead_voice_and_mic_gain() -> void:
+	_section("Dead voice channel (CHANNEL_DEAD) + microphone input gain")
+	var main_root: Window = root
+	var loop: MainLoop = Engine.get_main_loop()
+	if loop is SceneTree and (loop as SceneTree).root != null:
+		main_root = (loop as SceneTree).root
+	var script: Script = load("res://scripts/autoload/voice_service.gd") as Script
+	_check(script != null and main_root != null, "VoiceService script + main root available for isolated dead-voice tests")
+	if script == null or main_root == null:
+		_suite_markers += 1
+		return
+	var net := FakeDeadVoiceNet.new()
+	net.name = "_Test_DeadVoiceNet"
+	var gs := FakeDeadVoiceSession.new()
+	gs.name = "_Test_DeadVoiceSession"
+	main_root.add_child(net)
+	main_root.add_child(gs)
+	var svc: Node = script.new() as Node
+	svc.name = "_Test_DeadVoiceSvc"
+	svc.set("network_manager_override", net)
+	svc.set("game_session_override", gs)
+	main_root.add_child(svc)
+	_extra_nodes.append(svc)
+	_extra_nodes.append(net)
+	_extra_nodes.append(gs)
+	_check(svc.is_inside_tree() and svc.has_method("set_dead_ptt") and svc.has_method("get_dead_voice_state") and svc.has_method("get_mic_input_gain_db"), "isolated VoiceService exposes dead-voice + mic gain contract")
+
+	# --- 1. Defaults, stats keys, 0 dB pipeline regression -----------------------------
+	var st_def: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(is_equal_approx(float(svc.get("mic_input_gain_db")), 0.0) and is_equal_approx(float(svc.call("get_mic_input_gain_db")), 0.0) and st_def.has("mic_input_gain_db") and is_equal_approx(float(st_def.get("mic_input_gain_db", 999.0)), 0.0), "mic input gain defaults to 0 dB and is exposed via get_mic_input_gain_db()/get_voip_stats()")
+	var missing_keys: Array[String] = []
+	for k in ["dead_chunks_sent", "dead_chunks_played", "dead_chunks_unheard", "dead_ptt", "dead_channel_active", "mic_input_gain_db", "prox_chunks_sent", "radio_chunks_sent", "chunks_sent"]:
+		if not st_def.has(k):
+			missing_keys.append(str(k))
+	_check(missing_keys.is_empty(), "get_voip_stats() keeps existing keys and adds dead-channel/gain keys", str(missing_keys))
+	var ds_def: Dictionary = svc.call("get_dead_voice_state") as Dictionary
+	_check(not bool(ds_def.get("dead", true)) and not bool(ds_def.get("ptt", true)) and not bool(ds_def.get("transmitting", true)) and not bool(ds_def.get("active", true)) and not bool(ds_def.get("vad_active", true)) and int(ds_def.get("chunks_sent", -1)) == 0 and int(ds_def.get("chunks_played", -1)) == 0 and int(ds_def.get("chunks_unheard", -1)) == 0, "get_dead_voice_state() default (context unset = alive): all flags false, counts zero", str(ds_def))
+	_check(not bool(st_def.get("dead_channel_active", true)) and not bool(st_def.get("dead_ptt", true)) and int(st_def.get("dead_chunks_sent", -1)) == 0 and int(st_def.get("dead_chunks_played", -1)) == 0 and int(st_def.get("dead_chunks_unheard", -1)) == 0, "dead stats default to inactive/zero")
+
+	svc.call("reset_voip_stats")
+	var speech_200: PackedFloat32Array = _make_samples(0.2, 220.0, 0.4)
+	svc.call("simulate_capture_16k", _make_samples(0.2, 220.0, 0.4), false)
+	var st_b: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_b.get("frames_ingested", 0)) == 10 and int(st_b.get("vad_active_frames", 0)) == 10 and int(st_b.get("chunks_mic", 0)) == 0 and int(st_b.get("chunks_sim", 0)) == 10, "0 dB: 10 simulated frames ingested, all VAD-active")
+	_check(int(st_b.get("prox_chunks_sent", 0)) == 10 and int(st_b.get("radio_chunks_sent", 0)) == 0 and int(st_b.get("dead_chunks_sent", 0)) == 0 and int(st_b.get("chunks_vad_skipped", 0)) == 0, "0 dB: 10 speech frames send 10 proximity chunks (no radio/dead/skips)")
+	var q0_data: PackedByteArray = PackedByteArray()
+	var q0_channel: int = -1
+	var q0: Array = svc.get("_tx_queue") as Array
+	if q0.size() > 0:
+		q0_channel = int((q0[0] as Dictionary).get("channel", -1))
+		q0_data = (q0[0] as Dictionary).get("data", PackedByteArray()) as PackedByteArray
+	_check(q0.size() == 10 and q0_channel == 0 and q0_data == WavUtils.float_to_s16(speech_200.slice(0, 320)), "0 dB: queued proximity PCM is bit-identical to raw frame float_to_s16()")
+	_reset_isolated_voice(svc)
+	svc.call("simulate_capture_16k", _make_samples(0.2, 220.0, 0.002), false)
+	var st_q0: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_q0.get("vad_active_frames", -1)) == 0 and int(st_q0.get("prox_chunks_sent", -1)) == 0 and int(st_q0.get("chunks_vad_skipped", -1)) == 10, "0 dB: quiet sine (~-57 dBFS) stays below VAD (10 skipped, 0 sent)")
+
+	# --- 2. Gain setter clamps + amplification / attenuation / sample clamping ---------
+	svc.set("mic_input_gain_db", 99.0)
+	_check(is_equal_approx(float(svc.call("get_mic_input_gain_db")), 24.0) and is_equal_approx(float((svc.call("get_voip_stats") as Dictionary).get("mic_input_gain_db", 0.0)), 24.0), "mic_input_gain_db setter clamps above +24 dB and stats reflect the gain")
+	svc.set("mic_input_gain_db", -99.0)
+	_check(is_equal_approx(float(svc.call("get_mic_input_gain_db")), -24.0), "mic_input_gain_db setter clamps below -24 dB")
+	svc.set("mic_input_gain_db", 12.0)
+	_check(is_equal_approx(float(svc.call("get_mic_input_gain_db")), 12.0), "mic_input_gain_db accepts an in-range value")
+
+	_reset_isolated_voice(svc)
+	svc.set("mic_input_gain_db", 24.0)
+	var quiet: PackedFloat32Array = _make_samples(0.2, 220.0, 0.002)
+	svc.call("simulate_capture_16k", quiet, false)
+	var st_pos: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_pos.get("vad_active_frames", 0)) == 10 and int(st_pos.get("prox_chunks_sent", 0)) == 10 and int(st_pos.get("chunks_vad_skipped", 0)) == 0, "+24 dB gain lifts a quiet sine above VAD (10 VAD frames, 10 prox chunks sent)")
+	var q1: Array = svc.get("_tx_queue") as Array
+	var d1: PackedByteArray = PackedByteArray()
+	if q1.size() > 0:
+		d1 = (q1[0] as Dictionary).get("data", PackedByteArray()) as PackedByteArray
+	var gained_frame := PackedFloat32Array()
+	gained_frame.resize(320)
+	var gain_lin: float = db_to_linear(24.0)
+	for i in 320:
+		gained_frame[i] = clampf(quiet[i] * gain_lin, -1.0, 1.0)
+	_check(d1 == WavUtils.float_to_s16(gained_frame), "+24 dB gain is applied to the 16 kHz samples before chunk encoding")
+	q1.clear()
+
+	_reset_isolated_voice(svc)
+	svc.set("mic_input_gain_db", 24.0)
+	svc.call("_ingest_16k", _make_samples(0.2, 220.0, 0.4), "mic", false)
+	var st_mic: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_mic.get("chunks_mic", 0)) == 10 and int(st_mic.get("vad_active_frames", 0)) == 10 and int(st_mic.get("prox_chunks_sent", 0)) == 10, "+24 dB gain applies to real 'mic' origin frames too (10 mic chunks, VAD active)")
+	var q2: Array = svc.get("_tx_queue") as Array
+	var d2: PackedByteArray = PackedByteArray()
+	if q2.size() > 0:
+		d2 = (q2[0] as Dictionary).get("data", PackedByteArray()) as PackedByteArray
+	var lo_v: int = 0
+	var hi_v: int = 0
+	for i in d2.size() >> 1:
+		var v: int = d2.decode_s16(i * 2)
+		if v < lo_v:
+			lo_v = v
+		if v > hi_v:
+			hi_v = v
+	_check(hi_v == 32767 and lo_v == -32767, "+24 dB overdriven samples clamp to [-1, 1] on both positive and negative peaks", "min=%d max=%d" % [lo_v, hi_v])
+	q2.clear()
+
+	_reset_isolated_voice(svc)
+	svc.set("mic_input_gain_db", -24.0)
+	svc.call("simulate_capture_16k", _make_samples(0.2, 220.0, 0.2), false)
+	var st_neg: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_neg.get("vad_active_frames", -1)) == 0 and int(st_neg.get("prox_chunks_sent", -1)) == 0 and int(st_neg.get("chunks_vad_skipped", -1)) == 10, "-24 dB gain pushes speech-level audio below VAD (10 skipped, 0 sent)")
+
+	# --- 3. Dead context: CHANNEL_DEAD only, no noise / segments / harvest -------------
+	_reset_isolated_voice(svc)
+	svc.call("set_walkie_state", false, false)
+	svc.call("set_local_player_context", 1, Vector3.ZERO, false, false)   # dead, no walkie
+	var dead_ev := Probe.new()
+	var dead_cb: Callable = Callable(dead_ev, "on_sig")
+	svc.connect("speech_segment_captured", dead_cb)
+	svc.call("simulate_capture_16k", _make_samples(0.2, 220.0, 0.4), false)
+	var st_dead: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_dead.get("dead_chunks_sent", -1)) == 10 and int(st_dead.get("prox_chunks_sent", -1)) == 0 and int(st_dead.get("radio_chunks_sent", -1)) == 0, "dead speech sends 10 chunks on CHANNEL_DEAD only (prox/radio unchanged, no walkie/inventory needed)")
+	_check(int(st_dead.get("voice_noise_events", -1)) == 0 and int(st_dead.get("noise_reports", -1)) == 0 and int(st_dead.get("segments", -1)) == 0 and int(st_dead.get("live_segments", -1)) == 0 and int(st_dead.get("harvest_segments", -1)) == 0 and dead_ev.count == 0, "dead speech emits no voice noise, creates no segments/harvest and no speech_segment_captured")
+	_check((svc.get("_gating_history") as Array).is_empty() and not bool(svc.get("_seg_active")) and (svc.get("_preroll_frames") as Array).is_empty(), "dead speech leaves the segmenter reset (no active segment/preroll/gating history)")
+	var ds1: Dictionary = svc.call("get_dead_voice_state") as Dictionary
+	_check(bool(ds1.get("dead", false)) and not bool(ds1.get("ptt", true)) and bool(ds1.get("transmitting", false)) and bool(ds1.get("active", false)) and bool(ds1.get("vad_active", false)) and int(ds1.get("chunks_sent", -1)) == 10 and int(ds1.get("chunks_played", -1)) == 0 and int(ds1.get("chunks_unheard", -1)) == 0, "get_dead_voice_state(): dead + VAD hangover => transmitting/active with chunks_sent=10", str(ds1))
+	_check(bool(st_dead.get("dead_channel_active", false)) and not bool(st_dead.get("dead_ptt", true)), "stats dead_channel_active=true during dead VAD hangover, dead_ptt=false")
+	svc.call("simulate_capture_16k", _make_samples(0.2, 220.0, 0.0), false)   # 10 silent frames
+	var st_dh: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_dh.get("dead_chunks_sent", 0)) == 18 and int(st_dh.get("chunks_vad_skipped", -1)) == 2 and dead_ev.count == 0, "dead VAD hangover sends 8 tail chunks on CHANNEL_DEAD then skips 2 silent frames (still no segments)", "sent=%d skipped=%d" % [int(st_dh.get("dead_chunks_sent", -1)), int(st_dh.get("chunks_vad_skipped", -1))])
+	var ds2: Dictionary = svc.call("get_dead_voice_state") as Dictionary
+	_check(not bool(ds2.get("transmitting", true)) and not bool(ds2.get("active", true)) and not bool(ds2.get("vad_active", true)) and not bool((svc.call("get_voip_stats") as Dictionary).get("dead_channel_active", true)), "get_dead_voice_state(): hangover exhausted => not transmitting/active")
+	if svc.is_connected("speech_segment_captured", dead_cb):
+		svc.disconnect("speech_segment_captured", dead_cb)
+
+	# --- 4. Dead PTT: continuous dead chunks, no PTT cues, reset on revive/leave --------
+	_reset_isolated_voice(svc)
+	svc.call("set_walkie_state", false, false)
+	svc.call("set_local_player_context", 1, Vector3.ZERO, false, false)
+	var cues0: Dictionary = svc.call("get_audio_cue_stats") as Dictionary
+	var radio_ev := Probe.new()
+	var radio_cb: Callable = Callable(radio_ev, "on_sig")
+	svc.connect("radio_state_changed", radio_cb)
+	svc.call("set_dead_ptt", true)
+	var cues1: Dictionary = svc.call("get_audio_cue_stats") as Dictionary
+	var ds_p0: Dictionary = svc.call("get_dead_voice_state") as Dictionary
+	_check(int(cues1.get("ptt_down", -1)) == int(cues0.get("ptt_down", -2)) and int(cues1.get("ptt_up", -1)) == int(cues0.get("ptt_up", -2)) and radio_ev.count == 0, "dead PTT plays no radio PTT down/up cue and emits no radio_state_changed")
+	_check(bool(ds_p0.get("dead", false)) and bool(ds_p0.get("ptt", false)) and bool(ds_p0.get("transmitting", false)) and bool(ds_p0.get("active", false)), "get_dead_voice_state(): dead PTT requested => ptt/transmitting/active")
+	var st_p0: Dictionary = svc.call("get_voip_stats") as Dictionary
+	svc.call("simulate_capture_16k", _make_samples(0.1, 220.0, 0.0001), false)   # 5 near-silence frames
+	var st_p1: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_p1.get("dead_chunks_sent", 0)) - int(st_p0.get("dead_chunks_sent", 0)) == 5 and int(st_p1.get("prox_chunks_sent", 0)) == int(st_p0.get("prox_chunks_sent", 0)) and int(st_p1.get("radio_chunks_sent", 0)) == int(st_p0.get("radio_chunks_sent", 0)) and bool(st_p1.get("dead_ptt", false)) and bool(st_p1.get("dead_channel_active", false)), "dead PTT sends 5 near-silence chunks continuously on CHANNEL_DEAD (no prox/radio, dead_ptt+active)")
+	svc.call("set_dead_ptt", false)
+	svc.call("simulate_capture_16k", _make_samples(0.1, 220.0, 0.0001), false)
+	var st_p2: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_p2.get("dead_chunks_sent", 0)) == int(st_p1.get("dead_chunks_sent", 0)) and int(st_p2.get("chunks_vad_skipped", 0)) - int(st_p1.get("chunks_vad_skipped", 0)) == 5 and not bool(st_p2.get("dead_ptt", true)) and not bool(st_p2.get("dead_channel_active", true)), "dead PTT release: near-silence is VAD-skipped (no dead chunks, dead_ptt/active false)")
+	if svc.is_connected("radio_state_changed", radio_cb):
+		svc.disconnect("radio_state_changed", radio_cb)
+
+	_reset_isolated_voice(svc)
+	svc.call("set_walkie_state", true, true)
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	svc.call("request_radio_transmit", true)
+	_check(bool(svc.call("is_radio_transmitting")), "fixture: alive + walkie ON/equipped + radio PTT transmits")
+	svc.call("set_dead_ptt", true)   # request while alive is cleared by the next alive context
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	_check(not bool((svc.call("get_voip_stats") as Dictionary).get("dead_ptt", true)), "set_local_player_context(alive) clears the dead PTT request")
+	svc.call("set_local_player_context", 1, Vector3.ZERO, false, true)
+	_check(not bool(svc.call("is_radio_transmitting")), "dying disables existing radio transmission")
+	svc.call("set_dead_ptt", true)
+	svc.call("request_radio_transmit", true)
+	svc.call("reset_voip_stats")
+	svc.call("simulate_capture_16k", _make_samples(0.1, 220.0, 0.0001), false)
+	var st_r: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_r.get("dead_chunks_sent", 0)) == 5 and int(st_r.get("radio_chunks_sent", -1)) == 0 and int(st_r.get("prox_chunks_sent", -1)) == 0, "dead + held radio PTT still sends only CHANNEL_DEAD (never radio/proximity)")
+	svc.call("_on_left_gameplay_scene")
+	var st_l: Dictionary = svc.call("get_voip_stats") as Dictionary
+	var ds_l: Dictionary = svc.call("get_dead_voice_state") as Dictionary
+	_check(not bool(st_l.get("dead_ptt", true)) and not bool(ds_l.get("ptt", true)) and not bool(ds_l.get("dead", true)), "_on_left_gameplay_scene() clears dead PTT and returns to alive/default context")
+
+	# --- 5. Receive-side gating: alive drops dead chunks, dead plays, revive drops -----
+	_reset_isolated_voice(svc)
+	var chunk: PackedByteArray = WavUtils.float_to_s16(_make_samples(0.02, 300.0, 0.4))
+	_check(bool(svc.call("_is_valid_voice_chunk", 0, chunk)) and bool(svc.call("_is_valid_voice_chunk", 1, chunk)) and bool(svc.call("_is_valid_voice_chunk", 2, chunk)) and not bool(svc.call("_is_valid_voice_chunk", 3, chunk)), "_is_valid_voice_chunk accepts channels 0/1/2 and rejects channel 3")
+	var st_u0: Dictionary = svc.call("get_voip_stats") as Dictionary
+	svc.call("_handle_voice_delivery_from", 2, 2, chunk)   # context unset => alive
+	var st_u1: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_u1.get("chunks_received", 0)) - int(st_u0.get("chunks_received", 0)) == 1 and int(st_u1.get("dead_chunks_unheard", 0)) - int(st_u0.get("dead_chunks_unheard", 0)) == 1 and int(st_u1.get("chunks_dropped", 0)) - int(st_u0.get("chunks_dropped", 0)) == 1 and int(st_u1.get("dead_chunks_played", 0)) == int(st_u0.get("dead_chunks_played", 0)) and int(st_u1.get("chunks_played_prox", 0)) == int(st_u0.get("chunks_played_prox", 0)) and int(st_u1.get("chunks_played_radio", 0)) == int(st_u0.get("chunks_played_radio", 0)), "context-unset (alive) receiver drops dead chunk: dead_chunks_unheard+1, chunks_dropped+1, no playback")
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	var st_a0: Dictionary = svc.call("get_voip_stats") as Dictionary
+	svc.call("_handle_voice_delivery_from", 2, 2, chunk)
+	var st_a1: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_a1.get("dead_chunks_unheard", 0)) - int(st_a0.get("dead_chunks_unheard", 0)) == 1 and int(st_a1.get("dead_chunks_played", 0)) == int(st_a0.get("dead_chunks_played", 0)) and int(st_a1.get("chunks_played_prox", 0)) == int(st_a0.get("chunks_played_prox", 0)) and int(st_a1.get("chunks_played_radio", 0)) == int(st_a0.get("chunks_played_radio", 0)), "alive receiver drops dead chunk: dead_chunks_unheard+1, played counts unchanged")
+
+	svc.call("set_local_player_context", 1, Vector3.ZERO, false, true)
+	var speaker := Node3D.new()
+	speaker.name = "_Test_DeadVoiceSpeaker"
+	main_root.add_child(speaker)
+	gs.set("player_nodes", {2: speaker})
+	_extra_nodes.append(speaker)
+	var st_d0: Dictionary = svc.call("get_voip_stats") as Dictionary
+	svc.call("_handle_voice_delivery_from", 2, 2, chunk)
+	var st_d1: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_d1.get("dead_chunks_played", 0)) - int(st_d0.get("dead_chunks_played", 0)) == 1 and int(st_d1.get("dead_chunks_unheard", 0)) == int(st_d0.get("dead_chunks_unheard", 0)) and int(st_d1.get("chunks_dropped", 0)) == int(st_d0.get("chunks_dropped", 0)) and int(st_d1.get("chunks_played_prox", 0)) == int(st_d0.get("chunks_played_prox", 0)) and int(st_d1.get("chunks_played_radio", 0)) == int(st_d0.get("chunks_played_radio", 0)), "dead receiver (headless) plays dead chunk: dead_chunks_played+1, no drop/unheard")
+	var ds_d0: Dictionary = svc.call("get_dead_voice_state") as Dictionary
+	_check(int(ds_d0.get("chunks_played", -1)) == int(st_d1.get("dead_chunks_played", -2)) and int(ds_d0.get("chunks_sent", -1)) == int(st_d1.get("dead_chunks_sent", -2)) and int(ds_d0.get("chunks_unheard", -1)) == int(st_d1.get("dead_chunks_unheard", -2)), "get_dead_voice_state() counts mirror dead_chunks_* stats")
+	svc.call("_handle_voice_delivery_from", 2, 0, chunk)
+	var st_d2: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_d2.get("chunks_played_prox", 0)) - int(st_d1.get("chunks_played_prox", 0)) == 1, "dead spectator still hears alive proximity chunks (unchanged)")
+	(svc.get("_rx_dead") as Dictionary)[2] = {"player": null, "playback": null, "root": null, "spatial": false}
+	svc.call("set_local_player_context", 1, Vector3.ZERO, true, true)
+	_check((svc.get("_rx_dead") as Dictionary).is_empty(), "set_local_player_context(alive) frees _rx_dead receivers")
+	var st_r0: Dictionary = svc.call("get_voip_stats") as Dictionary
+	svc.call("_handle_voice_delivery_from", 2, 2, chunk)
+	var st_r1: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_r1.get("dead_chunks_unheard", 0)) - int(st_r0.get("dead_chunks_unheard", 0)) == 1 and int(st_r1.get("dead_chunks_played", 0)) == int(st_r0.get("dead_chunks_played", 0)), "after switching alive, a new dead chunk is unheard (dead_chunks_unheard+1, played unchanged)")
+	svc.call("set_local_player_context", 1, Vector3.ZERO, false, true)
+	(svc.get("_rx_dead") as Dictionary)[3] = {"player": null, "playback": null, "root": null, "spatial": false}
+	svc.call("_cleanup_receivers")
+	_check((svc.get("_rx_dead") as Dictionary).is_empty(), "_cleanup_receivers() frees _rx_dead receivers")
+
+	# --- 6. Host relay: CHANNEL_DEAD accepted + relayed; channel 3 rejected ------------
+	_reset_isolated_voice(svc)
+	net.hosting = true
+	net.online = true
+	net.local_peer = 1
+	net.roster = {2: {"peer_id": 2}}
+	svc.call("set_local_player_context", 1, Vector3.ZERO, false, true)
+	svc.call("reset_voip_stats")
+	var st_h0: Dictionary = svc.call("get_voip_stats") as Dictionary
+	svc.call("_handle_voice_chunk_from", 2, 2, chunk)
+	var st_h1: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_h1.get("chunks_received", 0)) - int(st_h0.get("chunks_received", 0)) == 1 and int(st_h1.get("chunks_relayed", 0)) - int(st_h0.get("chunks_relayed", 0)) == 1 and int(st_h1.get("chunks_rejected", 0)) == int(st_h0.get("chunks_rejected", 0)) and int(st_h1.get("dead_chunks_played", 0)) - int(st_h0.get("dead_chunks_played", 0)) == 1, "host _handle_voice_chunk_from accepts + relays CHANNEL_DEAD and plays it locally for a dead host")
+	svc.call("_handle_voice_chunk_from", 2, 3, chunk)
+	var st_h2: Dictionary = svc.call("get_voip_stats") as Dictionary
+	_check(int(st_h2.get("chunks_rejected", 0)) - int(st_h1.get("chunks_rejected", 0)) == 1 and int(st_h2.get("chunks_received", 0)) == int(st_h1.get("chunks_received", 0)) and int(st_h2.get("chunks_relayed", 0)) == int(st_h1.get("chunks_relayed", 0)), "host rejects invalid channel 3 (chunks_rejected+1, no receive/relay)")
+
+	# Self-contained cleanup: detach/free this section's isolated nodes immediately.
+	for n in [speaker, svc, gs, net]:
+		if is_instance_valid(n):
+			var parent_n: Node = (n as Node).get_parent()
+			if parent_n != null:
+				parent_n.remove_child(n as Node)
+			(n as Node).free()
 	_suite_markers += 1

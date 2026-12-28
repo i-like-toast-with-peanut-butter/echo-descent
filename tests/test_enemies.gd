@@ -144,6 +144,26 @@ class MockFacility extends Node3D:
 		return hiding_spots
 
 
+class LiftStubFacility extends Node3D:
+	## Minimal `facility_map` provider for the lift hide-room tests: delegates the hiding query
+	## to a real facility.gd script instance (never added to the tree) configured with the lift
+	## room transform, so enemy hiding is exercised against the production region math.
+	var _logic: Node = null
+
+	func _ready() -> void:
+		add_to_group("facility_map")
+
+	func is_point_in_lift_room(world_pos: Vector3) -> bool:
+		if _logic != null and is_instance_valid(_logic) and _logic.has_method("is_point_in_lift_room"):
+			return bool(_logic.call("is_point_in_lift_room", world_pos))
+		return false
+
+	func _exit_tree() -> void:
+		if _logic != null and is_instance_valid(_logic):
+			_logic.free()
+		_logic = null
+
+
 # ===========================================================================
 # Entry points
 # ===========================================================================
@@ -176,6 +196,7 @@ func run_suite(p_host: Node) -> Dictionary:
 
 	_test_contracts_and_bestiary()
 	await _test_spawn_grace(p_host)
+	await _test_lift_hide_room(p_host)
 	await _test_mimic_lamp(p_host)
 	await _test_mimic(p_host)
 	await _test_listener(p_host)
@@ -597,6 +618,325 @@ func _test_spawn_grace(p_host: Node) -> void:
 
 
 # ===========================================================================
+# 1b2. Lift vestibule hide room (Airlock Elevator) — enemy targeting/perception
+# ===========================================================================
+
+func _test_lift_hide_room(p_host: Node) -> void:
+	_section("Lift vestibule hide room (Airlock Elevator: standing inside hides players from enemies)")
+	_reset_time_scale()
+	# The lift vestibule is a hide room: enemies cannot perceive, target, hear-as-a-target or
+	# attack a unit inside it. The hiding region is the production facility.gd
+	# `is_point_in_lift_room` math, exposed through a stub facility_map node (no full level build).
+	var fac_scr: Script = load("res://scripts/level/facility.gd") as Script
+	_check("facility.gd loads as an instantiable script for the lift hiding-region math", fac_scr != null and fac_scr.can_instantiate())
+	var logic: Node = null
+	if fac_scr != null and fac_scr.can_instantiate():
+		var lv: Variant = fac_scr.new()
+		if lv is Node:
+			logic = lv as Node
+	# Doorway faces world -Z (approach side, toward the enemies); interior extends +Z behind it.
+	var lift_origin := Vector3(0.0, 0.0, -6.5)
+	var lift_xf := Transform3D(Basis.looking_at(Vector3(0.0, 0.0, -1.0), Vector3.UP), lift_origin)
+	if logic != null:
+		logic.set("_lift_room_xf", lift_xf)
+		logic.set("_lift_room_built", true)
+	var arena: Dictionary = _make_arena(p_host, "LiftHideArena", false)
+	var root: Node3D = arena["root"] as Node3D
+	var stub := LiftStubFacility.new()
+	stub.name = "LiftStubFacility"
+	stub._logic = logic
+	root.add_child(stub)
+	# Player at (0,0,-5.0) -> lift-local (0,0,1.5): inside the interior (hidden).
+	var hidden_pos := Vector3(0.0, 0.0, -5.0)
+	# Player at (0,0,-4.3) -> lift-local (0,0,2.2): hidden, just inside the back inset, needed for
+	# the point-blank claw test against a watcher standing outside the front wall.
+	var hidden_front_pos := Vector3(0.0, 0.0, -4.3)
+	# Player at (0,0,-2.0) -> lift-local (0,0,4.5): outside, in front of the doorway (visible).
+	var outside_pos := Vector3(0.0, 0.0, -2.0)
+	_check("Lift hiding stub: elevator origin and interior hidden; doorway approach not hidden",
+		stub.is_point_in_lift_room(lift_origin) and stub.is_point_in_lift_room(hidden_pos) and stub.is_point_in_lift_room(hidden_front_pos)
+		and not stub.is_point_in_lift_room(outside_pos) and not stub.is_point_in_lift_room(lift_origin + Vector3(0.0, 0.0, -2.5)),
+		"origin=%s inside=%s front=%s outside=%s approach=%s" % [str(stub.is_point_in_lift_room(lift_origin)), str(stub.is_point_in_lift_room(hidden_pos)), str(stub.is_point_in_lift_room(hidden_front_pos)), str(stub.is_point_in_lift_room(outside_pos)), str(stub.is_point_in_lift_room(lift_origin + Vector3(0.0, 0.0, -2.5)))])
+
+	var p: MockPlayer = _add_player(root, 1, outside_pos, "Rook", "uuid-rook")
+	p.look_dir = Vector3(0.0, 0.0, -1.0)
+	p.flashlight_on = false
+	p.crouched = false
+
+	# Minimal real enemies (physics frozen; this section drives perception helpers directly).
+	var watcher := WatcherEnemy.new()
+	_no_grace(watcher)
+	watcher.name = "LiftHideWatcher"
+	watcher.position = Vector3(0.0, 0.0, 2.0)
+	watcher.rotation.y = 0.0   # forward (-Z) faces the player positions
+	watcher.setup_enemy("LiftHideWatcher", 1)
+	root.add_child(watcher)
+	watcher.set_physics_process(false)
+	var gloam := GloamEnemy.new()
+	_no_grace(gloam)
+	gloam.name = "LiftHideGloam"
+	gloam.position = Vector3(0.0, 0.0, 2.0)
+	gloam.setup_enemy("LiftHideGloam", 1)
+	root.add_child(gloam)
+	gloam.set_physics_process(false)
+	var listener := ListenerEnemy.new()
+	_no_grace(listener)
+	listener.name = "LiftHideListener"
+	listener.position = Vector3(0.0, 0.0, 2.0)
+	listener.setup_enemy("LiftHideListener", 1)
+	root.add_child(listener)
+	listener.set_physics_process(false)
+	var mimic := MimicEnemy.new()
+	_no_grace(mimic)
+	mimic.name = "LiftHideMimic"
+	mimic.position = Vector3(0.0, 0.0, 2.0)
+	mimic.setup_enemy("LiftHideMimic", 1)
+	root.add_child(mimic)
+	mimic.set_physics_process(false)
+	await _sim_seconds(p_host, 0.1)
+
+	# ---- 1. Helper + choke point: _is_player_in_lift_hide_room / _is_player_alive ------------
+	var out_in: bool = watcher._is_player_in_lift_hide_room(p)
+	var out_alive: bool = watcher._is_player_alive(p)
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	var in_in: bool = watcher._is_player_in_lift_hide_room(p)
+	var in_alive: bool = watcher._is_player_alive(p)
+	_check("Player just outside the lift room: _is_player_in_lift_hide_room=false, _is_player_alive=true", not out_in and out_alive,
+		"outside hide=%s alive=%s" % [str(out_in), str(out_alive)])
+	_check("Living player inside the lift hide room: _is_player_in_lift_hide_room=true and _is_player_alive=false (player.alive flag untouched)",
+		in_in and not in_alive and p.alive, "in_hide=%s alive=%s p.alive=%s" % [str(in_in), str(in_alive), str(p.alive)])
+	var kinds_hidden_ok := true
+	for e_v in [watcher, gloam, listener, mimic]:
+		if (e_v as BaseEnemy)._is_player_alive(p):
+			kinds_hidden_ok = false
+	p.position = outside_pos
+	await _sim_seconds(p_host, 0.05)
+	var kinds_outside_ok := true
+	for e_v2 in [watcher, gloam, listener, mimic]:
+		if not (e_v2 as BaseEnemy)._is_player_alive(p) or (e_v2 as BaseEnemy)._is_player_in_lift_hide_room(p):
+			kinds_outside_ok = false
+	_check("Watcher/Gloam/Listener/Mimic all treat the hidden player as non-targetable, and targetable again one step outside", kinds_hidden_ok and kinds_outside_ok,
+		"hidden_all=%s outside_all=%s" % [str(kinds_hidden_ok), str(kinds_outside_ok)])
+	# Dying/spectating unaffected; hiding does not apply to out-of-tree, non-Node3D or null nodes.
+	p.alive = false
+	var dead_outside_alive: bool = watcher._is_player_alive(p)
+	var dead_outside_hide: bool = watcher._is_player_in_lift_hide_room(p)
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	var dead_inside_alive: bool = watcher._is_player_alive(p)
+	p.alive = true
+	p.position = outside_pos
+	await _sim_seconds(p_host, 0.05)
+	var off_tree: MockPlayer = MockPlayer.new()
+	off_tree.position = hidden_pos
+	var off_tree_hide: bool = watcher._is_player_in_lift_hide_room(off_tree)
+	off_tree.free()
+	var plain_node := Node.new()
+	root.add_child(plain_node)
+	var plain_hide: bool = watcher._is_player_in_lift_hide_room(plain_node)
+	var null_hide: bool = watcher._is_player_in_lift_hide_room(null)
+	_check("Hiding never affects dead/out-of-tree/non-Node3D units and never errors (dead outside: alive=false; dead inside: alive=false; off-tree/plain/null: hidden=false)",
+		not dead_outside_alive and not dead_outside_hide and not dead_inside_alive and not off_tree_hide and not plain_hide and not null_hide,
+		"dead_out=%s/%s dead_in=%s off_tree=%s plain=%s null=%s" % [str(dead_outside_alive), str(dead_outside_hide), str(dead_inside_alive), str(off_tree_hide), str(plain_hide), str(null_hide)])
+
+	# ---- 2. Watcher: sight, living-player list, target tracking, claw attack ----------------
+	p.position = outside_pos
+	await _sim_seconds(p_host, 0.05)
+	var w_sees_out: bool = watcher.can_see_player(p)
+	var w_living_out: int = watcher._get_living_players().size()
+	watcher.call("_host_scan_sight")
+	var w_scan_out: bool = bool(watcher.get_state_info().get("seen_now", false))
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	var w_sees_in: bool = watcher.can_see_player(p)
+	var w_living_in: int = watcher._get_living_players().size()
+	watcher.call("_host_scan_sight")
+	var w_scan_in: bool = bool(watcher.get_state_info().get("seen_now", true))
+	_check("Watcher: can_see_player / _host_scan_sight see the player outside, see nothing while hidden, and _get_living_players excludes the hidden player",
+		w_sees_out and w_scan_out and w_living_out == 1 and not w_sees_in and not w_scan_in and w_living_in == 0,
+		"out=%s/%s/%d in=%s/%s/%d" % [str(w_sees_out), str(w_scan_out), w_living_out, str(w_sees_in), str(w_scan_in), w_living_in])
+
+	# Real AI ticks: stays targetless while the player hides; acquires on stepping out; drops the
+	# lock when the player steps back inside; re-acquires after stepping out again.
+	p.position = hidden_pos
+	watcher.position = Vector3(0.0, 0.0, 2.0)
+	watcher.rotation.y = 0.0
+	watcher.set("_yaw_target", 0.0)
+	watcher.set("target_peer", 0)
+	watcher.set("_seen_now", false)
+	watcher.set("_searching", false)
+	watcher.set("_has_last_seen", false)
+	watcher.set("_has_patrol_target", false)
+	watcher.set("_patrol_wait", 30.0)   # hold position (only the slow sweep runs)
+	watcher.set("_scan_timer", 0.0)
+	await _sim_seconds(p_host, 0.05)
+	watcher.set_physics_process(true)
+	await _sim_seconds(p_host, 0.35)   # > 2 scan intervals (0.13 s) at 3x time scale
+	var w_hidden_info: Dictionary = watcher.get_state_info()
+	var w_hidden_ok: bool = int(w_hidden_info.get("target_peer", -1)) == 0 and int(w_hidden_info.get("detect_count", -1)) == 0 \
+		and not bool(w_hidden_info.get("seen_now", true)) and not watcher._has_live_target()
+	p.position = outside_pos
+	var w_acq: bool = await _wait_until(p_host, func() -> bool: return int(watcher.get("target_peer")) == 1, 0.8)
+	watcher.set_physics_process(false)
+	var w_out_ok: bool = w_acq and int(watcher.get("target_peer")) == 1 and watcher._has_live_target()
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	watcher.set_physics_process(true)
+	var w_drop: bool = await _wait_until(p_host, func() -> bool: return int(watcher.get("target_peer")) == 0, 0.6)
+	watcher.set_physics_process(false)
+	var w_drop_info: Dictionary = watcher.get_state_info()
+	var w_drop_state: int = int(w_drop_info.get("state_id", -1))
+	var w_drop_ok: bool = w_drop and not watcher._has_live_target() and int(w_drop_info.get("target_peer", -1)) == 0 \
+		and w_drop_state != BaseEnemy.STATE_CHASE and w_drop_state != BaseEnemy.STATE_ATTACK
+	# Step out again: 1.9 m in front of the watcher's current facing (inside proximity range, clear
+	# line of sight, guaranteed outside the hide room).
+	var w_now: Vector3 = watcher.global_position
+	var w_fwd := Vector3(-sin(watcher.rotation.y), 0.0, -cos(watcher.rotation.y))
+	if w_fwd.length_squared() < 0.01:
+		w_fwd = Vector3(0.0, 0.0, -1.0)
+	w_fwd = w_fwd.normalized()
+	var re_out_pos: Vector3 = Vector3(w_now.x + w_fwd.x * 1.9, 0.0, w_now.z + w_fwd.z * 1.9)
+	var re_out_open: bool = not stub.is_point_in_lift_room(re_out_pos)
+	p.position = re_out_pos
+	await _sim_seconds(p_host, 0.05)
+	watcher.set_physics_process(true)
+	var w_reacq: bool = await _wait_until(p_host, func() -> bool: return int(watcher.get("target_peer")) == 1, 0.8)
+	watcher.set_physics_process(false)
+	var w_reacq_ok: bool = re_out_open and w_reacq and int(watcher.get("target_peer")) == 1
+	_check("Watcher AI: targetless while the player hides inside; acquires on stepping out; drops the lock when the player steps back inside; re-acquires after stepping out again",
+		w_hidden_ok and w_out_ok and w_drop_ok and w_reacq_ok,
+		"hidden=%s out=%s drop=%s reacquire=%s (re_out=%s open=%s)" % [str(w_hidden_ok), str(w_out_ok), str(w_drop_ok), str(w_reacq_ok), str(re_out_pos), str(re_out_open)])
+
+	# Point-blank claw: the watcher stands just outside the front wall; the hidden player is 1.3 m
+	# away inside the room (well within attack_range 1.9 m). No hit while hidden; hit outside.
+	watcher.position = Vector3(0.0, 0.0, -3.0)
+	watcher.rotation.y = 0.0
+	watcher.set("_yaw_target", 0.0)
+	watcher.set("_attack_cd", 0.0)
+	watcher.set("_windup_remaining", -1.0)
+	p.position = hidden_front_pos
+	await _sim_seconds(p_host, 0.05)
+	var dmg_before: float = p.damage_taken
+	var hit_hidden: bool = watcher._try_attack(p)
+	var dmg_after_hidden: float = p.damage_taken
+	p.position = outside_pos
+	await _sim_seconds(p_host, 0.05)
+	var hit_outside: bool = watcher._try_attack(p)
+	_check("Watcher claw (_try_attack) refuses the hidden player even 1.3 m away inside the room, then hits the same player one step outside",
+		not hit_hidden and is_equal_approx(dmg_after_hidden, dmg_before) and hit_outside and p.damage_taken > dmg_after_hidden,
+		"hidden=%s dmg %.1f->%.1f outside=%s dmg_now=%.1f" % [str(hit_hidden), dmg_before, dmg_after_hidden, str(hit_outside), p.damage_taken])
+
+	# ---- 3. Gloam: sense scan, live-target tracking, stalking and noise ----------------------
+	gloam.set("target_peer", 0)
+	gloam.set("_has_investigate", false)
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	gloam.set("_scan_timer", 0.0)
+	gloam.call("_tick_sense", 0.2)
+	var gl_sense_hidden: int = int(gloam.get("target_peer"))
+	p.position = outside_pos
+	await _sim_seconds(p_host, 0.05)
+	gloam.set("_scan_timer", 0.0)
+	gloam.call("_tick_sense", 0.2)
+	var gl_sense_outside: int = int(gloam.get("target_peer"))
+	var gl_live_out: bool = gloam._has_live_target()
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	var gl_live_in: bool = gloam._has_live_target()
+	gloam.call("_tick_stalk", 0.05)
+	var gl_after_stalk: int = int(gloam.get("target_peer"))
+	_check("Gloam: _tick_sense ignores the hidden player and acquires them outside; _has_live_target drops while hidden and _tick_stalk releases the target",
+		gl_sense_hidden == 0 and gl_sense_outside == 1 and gl_live_out and not gl_live_in and gl_after_stalk == 0,
+		"sense hidden=%d outside=%d live out=%s in=%s after_stalk=%d" % [gl_sense_hidden, gl_sense_outside, str(gl_live_out), str(gl_live_in), gl_after_stalk])
+	gloam.set("target_peer", 0)
+	gloam.set("_has_investigate", false)
+	gloam.apply_noise(hidden_pos, 1.0, 1, "voice")
+	var gl_noise_hidden: int = int(gloam.get("target_peer"))
+	var gl_noise_investigate: bool = bool(gloam.get("_has_investigate"))
+	p.position = outside_pos
+	await _sim_seconds(p_host, 0.05)
+	gloam.apply_noise(outside_pos, 1.0, 1, "voice")
+	var gl_noise_outside: int = int(gloam.get("target_peer"))
+	_check("Gloam noise: a hidden player's noise never selects/acquires them as stalk target (nor sends the Gloam investigating it); the same noise outside acquires the player",
+		gl_noise_hidden == 0 and not gl_noise_investigate and gl_noise_outside == 1,
+		"hidden=%d investigate=%s outside=%d" % [gl_noise_hidden, str(gl_noise_investigate), gl_noise_outside])
+
+	# ---- 4. Listener: a hidden source player's noise does not become a player hunt -----------
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	listener.apply_noise(hidden_pos, 1.0, 1, "voice")
+	var ls_hidden_info: Dictionary = listener.get_state_info()
+	var ls_hidden_ok: bool = int(ls_hidden_info.get("target_peer", -1)) == 0 and int(ls_hidden_info.get("state_id", -1)) != BaseEnemy.STATE_CHASE \
+		and bool(ls_hidden_info.get("has_target", false))
+	p.position = outside_pos
+	listener.set("target_peer", 0)
+	listener.set("_has_target", false)
+	listener.set("_noise_timer", 99.0)
+	listener.set("_searching", false)
+	listener.call("_set_state", BaseEnemy.STATE_PATROL)
+	await _sim_seconds(p_host, 0.05)
+	listener.apply_noise(outside_pos, 1.0, 1, "voice")
+	var ls_out_info: Dictionary = listener.get_state_info()
+	var ls_out_ok: bool = int(ls_out_info.get("target_peer", 0)) == 1 and int(ls_out_info.get("state_id", -1)) == BaseEnemy.STATE_CHASE
+	_check("Listener noise: hidden source is not targeted/chased (sourceless investigate only, target_peer=0); the same noise outside starts a chase on that player",
+		ls_hidden_ok and ls_out_ok,
+		"hidden target=%s state=%s has_target=%s | outside target=%s state=%s" % [str(ls_hidden_info.get("target_peer", "?")), str(ls_hidden_info.get("state_id", "?")), str(ls_hidden_info.get("has_target", "?")), str(ls_out_info.get("target_peer", "?")), str(ls_out_info.get("state_id", "?"))])
+
+	# ---- 5. Mimic: noise handler ignores a hidden source --------------------------------------
+	mimic.set("_noise_events", 0)
+	mimic.set("_noise_peer", 0)
+	p.position = hidden_pos
+	await _sim_seconds(p_host, 0.05)
+	mimic.apply_noise(hidden_pos, 0.8, 1, "voice")
+	var mi_hidden: int = int(mimic.get("_noise_events"))
+	var mi_hidden_peer: int = int(mimic.get("_noise_peer"))
+	p.position = outside_pos
+	await _sim_seconds(p_host, 0.05)
+	mimic.apply_noise(outside_pos, 0.8, 1, "voice")
+	var mi_outside: int = int(mimic.get("_noise_events"))
+	var mi_outside_peer: int = int(mimic.get("_noise_peer"))
+	_check("Mimic noise handler ignores a hidden source player (no noise event recorded) and records the same noise outside",
+		mi_hidden == 0 and mi_hidden_peer == 0 and mi_outside == 1 and mi_outside_peer == 1,
+		"hidden events=%d peer=%d | outside events=%d peer=%d" % [mi_hidden, mi_hidden_peer, mi_outside, mi_outside_peer])
+
+	await _free_arena(p_host, root)
+
+	# ---- 6. Facility without the hiding query (or no facility): never errors, never hides -----
+	var nm_arena: Dictionary = _make_arena(p_host, "LiftNoMethodArena", true)
+	var nm_root: Node3D = nm_arena["root"] as Node3D
+	var p2: MockPlayer = _add_player(nm_root, 2, Vector3(0.0, 0.0, 0.0), "Nora", "uuid-nora")
+	var lurk := LurkerEnemy.new()
+	_no_grace(lurk)
+	lurk.name = "NoMethodLurker"
+	lurk.position = Vector3(0.0, 0.0, 3.0)
+	lurk.setup_enemy("NoMethodLurker", 1)
+	nm_root.add_child(lurk)
+	lurk.set_physics_process(false)
+	await _sim_seconds(p_host, 0.05)
+	var nm_hide: bool = lurk._is_player_in_lift_hide_room(p2)
+	var nm_alive: bool = lurk._is_player_alive(p2)
+	await _free_arena(p_host, nm_root)
+	var nf_arena: Dictionary = _make_arena(p_host, "LiftNoFacilityArena", false)
+	var nf_root: Node3D = nf_arena["root"] as Node3D
+	var p3: MockPlayer = _add_player(nf_root, 3, Vector3(0.0, 0.0, 0.0), "Nils", "uuid-nils")
+	var lurk2 := LurkerEnemy.new()
+	_no_grace(lurk2)
+	lurk2.name = "NoFacilityLurker"
+	lurk2.position = Vector3(0.0, 0.0, 3.0)
+	lurk2.setup_enemy("NoFacilityLurker", 1)
+	nf_root.add_child(lurk2)
+	lurk2.set_physics_process(false)
+	await _sim_seconds(p_host, 0.05)
+	var nf_hide: bool = lurk2._is_player_in_lift_hide_room(p3)
+	var nf_alive: bool = lurk2._is_player_alive(p3)
+	await _free_arena(p_host, nf_root)
+	_check("Facility lacking is_point_in_lift_room (MockFacility) or no facility at all: helper returns false, player stays targetable, no error",
+		not nm_hide and nm_alive and not nf_hide and nf_alive,
+		"mock_facility hide=%s alive=%s | none hide=%s alive=%s" % [str(nm_hide), str(nm_alive), str(nf_hide), str(nf_alive)])
+
+
+# ===========================================================================
 # 1c. Expansion M1: chest-lamp parity (sighted enemies only; Listener stays acoustic)
 # ===========================================================================
 
@@ -990,7 +1330,7 @@ func _test_mimic(p_host: Node) -> void:
 	player.visor = "halo"
 	player.look_dir = Vector3(0.0, 0.0, 1.0)
 
-	# Subtitle capture (offline preview path emits subtitle_shown locally).
+	# Subtitle capture: Mimic director lines are voice-only, so subtitle_shown must stay empty.
 	var subtitles: Array = []
 	var subtitle_cb := func(speaker: String, text: String, duration: float) -> void:
 		subtitles.append({"speaker": speaker, "text": text, "duration": duration})
@@ -1092,7 +1432,7 @@ func _test_mimic(p_host: Node) -> void:
 	buddy.queue_free()
 	await _sim_seconds(p_host, 0.05)
 
-	# Radio hijack directive: flags, hold, subtitle, 5 s window (duration 3 + 2).
+	# Radio hijack directive: flags, hold, voice-only (no subtitle/chat), 5 s window (duration 3 + 2).
 	subtitles.clear()
 	var radio_time: float = Time.get_ticks_msec()
 	mimic.receive_director_action({
@@ -1105,7 +1445,7 @@ func _test_mimic(p_host: Node) -> void:
 	_check("Radio hijack sets is_radio_hijacking()", mimic.is_radio_hijacking())
 	_check("Radio hijack flag bit 2 + speaking flag bit 8", (int(rinfo.get("flags", 0)) & BaseEnemy.FLAG_RADIO_HIJACK) != 0 and (int(rinfo.get("flags", 0)) & BaseEnemy.FLAG_SPEAKING) != 0)
 	_check("Radio hijack holds position (state special)", int(rinfo.get("state_id", -1)) == BaseEnemy.STATE_SPECIAL, "state=%d" % int(rinfo.get("state_id", -1)))
-	_check("Radio hijack shows subtitle with display_name + line", subtitles.size() == 1 and str((subtitles[0] as Dictionary).get("speaker", "")) == "Maya" and str((subtitles[0] as Dictionary).get("text", "")) == "Everyone regroup at the east wing. Now." and float((subtitles[0] as Dictionary).get("duration", 0.0)) >= 2.5, str(subtitles))
+	_check("Radio hijack is voice-only: no chat/subtitle text is emitted for the Mimic line", subtitles.is_empty(), str(subtitles))
 	_check("Director metadata recorded (type radio_hijack / mode radio)", str(rinfo.get("director_type", "")) == "radio_hijack" and str(rinfo.get("director_mode", "")) == "radio")
 	var _unused_radio_ms: int = radio_time
 	await _sim_seconds(p_host, 3.1)
@@ -1145,14 +1485,14 @@ func _test_mimic(p_host: Node) -> void:
 	_check("Speak (radio) directive: radio-hijack window + SPEAKING + RADIO_HIJACK flags, holds the channel in place (state special)", mimic.is_radio_hijacking() and (int(sr_info.get("flags", 0)) & (BaseEnemy.FLAG_RADIO_HIJACK | BaseEnemy.FLAG_SPEAKING)) == (BaseEnemy.FLAG_RADIO_HIJACK | BaseEnemy.FLAG_SPEAKING) and str(sr_info.get("director_mode", "")) == "radio" and int(sr_info.get("state_id", -1)) == BaseEnemy.STATE_SPECIAL, "flags=%d mode=%s state=%d" % [int(sr_info.get("flags", 0)), str(sr_info.get("director_mode", "")), int(sr_info.get("state_id", -1))])
 	await _sim_seconds(p_host, 3.6)
 	_check("Speak (radio) hijack window expires after duration + 2 s", not mimic.is_radio_hijacking() and (int(mimic.get_state_info().get("flags", 0)) & BaseEnemy.FLAG_RADIO_HIJACK) == 0, "flags=%d rem=%.2f" % [int(mimic.get_state_info().get("flags", 0)), float(mimic.get_state_info().get("radio_hijack_remaining", 0.0))])
-	# Missing non-empty clip id: the subtitle still fires, nothing is played, the host retry gives up
+	# Missing non-empty clip id: voice-only means no subtitle/chat and nothing is played; the host retry gives up
 	# cleanly after its attempts, and a silent order cancels a pending retry.
 	subtitles.clear()
 	var plays_before_missing: int = int(mimic.get_state_info().get("voice_plays", 0))
 	mimic.receive_director_action({"type": "speak", "target_peer": 1, "mode": "proximity", "line": "This clip does not exist.", "clip_id": "missing_unit_clip_01", "display_name": "Maya", "duration": 2.0})
 	await _sim_seconds(p_host, 0.7)
 	var miss_info: Dictionary = mimic.get_state_info()
-	_check("Missing clip id: subtitle still shown once, no audio played, director state applied, no crash", subtitles.size() == 1 and str((subtitles[0] as Dictionary).get("text", "")) == "This clip does not exist." and int(miss_info.get("voice_plays", 0)) == plays_before_missing and str(miss_info.get("director_type", "")) == "speak" and int(miss_info.get("director_actions", 0)) > 0, "voice_plays %d -> %d subs=%s" % [plays_before_missing, int(miss_info.get("voice_plays", 0)), str(subtitles)])
+	_check("Missing clip id: voice-only (no subtitle/chat shown), no audio played, director state applied, no crash", subtitles.is_empty() and int(miss_info.get("voice_plays", 0)) == plays_before_missing and str(miss_info.get("director_type", "")) == "speak" and int(miss_info.get("director_actions", 0)) > 0, "voice_plays %d -> %d subs=%s" % [plays_before_missing, int(miss_info.get("voice_plays", 0)), str(subtitles)])
 	mimic.receive_director_action({"type": "silent"})
 	await _sim_seconds(p_host, 0.1)
 	_check("Silent order clears the director state + aggressive flag", str(mimic.get_state_info().get("director_type", "")) == "silent" and (int(mimic.get_state_info().get("flags", 0)) & BaseEnemy.FLAG_AGGRESSIVE) == 0, "flags=%d type=%s" % [int(mimic.get_state_info().get("flags", 0)), str(mimic.get_state_info().get("director_type", ""))])
@@ -4899,7 +5239,7 @@ func _test_ttk_targets(p_host: Node) -> void:
 ## Facility (seed 424242, floor 1) and verifies the M2 solo loop from the enemy/trap side (Expansion
 ## M1 + lethality retune):
 ##   - real facility spawns the Level roster (Mimic, Listener, Lurker, Watcher, Gloam) + traps, all with 7 s grace
-##   - autonomous AIDirector timer action -> Mimic voice line + GameSession subtitle + flags
+##   - autonomous AIDirector timer action -> Mimic voice-only line (no subtitle/chat) + flags
 ##   - Mimic ambush directive claws the real local player for 40 (grouped with a teammate MockPlayer;
 ##     a lone host would be executed for 9999)
 ##   - Lurker flees from the real player's camera gaze, hides in a facility spot, emerges; the gaze
@@ -5242,7 +5582,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		_check("Facility Mimic + Watcher + Gloam parked in STUNNED while the solo checks run", int(mimic.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED and int(watcher.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED and int(gloam.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_STUNNED, "mimic=%d watcher=%d gloam=%d" % [int(mimic.get_state_info().get("state_id", -1)), int(watcher.get_state_info().get("state_id", -1)), int(gloam.get_state_info().get("state_id", -1))])
 
 		# ===================================================================
-		# STEP 1: Autonomous AIDirector timer action -> Mimic voice line + subtitle
+		# STEP 1: Autonomous AIDirector timer action -> Mimic voice-only line (no chat/subtitle)
 		# ===================================================================
 		# The timer fires after 11 game s; with TTS unconfigured the director then waits out
 		# the 12 s real-time TTS timeout before delivering the action -> allow 25 s wall clock.
@@ -5269,7 +5609,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		_check("Director action targets the solo host player (peer 1) and emits director_action", int(last_action.get("target_peer", 0)) == 1 and director_actions.size() >= 1, "target=%s signals=%d" % [str(last_action.get("target_peer", 0)), director_actions.size()])
 		var mim_info: Dictionary = mimic.get_state_info()
 		_check("Mimic applied the director action (director_type)", str(mim_info.get("director_type", "")) == act_type, "mimic=%s action=%s" % [str(mim_info.get("director_type", "")), act_type])
-		_check("Mimic line reached GameSession.subtitle_shown with the copied display name", _fac_has_subtitle(subtitles, act_name, act_line), "subs=%s action=%s" % [str(subtitles), str(last_action)])
+		_check("Mimic director line is voice-only: never emitted to GameSession.subtitle_shown (no chat text)", not _fac_has_subtitle(subtitles, act_name, act_line), "subs=%s action=%s" % [str(subtitles), str(last_action)])
 		_check("Speaking flag set on the Mimic during the line (replicated flag state)", (int(mim_info.get("flags", 0)) & BaseEnemy.FLAG_SPEAKING) != 0, "flags=%d" % int(mim_info.get("flags", 0)))
 		if act_type == "radio_hijack" or str(last_action.get("mode", "")) == "radio":
 			_check("Radio hijack action sets is_radio_hijacking()", mimic.is_radio_hijacking())
@@ -5302,7 +5642,7 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		await tree.physics_frame
 		var amb_info: Dictionary = probe_mimic.get_state_info()
 		_check("Ambush directive sets director_type + aggressive + speaking flags", str(amb_info.get("director_type", "")) == "ambush" and (int(amb_info.get("flags", 0)) & (BaseEnemy.FLAG_AGGRESSIVE | BaseEnemy.FLAG_SPEAKING)) == (BaseEnemy.FLAG_AGGRESSIVE | BaseEnemy.FLAG_SPEAKING), "type=%s flags=%d" % [str(amb_info.get("director_type", "")), int(amb_info.get("flags", 0))])
-		_check("Ambush line shown as a >= 2.5 s subtitle with the copied name", subtitles.size() > subs_before and _fac_has_subtitle(subtitles, local_name, ambush_line), str(subtitles))
+		_check("Ambush line is voice-only: no subtitle/chat text emitted for the Mimic", subtitles.size() == subs_before and not _fac_has_subtitle(subtitles, local_name, ambush_line), str(subtitles))
 		# A living teammate MockPlayer stands right beside the host: the Mimic's ambush is then a
 		# normal 40-damage claw (an isolated solo host would be executed for 9999 — unit-tested).
 		var teammate: MockPlayer = _add_player(facility, 61, home_pos + Vector3(1.0, 0.0, 0.4), "Teammate", "uuid-teammate")

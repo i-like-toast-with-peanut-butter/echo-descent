@@ -201,6 +201,7 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_expansion_m1_chest_lamp()
 	await _test_listener_dismemberment()
 	await _test_network_sync_helpers()
+	await _test_spectate_and_squad_respawn()
 	# Restore the profile meta upgrades / run upgrades touched for isolation.
 	if nm_node != null and nm_node.get("profile") is Dictionary:
 		var prof1: Dictionary = nm_node.get("profile") as Dictionary
@@ -5981,4 +5982,137 @@ func _test_fp_crouch_camera_clearance() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
+# Dead spectating + emergency squad respawn (local player)
+# ===========================================================================
+
+func _make_spectate_remote(pid: int, display_name: String, pos: Vector3, alive_flag: bool) -> PlayerController:
+	var r := PlayerController.new()
+	r.setup(pid, {"name": display_name, "uuid": "uuid-spec-%d" % pid, "suit_color": Color(0.4, 0.5, 0.6), "visor": "standard", "alive": alive_flag}, false)
+	r.position = pos
+	host_add(r)
+	return r
+
+
+func _test_spectate_and_squad_respawn() -> void:
+	_section("Dead spectating + emergency squad respawn")
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	var r2 := _make_spectate_remote(2, "Dana", Vector3(3.0, 0.0, 0.0), true)
+	var r3 := _make_spectate_remote(3, "Kai", Vector3(6.0, 0.0, 0.0), true)
+	var r4 := _make_spectate_remote(4, "Mira", Vector3(9.0, 0.0, 0.0), false)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+
+	p.set_spectate_targets_for_tests([2, 3, 4])
+	var targets0: Array = p.get_spectate_targets()
+	var st0: Dictionary = p.get_spectate_state()
+	_check("spectate setup: alive local sees 2 living targets (dead Mira excluded), no active spectate while alive",
+		targets0 == [2, 3] and bool(st0.get("can_spectate", false)) and not bool(st0.get("active", true)) and not p.spectating,
+		"targets=%s state=%s" % [str(targets0), str(st0)])
+
+	# Death -> spectator camera follows first living unit.
+	p._die_local("Test Hazard")
+	var st1: Dictionary = p.get_spectate_state()
+	p._update_spectate(0.016)
+	var pivot2: Vector3 = r2.global_position + Vector3(0.0, PlayerController.SPECTATE_PIVOT_HEIGHT, 0.0)
+	var cam: Camera3D = p.get("_spectate_camera") as Camera3D
+	var cam_ok: bool = cam != null and is_instance_valid(cam) and cam.current and p.camera != null and not p.camera.current and cam.top_level and cam.get_parent() == p
+	var cam_dist_ok: bool = cam != null and absf(cam.global_position.distance_to(pivot2) - PlayerController.SPECTATE_DISTANCE) < 0.08
+	var cam_behind_ok: bool = cam != null and cam.global_position.z > r2.global_position.z + 1.0
+	var listener_ok: bool = cam != null and cam.get_node_or_null("SpectatorListener") is AudioListener3D
+	_check("death starts spectating the first living unit with a top-level spectator camera + listener (body camera released)",
+		not p.alive and p.spectating and bool(st1.get("active", false)) and bool(st1.get("spectating", false)) and int(st1.get("target_peer", 0)) == 2 and str(st1.get("target_name", "")) == "Dana" and int(st1.get("target_count", 0)) == 2 and cam_ok and listener_ok,
+		"state=%s cam_ok=%s listener=%s" % [str(st1), str(cam_ok), str(listener_ok)])
+	_check("spectator camera orbits behind the target at SPECTATE_DISTANCE and outside the body (collision-free test room)",
+		cam_dist_ok and cam_behind_ok, "dist=%.2f pos=%s" % [cam.global_position.distance_to(pivot2) if cam != null else -1.0, str(cam.global_position) if cam != null else "<none>"])
+
+	# Mouse orbit rotates the spectator view around the target.
+	var yaw_before: float = float((p.get_spectate_state() as Dictionary).get("yaw", 0.0))
+	p.apply_spectate_look(Vector2(150.0, -20.0))
+	p._update_spectate(0.016)
+	var yaw_after: float = float((p.get_spectate_state() as Dictionary).get("yaw", 0.0))
+	var cam_moved: bool = cam != null and cam.global_position.distance_to(pivot2) > 0.2
+	var dist_after: float = cam.global_position.distance_to(pivot2) if cam != null else -1.0
+	_check("spectate orbit: mouse look changes yaw/pitch and keeps the camera at the same orbit distance",
+		not is_equal_approx(yaw_before, yaw_after) and cam_moved and absf(dist_after - PlayerController.SPECTATE_DISTANCE) < 0.08,
+		"yaw %.3f -> %.3f dist=%.2f" % [yaw_before, yaw_after, dist_after])
+	# Pitch is clamped so the orbit never flips under/over the target.
+	p.apply_spectate_look(Vector2(0.0, -50000.0))
+	var pitch_high: float = float((p.get_spectate_state() as Dictionary).get("pitch", 0.0))
+	p.apply_spectate_look(Vector2(0.0, 50000.0))
+	var pitch_low: float = float((p.get_spectate_state() as Dictionary).get("pitch", 0.0))
+	_check("spectate orbit: pitch clamps to the configured range",
+		pitch_low >= PlayerController.SPECTATE_PITCH_MIN - 0.0001 and pitch_high <= PlayerController.SPECTATE_PITCH_MAX + 0.0001 and pitch_low < pitch_high,
+		"low=%.3f high=%.3f" % [pitch_low, pitch_high])
+
+	# Cycling A/D / wheel order (next, wrap, previous) — public helper used by input handler.
+	var cyc1: bool = p.cycle_spectate_target(1)
+	var st_c1: Dictionary = p.get_spectate_state()
+	p._update_spectate(0.016)
+	var pivot3: Vector3 = r3.global_position + Vector3(0.0, PlayerController.SPECTATE_PIVOT_HEIGHT, 0.0)
+	var cam_at_r3: bool = cam != null and cam.global_position.distance_to(pivot3) < PlayerController.SPECTATE_DISTANCE + 0.3 and cam.global_position.z > r3.global_position.z + 1.0
+	var cyc2: bool = p.cycle_spectate_target(1)
+	var st_c2: Dictionary = p.get_spectate_state()
+	var cyc3: bool = p.cycle_spectate_target(-1)
+	var st_c3: Dictionary = p.get_spectate_state()
+	_check("spectate cycling: next -> Kai, next wraps -> Dana, previous -> Kai",
+		cyc1 and cyc2 and cyc3 and int(st_c1.get("target_peer", 0)) == 3 and str(st_c1.get("target_name", "")) == "Kai" and cam_at_r3 and int(st_c2.get("target_peer", 0)) == 2 and int(st_c3.get("target_peer", 0)) == 3,
+		"c1=%s c2=%s c3=%s cam_at_r3=%s" % [str(st_c1), str(st_c2), str(st_c3), str(cam_at_r3)])
+
+	# Target dies while spectated -> auto switches to the remaining living unit.
+	r3.alive = false
+	p._update_spectate(0.016)
+	var st_sw: Dictionary = p.get_spectate_state()
+	_check("spectate auto-switch: when the watched unit dies the camera jumps to the next living unit",
+		bool(st_sw.get("active", false)) and int(st_sw.get("target_peer", 0)) == 2 and str(st_sw.get("target_name", "")) == "Dana" and int(st_sw.get("target_count", 0)) == 1,
+		str(st_sw))
+
+	# Last living unit dies -> no targets; returns to body camera and stops spectating.
+	r2.alive = false
+	p._update_spectate(0.016)
+	await get_tree().process_frame
+	var st_none: Dictionary = p.get_spectate_state()
+	_check("spectate ends when no living unit remains (body camera restored, no spectator camera left)",
+		not p.spectating and not bool(st_none.get("active", true)) and not bool(st_none.get("can_spectate", true)) and int(st_none.get("target_count", -1)) == 0 and p.camera != null and p.camera.current and p.get("_spectate_camera") == null,
+		"state=%s" % str(st_none))
+
+	# A unit revives while local is still dead -> spectate resumes on its own.
+	r2.alive = true
+	p._update_spectate(0.016)
+	var st_resume: Dictionary = p.get_spectate_state()
+	_check("spectate resumes automatically when a living unit becomes available again",
+		p.spectating and bool(st_resume.get("active", false)) and int(st_resume.get("target_peer", 0)) == 2, str(st_resume))
+
+	# Emergency squad reboot: teleport to spawn ring + fresh chassis (health/battery 50, default kit).
+	var spawn_xf := Transform3D(Basis.IDENTITY, Vector3(12.0, 0.5, 4.0))
+	p.respawn_from_squad(spawn_xf, {"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 50.0, "battery": 50.0, "walkie_charge": 100.0, "walkie_on": false})
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	var vm_vis: bool = bool((p.get_viewmodel_state() as Dictionary).get("visible", false))
+	var inv: InventoryComponent = p.inventory
+	_check("respawn_from_squad revives at the spawn point with 50 HP / 50 battery / default walkie kit, body camera + viewmodel restored, spectating cleared",
+		p.alive and absf(p.health - 50.0) < 0.01 and absf(p.flashlight_battery - 50.0) < 0.01 and p.global_position.distance_to(spawn_xf.origin) < 0.05 and inv != null and inv.has_item("walkie_talkie") and not p.spectating and p.get("_spectate_camera") == null and p.camera != null and p.camera.current and vm_vis and p.avatar != null and p.avatar.visible and p.avatar.is_alive(),
+		"alive=%s hp=%.1f bat=%.1f pos=%s vm=%s spectating=%s" % [str(p.alive), p.health, p.flashlight_battery, str(p.global_position), str(vm_vis), str(p.spectating)])
+
+	# Dead-channel context: while dead the local VoiceService context tracks alive=false and dead PTT request is possible.
+	p.set_spectate_targets_for_tests([])
+	p._die_local("Test Hazard 2")
+	p._update_radio()
+	var vs: Node = get_node_or_null("/root/VoiceService")
+	var vs_dead_ok: bool = true
+	if vs != null and vs.has_method("get_local_player_context"):
+		var ctx: Dictionary = vs.call("get_local_player_context") as Dictionary
+		vs_dead_ok = not bool(ctx.get("alive", true))
+	_check("dead player pushes alive=false into VoiceService local context (dead-only voice channel)",
+		vs_dead_ok and not p.alive and not p.spectating, "ctx_ok=%s alive=%s spectating=%s" % [str(vs_dead_ok), str(p.alive), str(p.spectating)])
+
+	p.set_spectate_targets_for_tests([])
+	p.queue_free()
+	r2.queue_free()
+	r3.queue_free()
+	r4.queue_free()
+	await get_tree().process_frame
 	await get_tree().process_frame
