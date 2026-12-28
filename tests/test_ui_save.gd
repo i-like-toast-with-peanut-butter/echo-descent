@@ -37,7 +37,7 @@ func _initialize() -> void:
 	await _probe_subtitle_ux()
 	await _probe_host_settings_m4()
 	await _probe_walkie_chip_states()
-	await _probe_battery_percent()
+	await _probe_hud_declutter()
 	await _probe_intro_cutscene()
 	await _probe_m5_saves_rewards_vending()
 	await _probe_motion_polish()
@@ -1023,41 +1023,6 @@ class _LegacyPlayer:
 	var alive: bool = true
 
 
-## Player double WITH get_battery_ratio() and upgraded capacity (Halide Overcharge / meta battery).
-class _BatteryRatioPlayer:
-	extends Node
-	var selected_slot: int = 0
-	var inventory: _FakeInventory = null
-	var alive: bool = true
-	var health: float = 100.0
-	var max_health: float = 100.0
-	var stamina: float = 100.0
-	var max_stamina: float = 100.0
-	var flashlight_battery: float = 120.0
-	var max_battery: float = 120.0
-	var current_prompt: String = ""
-	var ratio_override: float = -1.0
-
-	func get_battery_ratio() -> float:
-		if ratio_override >= 0.0:
-			return ratio_override
-		return clampf(flashlight_battery / maxf(1.0, max_battery), 0.0, 1.0)
-
-
-## Player double WITHOUT get_battery_ratio(): the HUD must derive the percentage from the properties.
-class _BatteryPlainPlayer:
-	extends Node
-	var selected_slot: int = 0
-	var inventory: _FakeInventory = null
-	var alive: bool = true
-	var health: float = 100.0
-	var max_health: float = 100.0
-	var stamina: float = 100.0
-	var max_stamina: float = 100.0
-	var flashlight_battery: float = 120.0
-	var max_battery: float = 120.0
-	var current_prompt: String = ""
-
 
 func _wait_for_scene(gs: Node, scene_id: String, ui_group: String = "", timeout: float = 8.0) -> bool:
 	var waited: float = 0.0
@@ -1252,7 +1217,9 @@ func _run_m2_probes() -> void:
 	_check(gs.get_node_or_null("SceneUI") == null, "M2 loop: HubUI freed after the transition")
 	var hud_f: Node = gs.get_node_or_null("HUD")
 	_check(hud_f != null and hud_f.is_in_group("hud"), "M2 loop: fresh HUD created for the facility")
-	_check(_label_text(hud_f, "ZoneLabel") == "DESCENT — FLOOR 1", "M2 loop: HUD zone label shows DESCENT — FLOOR 1 ('%s')" % _label_text(hud_f, "ZoneLabel"))
+	hud_f.call("_poll_state")
+	var hud_f_body: Dictionary = hud_f.call("get_damage_state") as Dictionary
+	_check(hud_f.get_node_or_null("HUDRoot/ZonePanel") == null and hud_f.get_node_or_null("HUDRoot/BodyStatus") != null and bool(hud_f.call("is_body_diagram_visible")) and str(hud_f_body.get("state", "")) == "intact", "M2 loop: facility HUD has no zone plate; the top-left body diagram replaces it and shows intact (state=%s visible=%s)" % [str(hud_f_body.get("state", "")), str(hud_f_body.get("visible", false))])
 
 	# --- Force the airlock via GameSession.facility_request_airlock() ---
 	gs.call("facility_request_airlock")
@@ -2333,17 +2300,13 @@ func _probe_art_theme_m35() -> void:
 		await _frames(2)
 		var hroot: Control = thud.get_node_or_null("HUDRoot") as Control
 		_check(hroot != null and (not UIArt.has_art_theme() or hroot.theme == UIArt.theme()), "M3.5 HUD: bunker theme applied to HUDRoot")
-		var vpanel: Control = thud.get_node_or_null("HUDRoot/VitalsPanel") as Control
-		_check(vpanel != null and _sb_bg(vpanel, "panel").is_equal_approx(Color(0.066, 0.078, 0.066, 0.82)), "M3.5 HUD: vitals panel uses the ArtTheme 'hud' plate")
-		var v_glass: ColorRect = _glass_of(vpanel)
-		var z_panel: Control = thud.get_node_or_null("HUDRoot/ZonePanel") as Control
-		var r_panel: Control = thud.get_node_or_null("HUDRoot/ResourcesPanel") as Control
 		var t_panel: Control = thud.get_node_or_null("HUDRoot/TeamPanel") as Control
-		_check(v_glass != null and v_glass.material is ShaderMaterial and v_glass.mouse_filter == Control.MOUSE_FILTER_IGNORE and v_glass.get_index() == 0 and _glass_of(z_panel) != null and _glass_of(r_panel) != null and _glass_of(t_panel) != null, "CRT blend: HUD plates (zone / resources / vitals / squad) carry CRT glass backing behind their readings")
-		_check(thud.get_node_or_null("HUDRoot/Trim_ZonePanel") != null and thud.get_node_or_null("HUDRoot/Trim_VitalsPanel") != null and thud.get_node_or_null("HUDRoot/Trim_TeamPanel") != null and thud.get_node_or_null("HUDRoot/Trim_ResourcesPanel") != null, "CRT blend: HUD plates carry old-equipment rivet trims")
-		var z_osd: Label = _find(thud, "ZoneOsdLabel") as Label
+		_check(t_panel != null and _glass_of(t_panel) != null and (_glass_of(t_panel) as ColorRect).material is ShaderMaterial and thud.get_node_or_null("HUDRoot/Trim_TeamPanel") != null, "CRT blend: the kept squad plate carries CRT glass backing + old-equipment rivet trim")
 		var t_osd: Label = _find(thud, "TeamOsdLabel") as Label
-		_check(z_osd != null and z_osd.text == "CAM 01  ·  SIG" and t_osd != null and t_osd.text == "SIG" and z_osd.get_theme_font("font") == UIArt.font("mono") and (z_osd.get_theme_color("font_color") as Color).a < 0.8, "CRT blend: tiny low-opacity mono OSD tags (CAM 01 · SIG / SIG) on the HUD plates")
+		_check(t_osd != null and t_osd.text == "SIG" and t_osd.get_theme_font("font") == UIArt.font("mono") and (t_osd.get_theme_color("font_color") as Color).a < 0.8, "CRT blend: tiny low-opacity mono OSD tag ('SIG') stays on the squad plate")
+		var body_node: Control = thud.get_node_or_null("HUDRoot/BodyStatus") as Control
+		var stamina_node: Control = thud.get_node_or_null("HUDRoot/BottomCenter/StaminaBar") as Control
+		_check(body_node != null and stamina_node != null and thud.get_node_or_null("HUDRoot/ZonePanel") == null and thud.get_node_or_null("HUDRoot/ResourcesPanel") == null and thud.get_node_or_null("HUDRoot/VitalsPanel") == null and thud.get_node_or_null("HUDRoot/Trim_ZonePanel") == null and thud.get_node_or_null("HUDRoot/Trim_VitalsPanel") == null and thud.get_node_or_null("HUDRoot/Trim_ResourcesPanel") == null and _find(thud, "ControlsHint") == null, "HUD declutter: old ZonePanel / ResourcesPanel / VitalsPanel (+ trims, ControlsHint) are gone; BodyStatus + StaminaBar exist")
 		var hall: ColorRect = thud.get_node_or_null("HUDRoot/HallucinationOverlay") as ColorRect
 		var hall_mat: ShaderMaterial = null
 		if hall != null and hall.material is ShaderMaterial:
@@ -2365,22 +2328,11 @@ func _probe_art_theme_m35() -> void:
 		var hud_overlay_v: float = float(hud_want.get("overlay", 0.0))
 		var hud_scan_v: float = float(hud_want.get("scanline", 0.0))
 		_check(h_crt != null and str(h_crt.get_meta("uiart_crt_preset", "")) == "hud" and _crt_param_ok(h_crt_mat, "hud") and hud_overlay_v >= 0.28 and hud_overlay_v <= 0.36 and hud_scan_v >= 0.15 and hud_scan_v <= 0.24, "CRT blend: HUD overlay uses the restrained 'hud' preset (overlay 0.33, scanlines 0.18, light grain, never murky)")
-		var hp_bar: ProgressBar = thud.get("_bar_health") as ProgressBar
-		var st_bar: ProgressBar = thud.get("_bar_stamina") as ProgressBar
-		var bt_bar: ProgressBar = thud.get("_bar_battery") as ProgressBar
-		_check(hp_bar != null and st_bar != null and bt_bar != null and _sb_bg(hp_bar, "fill").is_equal_approx(UIArt.RUST) and _sb_bg(st_bar, "fill").is_equal_approx(UIArt.MOSS) and _sb_bg(bt_bar, "fill").is_equal_approx(UIArt.AMBER), "M3.5 HUD: vitals bars use rust health / moss stamina / amber battery fills")
-		var res_icons_ok: bool = true
-		for rn in ["ResearchIcon", "ScrapIcon", "CoreIcon"]:
-			var ric: TextureRect = _find(thud, rn) as TextureRect
-			if ric == null or ric.texture == null:
-				res_icons_ok = false
-		_check(res_icons_ok, "M3.5 HUD: resource read-out rows carry research / scrap / core icons")
-		var vit_icons_ok: bool = true
-		for vn in ["VitalIcon_health", "VitalIcon_stamina", "VitalIcon_battery"]:
-			var vic: TextureRect = _find(thud, vn) as TextureRect
-			if vic == null or vic.texture == null:
-				vit_icons_ok = false
-		_check(vit_icons_ok, "M3.5 HUD: vitals rows carry health / stamina / battery icons")
+		var removed_icons_ok: bool = true
+		for rn in ["ResearchIcon", "ScrapIcon", "CoreIcon", "VitalIcon_health", "VitalIcon_stamina", "VitalIcon_battery"]:
+			if _find(thud, rn) != null:
+				removed_icons_ok = false
+		_check(removed_icons_ok and thud.get("_bar_health") == null and thud.get("_bar_stamina") == null and thud.get("_bar_battery") == null and thud.get("_val_health") == null and thud.get("_val_stamina") == null and thud.get("_val_battery") == null and thud.get("_research_label") == null and thud.get("_scrap_label") == null and thud.get("_core_label") == null, "HUD declutter: no resource icons / vitals icons / health-stamina-battery bars / value labels / resource labels exist any more")
 		# Hotbar item icons + mono names via a minimal fake inventory (no handheld flashlight item).
 		var inv := _FakeInventory.new()
 		inv.slots = [
@@ -3407,30 +3359,27 @@ func _probe_recon_story_ui() -> void:
 	root.add_child(thud)
 	await _frames(2)
 	thud.call("_poll_state")
-	var kicker: Label = _find(thud, "DirectiveKicker") as Label
-	_check(kicker != null and kicker.text == "SURFACE COMMAND // INSTRUCTION FEED", "M5 HUD: zone plate carries the SURFACE COMMAND // INSTRUCTION FEED kicker ('%s')" % (kicker.text if kicker != null else "<missing>"))
-	_check(_label_text(thud, "ZoneOsdLabel") == "CAM 01  ·  SIG" and _find(thud, "DirectiveStripe") is ColorRect, "M5 HUD: camera OSD tag kept and the objective sits on an amber directive stripe")
-	# Unit OSD tag follows the NetworkManager profile callsign.
-	var want_name: String = "RECON UNIT"
-	if nm != null:
-		var pv2: Variant = nm.get("profile")
-		if typeof(pv2) == TYPE_DICTIONARY:
-			var n_s: String = str((pv2 as Dictionary).get("name", "")).strip_edges()
-			if n_s != "":
-				want_name = n_s
-	var uosd: Label = _find(thud, "UnitOsdLabel") as Label
-	_check(uosd != null and uosd.text == "UNIT %s  ·  AUTONOMOUS" % want_name.to_upper(), "M5 HUD: unit OSD tag reads UNIT <callsign> · AUTONOMOUS ('%s')" % (uosd.text if uosd != null else "<missing>"))
-	# Directive texts keep their exact phrasing while presented as incoming commands.
+	var removed_ok: bool = thud.get_node_or_null("HUDRoot/ZonePanel") == null and thud.get_node_or_null("HUDRoot/ResourcesPanel") == null and thud.get_node_or_null("HUDRoot/VitalsPanel") == null
+	for gone_name in ["DirectiveKicker", "ZoneOsdLabel", "UnitOsdLabel", "ObjectiveLabel", "DirectiveStripe", "ZoneLabel", "ControlsHint"]:
+		if _find(thud, gone_name) != null:
+			removed_ok = false
+	_check(removed_ok, "M5 HUD declutter: instruction-feed zone plate, top-right resources + bottom-left vitals/controls hint are gone (no ZoneLabel / ObjectiveLabel / DirectiveStripe / OSD labels / ControlsHint nodes)")
+	# Legacy update APIs stay safe internal no-ops: callers never crash, nothing renders.
 	thud.call("_update_objective", "hub")
-	var obj_lbl: Label = _find(thud, "ObjectiveLabel") as Label
-	var obj_row: Control = thud.get("_objective_row") as Control
-	_check(obj_lbl != null and obj_lbl.text == "Prepare at the terminals, then ride the Descent Elevator to begin a run." and obj_lbl.visible and obj_row != null and obj_row.visible, "M5 HUD: hub directive text preserved inside the instruction feed")
+	var hub_obj: String = str(thud.get("_last_objective_text"))
 	thud.call("_update_objective", "facility")
-	_check(obj_lbl != null and obj_lbl.text == "Restore power, sync both consoles and reach the Airlock Elevator.", "M5 HUD: facility directive text preserved ('%s')" % (obj_lbl.text if obj_lbl != null else "<missing>"))
+	var fac_obj: String = str(thud.get("_last_objective_text"))
 	thud.call("_update_objective", "airlock")
-	_check(obj_lbl != null and obj_lbl.text == "Spend Research at the Vending Terminal, Ready up at the Ready Console, then descend.", "M5 HUD: airlock directive text preserved ('%s')" % (obj_lbl.text if obj_lbl != null else "<missing>"))
+	var air_obj: String = str(thud.get("_last_objective_text"))
 	thud.call("_update_objective", "main_menu")
-	_check(obj_row != null and not obj_row.visible, "M5 HUD: an empty directive hides the whole objective row")
+	var menu_obj: String = str(thud.get("_last_objective_text"))
+	thud.call("_update_zone", "facility")
+	var zone_txt: String = str(thud.get("_last_zone_text"))
+	thud.call("_update_unit_osd")
+	var osd_txt: String = str(thud.get("_unit_osd_text"))
+	var labels_now: String = _collect_labels(thud)
+	_check(hub_obj == "Prepare at the terminals, then ride the Descent Elevator to begin a run." and fac_obj == "Restore power, sync both consoles and reach the Airlock Elevator." and air_obj == "Spend Research at the Vending Terminal, Ready up at the Ready Console, then descend." and menu_obj == "" and zone_txt.begins_with("DESCENT") and osd_txt.begins_with("UNIT ") and osd_txt.ends_with("AUTONOMOUS"), "M5 HUD: objective / zone / unit-OSD update APIs stay safe and keep their text internally only (hub/facility/airlock phrases intact, cleared on menu)")
+	_check(not labels_now.contains("Descent Elevator to begin") and not labels_now.contains("Restore power") and not labels_now.contains("VENDING TERMINAL") and not labels_now.contains("SURFACE COMMAND // INSTRUCTION FEED") and _find(thud, "ObjectiveLabel") == null, "M5 HUD: no objective / zone / OSD / directive text is rendered on the HUD (objective lives on the Hub/Airlock world screens)")
 	# Notifications: borderless phosphor-green CRT letters (no plate), typed out one-by-one,
 	# queued sequentially so a directive arriving mid-type waits its turn.
 	var notif_box: Node = _find(thud, "Notifications")
@@ -3451,7 +3400,9 @@ func _probe_recon_story_ui() -> void:
 	var n_scan: float = float(n_mat.get_shader_parameter("scan_dark")) if n_mat != null else -1.0
 	_check(n_col.g > 0.8 and n_col.g > n_col.r * 1.25 and n_body.get_theme_font("font") == UIArt.font("mono") and n_mat != null and n_mat.shader != null and n_mat.shader.code.contains("scan_dark") and n_mat.shader.code.contains("FRAGCOORD") and n_scan >= 0.06 and n_scan <= 0.2 and n_body.get_theme_constant("outline_size") >= 3, "M5 HUD: message letters are bright phosphor-green mono with the subtle old-TV glyph shader + dark outline (color=#%s scan_dark=%.2f)" % [n_col.to_html(false), n_scan])
 	var vp_n: Vector2 = root.get_visible_rect().size
-	_check(n_body != null and n_body.autowrap_mode != TextServer.AUTOWRAP_OFF and notif_box != null and notif_box.size.x <= 690.0 and absf((notif_box.global_position.x + notif_box.size.x * 0.5) - vp_n.x * 0.5) < 2.0 and notif_box.global_position.y >= 120.0 and notif_box.global_position.y < vp_n.y * 0.4, "M5 HUD: notification column is top-centre, clear of the top plates, ~680 px wide with word wrap (x=%.0f y=%.0f w=%.0f vp=%.0fx%.0f)" % [notif_box.global_position.x if notif_box != null else -1.0, notif_box.global_position.y if notif_box != null else -1.0, notif_box.size.x if notif_box != null else -1.0, vp_n.x, vp_n.y])
+	var body_n: Control = thud.get_node_or_null("HUDRoot/BodyStatus") as Control
+	var body_right: float = body_n.global_position.x + body_n.size.x if body_n != null else 0.0
+	_check(n_body != null and n_body.autowrap_mode != TextServer.AUTOWRAP_OFF and notif_box != null and notif_box.size.x <= 690.0 and absf((notif_box.global_position.x + notif_box.size.x * 0.5) - vp_n.x * 0.5) < 2.0 and notif_box.global_position.y >= 60.0 and notif_box.global_position.y <= 96.0 and notif_box.global_position.y < vp_n.y * 0.4 and notif_box.global_position.x >= body_right, "M5 HUD: notification column moved up to top-centre (y=%.0f, was 128), clear of the top-left body diagram, ~680 px wide with word wrap (x=%.0f w=%.0f vp=%.0fx%.0f)" % [notif_box.global_position.y if notif_box != null else -1.0, notif_box.global_position.x if notif_box != null else -1.0, notif_box.size.x if notif_box != null else -1.0, vp_n.x, vp_n.y])
 	var cmd_hold: bool = await _poll_until(_notif_phase_is.bind(thud, "holding"), 8.0, 0.02)
 	var ns1: Dictionary = thud.call("get_notification_state") as Dictionary
 	var cmd_rem: float = float(ns1.get("remaining", 0.0))
@@ -3534,99 +3485,282 @@ func _probe_recon_story_ui() -> void:
 
 
 # ===========================================================================
-# HUD battery percent probe (Halide Overcharge / meta battery: max_battery > 100)
+# HUD declutter probe (removed plates, body damage diagram, contextual stamina bar)
 # ===========================================================================
 
-## The battery read-out is always a 0..100 % capacity ratio (never raw charge like "120%"),
-## driven by get_battery_ratio() when available and by flashlight_battery / max_battery
-## otherwise; the bar is driven from the same ratio so bar and label agree.
-func _probe_battery_percent() -> void:
-	print("[test_ui_save] HUD battery percent probe (capacity ratio with upgraded max battery)")
+## Player double for the declutter probe: carries the stat fields the HUD reads
+## (health / max_health / stamina / max_stamina / sprinting) plus the usual hotbar fields.
+class _HudStatPlayer:
+	extends Node
+	var selected_slot: int = 0
+	var inventory: _FakeInventory = null
+	var alive: bool = true
+	var health: float = 100.0
+	var max_health: float = 100.0
+	var stamina: float = 100.0
+	var max_stamina: float = 100.0
+	var sprinting: bool = false
+	var current_prompt: String = ""
+
+
+func _probe_hud_declutter() -> void:
+	print("[test_ui_save] HUD declutter probe (removed plates, body damage diagram, contextual stamina bar)")
 	var gs: Node = _autoload_node("GameSession")
 	if gs == null:
-		_check(false, "Battery HUD: GameSession autoload required")
+		_check(false, "HUD declutter: GameSession autoload required")
 		return
 	var saved_lp: Node = gs.get("local_player") as Node
 	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var hud_consts: Dictionary = hud_script.get_script_constant_map() if hud_script != null else {}
+	var fade_delay: float = float(hud_consts.get("STAMINA_FADE_DELAY", -1.0))
+	var fade_dur: float = float(hud_consts.get("STAMINA_FADE_DURATION", -1.0))
 	var thud: CanvasLayer = hud_script.new() as CanvasLayer
-	thud.name = "BatteryPercentHUD"
+	thud.name = "HudDeclutterHUD"
 	root.add_child(thud)
 	await _frames(2)
-	var lbl: Label = thud.get("_val_battery") as Label
-	var bar: ProgressBar = thud.get("_bar_battery") as ProgressBar
-	_check(lbl != null and bar != null, "Battery HUD: value label and bar exist")
-
-	# (a) Player WITH get_battery_ratio(): max 120 (Halide Overcharge / meta battery).
-	var fp := _BatteryRatioPlayer.new()
-	fp.name = "BatteryRatioPlayer"
-	fp.flashlight_battery = 120.0
-	fp.max_battery = 120.0
+	var hroot: Control = thud.get_node_or_null("HUDRoot") as Control
+	var fp := _HudStatPlayer.new()
+	fp.name = "HudDeclutterPlayer"
+	fp.inventory = _FakeInventory.new()
+	fp.inventory.slots = [{"id": "walkie_talkie", "count": 1}, null, null, null]
 	root.add_child(fp)
 	gs.set("local_player", fp)
+	thud.set_process(false)
 	thud.call("_poll_state")
-	var a_full_txt: String = lbl.text
-	var a_full_ratio: float = bar.value / maxf(bar.max_value, 0.001)
-	var a_full_max: float = bar.max_value
-	fp.flashlight_battery = 60.0
-	thud.call("_poll_state")
-	var a_half_txt: String = lbl.text
-	var a_half_ratio: float = bar.value / maxf(bar.max_value, 0.001)
-	var a_low_half: bool = bool(thud.get("_bat_low_state"))
-	_check(a_full_txt == "100%" and a_half_txt == "50%" and absf(a_full_ratio - 1.0) < 0.001 and absf(a_half_ratio - 0.5) < 0.001 and is_equal_approx(a_full_max, 120.0), "Battery HUD: max 120 shows capacity percent, not raw charge — 120/120 reads '100%%' and 60/120 reads '50%%', bar at 100%%/50%% (full='%s' half='%s' bar=%.2f/%.2f max=%.0f)" % [a_full_txt, a_half_txt, a_full_ratio, a_half_ratio, a_full_max])
-	# The ratio helper drives label + bar together and is clamped to 0..100%.
-	fp.ratio_override = 0.6
-	thud.call("_poll_state")
-	_check(lbl.text == "60%" and absf(bar.value / maxf(bar.max_value, 0.001) - 0.6) < 0.001, "Battery HUD: get_battery_ratio() drives label and bar together (0.6 -> '60%%' / 60%% bar) ('%s' %.2f)" % [lbl.text, bar.value / maxf(bar.max_value, 0.001)])
-	fp.ratio_override = 1.4
-	thud.call("_poll_state")
-	_check(lbl.text == "100%" and absf(bar.value / maxf(bar.max_value, 0.001) - 1.0) < 0.001, "Battery HUD: out-of-range ratio is clamped to 100%% ('%s')" % lbl.text)
-	# Low-battery warning colour follows the ratio (20% of 120 = 24): 30/120 is fine, 24/120 is low.
-	fp.ratio_override = -1.0
-	fp.flashlight_battery = 30.0
-	thud.call("_poll_state")
-	var low_30: bool = bool(thud.get("_bat_low_state"))
-	fp.flashlight_battery = 24.0
-	thud.call("_poll_state")
-	var low_24: bool = bool(thud.get("_bat_low_state"))
-	_check(lbl.text == "20%" and absf(bar.value / maxf(bar.max_value, 0.001) - 0.2) < 0.001 and not low_30 and low_24, "Battery HUD: 24/120 (20%%) triggers the low-battery state while 30/120 (25%%) does not ('%s' low30=%s low24=%s)" % [lbl.text, str(low_30), str(low_24)])
-	# Over-capacity raw charge is clamped, never displayed as >100%.
-	fp.flashlight_battery = 180.0
-	thud.call("_poll_state")
-	_check(lbl.text == "100%" and absf(bar.value / maxf(bar.max_value, 0.001) - 1.0) < 0.001 and not bool(thud.get("_bat_low_state")), "Battery HUD: over-capacity charge (180/120) still reads '100%%' with a full bar ('%s')" % lbl.text)
-	fp.flashlight_battery = 0.0
-	thud.call("_poll_state")
-	_check(lbl.text == "0%" and absf(bar.value) < 0.001 and bool(thud.get("_bat_low_state")), "Battery HUD: empty battery reads '0%%' with an empty bar and the low state ('%s')" % lbl.text)
+	await _frames(2)
+	_check(_block_count(gs) == 0 and hroot != null, "HUD declutter: probe starts with 0 UI blocks and a HUDRoot")
 
-	# (b) Player WITHOUT get_battery_ratio(): fallback flashlight_battery / max_battery.
-	var fp2 := _BatteryPlainPlayer.new()
-	fp2.name = "BatteryPlainPlayer"
-	fp2.max_battery = 120.0
-	fp2.flashlight_battery = 120.0
-	root.add_child(fp2)
-	gs.set("local_player", fp2)
+	# --- (a) Obsolete HUD clutter is gone; kept widgets remain ---
+	var removed_ok: bool = hroot != null
+	for gone in ["ZonePanel", "ResourcesPanel", "VitalsPanel", "ControlsHint", "ZoneLabel", "ObjectiveLabel", "ObjectiveRow", "DirectiveStripe", "DirectiveKicker", "ZoneOsdLabel", "UnitOsdLabel", "ResearchIcon", "ScrapIcon", "CoreIcon", "VitalIcon_health", "VitalIcon_stamina", "VitalIcon_battery"]:
+		if thud.find_child(gone, true, false) != null:
+			removed_ok = false
+	var no_old_fields: bool = thud.get("_bar_health") == null and thud.get("_bar_stamina") == null and thud.get("_bar_battery") == null and thud.get("_val_health") == null and thud.get("_val_stamina") == null and thud.get("_val_battery") == null and thud.get("_research_label") == null and thud.get("_scrap_label") == null and thud.get("_core_label") == null and thud.get("_zone_label") == null and thud.get("_objective_label") == null and thud.get("_objective_row") == null and thud.get("_unit_osd_label") == null and thud.get("_bar_value_labels") == null and thud.get("_battery_flash") == null
+	_check(removed_ok and no_old_fields, "HUD declutter: ZonePanel / ResourcesPanel / VitalsPanel / ControlsHint and every old bar, value-label, resource, objective and OSD field are gone")
+	var labels_all: String = _collect_labels(thud)
+	_check(not labels_all.contains("HEALTH") and not labels_all.contains("STAMINA") and not labels_all.contains("BATTERY") and not labels_all.contains("RESEARCH") and not labels_all.contains("SCRAP") and not labels_all.contains("CORE DATA") and not labels_all.contains("Shift sprint") and not labels_all.contains("WASD move") and not labels_all.contains("SURFACE COMMAND HUB"), "HUD declutter: no numeric health / stamina / battery / resource read-out and no controls hint or zone text remains in any HUD label")
+	var kept_ok: bool = _find(thud, "Hotbar") != null and _find(thud, "SlotSub1") != null and _find(thud, "RadioPanel") != null and _find(thud, "PromptPanel") != null and _find(thud, "SubtitlePanel") != null and _find(thud, "Notifications") != null and _find(thud, "TeamPanel") != null and _find(thud, "MotionSensorRadar") != null and _find(thud, "Crosshair") != null and _find(thud, "AirlockBanner") != null and _find(thud, "AutosaveStatusLabel") != null and _find(thud, "DeathOverlay") != null and _find(thud, "HallucinationOverlay") != null and _find(thud, "DamageVignette") != null and _find(thud, "PauseFallbackOverlay") != null
+	_check(kept_ok, "HUD declutter: hotbar + walkie PWR read-out, radio chip, interaction prompt, subtitles, notifications, squad panel, motion sensor, crosshair, airlock banner / autosave, damage vignette, hallucination + death + pause overlays are all kept")
+	# Old update APIs stay callable and safe (internal mirror only; nothing renders).
+	thud.call("_on_economy_changed", 321, 45)
+	var econ_mirror_ok: bool = int(thud.get("_last_research")) == 321 and int(thud.get("_last_scrap")) == 45
+	thud.call("_on_profile_updated_hud", {})
+	thud.call("_update_zone", "hub")
+	thud.call("_update_objective", "hub")
+	thud.call("_update_unit_osd")
+	thud.call("_update_resources")
+	var mirror_ok: bool = econ_mirror_ok and int(thud.get("_last_research")) == int(gs.get("research_total")) and int(thud.get("_last_scrap")) == int(gs.get("scrap_total")) and int(thud.get("_last_core")) >= 0 and str(thud.get("_last_zone_text")) == "SURFACE COMMAND HUB" and str(thud.get("_last_objective_text")).begins_with("Prepare at the terminals") and str(thud.get("_unit_osd_text")).begins_with("UNIT ")
+	_check(mirror_ok and not _collect_labels(thud).contains("Prepare at the terminals") and not _collect_labels(thud).contains("321"), "HUD declutter: legacy economy / profile / zone / objective / OSD APIs remain safe no-ops that only update internal mirrors")
+	# No bulky reserved layout: BodyStatus is compact top-left, notifications moved up clear of it.
+	var body: Control = _find(thud, "BodyStatus") as Control
+	var notif: Control = _find(thud, "Notifications") as Control
+	var vp: Vector2 = root.get_visible_rect().size
+	_check(body != null and body.visible and body.mouse_filter == Control.MOUSE_FILTER_IGNORE and body.global_position.x >= 8.0 and body.global_position.x <= 24.0 and body.global_position.y >= 8.0 and body.global_position.y <= 24.0 and body.size.x >= 120.0 and body.size.x <= 190.0 and body.size.y >= 120.0 and body.size.y <= 190.0, "HUD declutter: BodyStatus sits top-left (%.0f,%.0f) and is compact at %.0fx%.0f px (about %.1f%% of a %dx%d view)" % [body.global_position.x if body != null else -1.0, body.global_position.y if body != null else -1.0, body.size.x if body != null else -1.0, body.size.y if body != null else -1.0, ((body.size.x * body.size.y) / maxf(1.0, vp.x * vp.y) * 100.0) if body != null else -1.0, int(vp.x), int(vp.y)])
+	var notif_ok: bool = notif != null and notif.global_position.y >= 60.0 and notif.global_position.y <= 96.0 and notif.global_position.y < vp.y * 0.4 and body != null and notif.global_position.x >= body.global_position.x + body.size.x and absf((notif.global_position.x + notif.size.x * 0.5) - vp.x * 0.5) < 2.0
+	_check(notif_ok, "HUD declutter: notification column moved up to y=%.0f (was 128), horizontally centred and clear of the top-left body diagram" % (notif.global_position.y if notif != null else -1.0))
+
+	# --- (b) Top-left body damage diagram: pure visual health read-out ---
+	var has_api: bool = thud.has_method("get_damage_state") and thud.has_method("is_body_diagram_visible") and thud.has_method("set_health_ratio") and thud.has_method("_update_chassis_damage") and body != null and body.has_method("get_damage_state")
+	_check(has_api, "HUD body: diagnostics / drivers exist (HUD.get_damage_state / is_body_diagram_visible / set_health_ratio / _update_chassis_damage + BodyStatus.get_damage_state)")
+	var st0: Dictionary = thud.call("get_damage_state") as Dictionary
+	_check(str(st0.get("state", "")) == "intact" and absf(float(st0.get("ratio", 0.0)) - 1.0) < 0.001 and bool(st0.get("visible", false)) and bool(thud.call("is_body_diagram_visible")) and (st0.get("parts_damaged", [1]) as Array).is_empty() and str(st0.get("label", "")) == "CHASSIS 100%", "HUD body: full health reads intact (ratio 1.0, no damaged parts, label 'CHASSIS 100%') and the top-left diagram is visible")
+	var map_rows: Array = [[0.90, "intact", 0], [0.85, "intact", 0], [0.84, "light", 2], [0.70, "light", 2], [0.60, "light", 2], [0.59, "heavy", 4], [0.40, "heavy", 4], [0.30, "heavy", 4], [0.29, "critical", 7], [0.05, "critical", 7], [0.0, "dead", 7]]
+	var map_ok: bool = true
+	var colors_by_state: Dictionary = {}
+	var parts_by_state: Dictionary = {}
+	var labels_ok: bool = true
+	for row_v in map_rows:
+		var row: Array = row_v as Array
+		thud.call("set_health_ratio", float(row[0]))
+		var ds: Dictionary = thud.call("get_damage_state") as Dictionary
+		var st_name: String = str(row[1])
+		colors_by_state[st_name] = ds.get("color", Color.BLACK)
+		parts_by_state[st_name] = ds.get("parts_damaged", [])
+		if str(ds.get("state", "")) != st_name or absf(float(ds.get("ratio", -1.0)) - float(row[0])) > 0.001 or (ds.get("parts_damaged", []) as Array).size() != int(row[2]):
+			map_ok = false
+		if str(ds.get("label", "")) != "CHASSIS %d%%" % int(round(float(row[0]) * 100.0)):
+			labels_ok = false
+	_check(map_ok and labels_ok, "HUD body: 0.90/0.85/0.84/0.70/0.60/0.59/0.40/0.30/0.29/0.05/0.00 map to intact / light / heavy / critical / dead with progressively more damaged parts (0 / 2 / 4 / 7 / 7) and a matching CHASSIS % text")
+	var c_intact: Color = colors_by_state.get("intact", Color.BLACK) as Color
+	var c_light: Color = colors_by_state.get("light", Color.BLACK) as Color
+	var c_heavy: Color = colors_by_state.get("heavy", Color.BLACK) as Color
+	var c_crit: Color = colors_by_state.get("critical", Color.BLACK) as Color
+	var c_dead: Color = colors_by_state.get("dead", Color.BLACK) as Color
+	_check(not c_intact.is_equal_approx(c_light) and not c_light.is_equal_approx(c_heavy) and not c_heavy.is_equal_approx(c_crit) and not c_intact.is_equal_approx(c_dead) and not c_crit.is_equal_approx(c_dead) and c_light.r > c_light.b and c_crit.r > c_crit.g and c_crit.r > 0.75 and c_dead.v < 0.45, "HUD body: distinct state colours - cool bone intact (%s), amber light (%s), rust/orange heavy (%s), red critical (%s), dark dead (%s)" % [c_intact.to_html(false), c_light.to_html(false), c_heavy.to_html(false), c_crit.to_html(false), c_dead.to_html(false)])
+	var p_light: Array = parts_by_state.get("light", []) as Array
+	var p_heavy: Array = parts_by_state.get("heavy", []) as Array
+	var p_crit: Array = parts_by_state.get("critical", []) as Array
+	var parts_ok: bool = p_light.has("left_arm") and p_light.has("right_arm") and not p_light.has("torso") and not p_light.has("head") and p_heavy.has("left_arm") and p_heavy.has("right_arm") and p_heavy.has("torso") and p_heavy.has("head") and not p_heavy.has("left_leg") and p_crit.has("head") and p_crit.has("torso") and p_crit.has("pelvis") and p_crit.has("left_leg") and p_crit.has("right_leg")
+	_check(parts_ok, "HUD body: limbs tint first at light (arms), torso + head join at heavy, every segment (incl. pelvis + legs) is damaged at critical")
+	# Critical pulse/spark clock is deterministic and only advances while the HUD updates.
+	thud.set("_damage_clock", 0.0)
+	thud.call("set_health_ratio", 0.2)
+	thud.call("_update_chassis_motion", 0.25)
+	var d_clock1: float = float(thud.get("_damage_clock"))
+	var pulse1: float = float((thud.call("get_damage_state") as Dictionary).get("pulse", -1.0))
+	thud.call("_update_chassis_motion", 0.25)
+	var pulse2: float = float((thud.call("get_damage_state") as Dictionary).get("pulse", -1.0))
+	thud.call("set_health_ratio", 1.0)
+	thud.call("_update_chassis_motion", 0.25)
+	var d_clock_intact: float = float(thud.get("_damage_clock"))
+	_check(absf(d_clock1 - 0.25) < 0.001 and absf(pulse1 - (0.5 + 0.5 * sin(0.25 * 7.0))) < 0.001 and absf(pulse2 - (0.5 + 0.5 * sin(0.5 * 7.0))) < 0.001 and absf(d_clock_intact - 0.5) < 0.001 and absf(float((thud.call("get_damage_state") as Dictionary).get("pulse", -1.0))) < 0.001, "HUD body: critical pulse / sparks are clock-driven and deterministic (pulse %.3f -> %.3f at 0.25 s / 0.50 s); intact has no pulse" % [pulse1, pulse2])
+	thud.set("_damage_clock", 0.0)
+
+	# Follows live player health / max_health, death overlay and revive - never writes health.
+	thud.call("set_health_ratio", 1.0)
+	fp.health = 50.0
 	thud.call("_poll_state")
-	var b_full_txt: String = lbl.text
-	var b_full_ratio: float = bar.value / maxf(bar.max_value, 0.001)
-	fp2.flashlight_battery = 60.0
+	var st_half: Dictionary = thud.call("get_damage_state") as Dictionary
+	fp.max_health = 110.0
+	fp.health = 22.0
 	thud.call("_poll_state")
-	var b_half_txt: String = lbl.text
-	var b_half_ratio: float = bar.value / maxf(bar.max_value, 0.001)
-	_check(b_full_txt == "100%" and b_half_txt == "50%" and absf(b_full_ratio - 1.0) < 0.001 and absf(b_half_ratio - 0.5) < 0.001, "Battery HUD: without get_battery_ratio() the fallback ratio gives 120/120 -> '100%%' and 60/120 -> '50%%' with a matching bar (full='%s' half='%s')" % [b_full_txt, b_half_txt])
-	# Default 100 capacity keeps the plain raw percentage.
-	fp2.max_battery = 100.0
-	fp2.flashlight_battery = 73.0
+	var st_crit: Dictionary = thud.call("get_damage_state") as Dictionary
+	var health_untouched: bool = absf(float(fp.health) - 22.0) < 0.001 and absf(float(fp.max_health) - 110.0) < 0.001
+	fp.alive = false
 	thud.call("_poll_state")
-	_check(lbl.text == "73%" and absf(bar.value / maxf(bar.max_value, 0.001) - 0.73) < 0.001, "Battery HUD: default 100 capacity keeps the raw percentage (73/100 -> '73%%') ('%s')" % lbl.text)
+	var st_dead: Dictionary = thud.call("get_damage_state") as Dictionary
+	var death_ov: Control = _find(thud, "DeathOverlay") as Control
+	var dead_visible: bool = bool(st_dead.get("visible", false)) and death_ov != null and death_ov.visible and body != null and body.visible
+	fp.alive = true
+	fp.health = 110.0
+	thud.call("_poll_state")
+	var st_revive: Dictionary = thud.call("get_damage_state") as Dictionary
+	var healed_ok: bool = absf(float(fp.health) - 110.0) < 0.001
+	_check(absf(float(st_half.get("ratio", -1.0)) - 0.5) < 0.001 and str(st_half.get("state", "")) == "heavy" and absf(float(st_crit.get("ratio", -1.0)) - 0.2) < 0.001 and str(st_crit.get("state", "")) == "critical" and str(st_dead.get("state", "")) == "dead" and dead_visible and str(st_revive.get("state", "")) == "intact" and absf(float(st_revive.get("ratio", -1.0)) - 1.0) < 0.001 and not death_ov.visible, "HUD body: follows health / max_health (50/100 -> heavy 0.5, 22/110 = 0.20 -> critical), shows dead while remaining visible over the death overlay, and returns to intact on revive")
+	_check(health_untouched and healed_ok, "HUD body: purely visual - polling the HUD never changes player.health or player.max_health")
+	# Hidden when there is no bound player (menu / scene teardown).
+	gs.set("local_player", null)
+	thud.call("_poll_state")
+	var no_player_state: Dictionary = thud.call("get_damage_state") as Dictionary
+	_check(not bool(thud.call("is_body_diagram_visible")) and not bool(no_player_state.get("visible", true)) and body != null and not body.visible, "HUD body: diagram hides when there is no local player (scene change / menu)")
+	gs.set("local_player", fp)
+	fp.alive = true
+	fp.health = 110.0
+	thud.call("_poll_state")
+	_check(bool(thud.call("is_body_diagram_visible")) and str((thud.call("get_damage_state") as Dictionary).get("state", "")) == "intact", "HUD body: diagram returns intact when a full-health player is bound again")
+
+	# --- (c) Contextual stamina bar ---
+	var sbar: Control = _find(thud, "StaminaBar") as Control
+	var sv0: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(sbar != null and sbar.mouse_filter == Control.MOUSE_FILTER_IGNORE and sbar.find_children("*", "Label", true, false).is_empty() and _find(thud, "StaminaLabel") == null and _find(thud, "StaminaValue") == null, "HUD stamina: slim custom-drawn bar exists with no numeric / text label children")
+	_check(not bool(sv0.get("visible", true)) and absf(float(sv0.get("alpha", 1.0))) < 0.0001 and not bool(sv0.get("active", true)) and not bool(sv0.get("fading", true)) and absf(float(sv0.get("timer", -1.0))) < 0.001 and absf(float(sv0.get("ratio", 0.0)) - 1.0) < 0.001 and sbar != null and not sbar.visible and is_equal_approx(fade_delay, 3.0) and fade_dur >= 0.45 and fade_dur <= 0.6, "HUD stamina: hidden (alpha 0, inactive) by default when full + unused; STAMINA_FADE_DELAY=%.1f s, fade %.2f s" % [fade_delay, fade_dur])
+	# Stamina drop + sprint -> visible immediately with timer reset.
+	fp.sprinting = true
+	fp.stamina = 86.0
+	thud.call("_update_stamina_context", 0.016)
+	var sv1: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(bool(sv1.get("visible", false)) and absf(float(sv1.get("alpha", 0.0)) - 1.0) < 0.001 and bool(sv1.get("active", false)) and not bool(sv1.get("fading", true)) and absf(float(sv1.get("ratio", 0.0)) - 0.86) < 0.001 and is_equal_approx(float(sv1.get("timer", 0.0)), fade_delay) and sbar != null and sbar.visible, "HUD stamina: sprinting / a stamina drop shows the bar at once (ratio 0.86, alpha 1, timer %.1f s)" % fade_delay)
+	# Stays visible while below max even after long idle (timer keeps resetting).
+	fp.sprinting = false
+	fp.stamina = 60.0
+	for _i in range(12):
+		thud.call("_update_stamina_context", 0.5)
+	var sv2: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(bool(sv2.get("visible", false)) and absf(float(sv2.get("alpha", 0.0)) - 1.0) < 0.001 and not bool(sv2.get("fading", true)) and absf(float(sv2.get("timer", 0.0)) - fade_delay) < 0.001 and absf(float(sv2.get("ratio", 0.0)) - 0.6) < 0.001, "HUD stamina: stays fully visible while stamina is below max even after 6 s idle (timer held at %.1f s)" % fade_delay)
+	# Ratio / colour zones: moss normally, amber below 0.35, red below 0.15.
+	fp.stamina = 80.0
+	thud.call("_update_stamina_context", 0.0)
+	var c_mid: Color = (thud.call("get_stamina_visibility") as Dictionary).get("color", Color.BLACK) as Color
+	fp.stamina = 25.0
+	thud.call("_update_stamina_context", 0.0)
+	var sv_low: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	var c_low: Color = sv_low.get("color", Color.BLACK) as Color
+	fp.stamina = 10.0
+	thud.call("_update_stamina_context", 0.0)
+	var sv_crit: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	var c_crit_s: Color = sv_crit.get("color", Color.BLACK) as Color
+	_check(c_mid.g >= c_mid.r and c_low.r > c_low.g and c_crit_s.r > c_crit_s.g and c_crit_s.g < c_low.g and not c_low.is_equal_approx(c_crit_s) and sbar != null and absf(float(sbar.get("ratio")) - 0.1) < 0.001 and absf(float(sv_crit.get("ratio", 0.0)) - 0.1) < 0.001, "HUD stamina: bar ratio tracks stamina and the fill turns amber below 35%% then red below 15%% (moss %s -> amber %s -> red %s)" % [c_mid.to_html(false), c_low.to_html(false), c_crit_s.to_html(false)])
+	# Full -> visible through a 3 s grace window, then fades over ~0.5 s to alpha 0 / hidden.
+	fp.stamina = 100.0
+	thud.call("_update_stamina_context", 0.0)
+	var sv_full: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	for _i in range(29):
+		thud.call("_update_stamina_context", 0.1)
+	var sv_grace: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(bool(sv_full.get("visible", false)) and bool(sv_grace.get("visible", false)) and absf(float(sv_grace.get("alpha", 0.0)) - 1.0) < 0.001 and not bool(sv_grace.get("fading", true)) and absf(float(sv_grace.get("timer", -1.0)) - 0.1) < 0.02, "HUD stamina: back at full it stays visible through the 3 s grace window (alpha 1, timer %.2f s left at 2.9 s)" % float(sv_grace.get("timer", -1.0)))
+	thud.call("_update_stamina_context", 0.2)
+	var sv_fade1: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	thud.call("_update_stamina_context", 0.2)
+	var sv_fade2: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	thud.call("_update_stamina_context", 0.3)
+	var sv_done: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(bool(sv_fade1.get("fading", false)) and float(sv_fade1.get("alpha", 1.0)) < 1.0 and float(sv_fade1.get("alpha", 0.0)) > 0.0 and bool(sv_fade1.get("visible", false)) and float(sv_fade2.get("alpha", 1.0)) < float(sv_fade1.get("alpha", 1.0)) and float(sv_fade2.get("alpha", 0.0)) > 0.0, "HUD stamina: after 3.0 s it fades smoothly over ~0.5 s (alpha %.2f -> %.2f) and stays visible mid-fade" % [float(sv_fade1.get("alpha", -1.0)), float(sv_fade2.get("alpha", -1.0))])
+	_check(not bool(sv_done.get("visible", true)) and absf(float(sv_done.get("alpha", 1.0))) < 0.0001 and not bool(sv_done.get("active", true)) and not bool(sv_done.get("fading", true)) and absf(float(sv_done.get("timer", -1.0))) < 0.001 and sbar != null and not sbar.visible, "HUD stamina: fade completes to alpha 0, hides the bar and deactivates it (stops drawing)")
+	# New use during the fade snaps the bar fully visible again and restarts the delay.
+	fp.stamina = 50.0
+	thud.call("_update_stamina_context", 0.0)
+	fp.stamina = 100.0
+	thud.call("_update_stamina_context", 0.0)
+	thud.call("_update_stamina_context", 3.1)
+	var sv_pre_interrupt: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	fp.stamina = 50.0
+	thud.call("_update_stamina_context", 0.016)
+	var sv_interrupted: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(bool(sv_pre_interrupt.get("fading", false)) and float(sv_pre_interrupt.get("alpha", 1.0)) < 1.0 and bool(sv_interrupted.get("visible", false)) and absf(float(sv_interrupted.get("alpha", 0.0)) - 1.0) < 0.001 and not bool(sv_interrupted.get("fading", true)) and bool(sv_interrupted.get("active", false)) and is_equal_approx(float(sv_interrupted.get("timer", 0.0)), fade_delay) and absf(float(sv_interrupted.get("ratio", 0.0)) - 0.5) < 0.001, "HUD stamina: new use during the fade snaps alpha back to 1, cancels the fade and restarts the %.1f s delay (alpha %.2f -> %.2f)" % [fade_delay, float(sv_pre_interrupt.get("alpha", -1.0)), float(sv_interrupted.get("alpha", -1.0))])
+	# Geometry: slim 200x5 bar, centred just above the hotbar, mouse-transparent.
+	await _frames(2)
+	var hb: Control = _find(thud, "Hotbar") as Control
+	var geo_ok: bool = sbar != null and hb != null and sbar.visible and sbar.size.x >= 180.0 and sbar.size.x <= 220.0 and sbar.size.y >= 4.0 and sbar.size.y <= 6.0 and sbar.global_position.y + sbar.size.y <= hb.global_position.y + 0.5 and sbar.global_position.y >= 0.0 and absf((sbar.global_position.x + sbar.size.x * 0.5) - (hb.global_position.x + hb.size.x * 0.5)) <= 2.0
+	_check(geo_ok, "HUD stamina: slim %.0fx%.0f bar is horizontally centred just above the hotbar with no overlap (bar bottom %.0f <= hotbar top %.0f)" % [sbar.size.x if sbar != null else -1.0, sbar.size.y if sbar != null else -1.0, (sbar.global_position.y + sbar.size.y) if sbar != null else -1.0, hb.global_position.y if hb != null else -1.0])
+	# Pause freezes the timer / fade (calling the updater while paused changes nothing).
+	fp.sprinting = false
+	fp.stamina = 100.0
+	thud.call("_update_stamina_context", 0.0)
+	thud.call("_update_stamina_context", 1.0)
+	thud.call("_handle_pause_pressed")
+	var paused_open: bool = bool(thud.call("is_pause_open"))
+	var sv_p0: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	for _i in range(8):
+		thud.call("_update_stamina_context", 0.5)
+	var sv_p1: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	thud.call("_handle_pause_pressed")
+	await _frames(2)
+	var sv_p2: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(paused_open and not bool(thud.call("is_pause_open")) and _block_count(gs) == 0 and absf(float(sv_p0.get("timer", -1.0)) - float(sv_p1.get("timer", -2.0))) < 0.0001 and absf(float(sv_p0.get("alpha", -1.0)) - float(sv_p1.get("alpha", -2.0))) < 0.0001 and not bool(sv_p1.get("fading", false)) and bool(sv_p2.get("visible", false)) and absf(float(sv_p2.get("timer", -1.0)) - float(sv_p0.get("timer", -2.0))) < 0.001, "HUD stamina: pause freezes the timer and fade (timer %.2f s unchanged across 4 s of paused calls), and the bar resumes after resume" % float(sv_p0.get("timer", -1.0)))
+	thud.call("_update_stamina_context", 4.0)
+	var sv_after_resume: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(not bool(sv_after_resume.get("visible", true)) and absf(float(sv_after_resume.get("alpha", 1.0))) < 0.0001, "HUD stamina: once resumed the remaining timer + fade complete normally to hidden")
+	# Death hides immediately; revive at full resets to hidden.
+	fp.stamina = 55.0
+	thud.call("_update_stamina_context", 0.0)
+	var sv_alive_vis: bool = bool((thud.call("get_stamina_visibility") as Dictionary).get("visible", false))
+	fp.alive = false
+	thud.call("_poll_state")
+	var sv_dead: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(sv_alive_vis and not bool(sv_dead.get("visible", true)) and absf(float(sv_dead.get("alpha", 1.0))) < 0.0001 and not bool(sv_dead.get("active", true)) and sbar != null and not sbar.visible, "HUD stamina: death hides the bar immediately (no lingering alpha/timer)")
+	fp.alive = true
+	fp.stamina = 100.0
+	thud.call("_poll_state")
+	var sv_rev: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(not bool(sv_rev.get("visible", true)) and absf(float(sv_rev.get("alpha", 1.0))) < 0.0001 and absf(float(sv_rev.get("ratio", 0.0)) - 1.0) < 0.001, "HUD stamina: reviving at full resets to hidden (no stale fade/timer)")
+	# Unbind / rebind resets the context to hidden.
+	fp.stamina = 40.0
+	thud.call("_update_stamina_context", 0.0)
+	gs.set("local_player", null)
+	thud.call("_poll_state")
+	var sv_unbind: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	gs.set("local_player", fp)
+	fp.stamina = 100.0
+	thud.call("_poll_state")
+	var sv_rebind: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	_check(not bool(sv_unbind.get("visible", true)) and absf(float(sv_unbind.get("alpha", 1.0))) < 0.0001 and not bool(sv_rebind.get("visible", true)) and absf(float(sv_rebind.get("alpha", 1.0))) < 0.0001, "HUD stamina: player unbind / rebind resets the stamina bar to hidden")
+	# _process drives the bar automatically (fake player double, real frames).
+	fp.stamina = 70.0
+	thud.set_process(true)
+	await _wait(0.18)
+	var sv_proc: Dictionary = thud.call("get_stamina_visibility") as Dictionary
+	thud.set_process(false)
+	fp.stamina = 100.0
+	thud.call("_update_stamina_context", 0.0)
+	_check(bool(sv_proc.get("visible", false)) and absf(float(sv_proc.get("ratio", 0.0)) - 0.7) < 0.001 and absf(float(sv_proc.get("alpha", 0.0)) - 1.0) < 0.001 and bool(sv_proc.get("active", false)), "HUD stamina: HUD _process polling drives the contextual bar with a fake player double (ratio 0.70 visible after frames)")
 
 	# Restore tree.
 	gs.set("local_player", saved_lp)
 	root.remove_child(fp)
 	fp.free()
-	root.remove_child(fp2)
-	fp2.free()
 	thud.queue_free()
 	await _frames(2)
-	_check(gs.get("local_player") == saved_lp, "Battery HUD: probe restored GameSession.local_player")
+	_check(gs.get("local_player") == saved_lp and _block_count(gs) == 0, "HUD declutter: probe restored GameSession.local_player and left 0 UI blocks")
 
 
 # ===========================================================================
@@ -4036,27 +4170,16 @@ func _hud_has_notification(hud: Node, text: String) -> bool:
 	return false
 
 
-func _hud_core_is(hud: Node, want: String) -> bool:
+func _hud_no_resource_labels(hud: Node) -> bool:
 	if hud == null or not is_instance_valid(hud):
 		return false
-	var lbl: Label = hud.get("_core_label") as Label
-	return lbl != null and lbl.text == want
+	return hud.get_node_or_null("HUDRoot/ResourcesPanel") == null and hud.get("_core_label") == null and hud.get("_research_label") == null and hud.get("_scrap_label") == null and hud.find_child("ResourcesPanel", true, false) == null
 
 
-func _hud_res_is(hud: Node, want: String) -> bool:
+func _hud_no_vitals_plate(hud: Node) -> bool:
 	if hud == null or not is_instance_valid(hud):
 		return false
-	var lbl: Label = hud.get("_research_label") as Label
-	return lbl != null and lbl.text == want
-
-
-func _battery_hud_is(hud: Node, want_text: String, want_max: float) -> bool:
-	if hud == null or not is_instance_valid(hud):
-		return false
-	var lbl: Label = hud.get("_val_battery") as Label
-	var bar: ProgressBar = hud.get("_bar_battery") as ProgressBar
-	return lbl != null and bar != null and lbl.text == want_text and absf(bar.max_value - want_max) < 0.05 and absf(bar.value - bar.max_value) < 0.05
-
+	return hud.get_node_or_null("HUDRoot/VitalsPanel") == null and hud.get("_bar_health") == null and hud.get("_bar_stamina") == null and hud.get("_bar_battery") == null and hud.get("_val_health") == null and hud.get("_val_stamina") == null and hud.get("_val_battery") == null and hud.find_child("VitalsPanel", true, false) == null
 
 func _slot_file_text(sm: Node, slot: int) -> String:
 	if sm == null:
@@ -4225,8 +4348,7 @@ func _probe_m5_saves_rewards_vending() -> void:
 	await _frames(1)
 	var nst1: Dictionary = hud1.call("get_notification_state") as Dictionary
 	_check(cd_notif and str(nst1.get("text", "")) == "Core Data extracted: +30" and str(nst1.get("phase", "")) == "typing", "M5 core: Airlock entry types the 'Core Data extracted: +30' notification first (state=%s)" % str(nst1.get("phase", "")))
-	var core_lbl1: Label = hud1.get("_core_label") as Label
-	_check(int(nm.call("get_core_data")) == core1 and core_lbl1 != null and core_lbl1.text == str(core1), "M5 core: top-right HUD Core Data row refreshes to %d after the award (label='%s')" % [core1, core_lbl1.text if core_lbl1 != null else "<missing>"])
+	_check(int(nm.call("get_core_data")) == core1 and _hud_no_resource_labels(hud1), "M5 core: Core Data award lands in the profile (%d) and the HUD keeps no top-right resource plate (resources live on Hub/Airlock wall screens)" % core1)
 	# Standard GameSession autosave lands ~0.8 s after arrival -> banner flips to ARCHIVED.
 	var arch_ok: bool = await _poll_until(_autosave_state_is.bind(hud1, "archived"), 4.0, 0.05)
 	await _frames(2)
@@ -4249,9 +4371,7 @@ func _probe_m5_saves_rewards_vending() -> void:
 	gs.call("add_run_currency", "research", 115)
 	gs.call("add_run_currency", "scrap", 20)
 	await _frames(3)
-	var res_lbl1: Label = hud1.get("_research_label") as Label
-	var scrap_lbl1: Label = hud1.get("_scrap_label") as Label
-	_check(res_lbl1 != null and res_lbl1.text == "115" and scrap_lbl1 != null and scrap_lbl1.text == "20", "M5 vending: HUD top-right economy follows add_run_currency (research=%s scrap=%s)" % [res_lbl1.text if res_lbl1 != null else "<missing>", scrap_lbl1.text if scrap_lbl1 != null else "<missing>"])
+	_check(int(gs.get("research_total")) == 115 and int(gs.get("scrap_total")) == 20 and _hud_no_resource_labels(hud1), "M5 vending: economy follows add_run_currency (Research 115 / Scrap 20 on GameSession) and the HUD has no resource plate")
 	gs.call("request_terminal", "vending", gs.get("local_player"))
 	await _frames(3)
 	_check(bool(aui.call("is_modal_open")) and str(aui.call("get_open_terminal_type")) == "vending" and _block_count(gs) == 1, "M5 vending: Vending Terminal opens with one UI block")
@@ -4327,8 +4447,7 @@ func _probe_m5_saves_rewards_vending() -> void:
 	await _frames(3)
 	var hud1b: Node = gs.get_node_or_null("HUD")
 	_check(in_fac2 and int(gs.get("floor_depth")) == 2 and int(gs.get("research_total")) == 107 and int(gs.get("scrap_total")) == 25 and int((gs.get("run_upgrades") as Dictionary).get("runner_serum", 0)) == 1 and int((gs.get("run_upgrades") as Dictionary).get("flashlight_overcharge", 0)) == 2, "M5 endless: descending to floor 2 keeps run economy and upgrades (Research 107, Scrap 25, overcharge 2 / plating 2 / serum 1)")
-	var scrap_lbl2: Label = hud1b.get("_scrap_label") as Label if hud1b != null else null
-	_check(hud1b != null and _hud_res_is(hud1b, "107") and scrap_lbl2 != null and scrap_lbl2.text == "25", "M5 endless: floor 2 HUD top-right economy shows the carried Research 107 / Scrap 25")
+	_check(hud1b != null and _hud_no_resource_labels(hud1b) and int(gs.get("research_total")) == 107 and int(gs.get("scrap_total")) == 25, "M5 endless: floor 2 keeps the carried Research 107 / Scrap 25 on GameSession; the HUD carries no resource plate")
 	gs.call("facility_request_airlock")
 	var in_air2: bool = await _wait_for_scene(gs, "airlock", "airlock_ui", 8.0)
 	await _frames(3)
@@ -4339,8 +4458,8 @@ func _probe_m5_saves_rewards_vending() -> void:
 		return
 	var core2: int = core_start + 30 + 40   # floor 1 award 30; floor 2 award 20 + 10 x 2 = 40
 	var cd2: bool = await _poll_until(_hud_has_notification.bind(hud2, "Core Data extracted: +40"), 3.0, 0.05)
-	var core2_ok: bool = await _poll_until(_hud_core_is.bind(hud2, str(core2)), 2.0, 0.05)
-	_check(cd2 and core2_ok and int(nm.call("get_core_data")) == core2, "M5 core: floor 2 Airlock awards +40 (20 + 10 x 2) -> Core Data %d, notification typed and HUD row refreshed" % core2)
+	var core2_ok: bool = int(nm.call("get_core_data")) == core2 and _hud_no_resource_labels(hud2)
+	_check(cd2 and core2_ok, "M5 core: floor 2 Airlock awards +40 (20 + 10 x 2) -> Core Data %d, notification typed; no HUD resource row remains" % core2)
 	gs.call("request_terminal", "vending", gs.get("local_player"))
 	await _frames(3)
 	_check(_label_text(aui2, "VendingResearchLabel") == "107" and _label_text(aui2, "VendingScrapLabel") == "25", "M5 endless: floor 2 vending header shows the carried economy (107 Research / 25 Scrap)")
@@ -4388,7 +4507,7 @@ func _probe_m5_saves_rewards_vending() -> void:
 	await _frames(3)
 	var vit_btn1: Button = _find(ui2, "MetaBuy_vitality") as Button
 	_check(_label_text(ui2, "MetaBalanceLabel") == "40" and _label_text(ui2, "MetaState_vitality") == "NEWLY AFFORDABLE  ·  READY TO BUY" and _label_text(ui2, "MetaState_battery") == "NEWLY AFFORDABLE  ·  READY TO BUY" and _label_text(ui2, "MetaState_stamina") == "NEWLY AFFORDABLE  ·  READY TO BUY", "M5 meta: profile_updated rebuilds the open archive live - all three 40-cost rows flip to 'NEWLY AFFORDABLE  ·  READY TO BUY'")
-	_check(vit_btn1 != null and _sb_bg(vit_btn1, "normal").is_equal_approx(UIArt.AMBER_BG) and _hud_core_is(hudm, "40"), "M5 core: HUD top-right Core Data row follows profile_updated immediately (40) and the affordable Buy uses the amber plate")
+	_check(vit_btn1 != null and _sb_bg(vit_btn1, "normal").is_equal_approx(UIArt.AMBER_BG) and int(nm.call("get_core_data")) == 40 and _hud_no_resource_labels(hudm), "M5 core: profile_updated refreshes the archive (40 Core Data) and the affordable Buy uses the amber plate; the HUD has no resource row to refresh any more")
 	var vit_state_lbl: Label = _find(ui2, "MetaState_vitality") as Label
 	var vit_state_col: Color = vit_state_lbl.get_theme_color("font_color") if vit_state_lbl != null else Color.BLACK
 	_check(vit_state_col.is_equal_approx(UIArt.MOSS), "M5 meta: newly affordable state is highlighted in moss green (#%s)" % vit_state_col.to_html(false))
@@ -4396,7 +4515,7 @@ func _probe_m5_saves_rewards_vending() -> void:
 	await _frames(3)
 	var fb_v: String = _label_text(ui2, "MetaFeedbackLabel")
 	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("vitality", 0)) == 1 and int(nm.call("get_core_data")) == 0 and _label_text(ui2, "MetaBalanceLabel") == "0" and _btn_text(ui2, "MetaBuy_vitality") == "BUY  ·  80" and _label_text(ui2, "MetaState_vitality") == "NEED 80 MORE CORE DATA" and fb_v.contains("Vitality upgraded to level 1") and fb_v.contains("next spawn"), "M5 meta: buying Vitality deducts 40 -> 0, moves to next cost 80 / NEED 80 MORE and shows 'applies from your next spawn' feedback ('%s')" % fb_v)
-	_check(_hud_core_is(hudm, "0") and _label_text(ui2, "MetaState_battery") == "NEED 40 MORE CORE DATA", "M5 core: HUD Core Data row drops to 0 after the purchase and sibling rows refresh affordability")
+	_check(int(nm.call("get_core_data")) == 0 and _hud_no_resource_labels(hudm) and _label_text(ui2, "MetaState_battery") == "NEED 40 MORE CORE DATA", "M5 core: Core Data drops to 0 after the purchase, sibling rows refresh affordability and the HUD stays free of resource read-outs")
 	prof_now = nm.get("profile") as Dictionary
 	prof_now["core_data"] = 45
 	nm.emit_signal("profile_updated", nm.call("get_profile"))
@@ -4408,7 +4527,7 @@ func _probe_m5_saves_rewards_vending() -> void:
 	_check(_label_text(ui2, "MetaState_battery") == "ENOUGH CORE DATA  ·  READY TO BUY" and _label_text(ui2, "MetaState_stamina") == "ENOUGH CORE DATA  ·  READY TO BUY", "M5 meta: once acknowledged, rows settle to 'ENOUGH CORE DATA  ·  READY TO BUY' (steady enough state)")
 	await _press(ui2, "MetaBuy_battery")
 	await _frames(3)
-	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("battery", 0)) == 1 and int(nm.call("get_core_data")) == 5 and _label_text(ui2, "MetaState_stamina") == "NEED 35 MORE CORE DATA" and _hud_core_is(hudm, "5"), "M5 meta: Battery level 1 bought for 40 (5 Core Data left); Stamina now shows NEED 35 MORE CORE DATA")
+	_check(int((nm.call("get_meta_upgrades") as Dictionary).get("battery", 0)) == 1 and int(nm.call("get_core_data")) == 5 and _label_text(ui2, "MetaState_stamina") == "NEED 35 MORE CORE DATA" and _hud_no_resource_labels(hudm), "M5 meta: Battery level 1 bought for 40 (5 Core Data left); Stamina now shows NEED 35 MORE CORE DATA and the HUD has no resource plate")
 	await _push_escape()
 	await _frames(2)
 	# Meta bonuses apply on the next spawn: new lobby -> new local player has the upgraded caps.
@@ -4425,10 +4544,8 @@ func _probe_m5_saves_rewards_vending() -> void:
 	var lp3_maxbat_var: float = float(lp3.get("max_battery")) if lp3 != null else -1.0
 	var lp3_bat_var: float = float(lp3.get("flashlight_battery")) if lp3 != null else -1.0
 	_check(hub3_ok and lp3 != null and lp3.has_method("get_battery_ratio") and absf(max_hp3 - 110.0) < 0.01 and absf(max_bat3 - 115.0) < 0.01 and absf(lp3_maxbat_var - 115.0) < 0.01 and absf(lp3_bat_var - 115.0) < 0.01, "M5 meta: next spawn carries the perks - max health %.1f (Vitality 1), max battery %.1f (Battery 1) with a full 115 charge (player vars %.1f / %.1f)" % [max_hp3, max_bat3, lp3_maxbat_var, lp3_bat_var])
-	var bat_hud_ok: bool = await _poll_until(_battery_hud_is.bind(hud3, "100%", 115.0), 2.5, 0.05)
-	var bat_lbl3: Label = hud3.get("_val_battery") as Label if hud3 != null else null
-	var bat_bar3: ProgressBar = hud3.get("_bar_battery") as ProgressBar if hud3 != null else null
-	_check(bat_hud_ok and bat_lbl3 != null and bat_bar3 != null and is_equal_approx(bat_bar3.max_value, 115.0) and absf(bat_bar3.value / maxf(bat_bar3.max_value, 0.001) - 1.0) < 0.001, "M5 battery: HUD reads '100%%' with the bar full at 115 / 115 upgraded capacity (label='%s' bar=%.0f/%.0f)" % [bat_lbl3.text if bat_lbl3 != null else "<missing>", bat_bar3.value if bat_bar3 != null else -1.0, bat_bar3.max_value if bat_bar3 != null else -1.0])
+	var spawn_bat_ratio: float = float(lp3.call("get_battery_ratio")) if lp3 != null and lp3.has_method("get_battery_ratio") else -1.0
+	_check(hud3 != null and _hud_no_vitals_plate(hud3) and absf(spawn_bat_ratio - 1.0) < 0.01, "M5 battery: spawns with a full 115 / 115 upgraded capacity (get_battery_ratio() stays 1.0 on the player for gameplay lamp dimming) and the HUD shows no battery bar / vitals plate any more")
 
 	# =====================================================================
 	# Phase E: multi-survivor save summary + Load roundtrip (host_load_saved_run)
@@ -4463,8 +4580,7 @@ func _probe_m5_saves_rewards_vending() -> void:
 	var hud4: Node = gs.get_node_or_null("HUD")
 	_check(in_air_load and str(gs.get("phase")) == "airlock" and int(gs.get("floor_depth")) == 4 and int(gs.get("run_seed")) == 888002 and int(gs.get("active_slot")) == 3, "M5 load: Load Saved Run triggers host_load_saved_run(3) -> floor 4 / seed 888002 in the Airlock with active_slot 3")
 	_check(int(gs.get("research_total")) == 130 and int(gs.get("scrap_total")) == 21 and int((gs.get("run_upgrades") as Dictionary).get("flashlight_overcharge", 0)) == 1 and int((gs.get("run_upgrades") as Dictionary).get("suit_plating", 0)) == 1, "M5 load: restored economy and upgrades match the slot summary (130 Research / 21 Scrap / overcharge 1 / plating 1)")
-	var scrap_lbl4: Label = hud4.get("_scrap_label") as Label if hud4 != null else null
-	_check(aui3 != null and hud4 != null and _hud_res_is(hud4, "130") and scrap_lbl4 != null and scrap_lbl4.text == "21" and _block_count(gs) == 0, "M5 load: restored HUD shows Research 130 / Scrap 21 and the modal released its UI block")
+	_check(aui3 != null and hud4 != null and _hud_no_resource_labels(hud4) and int(gs.get("research_total")) == 130 and int(gs.get("scrap_total")) == 21 and _block_count(gs) == 0, "M5 load: restored economy (Research 130 / Scrap 21) lives on GameSession, the HUD carries no resource plate and the modal released its UI block")
 	if aui3 != null:
 		gs.call("request_terminal", "vending", gs.get("local_player"))
 		await _frames(3)
@@ -4533,8 +4649,8 @@ func _probe_motion_polish() -> void:
 	var hub_src: String = FileAccess.get_file_as_string("res://scripts/ui/hub_ui.gd")
 	var pause_src: String = FileAccess.get_file_as_string("res://scripts/ui/pause_menu.gd")
 	var menu_src: String = FileAccess.get_file_as_string("res://scripts/ui/main_menu.gd")
-	var copy_audit_ok: bool = not ui_all.contains("repaint your suit") and not ui_all.contains("[\"F\", \"Flashlight\"]") and not ui_all.contains("\"flashlight\": \"power\"") and not ui_all.contains("F lamp") and hub_src.contains("repaint your chassis") and hud_src.contains("F chest lamp") and hud_src.contains("[\"F\", \"Toggle chest lamp\"]") and pause_src.contains("[\"F\", \"Toggle chest lamp\"]") and menu_src.contains("[\"F\", \"Toggle chest lamp\"]")
-	_check(copy_audit_ok, "M6.5 copy audit: no stale handheld-flashlight item icon/copy or 'repaint your suit' text; chest-lamp control copy is consistent (F chest lamp / Toggle chest lamp)")
+	var copy_audit_ok: bool = not ui_all.contains("repaint your suit") and not ui_all.contains("[\"F\", \"Flashlight\"]") and not ui_all.contains("\"flashlight\": \"power\"") and not ui_all.contains("F lamp") and hub_src.contains("repaint your chassis") and not hud_src.contains("ControlsHint") and not hud_src.contains("Shift sprint") and hud_src.contains("[\"F\", \"Toggle chest lamp\"]") and pause_src.contains("[\"F\", \"Toggle chest lamp\"]") and menu_src.contains("[\"F\", \"Toggle chest lamp\"]")
+	_check(copy_audit_ok, "M6.5 copy audit: no stale handheld-flashlight item icon/copy or 'repaint your suit' text; chest-lamp control copy stays consistent (Toggle chest lamp) and the HUD controls hint stays removed")
 	var ui_low: String = ui_all.to_lower()
 	_check(not ui_low.contains("coming soon") and not ui_low.contains("lorem ipsum") and not ui_low.contains("placeholder visual") and not ui_low.contains("todo:") and not ui_low.contains("fixme"), "M6.5 placeholder audit: owned UI scripts contain no TODO/FIXME markers, lorem ipsum or 'coming soon' filler copy")
 
@@ -4782,7 +4898,7 @@ func _probe_motion_polish() -> void:
 		thud.set_process(false)
 		thud.call("_poll_state")
 		var m0: Dictionary = thud.call("get_motion_state") as Dictionary
-		_check(bool(m0.get("hotbar_primed", false)) and (m0.get("slot_pulse", []) as Array) == [0.0, 0.0, 0.0, 0.0] and float(m0.get("battery_flash", 9.0)) == 0.0 and float(m0.get("radio_flash", 9.0)) == 0.0, "M6.5 HUD motion: first bind/poll primes the trackers without pulsing or flashing (no spawn flicker)")
+		_check(bool(m0.get("hotbar_primed", false)) and (m0.get("slot_pulse", []) as Array) == [0.0, 0.0, 0.0, 0.0] and float(m0.get("radio_flash", 9.0)) == 0.0 and not m0.has("battery_flash") and not m0.has("battery_modulate") and absf(float((thud.call("get_stamina_visibility") as Dictionary).get("alpha", 1.0))) < 0.0001, "M6.5 HUD motion: first bind/poll primes the trackers without pulsing or flashing (no spawn flicker; battery-flash keys removed, stamina bar stays hidden)")
 		# Select/equip slot 2 (empty) -> pulse on slot 2 only.
 		fp.selected_slot = 1
 		thud.call("_update_hotbar", fp)
@@ -4815,31 +4931,13 @@ func _probe_motion_polish() -> void:
 		thud.call("_update_hotbar", fp)
 		var p4: Array = (thud.call("get_motion_state") as Dictionary).get("slot_pulse", []) as Array
 		_check(float(p4[1]) == 0.0, "M6.5 HUD motion: unchanged inventory/selection does not retrigger pulses")
-		# Battery bar flash on ratio change (battery-capable fake player).
+		# Battery-bar flash / numeric battery read-out were removed with the vitals plate:
+		# the motion snapshot no longer carries battery-flash keys and no battery value exists.
+		var uiart_consts: Dictionary = (load("res://scripts/ui/ui_art.gd") as Script).get_script_constant_map()
+		_check(not (thud.call("get_motion_state") as Dictionary).has("battery_flash") and not (thud.call("get_motion_state") as Dictionary).has("battery_modulate") and thud.get("_val_battery") == null and thud.get("_bar_battery") == null and not uiart_consts.has("BATTERY_FLASH_DURATION"), "M6.5 HUD motion: battery-bar flash state is gone (no battery_flash / battery_modulate keys, no _val_battery / _bar_battery, no UIArt.BATTERY_FLASH_DURATION)")
+		# Walkie chip flash on power/charge change (rebind first so the trackers re-prime).
 		gs.set("local_player", null)
 		thud.call("_poll_state")
-		var bp := _BatteryPlainPlayer.new()
-		bp.name = "M65BatteryPlayer"
-		bp.max_battery = 120.0
-		bp.flashlight_battery = 120.0
-		root.add_child(bp)
-		gs.set("local_player", bp)
-		thud.call("_poll_state")
-		var b0: Dictionary = thud.call("get_motion_state") as Dictionary
-		var bat_idle: bool = float(b0.get("battery_flash", 9.0)) == 0.0 and (b0.get("battery_modulate", Color.BLACK) as Color) == Color.WHITE
-		bp.flashlight_battery = 60.0
-		thud.call("_poll_state")
-		var b1: Dictionary = thud.call("get_motion_state") as Dictionary
-		thud.call("_update_motion_fx", 0.09)
-		var b2: Dictionary = thud.call("get_motion_state") as Dictionary
-		var bm: Color = b2.get("battery_modulate", Color.BLACK) as Color
-		thud.call("_update_motion_fx", 0.2)
-		var b3: Dictionary = thud.call("get_motion_state") as Dictionary
-		var bat_lbl_txt: String = (thud.get("_val_battery") as Label).text if thud.get("_val_battery") != null else "<missing>"
-		_check(bat_idle and float(b1.get("battery_flash", 0.0)) > 0.0 and float(b1.get("battery_flash", 0.0)) <= UIArt.BATTERY_FLASH_DURATION and bm.r > 1.0 and bm.g > 1.0 and float(b3.get("battery_flash", 1.0)) == 0.0 and (b3.get("battery_modulate", Color.BLACK) as Color) == Color.WHITE and bat_lbl_txt == "50%", "M6.5 HUD motion: battery ratio change (120/120 -> 60/120) flashes the bar briefly then resets to white (label '%s', mid modulate %.2f)" % [bat_lbl_txt, bm.r])
-		root.remove_child(bp)
-		bp.free()
-		# Walkie chip flash on power/charge change.
 		gs.set("local_player", fp)
 		fp.selected_slot = 0
 		fp.walkie_on = true
@@ -4927,7 +5025,7 @@ func _probe_motion_polish() -> void:
 		for sv in (m_paused.get("slot_scales", []) as Array):
 			if (sv as Vector2) != Vector2.ONE:
 				scales_reset = false
-		_check(paused_state and pulse_zero and scales_reset and float(m_paused.get("battery_flash", 1.0)) == 0.0 and float(m_paused.get("radio_flash", 1.0)) == 0.0, "M6.5 pause reset: opening the pause overlay zeroes slot pulses/chip flashes and resets every slot to scale (1,1)/white (mid-pulse scale was %.3f)" % mid_sc.x)
+		_check(paused_state and pulse_zero and scales_reset and float(m_paused.get("radio_flash", 1.0)) == 0.0, "M6.5 pause reset: opening the pause overlay zeroes slot pulses/chip flashes and resets every slot to scale (1,1)/white (mid-pulse scale was %.3f)" % mid_sc.x)
 		_check(int(st_paused.get("typed", -2)) == typed_before_pause and not bool(st_paused.get("cursor", true)) and str(st_paused.get("phase", "")) == "typing", "M6.5 pause reset: the typewriter freezes (typed stays %d) and the cursor stops while paused" % typed_before_pause)
 		thud.set_process(false)
 		thud.call("_handle_pause_pressed")
@@ -5444,7 +5542,7 @@ func _probe_ui_audio() -> void:
 	var tick_resumed: int = UIArt.ui_sfx_count("ui_typing_tick")
 	_check(tick_before_pause >= 1 and tick_paused == tick_before_pause and not bool(st_paused.get("cursor", true)) and str(st_paused.get("phase", "")) == "typing" and tick_resumed > tick_before_pause, "M6.5 audio: no typewriter ticks (and cursor stops) while paused; ticking resumes after the pause closes (before %d -> paused %d -> resumed %d)" % [tick_before_pause, tick_paused, tick_resumed])
 	thud.call("clear_transient_messages")
-	# Hotbar pulse / battery flash / walkie flash stay visual-only: no gameplay cue ids from the UI.
+	# Hotbar pulse / walkie flash stay visual-only: no gameplay cue ids from the UI.
 	UIArt.reset_ui_sfx_stats()
 	inv.slots = [{"id": "walkie_talkie", "count": 1}, {"id": "battery_pack", "count": 2}, null, null]
 	fp.selected_slot = 1
@@ -5462,7 +5560,7 @@ func _probe_ui_audio() -> void:
 		var nm_s: String = str(ch.name)
 		if nm_s.contains("item_") or nm_s.contains("walkie_") or nm_s.contains("chest_lamp"):
 			dup_ok = false
-	_check(dup_ok, "M6.5 audio: HUD hotbar pulse / battery flash / walkie chip flash triggers play no gameplay cues (item_pickup, item_equip, item_drop, walkie_on/off, chest_lamp_on stay at 0 and no such players exist)")
+	_check(dup_ok, "M6.5 audio: HUD hotbar pulse / walkie chip flash triggers play no gameplay cues (item_pickup, item_equip, item_drop, walkie_on/off, chest_lamp_on stay at 0 and no such players exist)")
 	var thud_dr: int = _drain_sfx_under(thud)
 	await _frames(2)
 	var thud_left: int = _count_audio_players_under(thud)

@@ -7,9 +7,16 @@ extends Area3D
 ## Derelict-bunker look: olive-drab armoured crate from the art pack (`supply_cache` GLB)
 ## with a hinged `Cache_Lid` that swings open (-1.25 rad), a dim amber keycard reader that
 ## turns moss-green when opened, and a weak local amber/moss light. Primitive fallback.
+##
+## Physics: besides the layer-2 `InteractShape` Area3D (generous prompt volume), a solid
+## `StaticBody3D` child (`SolidBody` / `SolidShape`) sits on layer bits world|interact (3) with
+## mask 0 and a box matching the crate body footprint (the lid swing stays non-colliding). It
+## blocks player/enemy movement while the interaction ray resolves a solid hit up one parent to
+## this SupplyCache (`PlayerController._resolve_interactable`), keeping prompts/E working.
 
 const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
 const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
+const INTERACT_SOLID := preload("res://scripts/level/interact_solid.gd")
 const CACHE_LATCH_VOLUME_DB := -5.0
 const CACHE_OPEN_VOLUME_DB := -4.0
 const CACHE_SFX_MAX_DISTANCE := 20.0
@@ -34,6 +41,8 @@ var _lid_pivot: Node3D = null
 var _glow_plate_mat: StandardMaterial3D = null
 var _art_node: Node3D = null
 var _lid_node: Node3D = null
+var _solid_body: StaticBody3D = null
+var _solid_shape: CollisionShape3D = null
 var _art_led_mat: StandardMaterial3D = null
 var _art_lid_opened_applied: bool = false
 # M6.5 hinge animation: deterministic ease-out open over LID_OPEN_SECONDS (0.42 s).
@@ -106,6 +115,18 @@ func _process(delta: float) -> void:
 
 func is_lid_animating() -> bool:
 	return _lid_animating
+
+
+## Solid world-collision body (StaticBody3D, layer world|interact = 3, mask 0) that blocks players
+## and enemies walking through the crate. Child of this Area3D so an interaction ray hitting it
+## resolves up one parent to this SupplyCache.
+func get_solid_body() -> StaticBody3D:
+	return _solid_body
+
+
+## CollisionShape3D (BoxShape3D, crate-body footprint from InteractSolid) inside `SolidBody`.
+func get_solid_collider() -> CollisionShape3D:
+	return _solid_shape
 
 
 func get_sfx_counts() -> Dictionary:
@@ -283,6 +304,13 @@ func _build_visuals() -> void:
 	col.shape = shape
 	col.position = Vector3(0, 0.9, 0)
 	add_child(col)
+
+	# Solid crate-body collision: layer bits world|interact (1 + 2 = 3), mask 0; box fits the
+	# visible crate body (not the generous layer-2 InteractShape; the lid swing stays non-colliding).
+	# Child of this Area3D so an interaction-ray hit on SolidBody resolves up one parent to here.
+	var solid_spec: Dictionary = INTERACT_SOLID.supply_cache_spec()
+	_solid_body = INTERACT_SOLID.build_solid_body(self, solid_spec["size"] as Vector3, solid_spec["center"] as Vector3)
+	_solid_shape = _solid_body.get_node_or_null("SolidShape") as CollisionShape3D
 
 	var root := Node3D.new()
 	root.name = "Visuals"

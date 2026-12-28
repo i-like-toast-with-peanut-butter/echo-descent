@@ -76,6 +76,9 @@ class MockPlayer extends Node3D:
 	func is_flashlight_active() -> bool:
 		return flashlight_on and flashlight_battery > 0.0
 
+	func get_battery_ratio() -> float:
+		return clampf(flashlight_battery / maxf(1.0, max_battery), 0.0, 1.0)
+
 	func get_light_range() -> float:
 		return light_range
 
@@ -93,6 +96,17 @@ class MockPlayer extends Node3D:
 
 	func apply_hallucination_from_host(duration: float) -> void:
 		hallucination_calls.append(duration)
+
+
+class MockLampMimic extends MimicEnemy:
+	## Test double: records every reliable "lamp" event payload that reaches the local event handler
+	## (host local handler + simulated client RPC path) so tests can assert the replicated shape.
+	var lamp_events: Array = []
+
+	func _on_enemy_event(kind: String, data: Dictionary) -> void:
+		if kind == "lamp":
+			lamp_events.append(data.duplicate(true))
+		super._on_enemy_event(kind, data)
 
 
 class MockFacility extends Node3D:
@@ -173,6 +187,7 @@ func run_suite(p_host: Node) -> Dictionary:
 	await _test_lethality(p_host)
 	Engine.time_scale = 4.0
 	await _test_blast_door(p_host)
+	await _test_blast_console_solid(p_host)
 	Engine.time_scale = 3.0
 	await _test_laser_tripwire(p_host)
 	Engine.time_scale = 4.0
@@ -676,6 +691,149 @@ func _test_mimic_lamp(p_host: Node) -> void:
 	var d_info: Dictionary = mimic.get_state_info()
 	_check("M1 lamp parity: dead Mimic forces its chest lamp/cone off (flag cleared, avatar lamp off)", relit and not bool(d_info.get("alive", true)) and not bool(d_info.get("lamp_on", true)) and (int(d_info.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) == 0 and not bool(avatar.call("is_flashlight_on")) and lamp_light != null and not lamp_light.visible, "relit=%s alive=%s lamp_on=%s" % [str(relit), str(d_info.get("alive", "?")), str(d_info.get("lamp_on", "?"))])
 	await _free_arena(p_host, root)
+
+	# ---- Arena A2: chest-lamp battery dimming parity (copied lamp power 0..1) --------------------
+	_reset_time_scale()
+	var arena_p: Dictionary = _make_arena(p_host, "MimicLampPowerArena")
+	var root_p: Node3D = arena_p["root"] as Node3D
+	var ps: MockPlayer = _add_player(root_p, 1, Vector3(0.0, 0.0, 0.0), "Drain", "uuid-drain")
+	ps.flashlight_on = true
+	ps.flashlight_battery = 50.0
+	ps.max_battery = 100.0
+	ps.light_range = 12.0
+	var pw50: float = PlayerController.lamp_power_for_ratio(0.5)
+	var pw10: float = PlayerController.lamp_power_for_ratio(0.1)
+	_check("Lamp power curve (PlayerController.lamp_power_for_ratio): pow(clamp(ratio), 0.85) — 0 -> 0, 100% -> 1, 50% -> ~0.555, 10% -> ~0.141 (monotonic; non-finite -> 0)", is_equal_approx(PlayerController.lamp_power_for_ratio(0.0), 0.0) and is_equal_approx(PlayerController.lamp_power_for_ratio(1.0), 1.0) and is_equal_approx(pw50, pow(0.5, 0.85)) and absf(pw50 - 0.5548) < 0.002 and absf(pw10 - 0.1413) < 0.002 and pw10 < pw50 and pw50 < 1.0 and is_equal_approx(PlayerController.lamp_power_for_ratio(NAN), 0.0) and is_equal_approx(PlayerController.lamp_power_for_ratio(2.0), 1.0), "50%%=%.4f 10%%=%.4f" % [pw50, pw10])
+	var mp := MockLampMimic.new()
+	_no_grace(mp)
+	mp.name = "Enemy_Mimic_LampPower"
+	mp.position = Vector3(0.0, 0.0, 2.5)
+	mp.setup_enemy("Enemy_Mimic_LampPower", 1)
+	root_p.add_child(mp)
+	mp.set_physics_process(false)   # freeze the AI + host sync: drive _host_sync_lamp() by hand
+	var mp_avatar: Node = mp.get("_avatar")
+	var mp_light: SpotLight3D = mp_avatar.call("get_flashlight_node") as SpotLight3D if mp_avatar != null and mp_avatar.has_method("get_flashlight_node") else null
+	var mp_cone: Node3D = mp_avatar.call("get_lamp_cone_node") as Node3D if mp_avatar != null and mp_avatar.has_method("get_lamp_cone_node") else null
+	var mp_init: Dictionary = mp.get_state_info()
+	var av_pw50i: float = float(mp_avatar.call("get_lamp_power")) if mp_avatar != null else -1.0
+	var av_cone50i: float = float(mp_avatar.call("get_lamp_cone_energy")) if mp_avatar != null else -1.0
+	var init_lens50: float = float(mp_avatar.call("get_lamp_lens_emission")) if mp_avatar != null else -1.0
+	var init_e50: float = mp_light.light_energy if mp_light != null else -1.0
+	_check("Mimic initial disguise copies lamp_power from the alive target's battery ratio (lamp on, 50% -> ~0.555: state + disguise payload + avatar.get_lamp_power; spot light energy + cone energy ~0.555x, lens emission dimmed, not full brightness)", mp_avatar != null and mp_light != null and mp_cone != null and bool(mp_init.get("lamp_on", false)) and is_equal_approx(float(mp_init.get("lamp_power", -1.0)), pw50) and is_equal_approx(float((mp_init.get("disguise", {}) as Dictionary).get("lamp_power", -1.0)), pw50) and is_equal_approx(av_pw50i, pw50) and mp_light.visible and absf(init_e50 / maxf(PlayerAvatar.LIGHT_ENERGY, 0.0001) - pw50) < 0.01 and absf(av_cone50i - pw50) < 0.01 and init_lens50 > 0.0, "lamp_power=%.4f avatar=%.4f light_e=%.3f cone_e=%.3f lens=%.3f" % [float(mp_init.get("lamp_power", -1.0)), av_pw50i, init_e50, av_cone50i, init_lens50])
+	var init_dlg: Dictionary = mp.call("_host_make_disguise", 1, {}, ps) as Dictionary
+	var no_src_dlg: Dictionary = mp.call("_host_make_disguise", 0, {}, null) as Dictionary
+	_check("Mimic disguise payload (_host_make_disguise) carries lamp_power from the copied target's battery ratio (50% -> ~0.555) alongside flashlight + light_range; no target -> lamp off, lamp_power 0.0", is_equal_approx(float(init_dlg.get("lamp_power", -1.0)), pw50) and bool(init_dlg.get("flashlight", false)) and init_dlg.has("light_range") and not bool(no_src_dlg.get("flashlight", true)) and is_equal_approx(float(no_src_dlg.get("lamp_power", -1.0)), 0.0), str(init_dlg))
+	var full_light_e: float = PlayerAvatar.LIGHT_ENERGY
+	# 1) Source recharges to 100%: host sync replicates {on: true, range, power: 1.0}.
+	ps.flashlight_battery = 100.0
+	mp.lamp_events.clear()
+	mp.call("_host_sync_lamp", 0.2)
+	var ev100: Dictionary = (mp.lamp_events[0] as Dictionary) if mp.lamp_events.size() == 1 else {}
+	var i100: Dictionary = mp.get_state_info()
+	var cone100: float = float(mp_avatar.call("get_lamp_cone_energy"))
+	var lens100: float = float(mp_avatar.call("get_lamp_lens_emission"))
+	var e100: float = mp_light.light_energy
+	var sync_ev_ok: bool = mp.lamp_events.size() == 1 and ev100.has("on") and ev100.has("range") and ev100.has("power") and bool(ev100.get("on", false)) and is_equal_approx(float(ev100.get("power", -1.0)), 1.0)
+	_check("Host lamp sync at 100% battery: reliable \"lamp\" event {on: true, range, power: 1.0} (existing on/range keys kept); Mimic lamp_power -> 1.0, avatar power 1.0, full-battery light energy + cone energy 1.0 + full lens emission", sync_ev_ok and is_equal_approx(float(i100.get("lamp_power", -1.0)), 1.0) and is_equal_approx(float(mp_avatar.call("get_lamp_power")), 1.0) and is_equal_approx(e100, full_light_e) and is_equal_approx(cone100, 1.0) and lens100 > init_lens50 * 1.5 and absf(lens100 / maxf(init_lens50, 0.0001) - 1.0 / pw50) < 0.03 and e100 > init_e50 * 1.5, "events=%s power=%.3f avatar=%.3f light_e=%.3f (50%%: %.3f) cone=%.3f lens=%.3f (50%%: %.3f)" % [str(mp.lamp_events), float(i100.get("lamp_power", -1.0)), float(mp_avatar.call("get_lamp_power")), e100, init_e50, cone100, lens100, init_lens50])
+	# 2) Nothing changed -> no extra event (0.01 power epsilon).
+	mp.call("_host_sync_lamp", 0.2)
+	var ev_dup: int = mp.lamp_events.size()
+	# 3) Drain to 50% -> event with power ~0.555; avatar/light/cone/lens scale to ~0.555x of full.
+	ps.flashlight_battery = 50.0
+	mp.call("_host_sync_lamp", 0.2)
+	var ev50: Dictionary = (mp.lamp_events[1] as Dictionary) if mp.lamp_events.size() >= 2 else {}
+	var i50: Dictionary = mp.get_state_info()
+	var e50: float = mp_light.light_energy
+	var cone50: float = float(mp_avatar.call("get_lamp_cone_energy"))
+	var lens50: float = float(mp_avatar.call("get_lamp_lens_emission"))
+	var ev50_ok: bool = mp.lamp_events.size() == 2 and bool(ev50.get("on", false)) and absf(float(ev50.get("power", -1.0)) - pw50) < 0.002 and bool(ev50.has("range"))
+	_check("Drain to 50%: host replicates a new \"lamp\" event with power ~0.555 (no duplicate event when nothing changed: dup=%d); Mimic lamp_power + avatar.get_lamp_power ~0.555, spot light energy / cone energy / lens emission all ~0.555x of full (visibly dimmer)" % ev_dup, ev50_ok and ev_dup == 1 and is_equal_approx(float(i50.get("lamp_power", -1.0)), pw50) and is_equal_approx(float(mp_avatar.call("get_lamp_power")), pw50) and absf(e50 / maxf(e100, 0.0001) - pw50) < 0.01 and absf(cone50 - pw50) < 0.01 and absf(lens50 / maxf(lens100, 0.0001) - pw50) < 0.02 and mp_light.visible and mp_cone.visible and e50 < e100 * 0.7, "ev=%s lamp_power=%.4f light_e=%.3f ratio=%.4f cone=%.3f lens_ratio=%.4f" % [str(ev50), float(i50.get("lamp_power", -1.0)), e50, e50 / maxf(e100, 0.0001), cone50, lens50 / maxf(lens100, 0.0001)])
+	# 4) Drain to 10% -> power ~0.141: much dimmer again, still lit.
+	ps.flashlight_battery = 10.0
+	mp.call("_host_sync_lamp", 0.2)
+	var ev10: Dictionary = (mp.lamp_events[2] as Dictionary) if mp.lamp_events.size() >= 3 else {}
+	var i10: Dictionary = mp.get_state_info()
+	var e10: float = mp_light.light_energy
+	var cone10: float = float(mp_avatar.call("get_lamp_cone_energy"))
+	var ev10_ok: bool = mp.lamp_events.size() == 3 and bool(ev10.get("on", false)) and absf(float(ev10.get("power", -1.0)) - pw10) < 0.002
+	_check("Drain to 10%: another \"lamp\" event with power ~0.141; Mimic/avatar power ~0.141, light energy + cone energy ~0.141x of full, well below the 50% level (still lit: nearly empty battery)", ev10_ok and is_equal_approx(float(i10.get("lamp_power", -1.0)), pw10) and is_equal_approx(float(mp_avatar.call("get_lamp_power")), pw10) and absf(e10 / maxf(e100, 0.0001) - pw10) < 0.01 and absf(cone10 - pw10) < 0.01 and mp_light.visible and e10 < e50 * 0.5, "ev=%s lamp_power=%.4f light_e=%.3f ratio=%.4f cone=%.3f" % [str(ev10), float(i10.get("lamp_power", -1.0)), e10, e10 / maxf(e100, 0.0001), cone10])
+	# 5) Battery dies (0%) -> lamp forced off: event {on: false, power: 0.0}, flag cleared, light/cone/lens dark.
+	ps.flashlight_battery = 0.0
+	mp.call("_host_sync_lamp", 0.2)
+	var ev0: Dictionary = (mp.lamp_events[3] as Dictionary) if mp.lamp_events.size() >= 4 else {}
+	var i0: Dictionary = mp.get_state_info()
+	var lens0: float = float(mp_avatar.call("get_lamp_lens_emission"))
+	_check("Drain to 0%: lamp forced off — reliable \"lamp\" event {on: false, power: 0.0}, FLAG_LAMP_ON cleared, state lamp_on false / lamp_power 0.0, avatar.get_lamp_power 0.0 / is_flashlight_on false, light + cone hidden, lens emission 0", mp.lamp_events.size() == 4 and not bool(ev0.get("on", true)) and is_equal_approx(float(ev0.get("power", -1.0)), 0.0) and not bool(i0.get("lamp_on", true)) and (int(i0.get("flags", 0)) & BaseEnemy.FLAG_LAMP_ON) == 0 and is_equal_approx(float(i0.get("lamp_power", -1.0)), 0.0) and is_equal_approx(float(mp_avatar.call("get_lamp_power")), 0.0) and not bool(mp_avatar.call("is_flashlight_on")) and not mp_light.visible and not mp_cone.visible and lens0 <= 0.001, "events=%d lamp_on=%s flags=%d power=%.3f avatar=%.3f light=%s cone=%s lens=%.3f" % [mp.lamp_events.size(), str(i0.get("lamp_on", "?")), int(i0.get("flags", 0)), float(i0.get("lamp_power", -1.0)), float(mp_avatar.call("get_lamp_power")), str(mp_light.visible), str(mp_cone.visible), lens0])
+	# 6) Battery restored (100%) -> back on; source lamp switched OFF -> power 0 / dark.
+	ps.flashlight_battery = 100.0
+	mp.call("_host_sync_lamp", 0.2)
+	var i_on: Dictionary = mp.get_state_info()
+	var on_light_vis: bool = mp_light.visible
+	ps.flashlight_on = false
+	mp.call("_host_sync_lamp", 0.2)
+	var ev_off: Dictionary = mp.lamp_events[mp.lamp_events.size() - 1] as Dictionary
+	var i_off: Dictionary = mp.get_state_info()
+	_check("Battery restored -> copied lamp back on at power 1.0 (visible); source lamp switched OFF -> \"lamp\" event {on: false, power: 0.0}, Mimic lamp_power 0.0, light + cone hidden (lamp off = dark, no stale brightness)", is_equal_approx(float(i_on.get("lamp_power", -1.0)), 1.0) and on_light_vis and not bool(ev_off.get("on", true)) and is_equal_approx(float(ev_off.get("power", -1.0)), 0.0) and not bool(i_off.get("lamp_on", true)) and is_equal_approx(float(i_off.get("lamp_power", -1.0)), 0.0) and not mp_light.visible and not mp_cone.visible and is_equal_approx(float(mp_avatar.call("get_lamp_power")), 0.0), "on=%.3f on_light=%s off=%s lamp_on=%s light=%s cone=%s av=%.3f ev=%s n=%d" % [float(i_on.get("lamp_power", -1.0)), str(on_light_vis), str(i_off.get("lamp_power", "?")), str(i_off.get("lamp_on", "?")), str(mp_light.visible), str(mp_cone.visible), float(mp_avatar.call("get_lamp_power")), str(ev_off), mp.lamp_events.size()])
+	# 7) Source dies while lit -> no lamp source: event {on: false, power: 0.0}, dark.
+	ps.flashlight_on = true
+	mp.call("_host_sync_lamp", 0.2)
+	ps.alive = false
+	mp.call("_host_sync_lamp", 0.2)
+	var ev_dead: Dictionary = mp.lamp_events[mp.lamp_events.size() - 1] as Dictionary
+	var i_dead: Dictionary = mp.get_state_info()
+	_check("Copied source dies (alive=false) while lit -> no lamp source: \"lamp\" event {on: false, power: 0.0}, Mimic lamp off / lamp_power 0.0 / light + cone hidden", not bool(ev_dead.get("on", true)) and is_equal_approx(float(ev_dead.get("power", -1.0)), 0.0) and not bool(i_dead.get("lamp_on", true)) and is_equal_approx(float(i_dead.get("lamp_power", -1.0)), 0.0) and not mp_light.visible and not mp_cone.visible, str(ev_dead))
+	var ev_all_keys: bool = true
+	for ev_x in mp.lamp_events:
+		var ed_x: Dictionary = ev_x as Dictionary
+		if not (ed_x.has("on") and ed_x.has("range") and ed_x.has("power")):
+			ev_all_keys = false
+	_check("Reliable \"lamp\" event payload: every host sync event carries on + range (legacy keys kept) + power (%d events)" % mp.lamp_events.size(), ev_all_keys and mp.lamp_events.size() >= 6, str(mp.lamp_events))
+
+	# 8) Client peer: applies the same battery power from the reliable "lamp" event; legacy payloads
+	#    without "power" default safely; snapshot flag-off and death force power 0 / dark.
+	var mp_c := MockLampMimic.new()
+	_no_grace(mp_c)
+	mp_c.name = "Enemy_Mimic_LampPowerClient"
+	mp_c.position = Vector3(4.0, 0.0, 2.5)
+	mp_c.setup_enemy("Enemy_Mimic_LampPowerClient", 1)
+	root_p.add_child(mp_c)
+	mp_c.set_physics_process(false)
+	var c_avatar: Node = mp_c.get("_avatar")
+	var c_light: SpotLight3D = c_avatar.call("get_flashlight_node") as SpotLight3D if c_avatar != null and c_avatar.has_method("get_flashlight_node") else null
+	var c_cone: Node3D = c_avatar.call("get_lamp_cone_node") as Node3D if c_avatar != null and c_avatar.has_method("get_lamp_cone_node") else null
+	# Legacy disguise payload (no "lamp_power" key): defaults to full power 1.0 when on.
+	mp_c.call("_apply_disguise", {"name": "ClientDim", "callsign": "ClientDim", "suit_color": Color(0.3, 0.4, 0.5), "visor": "standard", "chassis": "recon", "peer_id": 5, "flashlight": true, "light_range": 12.0, "voice_uuid": "uuid-drain"})
+	var c_leg_i: Dictionary = mp_c.get_state_info()
+	var c_legacy_ok: bool = bool(c_leg_i.get("lamp_on", false)) and is_equal_approx(float(c_leg_i.get("lamp_power", -1.0)), 1.0) and is_equal_approx(float(c_avatar.call("get_lamp_power")), 1.0) and c_light != null and c_light.visible and absf(c_light.light_energy - full_light_e) < 0.01
+	# Host "lamp" event at 50% power arrives through the reliable RPC handler.
+	mp_c.call("_rpc_enemy_event", "lamp", {"on": true, "range": 12.0, "power": pw50})
+	var c_ev50_i: Dictionary = mp_c.get_state_info()
+	var c_ev50_ok: bool = is_equal_approx(float(c_ev50_i.get("lamp_power", -1.0)), pw50) and is_equal_approx(float(c_avatar.call("get_lamp_power")), pw50) and absf(float(c_avatar.call("get_lamp_cone_energy")) - pw50) < 0.01 and absf(c_light.light_energy / maxf(full_light_e, 0.0001) - pw50) < 0.01 and c_light.visible and c_cone != null and c_cone.visible
+	_check("Client peer receives the reliable \"lamp\" event (_rpc_enemy_event): applies the same battery power as the host (~0.555 at 50%: state + avatar + light energy + cone scale to ~0.555x); legacy disguise payload without \"lamp_power\" defaults safely to power 1.0 when on", c_legacy_ok and c_ev50_ok and mp_c.lamp_events.size() == 1, "legacy=%s ev50=%s events=%s" % [str(c_legacy_ok), str(c_ev50_ok), str(mp_c.lamp_events)])
+	# Snapshot flag-off -> lamp off, power 0, dark; flag back on alone -> safe default power 1.0.
+	mp_c.call("_apply_net_flags", BaseEnemy.FLAG_VISIBLE)
+	var c_fo_i: Dictionary = mp_c.get_state_info()
+	var c_flag_off_ok: bool = not bool(c_fo_i.get("lamp_on", true)) and is_equal_approx(float(c_fo_i.get("lamp_power", -1.0)), 0.0) and is_equal_approx(float(c_avatar.call("get_lamp_power")), 0.0) and not c_light.visible and not c_cone.visible
+	mp_c.call("_apply_net_flags", BaseEnemy.FLAG_VISIBLE | BaseEnemy.FLAG_LAMP_ON)
+	var c_fn_i: Dictionary = mp_c.get_state_info()
+	var c_flag_on_ok: bool = bool(c_fn_i.get("lamp_on", false)) and is_equal_approx(float(c_fn_i.get("lamp_power", -1.0)), 1.0) and c_light.visible
+	_check("Client snapshot paths: FLAG_LAMP_ON cleared -> lamp_power 0.0, light/cone hidden (dark); flag on without a \"lamp\" event -> safe default power 1.0, visible", c_flag_off_ok and c_flag_on_ok, "off=%.3f on=%.3f" % [float(c_fo_i.get("lamp_power", -1.0)), float(c_fn_i.get("lamp_power", -1.0))])
+	# Legacy "lamp" event payloads (no "power" key): on -> 1.0 full, off -> 0.0 dark.
+	mp_c.call("_rpc_enemy_event", "lamp", {"on": true, "range": 12.0, "power": pw10})
+	mp_c.call("_rpc_enemy_event", "lamp", {"on": true, "range": 12.0})
+	var c_lo_i: Dictionary = mp_c.get_state_info()
+	var c_legacy_on_ok: bool = is_equal_approx(float(c_lo_i.get("lamp_power", -1.0)), 1.0) and is_equal_approx(float(c_avatar.call("get_lamp_power")), 1.0) and c_light.visible and absf(c_light.light_energy - full_light_e) < 0.01
+	mp_c.call("_rpc_enemy_event", "lamp", {"on": true, "range": 12.0, "power": pw50})
+	mp_c.call("_rpc_enemy_event", "lamp", {"on": false, "range": 12.0})
+	var c_lf_i: Dictionary = mp_c.get_state_info()
+	var c_legacy_off_ok: bool = not bool(c_lf_i.get("lamp_on", true)) and is_equal_approx(float(c_lf_i.get("lamp_power", -1.0)), 0.0) and is_equal_approx(float(c_avatar.call("get_lamp_power")), 0.0) and not c_light.visible and not c_cone.visible
+	_check("Client legacy \"lamp\" payload without \"power\": {on: true} -> power 1.0 full brightness; {on: false} -> lamp_power 0.0, light/cone hidden (safe defaults)", c_legacy_on_ok and c_legacy_off_ok, "on=%.3f off=%.3f" % [float(c_lo_i.get("lamp_power", -1.0)), float(c_lf_i.get("lamp_power", -1.0))])
+	# Death event forces lamp off + power 0 even when the host had it lit at ~0.555.
+	mp_c.call("_rpc_enemy_event", "lamp", {"on": true, "range": 12.0, "power": pw50})
+	mp_c.call("_handle_event", "death", {"source_peer": 1})
+	var c_dead_i: Dictionary = mp_c.get_state_info()
+	_check("Client death event: chest lamp forced off, lamp_power 0.0, avatar power 0.0, light/cone hidden", not bool(c_dead_i.get("alive", true)) and not bool(c_dead_i.get("lamp_on", true)) and is_equal_approx(float(c_dead_i.get("lamp_power", -1.0)), 0.0) and is_equal_approx(float(c_avatar.call("get_lamp_power")), 0.0) and not c_light.visible and not c_cone.visible, "alive=%s lamp_on=%s power=%.3f" % [str(c_dead_i.get("alive", "?")), str(c_dead_i.get("lamp_on", "?")), float(c_dead_i.get("lamp_power", -1.0))])
+	await _free_arena(p_host, root_p)
 
 	# ---- Arena B: lamp-lit players are conspicuous to the Mimic (prey selection + helper) ------
 	_reset_time_scale()
@@ -4080,6 +4238,268 @@ func _test_blast_door(p_host: Node) -> void:
 
 
 # ===========================================================================
+# 5b. LockdownBlastDoorTrap: solid physics on the outside override console
+# ===========================================================================
+
+func _world_mesh_aabb(root: Node3D) -> Dictionary:
+	## World-space AABB (lo/hi corners + mesh count) of every visible MeshInstance3D under `root`.
+	var lo := Vector3(INF, INF, INF)
+	var hi := Vector3(-INF, -INF, -INF)
+	var count: int = 0
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back() as Node
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D and (n as MeshInstance3D).mesh != null and (n as Node3D).is_visible_in_tree():
+			var mi: MeshInstance3D = n as MeshInstance3D
+			var a: AABB = mi.global_transform * mi.mesh.get_aabb()
+			lo = Vector3(minf(lo.x, a.position.x), minf(lo.y, a.position.y), minf(lo.z, a.position.z))
+			hi = Vector3(maxf(hi.x, a.end.x), maxf(hi.y, a.end.y), maxf(hi.z, a.end.z))
+			count += 1
+	return {"lo": lo, "hi": hi, "count": count}
+
+
+func _solid_box_world_aabb(solid: StaticBody3D, col: CollisionShape3D) -> Dictionary:
+	## World-space AABB of the solid console box (box centre = CollisionShape3D global origin).
+	var box: BoxShape3D = col.shape as BoxShape3D
+	var size: Vector3 = box.size if box != null else Vector3.ZERO
+	var xf: Transform3D = col.global_transform
+	var half_ext: Vector3 = (xf.basis.x.abs() * size.x + xf.basis.y.abs() * size.y + xf.basis.z.abs() * size.z) * 0.5
+	var c: Vector3 = xf.origin
+	return {"lo": c - half_ext, "hi": c + half_ext, "size": size}
+
+
+func _test_blast_console_solid(p_host: Node) -> void:
+	_section("LockdownBlastDoorTrap — override console solid body (console physics)")
+	Engine.time_scale = 1.0
+	var tree: SceneTree = p_host.get_tree()
+	var arena: Dictionary = _make_arena(p_host, "BlastDoorSolidArena")
+	var root: Node3D = arena["root"] as Node3D
+	var far: MockPlayer = _add_player(root, 9, Vector3(40.0, 0.0, 40.0), "Far", "uuid-far")
+	far.flashlight_on = false
+	var trap := LockdownBlastDoorTrap.new()
+	trap.name = "BlastDoor_Solid"
+	trap.position = Vector3(0.0, 0.0, 7.0)
+	trap.configure(_make_blast_cfg())
+	root.add_child(trap)
+	await _sim_seconds(p_host, 0.1)
+	var panel: Node = trap.get_override_panel_node()
+	var solid: StaticBody3D = trap.get_solid_body()
+	var col: CollisionShape3D = trap.get_solid_collider()
+	var blocker: Variant = trap.get_node_or_null("DoorRig/BlastDoorBlocker")
+	var panel_shape_node: CollisionShape3D = panel.get_node_or_null("PanelShape") as CollisionShape3D if panel != null else null
+	var panel_box: BoxShape3D = panel_shape_node.shape as BoxShape3D if panel_shape_node != null else null
+	# ---- 1. Structure: SolidBody (StaticBody3D) under the OverridePanel Area, exposed accessors ----
+	var solid_ok: bool = solid != null and solid is StaticBody3D and solid.name == "SolidBody" and panel != null and solid.get_parent() == panel and trap.get_node_or_null("ConsoleRig/OverridePanel/SolidBody") == solid and panel.has_method("get_solid_body") and panel.call("get_solid_body") == solid and col != null and col.name == "SolidShape" and col == solid.get_node_or_null("SolidShape") and trap.get_solid_collider() == col and panel.has_method("get_solid_collider") and panel.call("get_solid_collider") == col and solid.visible and not solid.is_queued_for_deletion()
+	_check("Override console solid body exists per blast door: StaticBody3D 'SolidBody' (child 'SolidShape' CollisionShape3D) under the OverridePanel Area at ConsoleRig/OverridePanel/SolidBody; trap.get_solid_body()/get_solid_collider() and panel.get_solid_body()/get_solid_collider() expose it; always visible", solid_ok, "solid=%s parent=%s" % [str(solid), str(solid.get_parent()) if solid != null else "none"])
+	_check("Override console solid collider layers: collision_layer = COLLISION_WORLD | COLLISION_INTERACT (3: blocks CharacterBody players/enemies on world bit AND stays resolvable by the interact ray on interact bit), collision_mask = 0; door blocker unchanged (layer 16 COLLISION_DOOR, separate node, hidden while open)", solid != null and solid.collision_layer == 3 and solid.collision_layer == (GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT) and (solid.collision_layer & GameConfig.COLLISION_INTERACT) != 0 and (solid.collision_layer & GameConfig.COLLISION_WORLD) != 0 and solid.collision_mask == 0 and blocker != null and blocker is StaticBody3D and (blocker as StaticBody3D) != solid and (blocker as StaticBody3D).collision_layer == GameConfig.COLLISION_DOOR and not (blocker as StaticBody3D).visible, "layer=%d mask=%d blocker_layer=%d" % [solid.collision_layer if solid != null else -1, solid.collision_mask if solid != null else -1, (blocker as StaticBody3D).collision_layer if blocker != null else -1])
+	# ---- 2. Box dimensions / centre / alignment with the outside direction + console rotation ----
+	var box: BoxShape3D = col.shape as BoxShape3D if col != null else null
+	var size: Vector3 = box.size if box != null else Vector3.ZERO
+	var depth: float = size.x
+	var height: float = size.y
+	var width: float = size.z
+	var out_dir: Vector3 = Vector3(0.0, 0.0, 1.0)
+	var door_center: Vector3 = Vector3(0.0, 0.0, 7.0)
+	var solid_xf: Transform3D = solid.global_transform
+	var basis_ok: bool = solid_xf.basis.x.distance_to(out_dir) < 0.002 and solid_xf.basis.y.distance_to(Vector3.UP) < 0.002 and absf(solid_xf.basis.z.dot(out_dir)) < 0.002 and is_equal_approx(solid_xf.basis.z.length(), 1.0)
+	var centre: Vector3 = solid.global_position
+	var aabb: Dictionary = _solid_box_world_aabb(solid, col)
+	var bottom_y: float = float((aabb["lo"] as Vector3).y)
+	var top_y: float = float((aabb["hi"] as Vector3).y)
+	var lateral_off: float = (centre - door_center).dot(solid_xf.basis.z)
+	var out_dist: float = (centre - door_center).dot(out_dir)
+	_check("Override console solid box dimensions: %.2f m deep (outside dir) x %.2f m tall x %.2f m wide (lateral) — inside the 0.42-0.55 x 1.85-2.0 x 0.72-0.85 envelope (constants CONSOLE_SOLID_SIZE %s), far smaller than the generous 0.9 m-deep interact Area" % [depth, height, width, str(LockdownBlastDoorTrap.CONSOLE_SOLID_SIZE)], box != null and depth >= 0.42 and depth <= 0.55 and height >= 1.85 and height <= 2.0 and width >= 0.72 and width <= 0.85 and panel_box != null and panel_box.size.is_equal_approx(Vector3(0.55, 1.05, 0.9)), "depth=%.3f height=%.3f width=%.3f" % [depth, height, width])
+	_check("Override console solid alignment + offset: ConsoleRig-local X (depth) runs along outside_dir (+Z), Y is up, Z is lateral; centred on the post/panel line (lateral offset 0.00, %.2f m outside the door centre = CONSOLE_OUTSIDE_OFFSET 1.6 - 0.05), standing on the floor (world y %.3f .. %.3f), height 1.92" % [out_dist, bottom_y, top_y], basis_ok and absf(lateral_off) < 0.005 and absf(out_dist - 1.55) < 0.01 and absf(bottom_y) < 0.005 and absf(top_y - 1.92) < 0.01 and solid.position.distance_to(LockdownBlastDoorTrap.CONSOLE_SOLID_CENTER) < 0.001 and col.position.length() < 0.001, "out=%.3f lat=%.3f y=%.3f..%.3f basis_x=%s col_pos=%s" % [out_dist, lateral_off, bottom_y, top_y, str(solid_xf.basis.x), str(col.position)])
+	# Art console (override_panel GLB + post + base): meshes fit inside the solid box footprint.
+	var console_rig: Node3D = trap.get_node_or_null("ConsoleRig") as Node3D
+	var art_aabb: Dictionary = _world_mesh_aabb(console_rig)
+	var s_lo: Vector3 = aabb["lo"] as Vector3
+	var s_hi: Vector3 = aabb["hi"] as Vector3
+	var a_lo: Vector3 = art_aabb["lo"] as Vector3
+	var a_hi: Vector3 = art_aabb["hi"] as Vector3
+	var art_fit: bool = int(art_aabb["count"]) >= 3 and a_lo.x >= s_lo.x - 0.02 and a_hi.x <= s_hi.x + 0.02 and a_lo.z >= s_lo.z - 0.03 and a_hi.z <= s_hi.z + 0.02 and a_lo.y >= s_lo.y - 0.02 and a_hi.y <= s_hi.y + 0.02
+	_check("Override console solid body matches the real art console (art path: override_panel GLB + ConsolePole + ConsoleBase): every console mesh lies inside the solid box footprint (tolerance 2-3 cm on the panel front / base edge), floor contact at y=0, panel top well under 1.92", art_fit, "meshes=%d solid=%s..%s console=%s..%s" % [int(art_aabb["count"]), str(s_lo), str(s_hi), str(a_lo), str(a_hi)])
+	# ---- 3. _resolve_interactable: SolidBody -> OverridePanel through the parent climb ----
+	var pc_probe: PlayerController = PlayerController.new()
+	var res_solid: Node = pc_probe._resolve_interactable(solid)
+	var res_col: Node = pc_probe._resolve_interactable(col)
+	var res_panel: Node = pc_probe._resolve_interactable(panel)
+	var res_blocker: Node = pc_probe._resolve_interactable(blocker as Object)
+	_check("PlayerController._resolve_interactable(solid_body) climbs SolidBody -> OverridePanel (depth 1) and returns the panel interactable; the SolidShape child resolves too (depth 2); the panel Area itself resolves; the door blocker (layer 16, no interact bit) resolves to null (still blocks the ray)", res_solid == panel and res_solid.has_method("interact") and res_col == panel and res_panel == panel and res_blocker == null and pc_probe._resolve_interactable(null) == null, "solid=%s col=%s panel=%s blocker=%s" % [str(res_solid), str(res_col), str(res_panel), str(res_blocker)])
+	# ---- 4. Real physics: a CharacterBody3D player (mask world|door) is blocked by the console ----
+	var walker := CharacterBody3D.new()
+	walker.name = "SolidWalker"
+	walker.collision_layer = GameConfig.COLLISION_PLAYER
+	walker.collision_mask = GameConfig.COLLISION_WORLD | GameConfig.COLLISION_DOOR
+	var wcol := CollisionShape3D.new()
+	var wcap := CapsuleShape3D.new()
+	wcap.radius = 0.35
+	wcap.height = 1.75
+	wcol.shape = wcap
+	wcol.position = Vector3(0.0, 0.875, 0.0)
+	walker.add_child(wcol)
+	walker.position = Vector3(0.0, 0.0, 11.2)
+	root.add_child(walker)
+	await tree.physics_frame
+	await tree.physics_frame
+	# Control run: solid shape temporarily disabled -> the player walks straight through the console spot.
+	col.set_deferred("disabled", true)
+	await tree.physics_frame
+	await tree.physics_frame
+	for _i in 120:
+		walker.velocity = Vector3(0.0, 0.0, -2.0)
+		walker.move_and_slide()
+		await tree.physics_frame
+	var z_through: float = walker.position.z
+	# Real run: solid shape enabled -> the same walk stops at the console front face (+ capsule radius).
+	walker.position = Vector3(0.0, 0.0, 11.2)
+	walker.velocity = Vector3.ZERO
+	col.set_deferred("disabled", false)
+	await tree.physics_frame
+	await tree.physics_frame
+	var z_min_blocked: float = walker.position.z
+	for _i in 120:
+		walker.velocity = Vector3(0.0, 0.0, -2.0)
+		walker.move_and_slide()
+		z_min_blocked = minf(z_min_blocked, walker.position.z)
+		await tree.physics_frame
+	var z_blocked: float = walker.position.z
+	var z_front: float = float(s_hi.z) + 0.35   # solid box front face + capsule radius
+	_check("Override console solid body blocks a CharacterBody3D player (mask world|door) walking into it from outside: the body stops at the console front face (z %.2f, expected ~%.2f = box front %.2f + capsule radius 0.35) with no penetration; with the solid shape disabled the same walk passes straight through the console spot (z %.2f)" % [z_blocked, z_front, float(s_hi.z), z_through], z_through < 8.1 and z_blocked >= z_front - 0.05 and z_blocked <= z_front + 0.30 and z_min_blocked >= z_front - 0.08, "through=%.2f blocked=%.2f min=%.2f expect=%.2f" % [z_through, z_blocked, z_min_blocked, z_front])
+	# ---- 5. Interact ray from a player standing ~1.2 m outside the console face --------------------
+	# Lockdown first (a trapped player inside the room) so the hack has a closed door to open.
+	var p_in: MockPlayer = _add_player(root, 3, Vector3(0.0, 0.0, 1.0), "Trapped", "uuid-trapped")
+	p_in.flashlight_on = false
+	var p_out: MockPlayer = _add_player(root, 2, Vector3(0.0, 0.0, 10.0), "Hacker", "uuid-hacker")
+	p_out.flashlight_on = false
+	var closed_ok: bool = await _wait_until(p_host, func() -> bool: return trap.is_closed(), 2.0)
+	_check("Console solid body does not disturb the lockdown trigger: a player inside the room still seals the door", closed_ok and trap.is_closed())
+	var ray_root := Node3D.new()
+	ray_root.name = "InteractRayProbe"
+	root.add_child(ray_root)
+	# Eye of a player standing 1.18 m in front of the console face (z 10.0 vs face 8.82 = ~1.0-1.5 m outside).
+	ray_root.global_position = Vector3(0.0, PlayerController.STAND_EYE_HEIGHT, 10.0)
+	var ray := RayCast3D.new()
+	ray.target_position = Vector3(0.0, 0.0, -PlayerController.INTERACT_RANGE)
+	ray.collision_mask = GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT
+	ray.collide_with_areas = true
+	ray.collide_with_bodies = true
+	ray.enabled = true
+	ray_root.add_child(ray)
+	ray_root.look_at(Vector3(0.0, 1.05, 8.70), Vector3.UP)   # aim at the override panel
+	await tree.physics_frame
+	# (a) Interact Area temporarily disabled: the ray can only hit the SolidBody.
+	panel_shape_node.set_deferred("disabled", true)
+	await tree.physics_frame
+	await tree.physics_frame
+	ray.force_raycast_update()
+	var hit_disabled: Object = ray.get_collider() if ray.is_colliding() else null
+	var res_ray: Node = pc_probe._resolve_interactable(hit_disabled)
+	var prompt_solid: String = str(res_ray.call("get_interact_prompt", p_out)) if res_ray != null and res_ray.has_method("get_interact_prompt") else ""
+	var target_ok: bool = res_ray != null and res_ray.has_method("get_interact_target") and res_ray.call("get_interact_target") == trap
+	var solid_first_ok: bool = hit_disabled == solid and res_ray == panel and prompt_solid == "[E] Hack override (2.5 s)" and target_ok
+	_check("Interact ray (mask world|interact = 3, range 2.8, areas + bodies) from a player standing ~1.18 m outside the console face, aimed at the panel, with the OverridePanel Area shape temporarily disabled: hits the SolidBody first -> _resolve_interactable -> OverridePanel -> prompt '[E] Hack override (2.5 s)' + interact target = trap", solid_first_ok, "hit=%s resolved=%s prompt='%s' target_ok=%s" % [str(hit_disabled), str(res_ray), prompt_solid, str(target_ok)])
+	# (b) Through that resolved target the hack starts and completes (2.5 s), opening the door.
+	var hack_ok: bool = false
+	var opened_ok: bool = false
+	if res_ray != null and res_ray.has_method("interact"):
+		res_ray.call("interact", p_out)
+		await _sim_seconds(p_host, 0.1)
+		hack_ok = trap.is_hacking() and int(trap.get_state_info().get("hack_peer", -1)) == 2 and trap.last_notification == "Hacking…"
+		opened_ok = await _wait_until(p_host, func() -> bool: return not trap.is_closed() and str(trap.get_state_info().get("last_open_reason", "")) == "override", 3.2)
+	_check("Interact path via the SolidBody hit works end-to-end: panel.interact(player ~1.2 m outside) starts the hack ('Hacking…', peer 2) and the 2.5 s hack reopens the door (last_open_reason 'override')", hack_ok and opened_ok and not trap.is_hacking(), "hack=%s opened=%s note=%s" % [str(hack_ok), str(opened_ok), trap.last_notification])
+	# (c) Area enabled again. Godot's ray query returns an Area hit ahead of a body hit, so a ray
+	#     aimed at the panel face hits the OverridePanel Area directly (still resolves to the panel
+	#     with the same prompt — no regression). A ray aimed above the Area's 1.05 m-tall volume
+	#     (e.g. eye-level straight ahead, or at the pole/base below it) misses the Area and hits the
+	#     SolidBody first -> parent climb -> panel -> same prompt.
+	panel_shape_node.set_deferred("disabled", false)
+	await tree.physics_frame
+	await tree.physics_frame
+	ray.force_raycast_update()
+	var hit_area_on: Object = ray.get_collider() if ray.is_colliding() else null
+	var res_on: Node = pc_probe._resolve_interactable(hit_area_on)
+	var prompt_on: String = str(res_on.call("get_interact_prompt", p_out)) if res_on != null and res_on.has_method("get_interact_prompt") else ""
+	ray_root.look_at(Vector3(0.0, PlayerController.STAND_EYE_HEIGHT, 8.55), Vector3.UP)   # horizontal eye-level ray (above the Area top 1.525, inside the solid box top 1.92)
+	await tree.physics_frame
+	ray.force_raycast_update()
+	var hit_eye: Object = ray.get_collider() if ray.is_colliding() else null
+	var res_eye: Node = pc_probe._resolve_interactable(hit_eye)
+	var prompt_eye: String = str(res_eye.call("get_interact_prompt", p_out)) if res_eye != null and res_eye.has_method("get_interact_prompt") else ""
+	_check("Interact ray with the Area enabled: aimed at the panel face it hits the OverridePanel Area directly; aimed horizontally at eye level (above the 1.05 m-tall Area, inside the solid box) it misses the Area and hits the SolidBody first -> parent climb -> OverridePanel; both show the panel's own prompt (same string as trap.get_override_prompt; standby text now that the hack completed)", hit_area_on == panel and res_on == panel and prompt_on == str(trap.get_override_prompt(p_out)) and prompt_on != "" and hit_eye == solid and res_eye == panel and prompt_eye == str(trap.get_override_prompt(p_out)) and prompt_eye != "", "panel_hit=%s/%s prompt='%s' | eye_hit=%s/%s prompt='%s' | trap='%s'" % [str(hit_area_on), str(res_on), prompt_on, str(hit_eye), str(res_eye), prompt_eye, str(trap.get_override_prompt(p_out))])
+	pc_probe.free()
+	# ---- 6. Primitive fallback path (override_panel GLB unavailable) --------------------------------
+	var had_mc: bool = ArtLibrary._model_cache.has("override_panel")
+	var saved_mc: Variant = ArtLibrary._model_cache.get("override_panel")
+	var had_sc: bool = ArtLibrary._scene_cache.has("override_panel")
+	var saved_sc: Variant = ArtLibrary._scene_cache.get("override_panel")
+	ArtLibrary._model_cache.erase("override_panel")
+	ArtLibrary._scene_cache["override_panel"] = null
+	var trap_p := LockdownBlastDoorTrap.new()
+	trap_p.name = "BlastDoor_SolidPrimitive"
+	trap_p.position = Vector3(20.0, 0.0, 7.0)
+	trap_p.configure(_make_blast_cfg({"door_center": Vector3(20.0, 0.0, 7.0), "room_center": Vector3(20.0, 0.0, 0.0)}))
+	root.add_child(trap_p)
+	await _sim_seconds(p_host, 0.1)
+	if had_mc:
+		ArtLibrary._model_cache["override_panel"] = saved_mc
+	else:
+		ArtLibrary._model_cache.erase("override_panel")
+	if had_sc:
+		ArtLibrary._scene_cache["override_panel"] = saved_sc
+	else:
+		ArtLibrary._scene_cache.erase("override_panel")
+	var panel_p: Node = trap_p.get_override_panel_node()
+	var solid_p: StaticBody3D = trap_p.get_solid_body()
+	var col_p: CollisionShape3D = trap_p.get_solid_collider()
+	var box_p: BoxShape3D = col_p.shape as BoxShape3D if col_p != null else null
+	var aabb_p: Dictionary = _solid_box_world_aabb(solid_p, col_p) if solid_p != null and col_p != null else {}
+	var prim_fit: bool = false
+	var prim_lo: Vector3 = Vector3.ZERO
+	var prim_hi: Vector3 = Vector3.ZERO
+	var prim_count: int = 0
+	if solid_p != null and col_p != null:
+		var rig_p: Node3D = trap_p.get_node_or_null("ConsoleRig") as Node3D
+		var paabb: Dictionary = _world_mesh_aabb(rig_p)
+		prim_count = int(paabb["count"])
+		prim_lo = paabb["lo"] as Vector3
+		prim_hi = paabb["hi"] as Vector3
+		var p_lo: Vector3 = aabb_p["lo"] as Vector3
+		var p_hi: Vector3 = aabb_p["hi"] as Vector3
+		prim_fit = prim_count >= 3 and prim_lo.x >= p_lo.x - 0.02 and prim_hi.x <= p_hi.x + 0.02 and prim_lo.z >= p_lo.z - 0.03 and prim_hi.z <= p_hi.z + 0.02 and prim_lo.y >= p_lo.y - 0.02 and prim_hi.y <= p_hi.y + 0.02
+	var prim_structure_ok: bool = solid_p != null and solid_p.get_parent() == panel_p and trap_p.get_node_or_null("ConsoleRig/OverridePanelArt") == null and trap_p.get_node_or_null("ConsoleRig/ConsoleBody") != null and trap_p.get_node_or_null("ConsoleRig/ConsolePole") != null and trap_p.get_node_or_null("ConsoleRig/ConsoleBase") != null and solid_p.collision_layer == 3 and solid_p.collision_mask == 0 and box_p != null and box_p.size.is_equal_approx(LockdownBlastDoorTrap.CONSOLE_SOLID_SIZE)
+	var prim_geom_ok: bool = prim_structure_ok and absf(float((aabb_p["lo"] as Vector3).y)) < 0.005 and absf(float((aabb_p["hi"] as Vector3).y) - 1.92) < 0.01 and absf(solid_p.global_position.z - 8.55) < 0.01 and absf(solid_p.global_position.x - 20.0) < 0.01 and solid_p.global_transform.basis.x.distance_to(Vector3(0.0, 0.0, 1.0)) < 0.002
+	var res_p: Node = pc_probe_resolve(panel_p, solid_p)
+	_check("Primitive fallback console (override_panel GLB unavailable: ConsoleBody/ConsolePole/ConsoleBase): still gets the same SolidBody under OverridePanel (layer 3 / mask 0, 0.54 x 1.92 x 0.80, floor to 1.92 m, 1.55 m outside the door centre, aligned with outside_dir), all primitive meshes sit inside the box, and the hit resolves to the panel", prim_geom_ok and prim_fit and res_p == panel_p, "count=%d solid_pos=%s layers=%d prim=%s..%s box=%s..%s resolved=%s" % [prim_count, str(solid_p.global_position) if solid_p != null else "none", solid_p.collision_layer if solid_p != null else -1, str(prim_lo), str(prim_hi), str(aabb_p.get("lo", Vector3.ZERO)), str(aabb_p.get("hi", Vector3.ZERO)), str(res_p)])
+	# A CharacterBody3D with the player mask is blocked by the primitive console too.
+	walker.position = Vector3(20.0, 0.0, 11.2)
+	walker.velocity = Vector3.ZERO
+	await tree.physics_frame
+	var z_prim_min: float = walker.position.z
+	for _i in 100:
+		walker.velocity = Vector3(0.0, 0.0, -2.0)
+		walker.move_and_slide()
+		z_prim_min = minf(z_prim_min, walker.position.z)
+		await tree.physics_frame
+	_check("Primitive fallback console solid body also blocks a CharacterBody3D player walking in from outside (stops at the console front face + capsule radius, no pass-through)", z_prim_min >= z_front - 0.08 and z_prim_min <= z_front + 0.30, "z_min=%.2f expect=%.2f" % [z_prim_min, z_front])
+	await _free_arena(p_host, root)
+	Engine.time_scale = 3.0
+
+
+func pc_probe_resolve(panel_node: Node, solid_node: StaticBody3D) -> Node:
+	## Resolves a ray hit on the console solid body through the real PlayerController climb (probe
+	## instance, never added to the tree).
+	if solid_node == null:
+		return null
+	var pc: PlayerController = PlayerController.new()
+	var res: Node = pc._resolve_interactable(solid_node)
+	pc.free()
+	return res if res == panel_node else null
+
+
+# ===========================================================================
 # 6. LaserTripwireTrap
 # ===========================================================================
 
@@ -4918,15 +5338,22 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		if toward_center.length() < 1.0:
 			toward_center = Vector3(1.0, 0.0, 0.0)
 		toward_center = toward_center.normalized()
-		_fac_teleport(player, lurker_pos + toward_center * 3.3)
+		# Pick a vantage in the same room with a clear world-LOS ray to the Lurker and outside the
+		# room's landmark keep-out ring (avoids landing inside other interactables' new solid
+		# colliders such as the co-op console at the room centre).
+		var l_spot1: Vector3 = _fac_clear_spot_near(facility, Vector3(lurker_pos.x, 0.0, lurker_pos.z), toward_center, 3.3)
+		_fac_teleport(player, l_spot1)
 		_fac_look_at(player, lurker_pos + Vector3(0.0, 0.6, 0.0))
 		player.set("flashlight_on", false)
 		await _sim_seconds(p_host, 0.15)
 		var l_fled: bool = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_FLEE or lurker.is_hidden(), 1.6)
 		if not l_fled:
-			# Second vantage from the far side of the room centre in case a prop blocked the ray.
-			_fac_teleport(player, l_center - toward_center * 0.6)
-			_fac_look_at(player, lurker_pos + Vector3(0.0, 0.6, 0.0))
+			# Second vantage from the side of the Lurker (clear spot, perpendicular to toward_center).
+			var l_now: Vector3 = lurker.global_position
+			var l_side: Vector3 = Vector3(-toward_center.z, 0.0, toward_center.x)
+			var l_spot2: Vector3 = _fac_clear_spot_near(facility, Vector3(l_now.x, 0.0, l_now.z), l_side, 3.3)
+			_fac_teleport(player, l_spot2)
+			_fac_look_at(player, l_now + Vector3(0.0, 0.6, 0.0))
 			await _sim_seconds(p_host, 0.1)
 			l_fled = await _wait_until(p_host, func() -> bool: return int(lurker.get_state_info().get("state_id", -1)) == BaseEnemy.STATE_FLEE or lurker.is_hidden(), 1.6)
 		_check("Real local player's gaze makes the Lurker flee (real camera look direction)", l_fled, "state=%d lurker=%s player=%s" % [int(lurker.get_state_info().get("state_id", -1)), str(lurker.global_position), str(player.global_position)])
@@ -5007,9 +5434,25 @@ func run_facility_suite(p_host: Node) -> Dictionary:
 		await _sim_seconds(p_host, 0.15)
 		_check("Inside override attempt through OverridePanel.interact() is rejected ('Override is on the outside.')", not blast.is_hacking() and blast.is_closed() and blast.last_notification == "Override is on the outside.", blast.last_notification)
 		var console_pos: Vector3 = door_center_b + out_flat * 1.6
-		_fac_teleport(player, Vector3(console_pos.x, 0.0, console_pos.z))
-		await _sim_seconds(p_host, 0.15)
+		# Console physics (user bug: consoles had no physics): the outside OverridePanel now carries
+		# a solid StaticBody3D (layer world|interact 3, mask 0) matching the console footprint.
+		var solid_b: StaticBody3D = blast.get_solid_body()
+		var solid_col_b: CollisionShape3D = blast.get_solid_collider()
+		var solid_box_b: BoxShape3D = solid_col_b.shape as BoxShape3D if solid_col_b != null else null
+		_check("Facility blast door override console has a solid world collider: StaticBody3D 'SolidBody' under OverridePanel, layer world|interact (3) / mask 0, BoxShape3D 0.54 x 1.92 x 0.80 standing on the floor, 1.55 m outside the door centre", solid_b != null and solid_b.get_parent() == panel_b and blast.get_node_or_null("ConsoleRig/OverridePanel/SolidBody") == solid_b and solid_b.collision_layer == (GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT) and solid_b.collision_mask == 0 and solid_box_b != null and solid_box_b.size.is_equal_approx(LockdownBlastDoorTrap.CONSOLE_SOLID_SIZE) and absf(solid_b.global_position.y - 0.96) < 0.05 and absf((solid_b.global_position - door_center_b).dot(out_flat) - 1.55) < 0.02, "solid=%s layer=%d pos=%s" % [str(solid_b), solid_b.collision_layer if solid_b != null else -1, str(solid_b.global_position) if solid_b != null else "none"])
+		# Real player stands ~1.05 m in front of the console centre (0.78 m clear of the solid box front
+		# face = 1.6 + 0.27), aims straight ahead through the console at eye level: the interact ray hits
+		# the SolidBody (above the 1.05 m-tall OverridePanel Area) and resolves to the panel -> prompt.
+		_fac_teleport(player, console_pos + out_flat * 1.05)
+		await _sim_seconds(p_host, 0.2)
 		_fac_look_at(player, door_center_b + Vector3(0.0, 1.2, 0.0))
+		await _sim_seconds(p_host, 0.15)
+		var pr_b: RayCast3D = player.get("interact_ray") as RayCast3D
+		var pr_hit_b: Object = pr_b.get_collider() if pr_b != null and pr_b.is_colliding() else null
+		var prompt_b: String = str(player.call("get_interaction_prompt"))
+		var target_b: Variant = player.get("_interact_target")
+		var stand_dist_b: float = Vector2(player.global_position.x - console_pos.x, player.global_position.z - console_pos.z).length()
+		_check("Real player standing ~1.05 m outside the override console (outside the solid box, within hack reach), aiming straight ahead: the interact ray hits the console collider (SolidBody above the Area, or the OverridePanel Area) and resolves to OverridePanel -> prompt '[E] Hack override (2.5 s)', interact target = panel", stand_dist_b > 0.8 and stand_dist_b < 1.3 and (pr_hit_b == solid_b or pr_hit_b == panel_b) and target_b == panel_b and prompt_b == "[E] Hack override (2.5 s)", "dist=%.2f hit=%s target=%s prompt='%s'" % [stand_dist_b, str(pr_hit_b), str(target_b), prompt_b])
 		if panel_b != null and is_instance_valid(panel_b):
 			player.call("interact_with", panel_b)
 		await _sim_seconds(p_host, 0.15)

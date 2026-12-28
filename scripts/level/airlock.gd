@@ -24,6 +24,8 @@ const ART_MATS_PATH := "res://scripts/art/material_library.gd"
 const ART_ATMO_PATH := "res://scripts/art/atmosphere.gd"
 const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
 const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
+const INFO_SCREENS := preload("res://scripts/level/info_screens.gd")
+const INFO_SCREEN_LINK := preload("res://scripts/level/info_screen_link.gd")
 const AIRLOCK_AMBIENCE_SEED := 20261227
 const AIRLOCK_BEACON_MIN_GAP := 4.0
 const AIRLOCK_BEACON_MAX_GAP := 6.0
@@ -74,6 +76,10 @@ var _audio = null
 var _hatch_countdown: float = 0.0
 var _last_countdown_tick: int = -1
 var _depart_sfx_started: bool = false
+# In-world CRT resource ledger screen (HUD declutter: Research / Scrap / Core Data).
+var _info_resource_board: Node3D = null
+var _info_link = null
+var _info_poll_accum: float = 0.0
 var _tint_red_dim: StandardMaterial3D = null
 var _dead_lens: StandardMaterial3D = null
 var _crt_teal: StandardMaterial3D = null
@@ -98,6 +104,7 @@ func _ready() -> void:
 	_build_pods()
 	_build_set_dressing()
 	_build_status_panel()
+	_build_info_screen()
 	_build_lighting()
 	_build_terminals()
 	_build_spawn_points()
@@ -106,6 +113,7 @@ func _ready() -> void:
 	_audio.start_default_loop("amb_airlock_hum_loop")
 	_audio.start_default_loop("amb_airlock_relief_loop")
 	_audio.arm_ambience(AIRLOCK_AMBIENCE_SEED, maxi(1, int(GameSession.floor_depth)), "airlock", AIRLOCK_BEACON_MIN_GAP, AIRLOCK_BEACON_MAX_GAP)
+	_connect_info_screen_link()
 
 	GameSession.register_scene(self, spawn_points)
 	_update_status_label()
@@ -113,12 +121,44 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _info_link != null:
+		_info_link.unbind()
 	if _audio != null:
 		_audio.shutdown()
 
 
 func get_level_audio():
 	return _audio
+
+
+func get_info_screens() -> Dictionary:
+	return {"resource_screen": _info_resource_board}
+
+
+func get_info_link():
+	return _info_link
+
+
+## Wall-mounted CRT resource ledger on the south wall beside the status panel (x 4.75..6.90,
+## y 1.38..2.98): visible from the pod grid while waiting, clear of the status panel (ends x 4.5),
+## relay/lockers, bunk/crates and the hatch. Shows live Research / Scrap / Core Data.
+func _build_info_screen() -> void:
+	_info_resource_board = INFO_SCREENS.build_resource_board(_world_root, "AirlockResourceScreen", Vector3(5.82, 2.18, 4.88), PI, 2.15, 1.60, "AIRLOCK LEDGER", _mats)
+
+
+func _connect_info_screen_link() -> void:
+	if _info_resource_board == null:
+		return
+	_info_link = INFO_SCREEN_LINK.new()
+	_info_link.bind(_info_resource_board, get_node_or_null("/root/GameSession"), get_node_or_null("/root/NetworkManager"))
+
+
+func _update_info_screen_poll(delta: float) -> void:
+	_info_poll_accum += delta
+	if _info_poll_accum >= 0.35:
+		_info_poll_accum = 0.0
+		if _info_link != null:
+			_info_link.refresh()
 
 
 func _process(delta: float) -> void:
@@ -160,6 +200,7 @@ func _process(delta: float) -> void:
 		_refresh_door_state()
 	_update_ambient_audio(delta)
 	_update_countdown_audio()
+	_update_info_screen_poll(delta)
 
 
 ## Seeded sparse beacon ticks (every 4-6 s) at the hatch beacons, alternating left/right.

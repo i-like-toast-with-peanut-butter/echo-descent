@@ -169,6 +169,7 @@ const LAMP_CONE_ANGLE_DEG := 22.0            # full cone angle (matches the 22 d
 const LAMP_CONE_COLOR := Color(1.0, 0.84, 0.62, 1.0)
 const LAMP_CONE_ALPHA := 0.10                # fallback cone opacity at the lens (very subtle)
 const LAMP_CONE_RANGE_REF := 14.0            # reference range the fallback/art cone is modelled for
+const LAMP_POWER_DEFAULT := 1.0              # battery lamp power 0..1 (1.0 = full-battery tuning unchanged)
 ## Remote / Mimic chest-lamp aim clamp (radians): -35 deg .. +42 deg, same as the local beam.
 const LAMP_AIM_PITCH_MIN := -0.6108652381980153   # -35 deg (matches PlayerController.LIGHT_AIM_PITCH_MIN)
 const LAMP_AIM_PITCH_MAX := 0.7330382858376184    # +42 deg (matches PlayerController.LIGHT_AIM_PITCH_MAX)
@@ -285,7 +286,9 @@ var _fp_mat_backup: Dictionary = {}     # FP palette material name -> original a
 ## child of `_light` for remote/Mimic avatars or of the local controller's chest light.
 var _lamp_cone: Node3D = null
 var _cone_is_art: bool = false          # true when the cone node comes from ArtFx.make_lamp_cone
+var _lamp_cone_range_applied: float = -1.0   # last range the cone mesh/scale was rebuilt for
 var _lamp_aim_pitch: float = 0.0        # clamped look pitch driving `_light` (remote / Mimic)
+var _lamp_power: float = LAMP_POWER_DEFAULT  # 0..1 battery lamp output (light, cone, lens emissive)
 # FP-only lens glow dome on the chest lamp (visible only in first-person body view).
 var _fp_lens_glow: MeshInstance3D = null
 var _fp_lens_glow_mat: StandardMaterial3D = null
@@ -498,6 +501,79 @@ func set_flashlight(on: bool, range_m: float = 12.0) -> void:
 	_flashlight_range = maxf(1.0, range_m)
 	if _built:
 		_apply_flashlight()
+
+
+## Battery lamp power 0..1 (clamped; non-finite -> 0). 1.0 keeps the full-battery tuning unchanged;
+## lower values scale the avatar's own SpotLight3D energy, additive beam cone strength and lamp
+## lens / warm-emitter emissives. `set_flashlight(on, range)` applies the current power.
+func set_lamp_power(power: float) -> void:
+	var p: float = clampf(power, 0.0, 1.0) if is_finite(power) else 0.0
+	if is_equal_approx(p, _lamp_power):
+		return
+	_lamp_power = p
+	if _built:
+		_apply_flashlight()
+
+
+func get_lamp_power() -> float:
+	return _lamp_power
+
+
+## Normalized brightness of this avatar's chest-lamp beam cone (0 = hidden/absent, 1 = full).
+func get_lamp_cone_energy() -> float:
+	var cone: Node3D = _lamp_cone
+	if cone == null or not is_instance_valid(cone) or not cone.visible:
+		return 0.0
+	return _cone_brightness(cone)
+
+
+## Current lamp lens emissive energy (active lens path: ArtFx LampLens / FP glow dome / primitive lens).
+func get_lamp_lens_emission() -> float:
+	if _art_root != null:
+		if _fp_lens_glow_mat != null and _fp_body_view and not _first_person:
+			return _fp_lens_glow_mat.emission_energy_multiplier
+		var mats: Script = _art_mats()
+		if mats != null:
+			var m: Variant = mats.find_material(_art_root, "LampLens")
+			if m is StandardMaterial3D:
+				return (m as StandardMaterial3D).emission_energy_multiplier
+		return 0.0
+	if _lens_mat != null:
+		return _lens_mat.emission_energy_multiplier
+	return 0.0
+
+
+## Current warm emitter dot emissive energy (ArtFx E_Warm; primitive falls back to the lens value).
+func get_lamp_warm_emission() -> float:
+	if _art_root != null:
+		var mats: Script = _art_mats()
+		if mats != null:
+			var m: Variant = mats.find_material(_art_root, "E_Warm")
+			if m is StandardMaterial3D:
+				return (m as StandardMaterial3D).emission_energy_multiplier
+		return 0.0
+	return get_lamp_lens_emission()
+
+
+## Current energy on this avatar's own chest SpotLight3D (hidden light is reported as its stored energy).
+func get_lamp_light_energy() -> float:
+	if _light != null and is_instance_valid(_light):
+		return _light.light_energy
+	return 0.0
+
+
+## Compact lamp diagnostics snapshot for tests / HUD-free debugging.
+func get_lamp_state() -> Dictionary:
+	return {
+		"power": _lamp_power,
+		"on": _flashlight_on and _alive and _lamp_power > 0.0,
+		"light_visible": _compute_light_visible(),
+		"energy": get_lamp_light_energy(),
+		"range": _flashlight_range,
+		"cone_energy": get_lamp_cone_energy(),
+		"lens_emission": get_lamp_lens_emission(),
+		"warm_emission": get_lamp_warm_emission(),
+	}
 
 
 func set_crouched(crouched: bool) -> void:
@@ -879,6 +955,7 @@ func get_lamp_cone(anchor: Node = null) -> Node3D:
 	if _lamp_cone is GeometryInstance3D:
 		(_lamp_cone as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_apply_cone_shape(_lamp_cone, _flashlight_range)
+	_lamp_cone_range_applied = maxf(1.0, _flashlight_range)
 	return _lamp_cone
 
 
@@ -892,28 +969,58 @@ func get_lamp_cone_node() -> Node3D:
 	return _lamp_cone
 
 
-## Shows / hides the chest-lamp beam cone (ArtFx helper when the cone is an ArtFx cone, plus plain
-## node visibility so every path toggles instantly).
+## Shows / hides the chest-lamp beam cone and scales its strength with the lamp power (ArtFx
+## `energy` shader parameter/meta when the cone is an ArtFx cone, fallback albedo alpha otherwise;
+## plus plain node visibility so every path toggles instantly). At power 1.0 the cone is identical
+## to the original full-battery setup; at 0 it is hidden/zero.
 func set_lamp_cone_enabled(enabled: bool, cone: Node3D = null) -> void:
 	var c: Node3D = cone if cone != null else _lamp_cone
 	if c == null or not is_instance_valid(c):
 		return
+	var energy: float = _lamp_power if enabled else 0.0
 	if _cone_is_art:
 		var fx: Script = _art_fx()
 		_fx_call(fx, "set_lamp_cone_enabled", {
 			"cone": c, "node": c, "mesh": c, "lamp_cone": c,
 			"enabled": enabled, "on": enabled, "active": enabled, "visible": enabled, "value": enabled,
-			"energy": 1.0,
+			"energy": energy, "intensity": energy, "power": energy,
 		})
+	else:
+		var mi: MeshInstance3D = c as MeshInstance3D
+		if mi != null and mi.material_override is StandardMaterial3D:
+			var sm: StandardMaterial3D = mi.material_override as StandardMaterial3D
+			sm.albedo_color = Color(LAMP_CONE_COLOR.r, LAMP_CONE_COLOR.g, LAMP_CONE_COLOR.b, LAMP_CONE_ALPHA * energy)
 	c.visible = enabled
 
 
+## Normalized cone brightness 0..1 from the live cone node (ArtFx `art_cone_energy` meta, or the
+## fallback additive material's alpha relative to LAMP_CONE_ALPHA).
+func _cone_brightness(cone: Node3D) -> float:
+	if cone == null or not is_instance_valid(cone):
+		return 0.0
+	if _cone_is_art or bool(cone.get_meta("art_lamp_cone", false)):
+		return clampf(float(cone.get_meta("art_cone_energy", 0.0)), 0.0, 4.0)
+	var mi: MeshInstance3D = cone as MeshInstance3D
+	if mi != null and mi.material_override is StandardMaterial3D:
+		return clampf((mi.material_override as StandardMaterial3D).albedo_color.a / maxf(0.0001, LAMP_CONE_ALPHA), 0.0, 1.0)
+	return 0.0
+
+
 ## Retunes the cone length / angle to the current lamp range (upgrades change the beam length).
+## Skipped when the avatar's own cone was already built/scaled for `range_m` (only visibility /
+## brightness need updating then - avoids rebuilding the ArtFx mesh on every state/battery tick).
 func update_lamp_cone_range(range_m: float, cone: Node3D = null) -> void:
 	var c: Node3D = cone if cone != null else _lamp_cone
 	if c == null or not is_instance_valid(c):
 		return
-	_apply_cone_shape(c, range_m)
+	if not is_finite(range_m):
+		return
+	var r: float = maxf(1.0, range_m)
+	if c == _lamp_cone and is_equal_approx(r, _lamp_cone_range_applied):
+		return
+	_apply_cone_shape(c, r)
+	if c == _lamp_cone:
+		_lamp_cone_range_applied = r
 
 
 ## Aims the avatar's own chest lamp (and its cone, a child of `_light`) from a look pitch clamped
@@ -2109,31 +2216,46 @@ func _apply_head_pitch() -> void:
 		_head_pivot.rotation.x = a
 
 
+func _lamp_albedo(on: bool, off_col: Color, on_col: Color) -> Color:
+	if not on:
+		return off_col
+	if _lamp_power >= 0.9995:
+		return on_col
+	return off_col.lerp(on_col, _lamp_power)
+
+
+## Applies the flashlight state AND the battery lamp power: own SpotLight3D energy =
+## LIGHT_ENERGY * power, additive cone strength = power, lamp lens / warm emitter / FP glow dome
+## emissive = full energy * power (dark at 0). At power 1.0 every value matches the original
+## full-battery tuning exactly.
 func _apply_flashlight() -> void:
+	var lit: bool = _flashlight_on and _alive and _lamp_power > 0.0
 	if _light != null:
 		_light.spot_range = _flashlight_range
+		_light.light_energy = (LIGHT_ENERGY * _lamp_power) if lit else 0.0
 		_light.visible = _compute_light_visible()
-	_apply_lamp_cone()   # additive beam cone follows lamp on/off + range (remote / Mimic avatars)
+	_apply_lamp_cone()   # additive beam cone follows lamp on/off + range + power (remote / Mimic avatars)
 	if _art_root != null:
-		# GLB operator: brighten the chest-lamp lens + warm emitter dot when on, dead when off.
+		# GLB operator: brighten the chest-lamp lens + warm emitter dot when on (scaled by battery
+		# power), dead when off / empty.
 		var mats: Script = _art_mats()
 		if mats != null:
-			var energy: float = ART_LENS_ON_ENERGY if _flashlight_on else 0.0
+			var energy: float = (ART_LENS_ON_ENERGY * _lamp_power) if lit else 0.0
 			mats.restyle(_art_root, "LampLens", ART_LENS_COLOR, energy, "emission")
-			var warm_energy: float = ART_WARM_EMITTER_ON_ENERGY if _flashlight_on else 0.0
+			var warm_energy: float = (ART_WARM_EMITTER_ON_ENERGY * _lamp_power) if lit else 0.0
 			mats.restyle(_art_root, "E_Warm", ART_WARM_EMITTER_COLOR, warm_energy, "emission")
 		if _fp_lens_glow_mat != null:
 			# FP-only lens dome: dark glass off, warm amber emissive lens on (tempered so it glows
-			# amber instead of blowing out to white).
-			_fp_lens_glow_mat.albedo_color = FP_LENS_GLOW_ON_ALBEDO if _flashlight_on else FP_LENS_GLOW_OFF_ALBEDO
+			# amber instead of blowing out to white; dims with battery power).
+			_fp_lens_glow_mat.albedo_color = _lamp_albedo(lit, FP_LENS_GLOW_OFF_ALBEDO, FP_LENS_GLOW_ON_ALBEDO)
 			_fp_lens_glow_mat.emission = FP_LENS_GLOW_COLOR
-			_fp_lens_glow_mat.emission_energy_multiplier = FP_LENS_GLOW_ON_ENERGY if _flashlight_on else 0.0
+			_fp_lens_glow_mat.emission_energy_multiplier = (FP_LENS_GLOW_ON_ENERGY * _lamp_power) if lit else 0.0
 		return
 	if _lens_mat != null:
 		_lens_mat.emission_enabled = true
 		_lens_mat.emission = Color(1.0, 0.93, 0.74)
-		_lens_mat.emission_energy_multiplier = 3.2 if _flashlight_on else 0.0
-		_lens_mat.albedo_color = Color(1.0, 0.93, 0.72) if _flashlight_on else Color(0.26, 0.24, 0.19)
+		_lens_mat.emission_energy_multiplier = (3.2 * _lamp_power) if lit else 0.0
+		_lens_mat.albedo_color = _lamp_albedo(lit, Color(0.26, 0.24, 0.19), Color(1.0, 0.93, 0.72))
 
 
 func _apply_radio() -> void:
@@ -2176,6 +2298,8 @@ func _compute_light_visible() -> bool:
 	if _external_flashlight:
 		return false
 	if not _flashlight_on or not _alive or _first_person or _fp_body_view:
+		return false
+	if _lamp_power <= 0.0:
 		return false
 	return true
 

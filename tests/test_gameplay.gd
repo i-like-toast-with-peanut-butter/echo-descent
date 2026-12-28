@@ -164,8 +164,10 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_player_avatar()
 	await _test_locomotion_animation()
 	await _test_gameplay_audio()
+	await _test_chest_lamp_battery_dim()
 	await _test_coop_console()
 	await _test_interact_ray()
+	await _test_coop_console_solid()
 	await _test_world_item()
 	await _test_world_item_ground_rest()
 	await _test_player_controller_local()
@@ -1953,6 +1955,10 @@ func _test_player_controller_local() -> void:
 	# Let the keycard 'present' animation finish so the F checks below only see F's own effect.
 	await get_tree().create_timer(0.40).timeout
 	await get_tree().process_frame
+	# Top the battery up for the full-battery lens / glow assertions below (battery was restored at
+	# 40% above; the battery-fade checks live in _test_chest_lamp_battery_dim).
+	p.flashlight_battery = p.max_battery
+	p._apply_local_light()
 	Input.action_press("flashlight")
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -2126,7 +2132,10 @@ func _test_player_controller_remote() -> void:
 	_check("proxy avatar light is at the chest lamp lens (flush chest lamp on the robot model)", r_light.get_parent() == r.avatar.get_body_node() and r.avatar.get_lamp_source() == "operator_chest_lamp" and r_light.position.distance_to(Vector3(0.0, 1.37, -0.225)) < 0.01, "%s @ %s" % [r.avatar.get_lamp_source(), str(r_light.position)])
 	# Expansion M1: remote/Mimic avatars aim their own chest light (and its beam cone) from the synced
 	# look pitch, so the light pitches up by 0.15 rad here while keeping the tuning intact.
-	_check("proxy avatar chest light pitches with the synced look pitch (0.15 rad) + focused-beam tuning intact (energy 4.0-4.2, angle 21-23, spot attenuation 1.0-1.1, angle attenuation 1.1-1.3)", absf(r_light.rotation.x - 0.15) < 0.001 and absf(r_light.rotation.y) < 0.001 and absf(r_light.rotation.z) < 0.001 and r_light.light_energy >= 4.0 and r_light.light_energy <= 4.2 and r_light.spot_angle >= 21.0 and r_light.spot_angle <= 23.0 and r_light.spot_attenuation >= 1.0 and r_light.spot_attenuation <= 1.1 and r_light.spot_angle_attenuation >= 1.1 and r_light.spot_angle_attenuation <= 1.3, "rot=%s" % str(r_light.rotation))
+	# At 50% battery the synced lamp energy is scaled by the battery power curve
+	# (4.1 * 0.5^0.85 = 2.276) while the focused-beam tuning stays intact.
+	var r_exp_energy: float = PlayerController.SPOT_ENERGY * PlayerController.lamp_power_for_ratio(0.5)
+	_check("proxy avatar chest light pitches with the synced look pitch (0.15 rad) + focused-beam tuning intact (energy scaled by the 50% battery power, angle 21-23, spot attenuation 1.0-1.1, angle attenuation 1.1-1.3)", absf(r_light.rotation.x - 0.15) < 0.001 and absf(r_light.rotation.y) < 0.001 and absf(r_light.rotation.z) < 0.001 and absf(r_light.light_energy - r_exp_energy) < 0.01 and r_light.spot_angle >= 21.0 and r_light.spot_angle <= 23.0 and r_light.spot_attenuation >= 1.0 and r_light.spot_attenuation <= 1.1 and r_light.spot_angle_attenuation >= 1.1 and r_light.spot_angle_attenuation <= 1.3, "rot=%s energy=%.3f want=%.3f" % [str(r_light.rotation), r_light.light_energy, r_exp_energy])
 	# Remote proxies / Mimic copies keep the normal full-body look: no FP torso trim, lamp at its
 	# rest position, no FP lens glow dome, and the player's suit colour (not the FP palette).
 	if r.avatar.is_using_art_model():
@@ -2922,7 +2931,9 @@ func _test_scene_transition_fp_restore() -> void:
 	await get_tree().process_frame
 	Input.action_release("flashlight")
 	await get_tree().process_frame
-	_check("transition: F turns the chest light on at the lens, aimed with the camera, FP glow dome lit (1.15)", b.flashlight_on and b.flashlight.visible and b.flashlight.position.distance_to(b.avatar.get_current_lamp_position()) < 0.02 and b.avatar._fp_lens_glow_mat != null and absf(b.avatar._fp_lens_glow_mat.emission_energy_multiplier - 1.15) < 0.01, "light=%s lens=%s" % [str(b.flashlight.position), str(b.avatar.get_current_lamp_position())])
+	var b_dome_power: float = PlayerController.lamp_power_for_ratio(b.get_battery_ratio())
+	var b_dome_exp: float = PlayerAvatar.FP_LENS_GLOW_ON_ENERGY * b_dome_power
+	_check("transition: F turns the chest light on at the lens, aimed with the camera, FP glow dome lit scaled by the 55%% battery power (%.3f -> %.3f)" % [b_dome_power, b_dome_exp], b.flashlight_on and b.flashlight.visible and b.flashlight.position.distance_to(b.avatar.get_current_lamp_position()) < 0.02 and b.avatar._fp_lens_glow_mat != null and absf(b.avatar._fp_lens_glow_mat.emission_energy_multiplier - b_dome_exp) < 0.01 and b.avatar._fp_lens_glow_mat.emission_energy_multiplier > 0.5, "light=%s lens=%s want=%.3f" % [str(b.flashlight.position), str(b.avatar.get_current_lamp_position()), b_dome_exp])
 	# --- Revive-in-place (airlock revive on an existing node): dead -> apply_restore_state ---
 	b._apply_damage_local(999.0, "Transition Test")
 	await get_tree().process_frame
@@ -3655,9 +3666,9 @@ func _test_expansion_m1_chest_lamp() -> void:
 	_check("M1 local cone range follows the light range (14 m default)", absf(_cone_range_m(cone) - p.get_light_range()) < 0.01 and absf(p.get_light_range() - 14.0) < 0.001, "cone=%.2f range=%.2f" % [_cone_range_m(cone), p.get_light_range()])
 	# --- Focused corridor beam tuning (dark-corridor lighting pass): tight 22 deg line, hotter core ---
 	_check("M1 focused beam constants: SPOT_ANGLE 22 deg (was 28), energy 4.0-4.2 (was 3.2), spot attenuation 1.0-1.1, angle attenuation 1.1-1.3, base range 14 m, warm colour, drain 0.5%/s", is_equal_approx(PlayerController.SPOT_ANGLE, 22.0) and is_equal_approx(PlayerController.SPOT_ENERGY, 4.1) and PlayerController.SPOT_ATTENUATION >= 1.0 and PlayerController.SPOT_ATTENUATION <= 1.1 and PlayerController.SPOT_ANGLE_ATTENUATION >= 1.1 and PlayerController.SPOT_ANGLE_ATTENUATION <= 1.3 and is_equal_approx(PlayerController.FLASHLIGHT_BASE_RANGE, 14.0) and PlayerController.SPOT_COLOR.r > 0.95 and PlayerController.SPOT_COLOR.g >= 0.8 and PlayerController.SPOT_COLOR.b <= 0.8 and is_equal_approx(PlayerController.BATTERY_DRAIN_PER_SEC, 0.5), "angle=%.1f energy=%.2f att=%.2f angle_att=%.2f" % [PlayerController.SPOT_ANGLE, PlayerController.SPOT_ENERGY, PlayerController.SPOT_ATTENUATION, PlayerController.SPOT_ANGLE_ATTENUATION])
-	_check("M1 local chest light uses the focused tuning (angle 22, energy 4.1, spot attenuation 1.05, angle attenuation 1.2, warm colour, range 14, no shadows)", is_equal_approx(p.flashlight.spot_angle, 22.0) and is_equal_approx(p.flashlight.light_energy, 4.1) and p.flashlight.spot_attenuation >= 1.0 and p.flashlight.spot_attenuation <= 1.1 and p.flashlight.spot_angle_attenuation >= 1.1 and p.flashlight.spot_angle_attenuation <= 1.3 and is_equal_approx(p.flashlight.spot_range, 14.0) and _col_close(p.flashlight.light_color, Color(1.0, 0.88, 0.70, 1.0), 0.01) and not p.flashlight.shadow_enabled, "angle=%.1f energy=%.2f att=%.2f angle_att=%.2f" % [p.flashlight.spot_angle, p.flashlight.light_energy, p.flashlight.spot_attenuation, p.flashlight.spot_angle_attenuation])
+	_check("M1 local chest light uses the focused tuning (angle 22, energy ~4.1 at full battery, spot attenuation 1.05, angle attenuation 1.2, warm colour, range 14, no shadows)", is_equal_approx(p.flashlight.spot_angle, 22.0) and absf(p.flashlight.light_energy - 4.1) < 0.1 and p.flashlight.spot_attenuation >= 1.0 and p.flashlight.spot_attenuation <= 1.1 and p.flashlight.spot_angle_attenuation >= 1.1 and p.flashlight.spot_angle_attenuation <= 1.3 and is_equal_approx(p.flashlight.spot_range, 14.0) and _col_close(p.flashlight.light_color, Color(1.0, 0.88, 0.70, 1.0), 0.01) and not p.flashlight.shadow_enabled, "angle=%.1f energy=%.2f att=%.2f angle_att=%.2f" % [p.flashlight.spot_angle, p.flashlight.light_energy, p.flashlight.spot_attenuation, p.flashlight.spot_angle_attenuation])
 	var av_light: SpotLight3D = p.avatar.get_flashlight_node()
-	_check("M1 remote/Mimic parity: avatar's own chest light matches the focused local tuning (angle 22, energy 4.1, atten 1.05 / 1.2, warm) and LAMP_CONE_ANGLE_DEG == spot angle", is_equal_approx(PlayerAvatar.LIGHT_ANGLE, 22.0) and is_equal_approx(PlayerAvatar.LIGHT_ANGLE, p.flashlight.spot_angle) and is_equal_approx(PlayerAvatar.LIGHT_ENERGY, p.flashlight.light_energy) and is_equal_approx(PlayerAvatar.LIGHT_ATTENUATION, p.flashlight.spot_attenuation) and is_equal_approx(PlayerAvatar.LIGHT_ANGLE_ATTENUATION, p.flashlight.spot_angle_attenuation) and is_equal_approx(PlayerAvatar.LAMP_CONE_ANGLE_DEG, p.flashlight.spot_angle) and is_equal_approx(av_light.spot_angle, 22.0) and is_equal_approx(av_light.light_energy, 4.1) and _col_close(av_light.light_color, Color(1.0, 0.88, 0.70, 1.0), 0.01), "avatar angle=%.1f energy=%.2f cone_angle=%.1f" % [av_light.spot_angle, av_light.light_energy, PlayerAvatar.LAMP_CONE_ANGLE_DEG])
+	_check("M1 remote/Mimic parity: avatar's own chest light matches the focused local tuning (angle 22, energy 4.1, atten 1.05 / 1.2, warm) and LAMP_CONE_ANGLE_DEG == spot angle", is_equal_approx(PlayerAvatar.LIGHT_ANGLE, 22.0) and is_equal_approx(PlayerAvatar.LIGHT_ANGLE, p.flashlight.spot_angle) and is_equal_approx(PlayerAvatar.LIGHT_ENERGY, PlayerController.SPOT_ENERGY) and is_equal_approx(PlayerAvatar.LIGHT_ATTENUATION, p.flashlight.spot_attenuation) and is_equal_approx(PlayerAvatar.LIGHT_ANGLE_ATTENUATION, p.flashlight.spot_angle_attenuation) and is_equal_approx(PlayerAvatar.LAMP_CONE_ANGLE_DEG, p.flashlight.spot_angle) and is_equal_approx(av_light.spot_angle, 22.0) and absf(av_light.light_energy - 4.1) < 0.1 and _col_close(av_light.light_color, Color(1.0, 0.88, 0.70, 1.0), 0.01), "avatar angle=%.1f energy=%.2f cone_angle=%.1f" % [av_light.spot_angle, av_light.light_energy, PlayerAvatar.LAMP_CONE_ANGLE_DEG])
 	# Beam <-> cone alignment: the additive cone follows the same 22 deg beam and stays just inside
 	# the SpotLight3D's edge (ArtFx radius = tan(angle/2) * length * 0.85; fallback = exact 11 deg).
 	if using_art:
@@ -3681,11 +3692,11 @@ func _test_expansion_m1_chest_lamp() -> void:
 		if using_art:
 			var up_len: float = float(p._local_lamp_cone.get_meta("art_cone_length", 0.0))
 			var up_rad: float = float(p._local_lamp_cone.get_meta("art_cone_radius", 0.0))
-			_check("M1 upgrade retune keeps the focused beam (ArtFx): range 18.2 -> cone length 18.2*0.65 = 11.83 m, cone angle still 22 deg, radius grows proportionally, spot angle 22 / energy 4.1 unchanged", is_equal_approx(float(p._local_lamp_cone.get_meta("art_cone_angle_deg", 0.0)), 22.0) and absf(up_len - clampf(18.2 * 0.65, 0.4, 24.0)) < 0.02 and absf(up_rad - maxf(0.06, tan(deg_to_rad(11.0)) * up_len * 0.85)) < 0.01 and is_equal_approx(p.flashlight.spot_angle, 22.0) and is_equal_approx(p.flashlight.light_energy, 4.1), "len=%.2f rad=%.3f" % [up_len, up_rad])
+			_check("M1 upgrade retune keeps the focused beam (ArtFx): range 18.2 -> cone length 18.2*0.65 = 11.83 m, cone angle still 22 deg, radius grows proportionally, spot angle 22 / energy ~4.1 unchanged", is_equal_approx(float(p._local_lamp_cone.get_meta("art_cone_angle_deg", 0.0)), 22.0) and absf(up_len - clampf(18.2 * 0.65, 0.4, 24.0)) < 0.02 and absf(up_rad - maxf(0.06, tan(deg_to_rad(11.0)) * up_len * 0.85)) < 0.01 and is_equal_approx(p.flashlight.spot_angle, 22.0) and absf(p.flashlight.light_energy - 4.1) < 0.1, "len=%.2f rad=%.3f" % [up_len, up_rad])
 		else:
 			var fb_up_len: float = p._local_lamp_cone.scale.z
 			var fb_up_rad: float = p._local_lamp_cone.scale.x
-			_check("M1 upgrade retune keeps the focused beam (fallback): range 18.2 -> cone length 18.2 m, radius 18.2*tan(11 deg), spot angle 22 / energy 4.1 unchanged", absf(fb_up_len - 18.2) < 0.02 and absf(fb_up_rad - 18.2 * tan(deg_to_rad(11.0))) < 0.01 and is_equal_approx(p.flashlight.spot_angle, 22.0) and is_equal_approx(p.flashlight.light_energy, 4.1), "len=%.2f rad=%.3f" % [fb_up_len, fb_up_rad])
+			_check("M1 upgrade retune keeps the focused beam (fallback): range 18.2 -> cone length 18.2 m, radius 18.2*tan(11 deg), spot angle 22 / energy ~4.1 unchanged", absf(fb_up_len - 18.2) < 0.02 and absf(fb_up_rad - 18.2 * tan(deg_to_rad(11.0))) < 0.01 and is_equal_approx(p.flashlight.spot_angle, 22.0) and absf(p.flashlight.light_energy - 4.1) < 0.1, "len=%.2f rad=%.3f" % [fb_up_len, fb_up_rad])
 		gs.set("run_upgrades", saved_run)
 		gs.emit_signal("run_upgrades_changed", saved_run.duplicate(true))
 		await get_tree().process_frame
@@ -5041,6 +5052,426 @@ func _test_gameplay_audio() -> void:
 
 	_check("every cue played during the audio tests resolved to a real sound id (no missed ids)", (helper.get_missed() as Array).is_empty(), str(helper.get_missed()))
 	p.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
+# Chest-lamp battery dimming (M6.5 HUD declutter companion): the lamp's visual output fades
+# smoothly and monotonically with the battery ratio on the local player and on remote/Mimic
+# PlayerAvatars (light energy, additive beam cone strength, lens/emitter emissive).
+# ===========================================================================
+
+func _test_chest_lamp_battery_dim() -> void:
+	_section("Chest lamp battery dimming: local light / cone / lens fade + remote & Mimic avatar parity")
+	# --- 1) Deterministic power curve ---
+	_check("lamp power curve endpoints/clamps: 1.0 -> 1.0 (full tuning unchanged), 0.0 -> 0.0, >1 clamps to 1, <0 clamps to 0, NaN -> 0", is_equal_approx(PlayerController.lamp_power_for_ratio(1.0), 1.0) and is_equal_approx(PlayerController.lamp_power_for_ratio(0.0), 0.0) and is_equal_approx(PlayerController.lamp_power_for_ratio(1.5), 1.0) and is_equal_approx(PlayerController.lamp_power_for_ratio(-0.3), 0.0) and is_equal_approx(PlayerController.lamp_power_for_ratio(NAN), 0.0) and is_equal_approx(PlayerController.LAMP_POWER_EXPONENT, 0.85))
+	var ratios_curve: Array = [1.0, 0.9, 0.75, 0.5, 0.3, 0.25, 0.1, 0.05, 0.01, 0.0]
+	var prev_power: float = 2.0
+	var strictly_down := true
+	var curve_formula_ok := true
+	for r in ratios_curve:
+		var pw: float = PlayerController.lamp_power_for_ratio(float(r))
+		if pw >= prev_power:
+			strictly_down = false
+		var expected_pw: float = 0.0 if float(r) <= 0.0 else pow(clampf(float(r), 0.0, 1.0), PlayerController.LAMP_POWER_EXPONENT)
+		if absf(pw - expected_pw) > 1e-6:
+			curve_formula_ok = false
+		prev_power = pw
+	var p75: float = PlayerController.lamp_power_for_ratio(0.75)
+	var p50: float = PlayerController.lamp_power_for_ratio(0.5)
+	var p25: float = PlayerController.lamp_power_for_ratio(0.25)
+	var p10: float = PlayerController.lamp_power_for_ratio(0.1)
+	var p05: float = PlayerController.lamp_power_for_ratio(0.05)
+	_check("lamp power curve strictly decreasing and smooth: 0.75/0.5/0.25/0.1/0.05 -> ~0.783/0.555/0.308/0.141/0.078 (0.5 clearly dimmer, 0.1 very dim but nonzero)", strictly_down and curve_formula_ok and p75 > 0.75 and p75 < 0.82 and p50 > 0.45 and p50 < 0.65 and p25 > 0.25 and p25 < 0.36 and p10 > 0.05 and p10 < 0.2 and p05 > 0.02 and p05 < 0.12, "0.75=%.4f 0.5=%.4f 0.25=%.4f 0.1=%.4f 0.05=%.4f" % [p75, p50, p25, p10, p05])
+
+	# --- 2) Local player: light energy, beam cone and lens emissive dim; full battery unchanged ---
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	p.flashlight_battery = p.max_battery
+	p.flashlight_on = false
+	p._apply_local_light()
+	p._toggle_flashlight()
+	var p_art: bool = p.avatar.is_using_art_model()
+	var p_cone_art: bool = p.avatar.is_using_art_lamp_cone()
+	var p_cone: Node3D = p._local_lamp_cone
+	var st_full: Dictionary = p.get_lamp_visual_state()
+	var p_lens_full: float = 1.15 if p_art else 3.2
+	var p_warm_full: float = 1.1 if p_art else p_lens_full
+	_check("local lamp at 100% battery: power 1.0, light energy 4.1 (SPOT_ENERGY), cone strength 1.0, FP lens dome 1.15, warm emitter 1.1, avatar lamp energy 4.1, range/angle unchanged (14 m / 22 deg)", is_equal_approx(float(st_full["ratio"]), 1.0) and is_equal_approx(float(st_full["power"]), 1.0) and bool(st_full["on"]) and is_equal_approx(float(st_full["energy"]), 4.1) and is_equal_approx(float(st_full["cone_alpha"]), 1.0) and absf(float(st_full["lens_emission"]) - p_lens_full) < 0.01 and absf(float(st_full["warm_emission"]) - p_warm_full) < 0.02 and is_equal_approx(float(st_full["lamp_energy"]), 4.1) and is_equal_approx(float(st_full["range"]), p.get_light_range()) and is_equal_approx(p.flashlight.spot_angle, 22.0), str(st_full))
+	if p_art:
+		var am_dim: Script = load("res://scripts/art/material_library.gd")
+		var lens_dim: Variant = am_dim.find_material(p.avatar.get_art_root(), "LampLens")
+		var warm_dim: Variant = am_dim.find_material(p.avatar.get_art_root(), "E_Warm")
+		_check("local lamp at 100% battery: ArtFx chest lens 1.8 + E_Warm 1.1 (full-battery values identical to before)", lens_dim is StandardMaterial3D and absf((lens_dim as StandardMaterial3D).emission_energy_multiplier - 1.8) < 0.05 and warm_dim is StandardMaterial3D and absf((warm_dim as StandardMaterial3D).emission_energy_multiplier - 1.1) < 0.05)
+	if p_cone_art:
+		var cone_shader: ShaderMaterial = (p_cone as MeshInstance3D).material_override as ShaderMaterial
+		_check("local lamp at 100% battery: ArtFx cone energy shader param 1.0 + art_cone_energy meta 1.0", cone_shader != null and is_equal_approx(float(cone_shader.get_shader_parameter("energy")), 1.0) and is_equal_approx(float(p_cone.get_meta("art_cone_energy", 0.0)), 1.0))
+	else:
+		var fb_mat0: StandardMaterial3D = (p_cone as MeshInstance3D).material_override as StandardMaterial3D
+		_check("local lamp at 100% battery: fallback cone alpha 0.10 (unchanged)", fb_mat0 != null and absf(fb_mat0.albedo_color.a - PlayerAvatar.LAMP_CONE_ALPHA) < 0.002)
+
+	var dim_ratios: Array = [0.75, 0.5, 0.25, 0.1, 0.05]
+	var prev_energy: float = float(st_full["energy"])
+	var prev_cone: float = float(st_full["cone_alpha"])
+	var prev_lens: float = float(st_full["lens_emission"])
+	var monotonic_ok := true
+	var curve_match_ok := true
+	var cone_shader_ok := true
+	var lens_art_ok := true
+	var last_state: Dictionary = st_full
+	for r in dim_ratios:
+		p.flashlight_battery = p.max_battery * float(r)
+		p._apply_local_light()
+		var st: Dictionary = p.get_lamp_visual_state()
+		last_state = st
+		var pw: float = PlayerController.lamp_power_for_ratio(float(r))
+		var exp_energy: float = PlayerController.SPOT_ENERGY * pw
+		var exp_lens_fp: float = p_lens_full * pw
+		var exp_warm: float = p_warm_full * pw
+		if absf(float(st["power"]) - pw) > 1e-5 or absf(float(st["energy"]) - exp_energy) > 0.005 or absf(float(st["cone_alpha"]) - pw) > 0.005 or absf(float(st["lens_emission"]) - exp_lens_fp) > 0.005 or absf(float(st["warm_emission"]) - exp_warm) > 0.005 or absf(float(st["lamp_energy"]) - exp_energy) > 0.005:
+			curve_match_ok = false
+		if float(st["energy"]) >= prev_energy or float(st["cone_alpha"]) >= prev_cone or float(st["lens_emission"]) >= prev_lens:
+			monotonic_ok = false
+		if not bool(st["on"]) or not p.flashlight.visible or not is_equal_approx(float(st["range"]), p.get_light_range()) or not is_equal_approx(p.flashlight.spot_angle, 22.0) or float(st["energy"]) <= 0.0:
+			curve_match_ok = false
+		if p_cone_art:
+			var cs: ShaderMaterial = (p_cone as MeshInstance3D).material_override as ShaderMaterial
+			if cs == null or absf(float(cs.get_shader_parameter("energy")) - pw) > 0.01 or absf(float(p_cone.get_meta("art_cone_energy", 0.0)) - pw) > 0.01 or not p_cone.visible:
+				cone_shader_ok = false
+		else:
+			var fbm: StandardMaterial3D = (p_cone as MeshInstance3D).material_override as StandardMaterial3D
+			if fbm == null or absf(fbm.albedo_color.a - PlayerAvatar.LAMP_CONE_ALPHA * pw) > 0.002 or not p_cone.visible:
+				cone_shader_ok = false
+		if p_art:
+			var am_d: Script = load("res://scripts/art/material_library.gd")
+			var m_l: Variant = am_d.find_material(p.avatar.get_art_root(), "LampLens")
+			var m_w: Variant = am_d.find_material(p.avatar.get_art_root(), "E_Warm")
+			if not (m_l is StandardMaterial3D and absf((m_l as StandardMaterial3D).emission_energy_multiplier - 1.8 * pw) < 0.01) or not (m_w is StandardMaterial3D and absf((m_w as StandardMaterial3D).emission_energy_multiplier - 1.1 * pw) < 0.01):
+				lens_art_ok = false
+		prev_energy = float(st["energy"])
+		prev_cone = float(st["cone_alpha"])
+		prev_lens = float(st["lens_emission"])
+	_check("local lamp dims strictly monotonically with battery (0.75/0.5/0.25/0.1/0.05): light energy = 4.1*power, cone strength = power, lens emissive = 1.15*power (FP dome) / 1.8*power (ArtFx lens) / warm = 1.1*power, avatar lamp energy = 4.1*power, range/angle unchanged", curve_match_ok and monotonic_ok and lens_art_ok and float(last_state["energy"]) > 0.0, "last: e=%.3f cone=%.3f lens=%.3f" % [float(last_state["energy"]), float(last_state["cone_alpha"]), float(last_state["lens_emission"])])
+	_check("local beam cone strength follows the curve: ArtFx shader energy / art_cone_energy meta = power (fallback alpha = 0.10*power), still visible at 5%", cone_shader_ok and p_cone.visible, str(last_state))
+
+	# --- 3) Continuous drain: _update_flashlight_battery dims the lamp each tick, auto-off at 0 ---
+	p.flashlight_battery = p.max_battery
+	p.flashlight_on = false
+	p._apply_local_light()
+	p._toggle_flashlight()
+	var e_before: float = p.flashlight.light_energy
+	p._update_flashlight_battery(10.0)   # -5% -> 95%
+	var e_95: float = p.get_lamp_visual_state()["energy"]
+	var exp_95: float = PlayerController.SPOT_ENERGY * PlayerController.lamp_power_for_ratio(0.95)
+	_check("drain tick dims continuously: 10 s drain (95% battery) lowers the light energy to 4.1*0.95^0.85 with no explicit re-apply call", absf(p.flashlight_battery - 95.0) < 0.01 and absf(float(e_95) - exp_95) < 0.005 and float(e_95) < e_before - 0.1, "before=%.3f after=%.3f want=%.3f" % [e_before, float(e_95), exp_95])
+	var drain_energy_ok := true
+	var drain_prev: float = float(e_95)
+	var mid_energy: float = -1.0
+	for i in 9:   # 9 x 5% -> battery 50%
+		p._update_flashlight_battery(10.0)
+		var de: float = float(p.get_lamp_visual_state()["energy"])
+		var dpw: float = PlayerController.lamp_power_for_ratio(p.get_battery_ratio())
+		if de > drain_prev + 1e-5 or absf(de - PlayerController.SPOT_ENERGY * dpw) > 0.01:
+			drain_energy_ok = false
+		drain_prev = de
+	mid_energy = float(p.get_lamp_visual_state()["energy"])
+	_check("continuous drain 95% -> 50%: light energy decreases monotonically and tracks the curve each tick (50% -> 2.276)", drain_energy_ok and absf(p.flashlight_battery - 50.0) < 0.01 and absf(mid_energy - PlayerController.SPOT_ENERGY * PlayerController.lamp_power_for_ratio(0.5)) < 0.02, "mid=%.3f bat=%.2f" % [mid_energy, p.flashlight_battery])
+	# F OFF at 50% battery: dark/hidden; F ON again: back to the 50% power level.
+	p._toggle_flashlight()
+	var st_off_mid: Dictionary = p.get_lamp_visual_state()
+	_check("F OFF at 50% battery: light hidden/energy 0, cone hidden (strength 0), lens/warm dark, power still reports the 50% curve", not p.flashlight_on and not bool(st_off_mid["on"]) and not p.flashlight.visible and is_equal_approx(float(st_off_mid["energy"]), 0.0) and is_equal_approx(float(st_off_mid["cone_alpha"]), 0.0) and is_equal_approx(float(st_off_mid["lens_emission"]), 0.0) and is_equal_approx(float(st_off_mid["warm_emission"]), 0.0) and absf(float(st_off_mid["power"]) - PlayerController.lamp_power_for_ratio(0.5)) < 1e-5 and not p_cone.visible, str(st_off_mid))
+	p._toggle_flashlight()
+	var st_on_mid: Dictionary = p.get_lamp_visual_state()
+	_check("F ON again at 50% battery: light + cone + lens return at the 50% power level (not full 4.1)", p.flashlight_on and p.flashlight.visible and p_cone.visible and absf(float(st_on_mid["energy"]) - PlayerController.SPOT_ENERGY * PlayerController.lamp_power_for_ratio(0.5)) < 0.02 and absf(float(st_on_mid["cone_alpha"]) - PlayerController.lamp_power_for_ratio(0.5)) < 0.01, str(st_on_mid))
+	# Drain to 0: auto-off, no light / cone / lens emission left.
+	for i in 10:   # 10 x 5% -> 0%
+		p._update_flashlight_battery(10.0)
+	var st_zero: Dictionary = p.get_lamp_visual_state()
+	_check("battery drains to 0%: lamp auto-offs and ends with no light (energy 0, hidden light, cone hidden/0, lens/warm 0, lamp energy 0)", p.alive and not p.flashlight_on and not bool(st_zero["on"]) and is_equal_approx(p.flashlight_battery, 0.0) and is_equal_approx(float(st_zero["ratio"]), 0.0) and is_equal_approx(float(st_zero["power"]), 0.0) and not p.flashlight.visible and is_equal_approx(float(st_zero["energy"]), 0.0) and not p_cone.visible and is_equal_approx(float(st_zero["cone_alpha"]), 0.0) and is_equal_approx(float(st_zero["lens_emission"]), 0.0) and is_equal_approx(float(st_zero["warm_emission"]), 0.0) and is_equal_approx(float(st_zero["lamp_energy"]), 0.0) and not p.is_flashlight_active(), str(st_zero))
+	# Battery Pack restore immediately brightens to the new ratio's power.
+	p.inventory.add_item("battery_pack", 1)
+	var bp_slot: int = p.inventory.first_slot_of("battery_pack")
+	p.selected_slot = bp_slot
+	p.flashlight_battery = 30.0
+	p.flashlight_on = true
+	p._apply_local_light()
+	var dim_30: Dictionary = p.get_lamp_visual_state()
+	p.use_selected_item()   # +60% -> 90%
+	var bright_90: Dictionary = p.get_lamp_visual_state()
+	var exp_90: float = PlayerController.SPOT_ENERGY * PlayerController.lamp_power_for_ratio(0.9)
+	_check("Battery Pack restore at 30% -> 90% immediately brightens the light/cone/lens to the new ratio's power (no toggle needed)", is_equal_approx(p.flashlight_battery, 90.0) and p.flashlight_on and float(dim_30["energy"]) < 1.6 and absf(float(bright_90["energy"]) - exp_90) < 0.02 and absf(float(dim_30["cone_alpha"]) - PlayerController.lamp_power_for_ratio(0.3)) < 0.01 and absf(float(bright_90["cone_alpha"]) - PlayerController.lamp_power_for_ratio(0.9)) < 0.01 and float(bright_90["energy"]) > float(dim_30["energy"]) + 2.0, "30%%=%.3f 90%%=%.3f want=%.3f" % [float(dim_30["energy"]), float(bright_90["energy"]), exp_90])
+	# Back to 100%: full-battery values restored exactly.
+	p.flashlight_battery = p.max_battery
+	p._apply_local_light()
+	var st_back: Dictionary = p.get_lamp_visual_state()
+	_check("recharging to 100% restores the full lamp output exactly (energy 4.1, cone 1.0, lens full, warm full, lamp energy 4.1)", is_equal_approx(float(st_back["power"]), 1.0) and is_equal_approx(float(st_back["energy"]), 4.1) and is_equal_approx(float(st_back["cone_alpha"]), 1.0) and absf(float(st_back["lens_emission"]) - p_lens_full) < 0.01 and absf(float(st_back["warm_emission"]) - p_warm_full) < 0.02 and is_equal_approx(float(st_back["lamp_energy"]), 4.1) and is_equal_approx(p.flashlight.light_energy, 4.1), str(st_back))
+	p.queue_free()
+	await get_tree().process_frame
+
+	# --- 4) PlayerAvatar API: set_lamp_power clamps, set_flashlight applies current power ---
+	var av := PlayerAvatar.new()
+	av.configure({"name": "Dim Unit", "suit_color": Color(0.4, 0.5, 0.6), "visor": "standard", "alive": true})
+	host_add(av)
+	await get_tree().process_frame
+	av.set_flashlight(true, 14.0)
+	var a_light: SpotLight3D = av.get_flashlight_node()
+	var a_cone: Node3D = av.get_lamp_cone_node()
+	var a_art: bool = av.is_using_art_model()
+	var a_lens_full: float = 1.8 if a_art else 3.2
+	var a_warm_full: float = 1.1 if a_art else a_lens_full
+	_check("PlayerAvatar default lamp power is 1.0 (full battery unchanged: light 4.1, lens 1.8, warm 1.1, cone strength 1.0, visible)", is_equal_approx(av.get_lamp_power(), 1.0) and is_equal_approx(a_light.light_energy, 4.1) and a_light.visible and absf(av.get_lamp_lens_emission() - a_lens_full) < 0.01 and absf(av.get_lamp_warm_emission() - a_warm_full) < 0.02 and is_equal_approx(av.get_lamp_cone_energy(), 1.0) and a_cone.visible, str(av.get_lamp_state()))
+	av.set_lamp_power(0.5)
+	_check("PlayerAvatar.set_lamp_power(0.5): own SpotLight energy 2.05, lens emissive 0.9, warm 0.55, beam cone energy 0.5 (visible) - light/cone/lens all dimmed", is_equal_approx(av.get_lamp_power(), 0.5) and is_equal_approx(a_light.light_energy, 2.05) and a_light.visible and absf(av.get_lamp_lens_emission() - a_lens_full * 0.5) < 0.01 and absf(av.get_lamp_warm_emission() - a_warm_full * 0.5) < 0.02 and absf(av.get_lamp_cone_energy() - 0.5) < 0.01 and a_cone.visible, str(av.get_lamp_state()))
+	av.set_lamp_power(0.0)
+	_check("PlayerAvatar.set_lamp_power(0.0): light hidden, energy 0, lens/warm 0, beam cone hidden with strength 0", is_equal_approx(av.get_lamp_power(), 0.0) and not a_light.visible and is_equal_approx(a_light.light_energy, 0.0) and absf(av.get_lamp_lens_emission()) < 0.001 and absf(av.get_lamp_warm_emission()) < 0.001 and is_equal_approx(av.get_lamp_cone_energy(), 0.0) and not a_cone.visible, str(av.get_lamp_state()))
+	av.set_lamp_power(2.5)
+	var clamp_hi_ok: bool = is_equal_approx(av.get_lamp_power(), 1.0) and is_equal_approx(a_light.light_energy, 4.1) and a_light.visible and is_equal_approx(av.get_lamp_cone_energy(), 1.0)
+	av.set_lamp_power(-0.7)
+	var clamp_lo_ok: bool = is_equal_approx(av.get_lamp_power(), 0.0) and not a_light.visible and is_equal_approx(a_light.light_energy, 0.0) and not a_cone.visible
+	av.set_lamp_power(NAN)
+	var clamp_nan_ok: bool = is_equal_approx(av.get_lamp_power(), 0.0) and not a_light.visible
+	av.set_lamp_power(0.6)
+	var set_06_ok: bool = is_equal_approx(av.get_lamp_power(), 0.6) and is_equal_approx(a_light.light_energy, 4.1 * 0.6) and absf(av.get_lamp_lens_emission() - a_lens_full * 0.6) < 0.01 and absf(av.get_lamp_cone_energy() - 0.6) < 0.01
+	_check("PlayerAvatar.set_lamp_power clamps: 2.5 -> 1.0, -0.7 -> 0.0, NaN -> 0.0, 0.6 -> 0.6 (energies follow)", clamp_hi_ok and clamp_lo_ok and clamp_nan_ok and set_06_ok)
+	av.set_flashlight(false)
+	var sf_off: bool = not a_light.visible and not a_cone.visible and absf(av.get_lamp_lens_emission()) < 0.001 and absf(av.get_lamp_warm_emission()) < 0.001 and is_equal_approx(av.get_lamp_cone_energy(), 0.0)
+	av.set_flashlight(true, 16.0)
+	_check("PlayerAvatar.set_flashlight(on, range) applies the current power (0.6): off hides light/cone/lens; back on at 16 m -> energy 2.46, lens 1.08, cone 0.6, range 16", sf_off and a_light.visible and is_equal_approx(a_light.spot_range, 16.0) and is_equal_approx(a_light.light_energy, 4.1 * 0.6) and absf(av.get_lamp_lens_emission() - a_lens_full * 0.6) < 0.01 and absf(av.get_lamp_cone_energy() - 0.6) < 0.01 and a_cone.visible)
+	av.set_lamp_power(1.0)
+	av.set_flashlight(true, 14.0)
+	_check("PlayerAvatar back to power 1.0: full tuning restored exactly (4.1 / 1.8 / 1.1 / cone 1.0)", is_equal_approx(a_light.light_energy, 4.1) and absf(av.get_lamp_lens_emission() - a_lens_full) < 0.01 and absf(av.get_lamp_warm_emission() - a_warm_full) < 0.02 and is_equal_approx(av.get_lamp_cone_energy(), 1.0))
+	av.queue_free()
+	await get_tree().process_frame
+
+	# --- 5) Remote proxy parity: apply_remote_state battery ratio dims avatar light / cone / lens ---
+	var r := _make_remote_proxy(2)
+	host_add(r)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	var r_flags: int = PlayerController.FLAG_ALIVE | PlayerController.FLAG_FLASHLIGHT
+	var r_light: SpotLight3D = null
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, r_flags, 1.0, 1.0, 0.0)
+	r_light = r.avatar.get_flashlight_node()
+	var r_cone: Node3D = r.avatar.get_lamp_cone_node()
+	_check("remote proxy at battery ratio 1.0: lamp power 1.0, light 4.1, lens 1.8, cone 1.0, visible", r.flashlight_on and is_equal_approx(r.avatar.get_lamp_power(), 1.0) and is_equal_approx(r_light.light_energy, 4.1) and r_light.visible and absf(r.avatar.get_lamp_lens_emission() - 1.8) < 0.01 and is_equal_approx(r.avatar.get_lamp_cone_energy(), 1.0) and r_cone.visible, str(r.avatar.get_lamp_state()))
+	var r_prev_e: float = r_light.light_energy
+	var r_prev_cone: float = r.avatar.get_lamp_cone_energy()
+	var r_prev_lens: float = r.avatar.get_lamp_lens_emission()
+	var r_mono := true
+	var r_curve_ok := true
+	for rr in [0.75, 0.5, 0.25, 0.1]:
+		r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, r_flags, 1.0, float(rr), 0.0)
+		var rpw: float = PlayerController.lamp_power_for_ratio(float(rr))
+		var re: float = r_light.light_energy
+		var rc: float = r.avatar.get_lamp_cone_energy()
+		var rl: float = r.avatar.get_lamp_lens_emission()
+		var rw: float = r.avatar.get_lamp_warm_emission()
+		if not r.flashlight_on or not r_light.visible or not r_cone.visible or absf(re - 4.1 * rpw) > 0.01 or absf(rc - rpw) > 0.01 or absf(rl - 1.8 * rpw) > 0.01 or absf(rw - 1.1 * rpw) > 0.01 or absf(r.avatar.get_lamp_power() - rpw) > 1e-5 or absf(r.flashlight_battery - r.max_battery * float(rr)) > 0.01:
+			r_curve_ok = false
+		if re >= r_prev_e - 1e-5 or rc >= r_prev_cone - 1e-5 or rl >= r_prev_lens - 1e-5:
+			r_mono = false
+		r_prev_e = re
+		r_prev_cone = rc
+		r_prev_lens = rl
+	_check("remote proxy: synced battery ratios 0.75/0.5/0.25/0.1 dim its own SpotLight energy (4.1*power), cone strength (power) and lens/warm emissive (1.8/1.1*power) strictly monotonically", r_curve_ok and r_mono, str(r.avatar.get_lamp_state()))
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, r_flags, 1.0, 0.0, 0.0)
+	_check("remote proxy at battery ratio 0.0: lamp off, light hidden/energy 0, cone hidden/0, lens/warm 0, lamp power 0", not r.flashlight_on and not r_light.visible and is_equal_approx(r_light.light_energy, 0.0) and not r_cone.visible and is_equal_approx(r.avatar.get_lamp_cone_energy(), 0.0) and absf(r.avatar.get_lamp_lens_emission()) < 0.001 and absf(r.avatar.get_lamp_warm_emission()) < 0.001 and is_equal_approx(r.avatar.get_lamp_power(), 0.0), str(r.avatar.get_lamp_state()))
+	r.apply_remote_state(2, Vector3(3.0, 0.0, 4.0), 0.4, 0.2, r_flags, 1.0, 1.0, 0.0)
+	_check("remote proxy recharged to ratio 1.0: lamp + full-battery output restored (4.1 / 1.8 / cone 1.0)", r.flashlight_on and r_light.visible and r_cone.visible and is_equal_approx(r_light.light_energy, 4.1) and absf(r.avatar.get_lamp_lens_emission() - 1.8) < 0.01 and is_equal_approx(r.avatar.get_lamp_cone_energy(), 1.0), str(r.avatar.get_lamp_state()))
+	r.queue_free()
+	await get_tree().process_frame
+
+	# --- 6) Mimic-style PlayerAvatar: default power 1.0 keeps behaviour; optional cross-owner hook works ---
+	var m := PlayerAvatar.new()
+	m.configure({"name": "Mimic Copy", "suit_color": Color(0.8, 0.3, 0.15), "visor": "veteran", "alive": true})
+	m.set_first_person(false)
+	m.set_flashlight(true, 14.0)
+	host_add(m)
+	await get_tree().process_frame
+	var m_light: SpotLight3D = m.get_flashlight_node()
+	var m_cone: Node3D = m.get_lamp_cone_node()
+	_check("Mimic-style PlayerAvatar: default lamp power 1.0 keeps full output unchanged (4.1 / 1.8 / cone 1.0); optional set_lamp_power(0.5) dims it to 2.05 / 0.9 / 0.5", is_equal_approx(m.get_lamp_power(), 1.0) and is_equal_approx(m_light.light_energy, 4.1) and absf(m.get_lamp_lens_emission() - 1.8) < 0.01 and is_equal_approx(m.get_lamp_cone_energy(), 1.0) and m_cone.visible)
+	m.set_lamp_power(PlayerController.lamp_power_for_ratio(0.5))
+	_check("Mimic-style PlayerAvatar follows the shared curve when its owner feeds the copied battery ratio (light 4.1*0.5^0.85 = 2.276, cone strength 0.555, lens 0.999)", is_equal_approx(m_light.light_energy, 4.1 * PlayerController.lamp_power_for_ratio(0.5)) and absf(m.get_lamp_cone_energy() - PlayerController.lamp_power_for_ratio(0.5)) < 0.01 and absf(m.get_lamp_lens_emission() - 1.8 * PlayerController.lamp_power_for_ratio(0.5)) < 0.01, str(m.get_lamp_state()))
+	m.queue_free()
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
+# CoopConsole solid collision (bug report: "consoles have no physics"): a StaticBody3D child on
+# layer bits world|interact blocks players / enemies from walking through the terminal while the
+# first-person interaction ray still resolves to the parent CoopConsole.
+# ===========================================================================
+
+func _test_coop_console_solid() -> void:
+	_section("CoopConsole solid collision: SolidBody world|interact, blocks player capsule, prompt/ray still resolves")
+	var holder := FakeLevel.new()
+	host_add(holder)
+	# Physics floor (world layer 1, top at y = 0) so the test player stands and walks.
+	var floor_body := StaticBody3D.new()
+	floor_body.name = "ConsoleSolidTestFloor"
+	floor_body.collision_layer = GameConfig.COLLISION_WORLD
+	floor_body.collision_mask = 0
+	var fcol := CollisionShape3D.new()
+	var fbox := BoxShape3D.new()
+	fbox.size = Vector3(30.0, 0.5, 30.0)
+	fcol.shape = fbox
+	fcol.position = Vector3(0.0, -0.25, 0.0)
+	floor_body.add_child(fcol)
+	host_add(floor_body)
+
+	var con_a := CoopConsole.new()
+	con_a.setup(0, holder)
+	con_a.position = Vector3(0.0, 0.0, -2.0)
+	host_add(con_a)
+	var con_b := CoopConsole.new()
+	con_b.setup(1, holder)
+	con_b.position = Vector3(3.0, 0.0, -2.0)
+	host_add(con_b)
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	# --- Both consoles: node structure, layers, box dimensions / placement ---
+	var body_a: StaticBody3D = con_a.get_solid_body()
+	var shape_a: CollisionShape3D = con_a.get_solid_collider()
+	var body_b: StaticBody3D = con_b.get_solid_body()
+	var shape_b: CollisionShape3D = con_b.get_solid_collider()
+	_check("both consoles expose a solid StaticBody3D child 'SolidBody' with a CollisionShape3D 'SolidShape' under the CoopConsole Area3D (area itself stays the layer-2 interactable)", body_a != null and body_a == con_a.get_node_or_null("SolidBody") and body_a.get_parent() == con_a and shape_a != null and shape_a == body_a.get_node_or_null("SolidShape") and shape_a.get_parent() == body_a and body_b != null and body_b == con_b.get_node_or_null("SolidBody") and body_b.get_parent() == con_b and shape_b != null and shape_b.get_parent() == body_b and con_a is Area3D and con_b is Area3D and con_a.collision_layer == GameConfig.COLLISION_INTERACT and con_b.collision_layer == GameConfig.COLLISION_INTERACT)
+	_check("solid bodies: collision_layer = world|interact (3), collision_mask = 0 (both consoles)", body_a.collision_layer == (GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT) and body_a.collision_layer == 3 and body_a.collision_mask == 0 and body_b.collision_layer == 3 and body_b.collision_mask == 0)
+	var box_a: BoxShape3D = shape_a.shape as BoxShape3D
+	var box_b: BoxShape3D = shape_b.shape as BoxShape3D
+	var inter_a: CollisionShape3D = con_a.get_node_or_null("InteractShape") as CollisionShape3D
+	var inter_box: BoxShape3D = inter_a.shape as BoxShape3D if inter_a != null else null
+	_check("solid box matches the visible console footprint (1.10 x 1.48 x 0.86: width 1.05-1.15, height 1.45-1.55, depth 0.80-0.88) and is smaller than the 1.3x1.9x1.0 interact volume (both consoles identical; interact volume unchanged)", box_a != null and box_b != null and box_a.size.x >= 1.05 and box_a.size.x <= 1.15 and box_a.size.y >= 1.45 and box_a.size.y <= 1.55 and box_a.size.z >= 0.80 and box_a.size.z <= 0.88 and box_a.size == box_b.size and inter_box != null and inter_box.size == Vector3(1.3, 1.9, 1.0) and is_equal_approx(inter_a.position.y, 0.95) and box_a.size.x < inter_box.size.x and box_a.size.y < inter_box.size.y and box_a.size.z < inter_box.size.z, str(box_a.size if box_a != null else Vector3.ZERO))
+	var gy_bottom: float = con_a.global_position.y + shape_a.position.y - box_a.size.y * 0.5
+	var gy_top: float = con_a.global_position.y + shape_a.position.y + box_a.size.y * 0.5
+	_check("solid box is centred near y=0.75 and rests on the floor: bottom y=0, top ~1.48, local x/z offset matched to the model footprint (z ~ -0.075)", absf(shape_a.position.y - 0.75) <= 0.03 and gy_bottom >= -0.001 and gy_bottom <= 0.02 and gy_top >= 1.44 and gy_top <= 1.56 and absf(shape_a.position.x) <= 0.05 and shape_a.position.z >= -0.11 and shape_a.position.z <= -0.04 and shape_b.position.is_equal_approx(shape_a.position), "pos=%s bottom=%.3f top=%.3f" % [str(shape_a.position), gy_bottom, gy_top])
+
+	# --- Interaction resolution: a first hit on the layer-3 solid body resolves to the CoopConsole ---
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.6))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	_check("PlayerController._resolve_interactable(solid_body) resolves to the parent CoopConsole for both consoles (SolidBody on world|interact, not layer-1-only)", p._resolve_interactable(body_a) == con_a and p._resolve_interactable(body_b) == con_b and body_a.get_parent() == con_a and body_b.get_parent() == con_b)
+	# Force the ray's FIRST hit to be the solid body by disabling the bigger interact shape for a moment.
+	inter_a.disabled = true
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	p._pitch = -0.18
+	p._yaw = 0.0
+	p.rotation.y = 0.0
+	if p.head != null:
+		p.head.rotation.x = p._pitch
+	p._update_interact_ray()
+	var first_col: Object = p.interact_ray.get_collider() if p.interact_ray != null else null
+	_check("first-person interaction ray aimed at the console body hits SolidBody (layer 3) and still resolves it to CoopConsole -> prompt appears", first_col == body_a and p._resolve_interactable(first_col) == con_a and p.current_prompt == "Press E — Activate Console A", "collider=%s prompt='%s'" % [str(first_col), p.current_prompt])
+	Input.action_press("interact")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release("interact")
+	await get_tree().process_frame
+	_check("E with the first hit on SolidBody calls CoopConsole.interact(player) via the parent (console A)", holder.calls.size() == 1 and int(holder.calls[0].get("console_id", -1)) == 0 and holder.calls[0].get("player") == p, "calls=%d" % holder.calls.size())
+	inter_a.disabled = false
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	p._update_interact_ray()
+	var normal_col: Object = p.interact_ray.get_collider() if p.interact_ray != null else null
+	_check("with both shapes active the ray still targets CoopConsole (prompt intact, whatever the first hit is: interact Area or solid body)", (normal_col == con_a or normal_col == body_a) and p._resolve_interactable(normal_col) == con_a and p.current_prompt == "Press E — Activate Console A", "collider=%s prompt='%s'" % [str(normal_col), p.current_prompt])
+	p._pitch = 0.0
+	if p.head != null:
+		p.head.rotation.x = 0.0
+
+	# --- Solid body occupies the footprint volume (world-layer overlap probe) ---
+	var space: PhysicsDirectSpaceState3D = p.get_world_3d().direct_space_state
+	var probe := BoxShape3D.new()
+	probe.size = Vector3(0.5, 0.6, 0.5)
+	var q := PhysicsShapeQueryParameters3D.new()
+	q.shape = probe
+	q.transform = Transform3D(Basis.IDENTITY, con_a.global_position + Vector3(0.0, 0.6, 0.0))
+	q.collision_mask = GameConfig.COLLISION_WORLD
+	q.collide_with_bodies = true
+	q.collide_with_areas = false
+	var hits: Array[Dictionary] = space.intersect_shape(q, 16)
+	var hit_solid_a := false
+	var hit_floor := false
+	for h in hits:
+		var c: Object = (h as Dictionary).get("collider", null) as Object
+		if c == body_a:
+			hit_solid_a = true
+		if c == floor_body:
+			hit_floor = true
+	_check("world-layer overlap probe inside the console footprint hits SolidBody (not the floor)", hit_solid_a and not hit_floor)
+
+	# --- Real CharacterBody3D player capsule (mask world|door) is blocked walking into each console ---
+	p.global_position = Vector3(0.0, 0.02, 0.6)
+	p.velocity = Vector3.ZERO
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var start_a_z: float = p.global_position.z
+	Input.action_press("move_forward")
+	for i in 48:
+		await get_tree().physics_frame
+	Input.action_release("move_forward")
+	await get_tree().physics_frame
+	var stop_a: Vector3 = p.global_position
+	var solid_a_front_world: float = con_a.global_position.z + shape_a.position.z + box_a.size.z * 0.5
+	_check("CharacterBody3D player (collision mask world|door) walking into Console A is blocked by SolidBody before its front face (walked %.2f m and stopped at the capsule radius, never enters/passes through the console)" % (start_a_z - stop_a.z), start_a_z - stop_a.z > 1.2 and stop_a.z > solid_a_front_world + 0.25 and stop_a.z < solid_a_front_world + 0.45 and stop_a.x > -0.7 and stop_a.x < 0.7, "start_z=%.2f stop=%s front=%.3f" % [start_a_z, str(stop_a), solid_a_front_world])
+	_check("player capsule did not tunnel into or through Console A (final position outside the solid AABB, still on the near side)", stop_a.z > con_a.global_position.z + shape_a.position.z + box_a.size.z * 0.5 and stop_a.z > con_a.global_position.z + shape_a.position.z and stop_a.y > -0.1, str(stop_a))
+	# Console B (console_id 1) blocks the same way.
+	p.global_position = Vector3(3.0, 0.02, 0.6)
+	p.velocity = Vector3.ZERO
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var start_b_z: float = p.global_position.z
+	Input.action_press("move_forward")
+	for i in 48:
+		await get_tree().physics_frame
+	Input.action_release("move_forward")
+	await get_tree().physics_frame
+	var stop_b: Vector3 = p.global_position
+	var solid_b_front_world: float = con_b.global_position.z + shape_b.position.z + box_b.size.z * 0.5
+	_check("CharacterBody3D player walking into Console B (console_id 1) is blocked identically by its SolidBody (never passes through)", start_b_z - stop_b.z > 1.2 and stop_b.z > solid_b_front_world + 0.25 and stop_b.z < solid_b_front_world + 0.45, "start_z=%.2f stop=%s front=%.3f" % [start_b_z, str(stop_b), solid_b_front_world])
+
+	# --- Primitive fallback path also builds the solid collision ---
+	var src: String = FileAccess.get_file_as_string("res://scripts/items/coop_console.gd")
+	var fb_script: Script = null
+	if src != "":
+		var fb_code: String = src.replace("class_name CoopConsole\r\n", "").replace("class_name CoopConsole\n", "").replace("const ART_LIBRARY_PATH := \"res://scripts/art/asset_library.gd\"", "const ART_LIBRARY_PATH := \"res://scripts/art/__missing_asset_library__.gd\"")
+		var fb_path := "user://test_gameplay_coop_solid_fallback.gd"
+		var f: FileAccess = FileAccess.open(fb_path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(fb_code)
+			f.close()
+			fb_script = load(fb_path)
+	if fb_script != null:
+		var fb_con: Area3D = fb_script.new() as Area3D
+		fb_con.call("setup", 0, holder)
+		fb_con.position = Vector3(-6.0, 0.0, -2.0)
+		host_add(fb_con)
+		await get_tree().process_frame
+		await get_tree().physics_frame
+		var fb_body: StaticBody3D = fb_con.call("get_solid_body") as StaticBody3D
+		var fb_shape: CollisionShape3D = fb_con.call("get_solid_collider") as CollisionShape3D
+		var fb_box: BoxShape3D = fb_shape.shape as BoxShape3D if fb_shape != null else null
+		_check("primitive fallback console (art library missing) also builds SolidBody/SolidShape: layer 3, mask 0, box 1.10x1.48x0.86 at y 0.74, resolves to the fallback CoopConsole", not bool(fb_con.call("is_using_art_model")) and fb_body != null and fb_body.get_parent() == fb_con and fb_shape != null and fb_shape.get_parent() == fb_body and fb_body.collision_layer == 3 and fb_body.collision_mask == 0 and fb_box != null and is_equal_approx(fb_box.size.x, CoopConsole.SOLID_SIZE.x) and is_equal_approx(fb_box.size.y, CoopConsole.SOLID_SIZE.y) and is_equal_approx(fb_box.size.z, CoopConsole.SOLID_SIZE.z) and is_equal_approx(fb_shape.position.y, CoopConsole.SOLID_CENTER.y) and p._resolve_interactable(fb_body) == fb_con and str(fb_con.call("get_interact_prompt", null)).find("Activate Console A") != -1, str(fb_box.size if fb_box != null else Vector3.ZERO))
+		fb_con.queue_free()
+	else:
+		_check("primitive fallback console copy with a missing art library loads (solid collision check)", false)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://test_gameplay_coop_solid_fallback.gd"))
+
+	p.queue_free()
+	con_a.queue_free()
+	con_b.queue_free()
+	holder.queue_free()
+	floor_body.queue_free()
+	await get_tree().process_frame
 	await get_tree().process_frame
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	await get_tree().process_frame

@@ -6,10 +6,17 @@ extends Area3D
 ## `override_panel` on a steel post) with per-instance muted CRT screen tints and a weak
 ## local accent glow. Falls back to the runtime primitive kiosk when the art pack is missing.
 ## Front of the kiosk faces local -Z (so `Basis.looking_at(center - pos, UP)` faces the room).
+##
+## Physics: besides the layer-2 `InteractShape` Area3D (generous prompt volume), a solid
+## `StaticBody3D` child (`SolidBody` / `SolidShape`) sits on layer bits world|interact (3) with
+## mask 0 and a box matching the visible kiosk / override-post footprint (never the floor marker).
+## It blocks player/enemy movement while the interaction ray resolves a solid hit up one parent
+## to this HubTerminal (`PlayerController._resolve_interactable`), keeping prompts/E working.
 
 const DEFAULT_ACCENT := Color(0.88, 0.58, 0.24, 1.0)   # dying amber CRT
 const ART_LIB_PATH := "res://scripts/art/asset_library.gd"
 const ART_MATS_PATH := "res://scripts/art/material_library.gd"
+const INTERACT_SOLID := preload("res://scripts/level/interact_solid.gd")
 
 static var _art_lib: Script = null
 static var _art_mats: Script = null
@@ -25,6 +32,8 @@ var _light: OmniLight3D = null
 var _name_label: Label3D = null
 var _hint_label: Label3D = null
 var _art_node: Node3D = null
+var _solid_body: StaticBody3D = null
+var _solid_shape: CollisionShape3D = null
 var _pulse: float = 0.0
 var _phase: float = 0.0
 var _built: bool = false
@@ -88,6 +97,18 @@ func get_interact_prompt(_player: Node = null) -> String:
 
 func get_terminal_type() -> String:
 	return terminal_type
+
+
+## Solid world-collision body (StaticBody3D, layer world|interact = 3, mask 0) that blocks players
+## and enemies walking through the kiosk. Child of this Area3D so an interaction ray hitting it
+## resolves up one parent to this HubTerminal.
+func get_solid_body() -> StaticBody3D:
+	return _solid_body
+
+
+## CollisionShape3D (BoxShape3D, size/centre from InteractSolid spec) inside `SolidBody`.
+func get_solid_collider() -> CollisionShape3D:
+	return _solid_shape
 
 
 # ---------------------------------------------------------------------------
@@ -166,13 +187,7 @@ func _replace_model_mat(root: Node, mat_name: String, replacement: Material) -> 
 
 
 func _model_id_for_type() -> String:
-	match terminal_type:
-		"vending":
-			return "terminal_vending"
-		"host_override":
-			return "override_panel"
-		_:
-			return "terminal_hub"
+	return INTERACT_SOLID.hub_terminal_model_id(terminal_type)
 
 
 func _build_visuals() -> void:
@@ -200,6 +215,14 @@ func _build_visuals() -> void:
 	col.shape = shape
 	col.position = Vector3(0.0, 1.0, 0.0)
 	add_child(col)
+
+	# --- Solid world collision: players / enemies can no longer walk through terminals. Layer
+	# bits world|interact (1 + 2 = 3), mask 0; box fits the visible kiosk / override post (not the
+	# generous layer-2 InteractShape and not the floor marker strip). Child of this Area3D so a
+	# ray hit on SolidBody resolves up one parent to this terminal (prompt + E keep working).
+	var solid_spec: Dictionary = INTERACT_SOLID.hub_terminal_spec(terminal_type)
+	_solid_body = INTERACT_SOLID.build_solid_body(self, solid_spec["size"] as Vector3, solid_spec["center"] as Vector3)
+	_solid_shape = _solid_body.get_node_or_null("SolidShape") as CollisionShape3D
 
 	# --- Art-pack kiosk (fallback: primitive console) ---
 	var model_id := _model_id_for_type()

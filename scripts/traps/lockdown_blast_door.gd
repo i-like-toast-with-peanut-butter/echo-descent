@@ -32,6 +32,15 @@ const DOOR_ART_HEIGHT := 2.82
 const FRAME_ART_OPENING_WIDTH := 2.6
 const DOOR_SLIDE_TIME := 0.28
 const DOOR_SLIDE_CLEARANCE := 0.06
+## Solid world collider for the outside override console (ConsoleRig-local axes: X = outside
+## direction / depth, Y = up, Z = lateral width). Matches the real console footprint (panel + post
+## + base, standing on the floor): 0.54 m deep x 1.92 m tall x 0.80 m wide, centred on the
+## post/panel line. The generous PanelShape Area stays the interaction volume.
+const CONSOLE_SOLID_SIZE := Vector3(0.54, 1.92, 0.80)
+## ConsoleRig-local centre of the solid box (position of SolidBody; SolidShape stays at its origin):
+## from the floor (local y = -CONSOLE_HEIGHT) up 1.92 m, shifted 5 cm behind the post/panel line
+## so the whole art/primitive console (panel front, pole, base) sits inside the box.
+const CONSOLE_SOLID_CENTER := Vector3(-0.05, -CONSOLE_HEIGHT + 0.96, 0.0)
 
 
 ## Interactable override console (Area3D layer 2, group "interactables").
@@ -59,6 +68,16 @@ class OverridePanel extends Area3D:
 
 	func get_interact_target() -> Node:
 		return trap
+
+	func get_solid_body() -> StaticBody3D:
+		## Solid world collider ("SolidBody", layer world|interact, mask 0) that gives the console
+		## real physics while the interact ray still resolves a hit on it to this panel through the
+		## parent climb (SolidBody -> OverridePanel.interact).
+		return get_node_or_null("SolidBody") as StaticBody3D
+
+	func get_solid_collider() -> CollisionShape3D:
+		var sb: StaticBody3D = get_solid_body()
+		return sb.get_node_or_null("SolidShape") as CollisionShape3D if sb != null else null
 
 
 # ---- Config-derived state --------------------------------------------------
@@ -101,6 +120,8 @@ var _progress_mat: StandardMaterial3D = null
 var _progress_bg: MeshInstance3D = null
 var _progress_fill: MeshInstance3D = null
 var _panel: OverridePanel = null
+var _console_solid_body: StaticBody3D = null
+var _console_solid_col: CollisionShape3D = null
 # Art pack visuals (null when the GLB models are unavailable -> primitive fallback).
 var _door_art_root: Node3D = null
 var _door_art_holder: Node3D = null
@@ -401,6 +422,29 @@ func _build_console_art(mat_dark: StandardMaterial3D, mat_steel: StandardMateria
 	panel_col.position = Vector3(0.07, 0.0, 0.0)
 	_panel.add_child(panel_col)
 	_console_rig.add_child(_panel)
+
+	# Solid world collider for the console (the panel Area above is only a generous interact volume;
+	# without this the console has no physics at all). Layer world|interact (1 + 2 = 3): blocks
+	# CharacterBody players/enemies (mask world|door / world) while the player's interact ray
+	# (mask world|interact) still hits it first and `PlayerController._resolve_interactable` climbs
+	# SolidBody -> OverridePanel (parent) to get the prompt + hack. Mask 0 (static obstacle, never
+	# scans). Lives under the OverridePanel Area so the parent chain is SolidBody -> OverridePanel;
+	# the box uses ConsoleRig-local axes (X = outside/depth, Y = up, Z = lateral width): 0.54 m deep
+	# x 1.92 m tall x 0.80 m wide, standing on the floor (world y 0 .. 1.92 at door_center.y) and
+	# centred on the post/panel line (art: panel x -0.14..0.22 + pole/base; primitive: body + pole).
+	var solid_shape := BoxShape3D.new()
+	solid_shape.size = CONSOLE_SOLID_SIZE
+	_console_solid_col = CollisionShape3D.new()
+	_console_solid_col.name = "SolidShape"
+	_console_solid_col.shape = solid_shape
+	_console_solid_col.position = Vector3.ZERO
+	_console_solid_body = StaticBody3D.new()
+	_console_solid_body.name = "SolidBody"
+	_console_solid_body.collision_layer = GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT
+	_console_solid_body.collision_mask = 0
+	_console_solid_body.position = CONSOLE_SOLID_CENTER
+	_console_solid_body.add_child(_console_solid_col)
+	_panel.add_child(_console_solid_body)
 
 
 # ===========================================================================
@@ -876,6 +920,18 @@ func is_hacking() -> bool:
 
 func get_override_panel_node() -> Node:
 	return _panel
+
+
+func get_solid_body() -> StaticBody3D:
+	## Solid world collider of the outside override console (StaticBody3D "SolidBody" under the
+	## OverridePanel Area: layer world|interact, mask 0). Blocks players/enemies; interact ray hits
+	## resolve to the panel through the parent climb.
+	return _console_solid_body
+
+
+func get_solid_collider() -> CollisionShape3D:
+	## Box shape of the console solid collider (ConsoleRig-local axes: depth, height, lateral width).
+	return _console_solid_col
 
 
 func get_state_info() -> Dictionary:

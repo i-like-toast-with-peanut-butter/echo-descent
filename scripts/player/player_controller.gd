@@ -57,6 +57,16 @@ const SPOT_ATTENUATION := 1.05
 const SPOT_ANGLE_ATTENUATION := 1.2
 const SPOT_COLOR := Color(1.0, 0.88, 0.70, 1.0)   # warm lamp colour (unchanged)
 const LOW_BATTERY_FRACTION := 0.2
+## ---- Battery-dependent chest-lamp power curve (HUD declutter companion) ------------------------
+## Chest-lamp visual output fades smoothly and monotonically with the remaining battery ratio:
+##   power = pow(clamp(ratio, 0, 1), LAMP_POWER_EXPONENT)
+## ratio 1.0 -> 1.000 (full tuning unchanged: SPOT_ENERGY 4.1, 22 deg, 14 m)
+##       0.75 -> 0.783, 0.5 -> 0.555, 0.25 -> 0.308, 0.1 -> 0.141, 0.05 -> 0.078, 0.0 -> 0.0 (off)
+## The light energy, beam-cone strength and lamp lens / emitter emissive scale with power. The
+## gameplay light range (`get_light_range()`, AI/detection/upgrade value) is NOT changed.
+const LAMP_POWER_EXPONENT := 0.85
+## Minimum power delta before a draining lamp re-applies the visuals (skips redundant work per tick).
+const LAMP_POWER_APPLY_EPS := 0.0005
 
 # ---- Walkie-Talkie power state --------------------------------------------
 const WALKIE_MAX_CHARGE := 100.0
@@ -311,6 +321,8 @@ var _light_aim_pitch: float = 0.0               # damped pitch of the chest beam
 var _light_sway_t: float = 0.0                  # idle sway clock
 var _light_bob_phase: float = 0.0               # walk bob clock
 var _local_lamp_cone: Node3D = null             # additive chest-lamp cone (child of `flashlight`)
+var _local_lamp_cone_applied_range: float = -1.0  # last range the local cone was retuned for
+var _lamp_applied_power: float = -1.0           # last lamp power applied to local light/cone/lens
 
 # ---- Listener feeding / victim dismemberment (victim side) ----
 var _dismembered: bool = false                  # victim marked dismembered (until restore / alive reset)
@@ -1324,41 +1336,116 @@ func _toggle_flashlight() -> void:
 	stats_changed.emit()
 
 
-## Applies the local chest-lamp state: `flashlight` (chest-origin SpotLight3D with the smoothed
-## aim), the avatar's chest-lamp lens emissive + FP lens dome, and the additive beam cone.
+## Deterministic battery -> lamp power curve (0..1). Non-finite / <= 0 -> 0, >= 1 -> 1;
+## monotonic increasing in between: pow(clamped_ratio, LAMP_POWER_EXPONENT).
+static func lamp_power_for_ratio(ratio: float) -> float:
+	if not is_finite(ratio):
+		return 0.0
+	var r: float = clampf(ratio, 0.0, 1.0)
+	if r <= 0.0:
+		return 0.0
+	if r >= 1.0:
+		return 1.0
+	return pow(r, LAMP_POWER_EXPONENT)
+
+
+## Current battery-driven lamp power (0..1) for this player's chest-lamp battery ratio.
+func get_lamp_power() -> float:
+	return lamp_power_for_ratio(get_battery_ratio())
+
+
+## Applies the local chest-lamp state + battery power in one place: `flashlight` (chest-origin
+## SpotLight3D with the smoothed aim, energy = SPOT_ENERGY * power, hidden/0 when off or empty),
+## the avatar's chest-lamp lens emissive + FP lens dome and the additive beam cone (strength =
+## power). Gameplay light range (`get_light_range()`) is kept unchanged for detection / upgrades.
 func _apply_local_light() -> void:
-	if flashlight != null and is_instance_valid(flashlight):
-		var on: bool = flashlight_on and alive and flashlight_battery > 0.0
-		flashlight.spot_range = get_light_range()
-		flashlight.visible = on
-		if avatar != null and is_instance_valid(avatar):
-			avatar.set_flashlight(on, get_light_range())
-	_sync_local_lamp_cone()
+	_apply_local_lamp_visuals()
 
 
 func _apply_light_range() -> void:
+	_apply_local_lamp_visuals()
+
+
+func _apply_local_lamp_visuals() -> void:
+	var ratio: float = get_battery_ratio()
+	var power: float = lamp_power_for_ratio(ratio)
+	var on: bool = flashlight_on and alive and flashlight_battery > 0.0
+	if avatar != null and is_instance_valid(avatar):
+		avatar.set_lamp_power(power)
+		avatar.set_flashlight(on, get_light_range())
 	if flashlight != null and is_instance_valid(flashlight):
 		flashlight.spot_range = get_light_range()
-	if avatar != null and is_instance_valid(avatar):
-		avatar.set_flashlight(flashlight_on and alive and flashlight_battery > 0.0, get_light_range())
+		flashlight.light_energy = (SPOT_ENERGY * power) if on else 0.0
+		flashlight.visible = on
+	_lamp_applied_power = power
 	_sync_local_lamp_cone()
 
 
 ## Local chest-lamp cone: additive beam volume under the camera-aimed chest light, on render
-## layer 2 (with the FP body), no shadows. Hidden with the lamp / at 0 battery, retuned to the
-## current light range (upgrades).
+## layer 2 (with the FP body), no shadows. Hidden with the lamp / at 0 battery, brightness scales
+## with the lamp power (ArtFx energy shader param / fallback additive alpha), retuned to the
+## current light range only when it changes (upgrades).
 func _sync_local_lamp_cone() -> void:
 	if avatar == null or not is_instance_valid(avatar) or flashlight == null or not is_instance_valid(flashlight):
 		return
 	if _local_lamp_cone == null or not is_instance_valid(_local_lamp_cone):
 		_local_lamp_cone = avatar.get_lamp_cone(flashlight)
+		_local_lamp_cone_applied_range = -1.0
 		if _local_lamp_cone == null:
 			return
 		_set_cone_render_layer(_local_lamp_cone, VM_RENDER_LAYER)
 		_local_lamp_cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var on: bool = flashlight_on and alive and flashlight_battery > 0.0
-	avatar.update_lamp_cone_range(get_light_range(), _local_lamp_cone)
+	var range_m: float = get_light_range()
+	if not is_equal_approx(range_m, _local_lamp_cone_applied_range):
+		avatar.update_lamp_cone_range(range_m, _local_lamp_cone)
+		_local_lamp_cone_applied_range = range_m
 	avatar.set_lamp_cone_enabled(on, _local_lamp_cone)
+
+
+## Diagnostics snapshot of the local chest-lamp visuals (tests / HUD-free debugging):
+## {ratio, power, on, energy, range, cone_alpha, cone_energy, lens_emission, lamp_energy,
+##  lens_glow, warm_emission, spot_energy}.
+##  - energy: local SpotLight3D light_energy (SPOT_ENERGY * power while on, 0 off/empty)
+##  - cone_alpha / cone_energy: normalized beam cone strength 0..1 (1 full, 0 hidden/empty)
+##  - lens_emission: avatar active lens emissive energy (1.8 full ArtFx lens / 1.15 FP dome)
+##  - lamp_energy: avatar's own chest SpotLight3D energy (remote / Mimic parity path)
+func get_lamp_visual_state() -> Dictionary:
+	var ratio: float = get_battery_ratio()
+	var power: float = lamp_power_for_ratio(ratio)
+	var on: bool = is_flashlight_active()
+	var energy: float = 0.0
+	var range_m: float = get_light_range()
+	var cone_energy: float = 0.0
+	var lens_emission: float = 0.0
+	var lens_glow: float = 0.0
+	var warm_emission: float = 0.0
+	var lamp_energy: float = 0.0
+	if flashlight != null and is_instance_valid(flashlight):
+		energy = flashlight.light_energy
+		range_m = flashlight.spot_range
+	if _local_lamp_cone != null and is_instance_valid(_local_lamp_cone) and _local_lamp_cone.visible:
+		cone_energy = avatar._cone_brightness(_local_lamp_cone) if avatar != null and is_instance_valid(avatar) else 0.0
+	if avatar != null and is_instance_valid(avatar):
+		lens_emission = avatar.get_lamp_lens_emission()
+		warm_emission = avatar.get_lamp_warm_emission()
+		lamp_energy = avatar.get_lamp_light_energy()
+		if avatar._fp_lens_glow_mat != null:
+			lens_glow = avatar._fp_lens_glow_mat.emission_energy_multiplier
+	return {
+		"ratio": ratio,
+		"power": power,
+		"on": on,
+		"energy": energy,
+		"range": range_m,
+		"cone_alpha": cone_energy,
+		"cone_energy": cone_energy,
+		"lens_emission": lens_emission,
+		"lens_glow": lens_glow,
+		"warm_emission": warm_emission,
+		"lamp_energy": lamp_energy,
+		"spot_energy": SPOT_ENERGY,
+	}
 
 
 func _set_cone_render_layer(node: Node, layer_bit: int) -> void:
@@ -1500,6 +1587,12 @@ func _update_flashlight_battery(delta: float) -> void:
 		stats_changed.emit()
 		_report_now()
 		_notify("Flashlight battery depleted.")
+		return
+	# Battery-driven dimming: re-apply the lamp visuals whenever the power curve moved enough
+	# (light_energy / cone strength / lens emissive dim smoothly as the battery drains).
+	var power: float = lamp_power_for_ratio(ratio)
+	if absf(power - _lamp_applied_power) >= LAMP_POWER_APPLY_EPS:
+		_apply_local_lamp_visuals()
 
 
 # ===========================================================================
@@ -3735,6 +3828,9 @@ func apply_remote_state(_state_peer: int, pos: Vector3, yaw_val: float, pitch_va
 	if avatar != null and is_instance_valid(avatar):
 		avatar.set_alive(alive)
 		avatar.set_crouched(crouched)
+		# Battery-driven lamp dimming parity: remote proxies scale their own chest light energy,
+		# cone strength and lens emissive with the synced battery ratio (full at 1.0 unchanged).
+		avatar.set_lamp_power(lamp_power_for_ratio(_net_battery_ratio))
 		avatar.set_flashlight(flashlight_on, get_light_range())
 		avatar.set_radio_indicator(radio_active)
 		if first:

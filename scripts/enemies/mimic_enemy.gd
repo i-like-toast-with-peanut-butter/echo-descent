@@ -36,6 +36,8 @@ const LAMP_ALERT_BONUS := 12.0
 const DEFAULT_LAMP_RANGE := 12.0
 ## Copied chest-lamp state is re-read from the copied living player this often (host only).
 const LAMP_SYNC_INTERVAL := 0.1
+## Battery lamp power (0..1) is only re-replicated when it drifts by more than this.
+const LAMP_POWER_EPS := 0.01
 const DIRECTIVE_GRACE := 4.0
 const ORBIT_SPEED := 0.9
 const FX_LUNGE_TIME := 0.28
@@ -52,7 +54,9 @@ const CHASSIS_STYLES: Array[String] = ["recon", "bulwark", "searcher"]
 @export var mimic_hearing_range: float = GameConfig.MIMIC_HEARING_RANGE
 
 ## Disguise snapshot: {name, callsign, suit_color, visor, chassis, peer_id, flashlight, light_range,
-## voice_uuid}. `flashlight` / `light_range` mirror the copied player's real chest-lamp state.
+## lamp_power, voice_uuid}. `flashlight` / `light_range` mirror the copied player's real chest-lamp
+## state; `lamp_power` (0..1, PlayerController.lamp_power_for_ratio(get_battery_ratio())) mirrors
+## its battery-driven lamp brightness (0 when the lamp is off / dead / no source).
 var disguise_info: Dictionary = {}
 var copied_uuid: String = ""
 var voice_uuid: String = ""
@@ -63,10 +67,12 @@ var _voice_anchor: Marker3D = null
 var _fallback_suit_mat: StandardMaterial3D = null
 var _disguise_peer: int = 0
 var _disguise_for_id: String = ""
-## Replicated chest-lamp parity state (Expansion M1). `_lamp_on` is the effective lamp state (also
-## carried by FLAG_LAMP_ON); `_lamp_range` rides the reliable "lamp" event + the disguise payload.
+## Replicated chest-lamp parity state (Expansion M1 + battery dimming parity). `_lamp_on` is the
+## effective lamp state (also carried by FLAG_LAMP_ON); `_lamp_range` and `_lamp_power` ride the
+## reliable "lamp" event + the disguise payload ("power" key). Effective power is 0 when off/dead.
 var _lamp_on: bool = false
 var _lamp_range: float = DEFAULT_LAMP_RANGE
+var _lamp_power: float = 1.0
 var _lamp_sync_timer: float = 0.0
 var _lamp_syncs: int = 0
 
@@ -187,6 +193,7 @@ func _setup_enemy() -> void:
 	_windup_lethal = false
 	_execution_disarmed = false
 	_lamp_sync_timer = 0.0
+	_lamp_power = 1.0
 	_prey_node = null
 	_prey_peer = 0
 	_prey_refresh = 0.0
@@ -378,12 +385,15 @@ func _host_make_disguise(peer_id: int, entry: Dictionary, pnode: Node) -> Dictio
 		visor = "standard"
 	# Expansion M1 chest-lamp parity: the copied lamp mirrors the target's real chest lamp (a
 	# living copied player's on/off + charge state and beam range). A destroyed/absent target's
-	# lamp is off, and battery-0 counts as off.
+	# lamp is off, and battery-0 counts as off. Battery dimming parity: the initial lamp power is
+	# derived from the copied target's battery ratio (0 when off/dead, 1.0 if unavailable).
 	var lamp_on: bool = false
 	var lamp_range: float = DEFAULT_LAMP_RANGE
+	var lamp_power: float = 0.0
 	if pnode != null and is_instance_valid(pnode):
 		lamp_on = _player_lamp_active(pnode)
 		lamp_range = _player_lamp_range(pnode, DEFAULT_LAMP_RANGE)
+		lamp_power = _lamp_source_power(pnode, lamp_on)
 	return {
 		"name": call_name,
 		"callsign": call_name,
@@ -393,6 +403,7 @@ func _host_make_disguise(peer_id: int, entry: Dictionary, pnode: Node) -> Dictio
 		"peer_id": peer_id,
 		"flashlight": lamp_on,
 		"light_range": lamp_range,
+		"lamp_power": lamp_power,
 		"voice_uuid": uuid,
 	}
 
@@ -460,6 +471,11 @@ func _apply_disguise(info: Dictionary) -> void:
 		visor = "standard"
 	var fl_on: bool = _as_bool(disguise_info.get("flashlight", false), false)
 	var fl_range: float = clampf(_as_float(disguise_info.get("light_range", DEFAULT_LAMP_RANGE), DEFAULT_LAMP_RANGE), 1.0, 60.0)
+	# Battery lamp power: default 1.0 for legacy disguise payloads / older hosts without "lamp_power".
+	var fl_power: float = 1.0
+	var fp_v: Variant = disguise_info.get("lamp_power", null)
+	if (fp_v is float or fp_v is int) and is_finite(float(fp_v)):
+		fl_power = clampf(float(fp_v), 0.0, 1.0)
 	# Legacy disguise payloads (or an older host) may omit "chassis": default to recon.
 	var chassis: String = _sanitize_chassis(disguise_info.get("chassis", DEFAULT_CHASSIS))
 	disguise_info["callsign"] = call_name
@@ -474,6 +490,8 @@ func _apply_disguise(info: Dictionary) -> void:
 	_disguise_peer = _as_int(disguise_info.get("peer_id", 0), 0)
 	_lamp_on = fl_on and alive
 	_lamp_range = fl_range
+	_lamp_power = fl_power if _lamp_on else 0.0
+	disguise_info["lamp_power"] = _lamp_power
 	if _is_host_mode():
 		_set_flag(FLAG_LAMP_ON, _lamp_on)
 	if _avatar != null and is_instance_valid(_avatar):
@@ -502,14 +520,38 @@ func _apply_disguise(info: Dictionary) -> void:
 
 func _apply_lamp_visual() -> void:
 	## Applies the copied chest-lamp state to the disguise avatar (PlayerAvatar owns the lamp lens,
-	## SpotLight3D and additive beam cone; `set_flashlight(on, range)` updates all three). Dead
-	## Mimics force the lamp off.
+	## SpotLight3D and additive beam cone; `set_flashlight(on, range)` + `set_lamp_power(power)`
+	## update all three). Dead / lamp-off Mimics force the light and power to 0 so the light, cone
+	## and lens go dark.
 	var on: bool = _lamp_on and alive
-	if _avatar != null and is_instance_valid(_avatar) and _avatar.has_method("set_flashlight"):
-		_avatar.call("set_flashlight", on, _lamp_range)
+	var power: float = _lamp_power if on else 0.0
+	if _avatar != null and is_instance_valid(_avatar):
+		if _avatar.has_method("set_lamp_power"):
+			_avatar.call("set_lamp_power", power)
+		if _avatar.has_method("set_flashlight"):
+			_avatar.call("set_flashlight", on, _lamp_range)
 	if not disguise_info.is_empty():
 		disguise_info["flashlight"] = on
 		disguise_info["light_range"] = _lamp_range
+		disguise_info["lamp_power"] = power
+
+
+func _lamp_source_power(src: Node, lamp_on: bool) -> float:
+	## Battery-driven lamp power (0..1) for the copied source: 0 when the lamp is not effectively
+	## on (off / dead / no source); otherwise ratio -> PlayerController.lamp_power_for_ratio
+	## (pow(clamped ratio, 0.85)) from get_battery_ratio() (falls back to battery/max_battery
+	## properties). Sources without any battery info keep the legacy full-battery power 1.0.
+	if not lamp_on or src == null or not is_instance_valid(src):
+		return 0.0
+	if src.has_method("get_battery_ratio"):
+		var rv: Variant = src.call("get_battery_ratio")
+		if rv is float or rv is int:
+			return PlayerController.lamp_power_for_ratio(float(rv))
+	var bat_v: Variant = src.get("flashlight_battery")
+	var max_v: Variant = src.get("max_battery")
+	if (bat_v is float or bat_v is int) and (max_v is float or max_v is int) and float(max_v) > 0.0:
+		return PlayerController.lamp_power_for_ratio(float(bat_v) / float(max_v))
+	return 1.0
 
 
 func _find_lamp_source() -> Node:
@@ -528,8 +570,10 @@ func _find_lamp_source() -> Node:
 
 func _host_sync_lamp(delta: float) -> void:
 	## Host-only: keep the Mimic's chest lamp/cone mirrored from the copied target's real chest lamp
-	## (on/off, battery dead -> off, range via get_light_range()). Changes are replicated through
-	## the FLAG_LAMP_ON bit + a reliable "lamp" event (clients call set_flashlight(on, range)).
+	## (on/off, battery dead -> off, range via get_light_range(), battery dimming via
+	## get_battery_ratio() -> lamp_power_for_ratio). Changes are replicated through the
+	## FLAG_LAMP_ON bit + a reliable "lamp" event {on, range, power} (clients call
+	## set_lamp_power(power) + set_flashlight(on, range)).
 	_lamp_sync_timer -= delta
 	if _lamp_sync_timer > 0.0:
 		return
@@ -537,13 +581,15 @@ func _host_sync_lamp(delta: float) -> void:
 	var src: Node = _find_lamp_source() if alive else null
 	var want_on: bool = alive and src != null and _player_lamp_active(src)
 	var want_range: float = _player_lamp_range(src, _lamp_range) if src != null else _lamp_range
-	if want_on == _lamp_on and absf(want_range - _lamp_range) <= 0.05:
+	var want_power: float = _lamp_source_power(src, want_on)
+	if want_on == _lamp_on and absf(want_range - _lamp_range) <= 0.05 and absf(want_power - _lamp_power) <= LAMP_POWER_EPS:
 		return
 	_lamp_on = want_on
 	_lamp_range = want_range
+	_lamp_power = want_power
 	_lamp_syncs += 1
 	_set_flag(FLAG_LAMP_ON, _lamp_on)
-	_host_event("lamp", {"on": _lamp_on, "range": _lamp_range})
+	_host_event("lamp", {"on": _lamp_on, "range": _lamp_range, "power": _lamp_power})
 	_apply_lamp_visual()
 	if net_flags != _reliable_flags_sent:
 		_broadcast_flags_reliable()
@@ -552,11 +598,12 @@ func _host_sync_lamp(delta: float) -> void:
 
 func _host_force_lamp_off(broadcast: bool = true) -> void:
 	_lamp_on = false
+	_lamp_power = 0.0
 	_apply_lamp_visual()
 	if _is_host_mode():
 		_set_flag(FLAG_LAMP_ON, false)
 		if broadcast:
-			_host_event("lamp", {"on": false, "range": _lamp_range})
+			_host_event("lamp", {"on": false, "range": _lamp_range, "power": 0.0})
 
 
 func _client_request_disguise() -> void:
@@ -754,6 +801,7 @@ func get_state_info() -> Dictionary:
 	info["copied_uuid"] = copied_uuid
 	info["lamp_on"] = _lamp_on and alive
 	info["lamp_range"] = _lamp_range
+	info["lamp_power"] = _lamp_power if (_lamp_on and alive) else 0.0
 	info["lamp_syncs"] = _lamp_syncs
 	info["windup_lethal"] = _windup_lethal and _windup_remaining >= 0.0
 	info["executing"] = _windup_lethal and _windup_remaining >= 0.0
@@ -1129,6 +1177,13 @@ func _on_flags_applied() -> void:
 	var flag_on: bool = _has_flag(FLAG_LAMP_ON) and alive
 	if flag_on != _lamp_on:
 		_lamp_on = flag_on
+		if not flag_on:
+			# Snapshot flag-off (also covers death/hide): power drops to 0 so light/cone/lens go dark.
+			_lamp_power = 0.0
+		elif _lamp_power <= 0.0:
+			# Snapshot-only re-light (no "lamp" event yet): keep the legacy full-power look until
+			# the reliable event delivers the battery power.
+			_lamp_power = 1.0
 	if _avatar != null and is_instance_valid(_avatar):
 		_apply_lamp_visual()
 
@@ -1142,6 +1197,7 @@ func _windup_reset_on_death() -> void:
 	_fx_windup = 0.0
 	_fx_lunge = 0.0
 	_lamp_on = false
+	_lamp_power = 0.0
 	_set_flag(FLAG_LAMP_ON, false)
 	if _avatar != null and is_instance_valid(_avatar) and _avatar.has_method("set_radio_indicator"):
 		_avatar.call("set_radio_indicator", false)
@@ -1164,9 +1220,15 @@ func _on_enemy_event(kind: String, data: Dictionary) -> void:
 		"stunned":
 			_sfx_play("mimic_stun", -4.0, 1.0, 24.0, 0.0)
 		"lamp":
-			# Reliable chest-lamp parity update (host local + clients): on/off + beam range.
+			# Reliable chest-lamp parity update (host local + clients): on/off + beam range + battery
+			# lamp power (0..1). Legacy payloads without "power" keep 1.0 when on (full-battery look).
 			_lamp_on = _as_bool(data.get("on", false), false) and alive
 			_lamp_range = clampf(_as_float(data.get("range", _lamp_range), _lamp_range), 1.0, 60.0)
+			var lp_v: Variant = data.get("power", null)
+			if (lp_v is float or lp_v is int) and is_finite(float(lp_v)):
+				_lamp_power = clampf(float(lp_v), 0.0, 1.0) if _lamp_on else 0.0
+			else:
+				_lamp_power = 1.0 if _lamp_on else 0.0
 			_apply_lamp_visual()
 		"death":
 			_fx_windup = 0.0
@@ -1174,6 +1236,7 @@ func _on_enemy_event(kind: String, data: Dictionary) -> void:
 			_radio_hijack_remaining = 0.0
 			_speaking_remaining = 0.0
 			_lamp_on = false
+			_lamp_power = 0.0
 			_apply_lamp_visual()
 			_sfx_play("mimic_death", -3.5, 1.0, 28.0, 0.0)
 		_:

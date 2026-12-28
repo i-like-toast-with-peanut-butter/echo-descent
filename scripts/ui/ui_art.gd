@@ -883,8 +883,7 @@ const CURSOR_BLINK_ON := 0.55
 const MODAL_FX_DURATION := 0.16
 ## Hotbar selection / use / pickup pulse.
 const SLOT_PULSE_DURATION := 0.22
-## Battery / walkie chip change flash.
-const BATTERY_FLASH_DURATION := 0.18
+## Walkie chip change flash (the old battery-bar flash was removed with the decluttered HUD).
 const RADIO_FLASH_DURATION := 0.20
 
 

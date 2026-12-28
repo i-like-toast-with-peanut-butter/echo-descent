@@ -14,10 +14,24 @@ extends Area3D
 ## model) is unavailable. Collider, accent light, prompt text and holder wiring are identical on
 ## both paths. No world-space floating labels / tags are built: console state is read from the
 ## emissive visuals and the HUD prompt (`get_interact_prompt`).
+##
+## Physics: the console is an interactable `Area3D` on layer 2 (`InteractShape`, generous
+## 1.3 x 1.9 x 1.0 volume for easy prompts) PLUS a solid `StaticBody3D` child (`SolidBody` /
+## `SolidShape`) on layer bits world|interact (3) with mask 0. The box matches the visible console
+## footprint (GLB bounds x -0.56..0.597, y 0..1.479, z -0.512..0.362 -> box 1.10 x 1.48 x 0.86 m,
+## centre (0.02, 0.74, -0.075) resting on the floor) so players / enemies cannot walk or stand
+## inside the terminal. Because the body also carries the INTERACT bit, the player's first-person
+## interaction ray (world|interact, areas+bodies) resolves a hit on `SolidBody` to this console
+## through its parent (`PlayerController._resolve_interactable` climbs one parent).
 
 const ACCENT_A := Color(0.25, 0.85, 1.0, 1.0)
 const ACCENT_B := Color(1.0, 0.62, 0.22, 1.0)
 const ACCENT_ONLINE := Color(0.35, 1.0, 0.55, 1.0)
+# Solid world collision box (players / enemies): matched to the console_coop GLB footprint
+# (manifest bounds x -0.56..0.597, y 0..1.479, z -0.512..0.362; slightly inset), resting on the
+# floor at y = 0. Never include the generous 1.3 x 1.9 x 1.0 layer-2 interaction volume here.
+const SOLID_SIZE := Vector3(1.10, 1.48, 0.86)
+const SOLID_CENTER := Vector3(0.02, 0.74, -0.075)
 
 # ---- Art-pack model (fails soft: no art library / model -> primitive pedestal) -------------------
 const ART_ID := "console_coop"
@@ -67,6 +81,8 @@ var _art_screen_mat: StandardMaterial3D = null
 var _art_orb_mat: StandardMaterial3D = null
 var _art_beacon_mat: StandardMaterial3D = null
 var _art_screen_base: float = ART_SCREEN_OFFLINE
+var _solid_body: StaticBody3D = null
+var _solid_shape: CollisionShape3D = null
 
 
 func setup(p_console_id: int, p_holder: Node = null) -> void:
@@ -157,6 +173,18 @@ func get_art_emissive_materials() -> Dictionary:
 	}
 
 
+## Solid world-collision body (StaticBody3D, collision_layer = world|interact = 3, mask 0) that
+## blocks players / enemies walking through the console. Child of this console Area3D, so an
+## interaction ray hitting it still resolves to this CoopConsole via its parent.
+func get_solid_body() -> StaticBody3D:
+	return _solid_body
+
+
+## CollisionShape3D (BoxShape3D, SOLID_SIZE at SOLID_CENTER) inside `SolidBody`.
+func get_solid_collider() -> CollisionShape3D:
+	return _solid_shape
+
+
 func _find_level_root() -> Node:
 	if holder != null and is_instance_valid(holder) and holder.has_method("console_interact"):
 		return holder
@@ -237,6 +265,23 @@ func _build_visuals() -> void:
 	col.shape = shape
 	col.position = Vector3(0.0, 0.95, 0.0)
 	add_child(col)
+
+	# Solid world collision (players / enemies cannot walk or stand inside the terminal). Layer
+	# bits world|interact (1 + 2 = 3): blocks CharacterBody3D movement (mask world|door) and stays
+	# pickable by the first-person interaction ray, which resolves a hit on SolidBody to this
+	# console through its parent. Mask 0 (static obstacle, never scans).
+	var solid_shape := BoxShape3D.new()
+	solid_shape.size = SOLID_SIZE
+	_solid_shape = CollisionShape3D.new()
+	_solid_shape.name = "SolidShape"
+	_solid_shape.shape = solid_shape
+	_solid_shape.position = SOLID_CENTER
+	_solid_body = StaticBody3D.new()
+	_solid_body.name = "SolidBody"
+	_solid_body.collision_layer = GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT
+	_solid_body.collision_mask = 0
+	_solid_body.add_child(_solid_shape)
+	add_child(_solid_body)
 
 	var root := Node3D.new()
 	root.name = "Visuals"

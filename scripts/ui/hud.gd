@@ -20,18 +20,10 @@ const COL_BORDER := Color(0.290, 0.306, 0.267, 0.85)
 const COL_DANGER := UIArt.RUST
 const COL_WARN := UIArt.WARNING
 const COL_OK := UIArt.MOSS
-const COL_GOLD := UIArt.AMBER
-const COL_HEALTH := UIArt.RUST
-const COL_STAMINA := UIArt.MOSS
-const COL_BATTERY := UIArt.AMBER
 # Hallucination fallback tint (murky violet <-> sickly moss; used when the shader is unavailable).
 const COL_HALLUC_A := Color(0.42, 0.20, 0.52, 1.0)
 const COL_HALLUC_B := Color(0.24, 0.36, 0.20, 1.0)
 const COL_SELECTED_BORDER := UIArt.AMBER
-# Soft readouts for the vitals (bone-tinted versions of the bar fills).
-const COL_HEALTH_TEXT := Color(0.93, 0.74, 0.64, 1.0)
-const COL_STAMINA_TEXT := Color(0.84, 0.88, 0.68, 1.0)
-const COL_BATTERY_TEXT := Color(0.94, 0.82, 0.58, 1.0)
 # Radio / walkie chip colours per state (see _refresh_radio_chip for the state table).
 const COL_RADIO_IDLE := Color(0.62, 0.66, 0.58, 0.94)        # "ready": on, equipped, listening
 const COL_RADIO_TX := Color(1.0, 0.80, 0.46, 1.0)            # "tx": transmitting / keyed (amber pulse)
@@ -62,6 +54,14 @@ const COMMAND_PREFIX := "SURFACE COMMAND:"
 const MESSAGE_CURSOR := "_"           # blinking text cursor while typing
 const TYPE_TICK_EVERY_CHARS := 4      # ui_typing_tick cadence: one quiet tick per ~4 revealed chars
 
+# --- HUD declutter: top-left body diagram + contextual stamina bar ---
+const BODY_STATUS_RECT := Rect2(16.0, 12.0, 140.0, 158.0)   # compact, top-left
+const STAMINA_BAR_WIDTH := 200.0
+const STAMINA_BAR_HEIGHT := 5.0
+const STAMINA_FADE_DELAY := 3.0       # s visible after stamina returns to full / use stops
+const STAMINA_FADE_DURATION := 0.5    # s fade-out once the delay expires
+const NOTIF_TOP_OFFSET := 74.0        # top-centre feed moved up now the old top plates are gone
+
 # --- UI nodes ---
 var _root: Control = null
 var _halluc_rect: ColorRect = null
@@ -71,24 +71,18 @@ var _radar: _SensorRadar = null
 var _death_overlay: Control = null
 var _crosshair: Control = null
 var _crt_rect: ColorRect = null
+var _body_status: _ChassisStatus = null
+var _stamina_bar: _StaminaBar = null
 
-var _zone_label: Label = null
-var _objective_label: Label = null
-var _objective_row: HBoxContainer = null
-var _unit_osd_label: Label = null
+# Internal-only mirrors for the legacy HUD update APIs (zone / objective / unit OSD /
+# resources moved out of the HUD onto Hub + Airlock world screens). Kept so callers and
+# tests that invoke the update methods never crash; nothing here is rendered by the HUD.
 var _last_zone_text: String = ""
-
-var _research_label: Label = null
-var _scrap_label: Label = null
-var _core_label: Label = null
-
-var _bar_health: ProgressBar = null
-var _bar_stamina: ProgressBar = null
-var _bar_battery: ProgressBar = null
-var _val_health: Label = null
-var _val_stamina: Label = null
-var _val_battery: Label = null
-var _bar_value_labels: Array[Label] = []
+var _last_objective_text: String = ""
+var _unit_osd_text: String = ""
+var _last_research: int = 0
+var _last_scrap: int = 0
+var _last_core: int = 0
 
 var _subtitle_panel: VBoxContainer = null
 var _subtitle_speaker: Label = null
@@ -167,10 +161,20 @@ var _damage_alpha: float = 0.0
 var _poll_accum: float = 0.0
 var _last_health: float = -1.0
 var _hotbar_sig: String = ""
-var _hp_low_state: bool = false
-var _bat_low_state: bool = false
 var _item_db_script: Script = null
 var _item_db_checked: bool = false
+
+# --- Body damage diagram (cosmetic; reads health / max_health only) ---
+var _damage_clock: float = 0.0
+var _health_ratio_cached: float = 1.0
+
+# --- Contextual stamina bar (hidden when full + unused, 3 s grace then fade) ---
+var _stamina_ratio: float = 1.0
+var _stamina_alpha: float = 0.0
+var _stamina_timer: float = 0.0
+var _stamina_fading: bool = false
+var _stamina_active: bool = false
+var _stamina_prev_ratio: float = -1.0
 
 # --- Motion micro-feedback (Milestone 6.5: deterministic timers, no Tweens) ---
 var _slot_pulse: Array[float] = [0.0, 0.0, 0.0, 0.0]
@@ -179,8 +183,6 @@ var _hotbar_prev_ids: Array[String] = ["", "", "", ""]
 var _hotbar_prev_counts: Array[int] = [0, 0, 0, 0]
 var _hotbar_prev_selected: int = -1
 var _hotbar_primed: bool = false
-var _battery_flash: float = 0.0
-var _battery_flash_prev_ratio: float = -1.0
 var _radio_flash: float = 0.0
 var _radio_flash_prev_on: bool = false
 var _radio_flash_prev_charge: int = -1
@@ -248,6 +250,8 @@ func _process(delta: float) -> void:
 		_update_subtitles(delta)
 		_update_notifications(delta)
 		_update_motion_fx(delta)
+		_update_chassis_motion(delta)
+		_update_stamina_context(delta)
 	_poll_accum += delta
 	if _poll_accum >= 0.1:
 		_poll_accum = 0.0
@@ -617,6 +621,8 @@ func _connect_session_signals() -> void:
 
 
 func _on_profile_updated_hud(_profile: Dictionary) -> void:
+	# Resources no longer render in the HUD (Hub/Airlock wall screens own them); keep the
+	# internal mirrors fresh so the legacy update APIs stay callable and consistent.
 	_update_resources()
 	_update_unit_osd()
 
@@ -641,10 +647,9 @@ func _on_session_notification(text: String) -> void:
 
 
 func _on_economy_changed(research: int, scrap: int) -> void:
-	if _research_label != null:
-		_research_label.text = str(research)
-	if _scrap_label != null:
-		_scrap_label.text = str(scrap)
+	# HUD shows no economy read-out any more (resources live on Hub/Airlock world screens).
+	_last_research = research
+	_last_scrap = scrap
 
 
 func _on_run_upgrades_changed(_upgrades: Dictionary) -> void:
@@ -678,16 +683,19 @@ func _bind_player(player: Node) -> void:
 	if _bound_player != null and is_instance_valid(_bound_player) and _bound_player != player:
 		_disconnect_player(_bound_player)
 	_bound_player = null
-	# Fresh bind = fresh motion trackers (first hotbar/battery/radio update only primes).
+	# Fresh bind = fresh motion trackers (first hotbar/radio update only primes) and a
+	# fresh stamina context / hidden body diagram until the first poll reads the new unit.
 	_reset_motion_fx()
 	_hotbar_sig = ""
 	_hotbar_primed = false
 	_hotbar_prev_selected = -1
 	_hotbar_prev_ids = ["", "", "", ""]
 	_hotbar_prev_counts = [0, 0, 0, 0]
-	_battery_flash_prev_ratio = -1.0
 	_radio_flash_primed = false
 	_radio_flash_prev_charge = -1
+	_reset_stamina_context()
+	_damage_clock = 0.0
+	_hide_body_status()
 	if player == null or not is_instance_valid(player):
 		return
 	_bound_player = player
@@ -1040,16 +1048,14 @@ func _build_ui() -> void:
 	# 4) Death overlay.
 	_build_death_overlay()
 
-	# 5) Top-left: zone + objective.
-	_build_top_left()
+	# 5) Top-left: body damage diagram (replaces the old zone/objective plate).
+	_build_body_status()
 
-	# 6) Top-right: resources.
-	_build_top_right()
+	# (6 + 7 removed: resources / health-stamina-battery bars / controls hint were HUD clutter.
+	#  Resources + objective + controls now live on the Hub/Airlock world screens, damage is
+	#  shown by the body diagram and stamina by the contextual bottom-centre bar.)
 
-	# 7) Bottom-left: bars + controls hint.
-	_build_bottom_left()
-
-	# 8) Bottom-center: subtitles, prompt, radio, hotbar.
+	# 8) Bottom-center: subtitles, prompt, radio, stamina bar, hotbar.
 	_build_bottom_center()
 
 	# 9) Bottom-right: squad.
@@ -1058,14 +1064,15 @@ func _build_ui() -> void:
 	# 10) Airlock banner (top-center).
 	_build_airlock_banner()
 
-	# 11) Borderless phosphor-green notification feed (top-centre, clear below the top plates).
+	# 11) Borderless phosphor-green notification feed (top-centre; moved up now the old top
+	#     plates are gone, still clear of the top-left body diagram and the Airlock banner).
 	_notif_box = VBoxContainer.new()
 	_notif_box.name = "Notifications"
 	_notif_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_notif_box.alignment = BoxContainer.ALIGNMENT_BEGIN
 	_notif_box.add_theme_constant_override("separation", 5)
 	_root.add_child(_notif_box)
-	_anchor_rect(_notif_box, 0.5, 0.0, 0.5, 0.0, -340.0, 128.0, 340.0, 320.0, Control.GROW_DIRECTION_BOTH, Control.GROW_DIRECTION_END)
+	_anchor_rect(_notif_box, 0.5, 0.0, 0.5, 0.0, -340.0, NOTIF_TOP_OFFSET, 340.0, NOTIF_TOP_OFFSET + 192.0, Control.GROW_DIRECTION_BOTH, Control.GROW_DIRECTION_END)
 	_notif_feed = VBoxContainer.new()
 	_notif_feed.name = "NotificationFeed"
 	_notif_feed.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1193,177 +1200,174 @@ func _build_death_overlay() -> void:
 	box.add_child(hint)
 
 
-func _build_top_left() -> void:
-	var panel := PanelContainer.new()
-	panel.name = "ZonePanel"
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# Old-equipment plate: beveled bunker border + faint CRT glass backing behind the text.
-	UIArt.style_crt_screen(panel, "hud", 0.075, 3)
-	_root.add_child(panel)
-	# Fixed width, height follows content (grows downward from the top-left corner).
-	_anchor_rect(panel, 0.0, 0.0, 0.0, 0.0, 14.0, 12.0, 414.0, 12.0, Control.GROW_DIRECTION_END, Control.GROW_DIRECTION_END)
-
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 3)
-	panel.add_child(box)
-
-	# Directive-feed kicker + this unit's OSD tag (the screen is the unit's instruction feed).
-	var krow := HBoxContainer.new()
-	krow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	krow.add_theme_constant_override("separation", 8)
-	box.add_child(krow)
-	var kicker := _label("SURFACE COMMAND // INSTRUCTION FEED", 9, Color(0.54, 0.68, 0.60, 0.85), false, "mono")
-	kicker.name = "DirectiveKicker"
-	kicker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	kicker.clip_text = true
-	kicker.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	krow.add_child(kicker)
-	_unit_osd_label = _label("UNIT RECON UNIT  ·  AUTONOMOUS", 9, Color(0.50, 0.62, 0.55, 0.60), false, "mono")
-	_unit_osd_label.name = "UnitOsdLabel"
-	_unit_osd_label.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_unit_osd_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	krow.add_child(_unit_osd_label)
-
-	var zrow := HBoxContainer.new()
-	zrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	zrow.add_theme_constant_override("separation", 8)
-	box.add_child(zrow)
-	_zone_label = _label("SURFACE COMMAND HUB", 18, COL_ACCENT, false, "display_bold")
-	_zone_label.name = "ZoneLabel"
-	_zone_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.7))
-	_zone_label.add_theme_constant_override("shadow_outline_size", 4)
-	_zone_label.clip_text = true
-	_zone_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	zrow.add_child(_zone_label)
-	# Tiny old-camera OSD tag (low-opacity mono, top-right corner of the zone plate).
-	var zone_osd := _label("CAM 01  ·  SIG", 9, Color(0.50, 0.62, 0.55, 0.55), false, "mono")
-	zone_osd.name = "ZoneOsdLabel"
-	zone_osd.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	zone_osd.size_flags_horizontal = Control.SIZE_SHRINK_END
-	zrow.add_child(zone_osd)
-
-	# Directive body: the objective reads as an incoming instruction (amber feed stripe).
-	_objective_row = HBoxContainer.new()
-	_objective_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_objective_row.add_theme_constant_override("separation", 7)
-	box.add_child(_objective_row)
-	var stripe := ColorRect.new()
-	stripe.name = "DirectiveStripe"
-	stripe.color = Color(UIArt.AMBER.r, UIArt.AMBER.g, UIArt.AMBER.b, 0.78)
-	stripe.custom_minimum_size = Vector2(2, 0)
-	stripe.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	stripe.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_objective_row.add_child(stripe)
-	_objective_label = _label("", 13, Color(0.84, 0.82, 0.72, 1.0), true)
-	_objective_label.name = "ObjectiveLabel"
-	_objective_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_objective_row.add_child(_objective_label)
-	_add_panel_trim(panel)
+func _build_body_status() -> void:
+	# Compact pure-visual top-left robot damage diagram (replaces the old zone / objective
+	# plate). Reads health / max_health only; never touches gameplay state.
+	_body_status = _ChassisStatus.new()
+	_body_status.name = "BodyStatus"
+	_body_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_body_status.visible = false
+	_root.add_child(_body_status)
+	_anchor_rect(_body_status, 0.0, 0.0, 0.0, 0.0, BODY_STATUS_RECT.position.x, BODY_STATUS_RECT.position.y, BODY_STATUS_RECT.end.x, BODY_STATUS_RECT.end.y, Control.GROW_DIRECTION_END, Control.GROW_DIRECTION_END)
+	_body_status.set_health_ratio(1.0)
 
 
-func _build_top_right() -> void:
-	var panel := PanelContainer.new()
-	panel.name = "ResourcesPanel"
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UIArt.style_crt_screen(panel, "hud", 0.075, 3)
-	_root.add_child(panel)
-	_anchor_rect(panel, 1.0, 0.0, 1.0, 0.0, -238.0, 12.0, -14.0, 12.0, Control.GROW_DIRECTION_BEGIN, Control.GROW_DIRECTION_END)
-
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 2)
-	panel.add_child(box)
-
-	_research_label = _add_resource_row(box, "RESEARCH", COL_TEAL, "research", "ResearchIcon")
-	_scrap_label = _add_resource_row(box, "SCRAP", COL_GOLD, "scrap", "ScrapIcon")
-	_core_label = _add_resource_row(box, "CORE DATA", Color(0.72, 0.79, 0.50, 1.0), "core", "CoreIcon")
-	_add_panel_trim(panel)
+## Updates the cosmetic body diagram from a 0..1 health ratio (HUD poll, death/revive, tests).
+func _update_chassis_damage(ratio: float) -> void:
+	_health_ratio_cached = clampf(ratio, 0.0, 1.0)
+	if _body_status != null:
+		_body_status.set_health_ratio(_health_ratio_cached)
 
 
-func _add_resource_row(parent: VBoxContainer, caption: String, value_color: Color, icon_name: String, icon_node_name: String) -> Label:
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", 6)
-	parent.add_child(row)
-	var ic: TextureRect = UIArt.icon_rect(icon_name, 15.0, Color(value_color.r, value_color.g, value_color.b, 0.95))
-	ic.name = icon_node_name
-	row.add_child(ic)
-	var cap := _label(caption, 11, COL_MUTED, false, "mono")
-	cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(cap)
-	var val := _label("0", 15, value_color, false, "mono")
-	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	val.custom_minimum_size = Vector2(64, 0)
-	row.add_child(val)
-	return val
+## Deterministic test / automation driver for the body diagram: sets the health ratio and
+## shows the diagram so each damage state can be inspected without a live player.
+func set_health_ratio(ratio: float) -> void:
+	_update_chassis_damage(ratio)
+	if _body_status != null:
+		_body_status.visible = true
 
 
-func _build_bottom_left() -> void:
-	var panel := PanelContainer.new()
-	panel.name = "VitalsPanel"
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UIArt.style_crt_screen(panel, "hud", 0.075, 3)
-	_root.add_child(panel)
-	# Fixed width, bottom-anchored, height follows content (grows upward).
-	_anchor_rect(panel, 0.0, 1.0, 0.0, 1.0, 14.0, -12.0, 312.0, -12.0, Control.GROW_DIRECTION_END, Control.GROW_DIRECTION_BEGIN)
-
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 5)
-	panel.add_child(box)
-
-	_bar_value_labels.clear()
-	_bar_health = _add_bar(box, "HEALTH", COL_HEALTH, 0, "health")
-	_val_health = _bar_value_labels[0]
-	_bar_stamina = _add_bar(box, "STAMINA", COL_STAMINA, 1, "stamina")
-	_val_stamina = _bar_value_labels[1]
-	_bar_battery = _add_bar(box, "BATTERY", COL_BATTERY, 2, "battery")
-	_val_battery = _bar_value_labels[2]
-	# Soft readouts (bone-tinted fill colours); flip to COL_DANGER while critically low.
-	_val_health.add_theme_color_override("font_color", COL_HEALTH_TEXT)
-	_val_stamina.add_theme_color_override("font_color", COL_STAMINA_TEXT)
-	_val_battery.add_theme_color_override("font_color", COL_BATTERY_TEXT)
-
-	var hint := _label("WASD move · Shift sprint · Ctrl crouch · F chest lamp · E interact · LMB use · G drop · 1–4 slots · V radio · Esc menu", 10, Color(0.56, 0.57, 0.50, 0.95), true, "mono")
-	hint.name = "ControlsHint"
-	box.add_child(hint)
-	_add_panel_trim(panel)
+func _hide_body_status() -> void:
+	if _body_status == null:
+		return
+	_body_status.visible = false
+	_body_status.set_health_ratio(1.0)
+	_health_ratio_cached = 1.0
 
 
-func _add_bar(parent: VBoxContainer, caption: String, color: Color, _index: int, icon_name: String = "") -> ProgressBar:
-	var group := VBoxContainer.new()
-	group.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	group.add_theme_constant_override("separation", 1)
-	parent.add_child(group)
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", 6)
-	group.add_child(row)
-	if icon_name != "":
-		var ic: TextureRect = UIArt.icon_rect(icon_name, 13.0, Color(color.r, color.g, color.b, 0.95))
-		ic.name = "VitalIcon_" + icon_name
-		row.add_child(ic)
-	var cap := _label(caption, 11, COL_MUTED, false, "mono")
-	cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(cap)
-	var val := _label("100 / 100", 11, color, false, "mono")
-	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	row.add_child(val)
-	var bar := ProgressBar.new()
-	bar.show_percentage = false
-	bar.min_value = 0.0
-	bar.max_value = 100.0
-	bar.step = 0.0
-	bar.value = 100.0
-	bar.custom_minimum_size = Vector2(0, 12)
-	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# Bunker progress plate (recessed dark track + flat muted fill).
-	UIArt.style_progress(bar, color)
-	group.add_child(bar)
-	_bar_value_labels.append(val)
-	return bar
+## True while the top-left body diagram is on screen (hidden with no bound local player /
+## on scene changes; stays visible in the dead state over the death overlay).
+func is_body_diagram_visible() -> bool:
+	return _body_status != null and _body_status.visible and _body_status.is_visible_in_tree()
+
+
+## Snapshot of the body diagram: {ratio, state, color, parts_damaged, visible, label, pulse}.
+func get_damage_state() -> Dictionary:
+	if _body_status == null:
+		return {
+			"ratio": 0.0, "state": "dead", "color": Color(0.32, 0.30, 0.28, 0.0),
+			"parts_damaged": [], "visible": false, "label": "", "pulse": 0.0,
+		}
+	var st: Dictionary = _body_status.get_damage_state() as Dictionary
+	st["visible"] = is_body_diagram_visible()
+	return st
+
+
+## Critical-state pulse / spark clock: advances only while the HUD runs and is not paused,
+## so the damaged segments flicker deterministically and freeze underneath the pause plate.
+func _update_chassis_motion(delta: float) -> void:
+	if _body_status == null or not _body_status.visible:
+		return
+	if _body_status.state == _ChassisStatus.STATE_CRITICAL:
+		_damage_clock += delta
+		_body_status.set_motion_clock(_damage_clock)
+
+
+## Contextual stamina bar. Reads player stamina / sprinting with guarded access, updates the
+## slim bottom-centre bar and manages the 3.0 s grace timer + ~0.5 s fade:
+##  - hidden (alpha 0) while stamina is full and unused
+##  - visible immediately whenever stamina drops / is below max / sprinting is active
+##  - stays visible (timer held at STAMINA_FADE_DELAY) while stamina is below max
+##  - full + idle: counts down 3.0 s, then fades alpha to 0 over STAMINA_FADE_DURATION
+##  - any new use during the fade snaps alpha back to 1 and restarts the delay
+##  - frozen while paused; hides immediately on death; resets on player bind / unbind.
+func _update_stamina_context(delta: float) -> void:
+	if _is_motion_paused():
+		return
+	var player: Node = _get_local_player()
+	if player == null or not is_instance_valid(player) or not _is_player_alive(player):
+		var was_shown: bool = _stamina_active or _stamina_alpha > 0.0 or (_stamina_bar != null and _stamina_bar.visible)
+		_stamina_prev_ratio = -1.0
+		_stamina_timer = 0.0
+		_stamina_fading = false
+		_stamina_active = false
+		_stamina_ratio = 1.0
+		_stamina_alpha = 0.0
+		if was_shown:
+			_apply_stamina_bar(true)
+		return
+	var max_st: float = _player_max(player, "max_stamina", "get_max_stamina", 100.0)
+	var st: float = clampf(_player_float(player, "stamina", max_st), 0.0, max_st)
+	var ratio: float = clampf(st / maxf(max_st, 0.001), 0.0, 1.0)
+	var sprinting: bool = false
+	var sp_v: Variant = player.get("sprinting")
+	if typeof(sp_v) == TYPE_BOOL:
+		sprinting = bool(sp_v)
+	elif player.has_method("is_sprinting"):
+		var sp_m: Variant = player.call("is_sprinting")
+		sprinting = typeof(sp_m) == TYPE_BOOL and bool(sp_m)
+	var full: bool = ratio >= 0.9995
+	var dropped: bool = _stamina_prev_ratio >= 0.0 and ratio < _stamina_prev_ratio - 0.0005
+	var using: bool = sprinting or dropped or not full
+	_stamina_prev_ratio = ratio
+	_stamina_ratio = ratio
+	if using:
+		_stamina_timer = STAMINA_FADE_DELAY
+		_stamina_fading = false
+		_stamina_active = true
+		_stamina_alpha = 1.0
+	elif _stamina_active:
+		var dt: float = maxf(0.0, delta)
+		if dt > 0.0:
+			var fade_dt: float = 0.0
+			if not _stamina_fading:
+				var prev_t: float = _stamina_timer
+				_stamina_timer = maxf(0.0, _stamina_timer - dt)
+				if _stamina_timer <= 0.0:
+					_stamina_fading = true
+					fade_dt = clampf(dt - prev_t, 0.0, dt)
+			else:
+				fade_dt = dt
+			if _stamina_fading and fade_dt > 0.0:
+				_stamina_alpha = maxf(0.0, _stamina_alpha - fade_dt / STAMINA_FADE_DURATION)
+			if _stamina_alpha <= 0.0001:
+				_stamina_alpha = 0.0
+				_stamina_fading = false
+				_stamina_active = false
+				_stamina_timer = 0.0
+	_apply_stamina_bar(false)
+
+
+## Pushes the stamina state onto the slim custom-drawn bar (alpha, visibility, fill).
+func _apply_stamina_bar(force_redraw: bool = false) -> void:
+	if _stamina_bar == null or not is_instance_valid(_stamina_bar):
+		return
+	var show: bool = _stamina_alpha > 0.0001
+	if _stamina_bar.visible != show:
+		_stamina_bar.visible = show
+		force_redraw = true
+	_stamina_bar.modulate = Color(1.0, 1.0, 1.0, clampf(_stamina_alpha, 0.0, 1.0))
+	_stamina_bar.set_ratio(_stamina_ratio)
+	if force_redraw and show:
+		_stamina_bar.queue_redraw()
+
+
+## Resets the contextual stamina bar to its hidden default (player bind / scene / unbind).
+func _reset_stamina_context() -> void:
+	_stamina_prev_ratio = -1.0
+	_stamina_ratio = 1.0
+	_stamina_alpha = 0.0
+	_stamina_timer = 0.0
+	_stamina_fading = false
+	_stamina_active = false
+	_apply_stamina_bar(true)
+
+
+## Contextual stamina diagnostics for tests / automation:
+## {visible, alpha, timer, ratio, fading, active, color, delay, fade_duration}.
+func get_stamina_visibility() -> Dictionary:
+	var col: Color = _stamina_bar.fill_color if _stamina_bar != null and is_instance_valid(_stamina_bar) else _StaminaBar.COL_FILL
+	return {
+		"visible": _stamina_bar != null and _stamina_bar.visible and _stamina_alpha > 0.0001,
+		"alpha": _stamina_alpha,
+		"timer": _stamina_timer,
+		"ratio": _stamina_ratio,
+		"fading": _stamina_fading,
+		"active": _stamina_active,
+		"color": col,
+		"delay": STAMINA_FADE_DELAY,
+		"fade_duration": STAMINA_FADE_DURATION,
+	}
 
 
 func _build_bottom_center() -> void:
@@ -1437,6 +1441,16 @@ func _build_bottom_center() -> void:
 	_radio_label = _label("RADIO READY  ·  HOLD V TO TALK", 12, COL_RADIO_IDLE, false, "mono")
 	_radio_label.name = "RadioLabel"
 	radio_row.add_child(_radio_label)
+
+	# Contextual stamina bar: slim, no numbers. Sits in the stack just above the hotbar
+	# (below the radio chip / prompt / subtitles, so nothing overlaps); hidden until used.
+	_stamina_bar = _StaminaBar.new()
+	_stamina_bar.name = "StaminaBar"
+	_stamina_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stamina_bar.custom_minimum_size = Vector2(STAMINA_BAR_WIDTH, STAMINA_BAR_HEIGHT)
+	_stamina_bar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_stamina_bar.visible = false
+	col.add_child(_stamina_bar)
 
 	# Hotbar (4 bunker item slots: index, item icon, name, count, wear strip)
 	_hotbar_box = HBoxContainer.new()
@@ -2047,8 +2061,9 @@ func _poll_state() -> void:
 	if _bound_player != null and not is_instance_valid(_bound_player):
 		_bound_player = null
 		_hotbar_primed = false
-		_battery_flash_prev_ratio = -1.0
 		_radio_flash_primed = false
+		_reset_stamina_context()
+		_hide_body_status()
 	# Scene transition: captions belong to the scene that raised them.
 	if scene_id != _last_scene_id:
 		if _last_scene_id != "":
@@ -2056,6 +2071,7 @@ func _poll_state() -> void:
 			_clear_all_notifications()
 		_last_scene_id = scene_id
 		_reset_autosave_tracking()
+		_reset_stamina_context()
 	_update_zone(scene_id)
 	_update_objective(scene_id)
 	_update_unit_osd()
@@ -2066,6 +2082,8 @@ func _poll_state() -> void:
 	_update_airlock_banner()
 
 
+## Legacy zone update: the HUD no longer renders a zone plate (zones/objectives live on
+## the Hub/Airlock world screens). Stores the text internally only; safe for callers/tests.
 func _update_zone(scene_id: String) -> void:
 	var text: String = ""
 	if scene_id == "hub":
@@ -2074,11 +2092,11 @@ func _update_zone(scene_id: String) -> void:
 		text = "DESCENT — FLOOR %d" % int(GameSession.floor_depth)
 	elif scene_id == "airlock":
 		text = "AIRLOCK — FLOOR %d CLEARED" % int(GameSession.floor_depth)
-	if text != _last_zone_text:
-		_last_zone_text = text
-		_zone_label.text = text
+	_last_zone_text = text
 
 
+## Legacy objective update: reads the scene objective (or the scene fallback) and keeps it
+## internally only - nothing renders on the HUD any more (objective is on the wall screens).
 func _update_objective(scene_id: String) -> void:
 	var obj: String = ""
 	var root: Variant = GameSession.current_scene_root
@@ -2093,11 +2111,7 @@ func _update_objective(scene_id: String) -> void:
 			obj = "Spend Research at the Vending Terminal, Ready up at the Ready Console, then descend."
 		elif scene_id == "hub":
 			obj = "Prepare at the terminals, then ride the Descent Elevator to begin a run."
-	if _objective_label.text != obj:
-		_objective_label.text = obj
-	_objective_label.visible = obj != ""
-	if _objective_row != null:
-		_objective_row.visible = obj != ""
+	_last_objective_text = obj
 
 
 ## Callsign of the local recon unit (guarded reads; defaults to "RECON UNIT").
@@ -2118,24 +2132,22 @@ func _local_callsign() -> String:
 	return "RECON UNIT"
 
 
-## OSD unit tag on the directive plate: "UNIT <callsign>  ·  AUTONOMOUS".
+## Legacy OSD unit tag: stored internally only (the directive plate was removed).
 func _update_unit_osd() -> void:
-	if _unit_osd_label == null:
-		return
-	var txt: String = "UNIT %s  ·  AUTONOMOUS" % _local_callsign().to_upper()
-	if _unit_osd_label.text != txt:
-		_unit_osd_label.text = txt
+	_unit_osd_text = "UNIT %s  ·  AUTONOMOUS" % _local_callsign().to_upper()
 
 
+## Legacy resource refresh: mirrors economy values internally only - the HUD has no
+## resource plate any more (Research / Scrap / Core Data live on Hub/Airlock screens).
 func _update_resources() -> void:
-	_research_label.text = str(int(GameSession.research_total))
-	_scrap_label.text = str(int(GameSession.scrap_total))
+	_last_research = int(GameSession.research_total)
+	_last_scrap = int(GameSession.scrap_total)
 	var core: int = 0
 	if NetworkManager.has_method("get_core_data"):
 		var cv: Variant = NetworkManager.call("get_core_data")
 		if typeof(cv) == TYPE_INT or typeof(cv) == TYPE_FLOAT:
 			core = int(cv)
-	_core_label.text = str(core)
+	_last_core = core
 
 
 ## Reads the local player's walkie state with guarded property access so the HUD keeps
@@ -2219,12 +2231,10 @@ func _update_player_state(player: Node) -> void:
 			_player_alive_prev = true
 			_clear_all_subtitles()
 		_death_overlay.visible = false
-		_set_bar(_bar_health, _val_health, 0.0, 100.0, "0 / 100")
-		_set_bar(_bar_stamina, _val_stamina, 0.0, 100.0, "0 / 100")
-		_set_bar(_bar_battery, _val_battery, 0.0, 100.0, "0%")
-		_battery_flash_prev_ratio = -1.0
 		_last_health = -1.0
 		_player_halluc = 0.0
+		_hide_body_status()
+		_reset_stamina_context()
 		_set_prompt(false, "")
 		_radio_has_walkie = false
 		_radio_walkie_on = false
@@ -2235,8 +2245,6 @@ func _update_player_state(player: Node) -> void:
 		_radio_traffic_until_msec = 0
 		_refresh_radio_chip()
 		_set_radar(false, [], 0.0)
-		_hp_low_state = false
-		_bat_low_state = false
 		return
 
 	var alive: bool = _is_player_alive(player)
@@ -2247,51 +2255,23 @@ func _update_player_state(player: Node) -> void:
 	_player_alive_prev = alive
 	_death_overlay.visible = not alive
 
+	# Top-left body damage diagram (purely visual: reads health / max_health, never writes).
 	var max_hp: float = _player_max(player, "max_health", "get_max_health", 100.0)
 	var hp: float = clampf(_player_float(player, "health", max_hp), 0.0, max_hp)
-	var max_st: float = _player_max(player, "max_stamina", "get_max_stamina", 100.0)
-	var st: float = clampf(_player_float(player, "stamina", max_st), 0.0, max_st)
-	var max_bat: float = _player_max(player, "max_battery", "get_max_battery", 100.0)
-	var bat: float = clampf(_player_float(player, "flashlight_battery", max_bat), 0.0, max_bat)
-	# Battery is always shown as a percentage of capacity (0..100 %), never raw charge:
-	# Halide Overcharge / meta battery raise max_battery above 100, so a raw 120/120 must
-	# read "100%". Prefer the player's own ratio helper, else derive it from bat / max_bat;
-	# the bar is driven from the same ratio so bar and label can never disagree.
-	var bat_ratio: float = -1.0
-	if player.has_method("get_battery_ratio"):
-		var br_v: Variant = player.call("get_battery_ratio")
-		if typeof(br_v) == TYPE_FLOAT or typeof(br_v) == TYPE_INT:
-			var br_f: float = float(br_v)
-			if is_finite(br_f):
-				bat_ratio = clampf(br_f, 0.0, 1.0)
-	if bat_ratio < 0.0:
-		bat_ratio = clampf(bat / maxf(max_bat, 0.001), 0.0, 1.0)
-	var bat_pct: int = clampi(int(round(bat_ratio * 100.0)), 0, 100)
-	# Subtle battery-bar flash when the charge ratio actually changes (drain / recharge / upgrade).
-	if _battery_flash_prev_ratio >= 0.0 and absf(bat_ratio - _battery_flash_prev_ratio) > 0.0005:
-		_battery_flash = UIArt.BATTERY_FLASH_DURATION
-	_battery_flash_prev_ratio = bat_ratio
-
-	_set_bar(_bar_health, _val_health, hp, max_hp, "%d / %d" % [int(ceil(hp)), int(round(max_hp))])
-	_set_bar(_bar_stamina, _val_stamina, st, max_st, "%d / %d" % [int(ceil(st)), int(round(max_st))])
-	_set_bar(_bar_battery, _val_battery, bat_ratio * max_bat, max_bat, "%d%%" % bat_pct)
-
-	# Low-resource value label coloring (only touch theme when state flips).
-	var hp_low: bool = alive and max_hp > 0.0 and hp <= max_hp * 0.3
-	if hp_low != _hp_low_state:
-		_hp_low_state = hp_low
-		_val_health.add_theme_color_override("font_color", COL_DANGER if hp_low else COL_HEALTH_TEXT)
-	var bat_low: bool = alive and bat_ratio <= 0.2
-	if bat_low != _bat_low_state:
-		_bat_low_state = bat_low
-		_val_battery.add_theme_color_override("font_color", COL_DANGER if bat_low else COL_BATTERY_TEXT)
+	var hp_ratio: float = clampf(hp / maxf(max_hp, 0.001), 0.0, 1.0)
+	if _body_status != null:
+		_body_status.visible = true
+		_update_chassis_damage(0.0 if not alive else hp_ratio)
 
 	# Damage vignette flash on health drop.
-	if _last_health >= 0.0 and hp < _last_health - 0.5:
+	if alive and _last_health >= 0.0 and hp < _last_health - 0.5:
 		flash_damage()
 	_last_health = hp
 
 	_player_halluc = maxf(0.0, _player_float(player, "hallucination_time", 0.0))
+
+	# Contextual stamina bar (reads stamina / sprinting; timers only advance in _process).
+	_update_stamina_context(0.0)
 
 	# Interaction prompt.
 	var prompt: String = ""
@@ -2370,18 +2350,6 @@ func _player_has_item(player: Node, item_id: String) -> bool:
 			if typeof(entry) == TYPE_DICTIONARY and str((entry as Dictionary).get("id", "")) == item_id:
 				return true
 	return false
-
-
-func _set_bar(bar: ProgressBar, val_label: Label, value: float, max_value: float, text: String) -> void:
-	if bar == null:
-		return
-	var m: float = maxf(max_value, 0.001)
-	if not is_equal_approx(bar.max_value, m):
-		bar.max_value = m
-	if not is_equal_approx(bar.value, clampf(value, 0.0, m)):
-		bar.value = clampf(value, 0.0, m)
-	if val_label != null and val_label.text != text:
-		val_label.text = text
 
 
 # ===========================================================================
@@ -2846,9 +2814,6 @@ func _reset_motion_fx() -> void:
 		_slot_pulse[i] = 0.0
 	for i in range(_slot_panels.size()):
 		_reset_slot_panel_fx(_slot_panels[i] as Control)
-	_battery_flash = 0.0
-	if _bar_battery != null and is_instance_valid(_bar_battery):
-		_bar_battery.modulate = Color.WHITE
 	_radio_flash = 0.0
 	_apply_radio_flash(0.0)
 
@@ -2882,21 +2847,11 @@ func _update_motion_fx(delta: float) -> void:
 					panel.modulate = Color(1.0 + 0.40 * bell, 1.0 + 0.40 * bell, 1.0 + 0.26 * bell, 1.0)
 		elif panel != null and is_instance_valid(panel) and (panel.scale != Vector2.ONE or panel.modulate != Color.WHITE):
 			_reset_slot_panel_fx(panel)
-	# Battery bar flash on ratio change (0.18 s).
-	if _battery_flash > 0.0:
-		if _bar_battery == null or not is_instance_valid(_bar_battery):
-			_battery_flash = 0.0
-		else:
-			_battery_flash = maxf(0.0, _battery_flash - delta)
-			if _battery_flash <= 0.0:
-				_bar_battery.modulate = Color.WHITE
-			else:
-				var bb: float = UIArt.pulse_bell(_battery_flash, UIArt.BATTERY_FLASH_DURATION)
-				_bar_battery.modulate = Color(1.0 + 0.40 * bb, 1.0 + 0.40 * bb, 1.0 + 0.24 * bb, 1.0)
 
 
-## Motion snapshot for tests / automation: pulse timers + transforms, battery/radio flash
-## timers, typewriter blink clocks and the pause freeze flag.
+## Motion snapshot for tests / automation: pulse timers + transforms, radio flash timers,
+## typewriter blink clocks and the pause freeze flag. (Battery-bar flash was removed with
+## the old vitals plate; the contextual stamina bar has its own get_stamina_visibility().)
 func get_motion_state() -> Dictionary:
 	var pulses: Array = []
 	for i in range(_slot_pulse.size()):
@@ -2912,8 +2867,6 @@ func get_motion_state() -> Dictionary:
 		"slot_pulse_duration": _slot_pulse_dur,
 		"slot_scales": scales,
 		"slot_modulates": mods,
-		"battery_flash": _battery_flash,
-		"battery_modulate": _bar_battery.modulate if _bar_battery != null and is_instance_valid(_bar_battery) else Color.WHITE,
 		"radio_flash": _radio_flash,
 		"radio_panel_modulate": _radio_panel.modulate if _radio_panel != null and is_instance_valid(_radio_panel) else Color.WHITE,
 		"radio_label_modulate": _radio_label.modulate if _radio_label != null and is_instance_valid(_radio_label) else Color.WHITE,
@@ -3194,3 +3147,324 @@ class _PanelTrim extends Control:
 			draw_circle(p, 1.8, dark)
 			draw_circle(p, 1.05, steel)
 		draw_line(Vector2(10.0, 2.0), Vector2(size.x - 10.0, 2.0), Color(0.74, 0.72, 0.60, 0.10), 1.0)
+
+
+# ===========================================================================
+# Top-left body damage diagram (self-drawn, cosmetic, pure _draw)
+# ===========================================================================
+
+## Front-view recon-robot silhouette drawn from vector shapes. Purely cosmetic: the HUD feeds
+## it health / max_health and it maps the ratio to one of five damage states:
+##   intact  >= 0.85  cool bone/green-grey, clean
+##   light   >= 0.60  amber, arms scuffed/tinted
+##   heavy   >= 0.30  rust/orange, torso + helmet cracks, one arm dimmed
+##   critical > 0.0   red, broken/flickering segments + pulsing sparks (clock driven)
+##   dead    <= 0.0   dark, collapsed silhouette, no pulse
+class _ChassisStatus extends Control:
+	const STATE_INTACT := "intact"
+	const STATE_LIGHT := "light"
+	const STATE_HEAVY := "heavy"
+	const STATE_CRITICAL := "critical"
+	const STATE_DEAD := "dead"
+	const LIGHT_RATIO := 0.85
+	const HEAVY_RATIO := 0.60
+	const CRITICAL_RATIO := 0.30
+	const COL_INTACT := Color(0.74, 0.82, 0.72, 0.96)
+	const COL_LIGHT := Color(0.851, 0.643, 0.255, 0.98)
+	const COL_HEAVY := Color(0.80, 0.42, 0.24, 0.98)
+	const COL_CRITICAL := Color(0.92, 0.25, 0.19, 1.0)
+	const COL_DEAD := Color(0.32, 0.30, 0.28, 0.88)
+	const COL_BONE := Color(0.74, 0.82, 0.72, 0.96)
+	const COL_OPTIC := Color(0.80, 0.98, 0.84, 0.98)
+	const COL_OUTLINE := Color(0.02, 0.03, 0.025, 0.88)
+
+	var ratio: float = 1.0
+	var state: String = STATE_INTACT
+	var color: Color = COL_INTACT
+	var parts_damaged: Array = []
+	var clock: float = 0.0
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(140.0, 158.0)
+
+	static func state_for(ratio_in: float) -> String:
+		var r: float = clampf(ratio_in, 0.0, 1.0)
+		if r <= 0.0:
+			return STATE_DEAD
+		if r >= LIGHT_RATIO:
+			return STATE_INTACT
+		if r >= HEAVY_RATIO:
+			return STATE_LIGHT
+		if r >= CRITICAL_RATIO:
+			return STATE_HEAVY
+		return STATE_CRITICAL
+
+	static func color_for(state_in: String) -> Color:
+		match state_in:
+			STATE_LIGHT:
+				return COL_LIGHT
+			STATE_HEAVY:
+				return COL_HEAVY
+			STATE_CRITICAL:
+				return COL_CRITICAL
+			STATE_DEAD:
+				return COL_DEAD
+			_:
+				return COL_INTACT
+
+	static func parts_for(state_in: String) -> Array:
+		match state_in:
+			STATE_LIGHT:
+				return ["left_arm", "right_arm"]
+			STATE_HEAVY:
+				return ["left_arm", "right_arm", "torso", "head"]
+			STATE_CRITICAL:
+				return ["left_arm", "right_arm", "left_leg", "right_leg", "torso", "head", "pelvis"]
+			STATE_DEAD:
+				return ["left_arm", "right_arm", "left_leg", "right_leg", "torso", "head", "pelvis"]
+			_:
+				return []
+
+	func set_health_ratio(r: float) -> void:
+		var nr: float = clampf(r, 0.0, 1.0)
+		var ns: String = state_for(nr)
+		var nc: Color = color_for(ns)
+		if absf(nr - ratio) < 0.0001 and ns == state and nc == color:
+			return
+		ratio = nr
+		state = ns
+		color = nc
+		parts_damaged = parts_for(ns)
+		queue_redraw()
+
+	func set_motion_clock(t: float) -> void:
+		clock = t
+		if state == STATE_CRITICAL:
+			queue_redraw()
+
+	func _pulse_amount() -> float:
+		if state != STATE_CRITICAL:
+			return 0.0
+		return 0.5 + 0.5 * sin(clock * 7.0)
+
+	func _label_text() -> String:
+		return "CHASSIS %d%%" % int(round(ratio * 100.0))
+
+	func get_damage_state() -> Dictionary:
+		return {
+			"ratio": ratio,
+			"state": state,
+			"color": color,
+			"color_hex": color.to_html(false),
+			"parts_damaged": parts_damaged.duplicate(),
+			"label": _label_text(),
+			"visible": visible and is_visible_in_tree(),
+			"pulse": _pulse_amount(),
+		}
+
+	func _part_color(part: String) -> Color:
+		if parts_damaged.has(part):
+			return color
+		return COL_BONE
+
+	func _seg(a: Vector2, b: Vector2, width: float, col: Color) -> void:
+		var ow: float = width + 3.0
+		draw_line(a, b, COL_OUTLINE, ow, true)
+		draw_circle(a, ow * 0.5, COL_OUTLINE)
+		draw_circle(b, ow * 0.5, COL_OUTLINE)
+		draw_line(a, b, col, width, true)
+		draw_circle(a, width * 0.5, col)
+		draw_circle(b, width * 0.5, col)
+
+	func _poly(pts: Array, col: Color) -> void:
+		var arr := PackedVector2Array()
+		for p in pts:
+			arr.append(p as Vector2)
+		draw_colored_polygon(arr, col)
+		var closed := PackedVector2Array(arr)
+		closed.append(arr[0])
+		draw_polyline(closed, COL_OUTLINE, 2.0, true)
+
+	func _spark(pos: Vector2, k: float) -> void:
+		var c := Color(1.0, 0.84, 0.52, 0.92 * k)
+		draw_circle(pos, 2.8, Color(c.r, c.g, c.b, 0.30 * k))
+		draw_line(pos + Vector2(-4.0, 0.0), pos + Vector2(4.0, 0.0), c, 1.4, true)
+		draw_line(pos + Vector2(0.0, -4.0), pos + Vector2(0.0, 4.0), c, 1.4, true)
+
+	func _draw() -> void:
+		var w: float = maxf(size.x, 140.0)
+		var h: float = maxf(size.y, 158.0)
+		var cx: float = w * 0.5
+		# Subtle dark halo behind the silhouette so it reads over lit corridors (no panel).
+		draw_circle(Vector2(cx, 76.0), 60.0, Color(0.01, 0.015, 0.012, 0.10))
+		draw_circle(Vector2(cx, 76.0), 44.0, Color(0.01, 0.015, 0.012, 0.10))
+		if state == STATE_DEAD:
+			# Collapsed silhouette: squashed + slumped, dark, no pulse/sparks.
+			draw_set_transform(Vector2(cx, 138.0), -0.16, Vector2(1.04, 0.58))
+			_draw_silhouette(cx)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		else:
+			_draw_silhouette(cx)
+		var font: Font = UIArt.font("mono")
+		if font == null:
+			return
+		var txt: String = _label_text()
+		var fsize: int = 12
+		var tw: float = font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x
+		var tx: float = cx - tw * 0.5
+		var ty: float = h - 3.0
+		var lcol: Color = color
+		lcol.a = 0.95
+		draw_string_outline(font, Vector2(tx, ty), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, 4, Color(0.01, 0.015, 0.012, 0.86))
+		draw_string(font, Vector2(tx, ty), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, lcol)
+		# Broken-segment glint on the optic at peak pulse (critical only).
+		if state == STATE_CRITICAL:
+			var pulse: float = _pulse_amount()
+			draw_circle(Vector2(cx - 12.0, 21.0), 1.6, Color(1.0, 0.62, 0.42, 0.25 + 0.6 * pulse))
+
+	func _draw_silhouette(cx: float) -> void:
+		var crit: bool = state == STATE_CRITICAL
+		var heavy: bool = state == STATE_HEAVY
+		var pulse: float = _pulse_amount() if crit else 0.0
+		var flick_on: bool = true
+		if crit:
+			flick_on = fposmod(clock * 5.5, 1.0) < 0.62
+		# --- Legs ---
+		var leg_col: Color = _part_color("left_leg")
+		var lhip := Vector2(cx - 8.0, 96.0)
+		var lknee := Vector2(cx - 10.0, 118.0)
+		var lankle := Vector2(cx - 13.0, 134.0)
+		_seg(lhip, lknee, 10.0, leg_col)
+		if crit:
+			# Broken shin: only the upper half of the left leg is attached.
+			_seg(lknee, Vector2(lknee.x - 1.5, lknee.y + 7.0), 9.5, leg_col)
+			var spark_k: float = 0.35 + 0.65 * pulse
+			draw_circle(lknee + Vector2(0.0, 8.5), 2.6, Color(1.0, 0.84, 0.52, spark_k))
+		else:
+			_seg(lknee, lankle, 10.0, leg_col)
+			_seg(lankle, Vector2(cx - 22.0, 136.0), 6.0, leg_col)
+		var rleg_col: Color = _part_color("right_leg")
+		if heavy and not parts_damaged.has("right_leg"):
+			rleg_col = rleg_col.darkened(0.28)
+			rleg_col.a = 0.80
+		var rhip := Vector2(cx + 8.0, 96.0)
+		var rknee := Vector2(cx + 10.0, 118.0)
+		var rankle := Vector2(cx + 13.0, 134.0)
+		_seg(rhip, rknee, 10.0, rleg_col)
+		_seg(rknee, rankle, 10.0, rleg_col)
+		_seg(rankle, Vector2(cx + 22.0, 136.0), 6.0, rleg_col)
+		# --- Arms ---
+		var larm_col: Color = _part_color("left_arm")
+		_seg(Vector2(cx - 26.0, 46.0), Vector2(cx - 35.0, 64.0), 8.5, larm_col)
+		_seg(Vector2(cx - 35.0, 64.0), Vector2(cx - 33.0, 84.0), 7.5, larm_col)
+		var rarm_col: Color = _part_color("right_arm")
+		if heavy and not crit:
+			# Heavy damage dims one arm.
+			rarm_col = rarm_col.darkened(0.34)
+			rarm_col.a = 0.58
+		elif state == STATE_LIGHT:
+			rarm_col.a = 0.86
+		var r_elbow := Vector2(cx + 35.0, 64.0)
+		var r_hand := Vector2(cx + 33.0, 84.0)
+		_seg(Vector2(cx + 26.0, 46.0), r_elbow, 8.5, rarm_col)
+		if crit:
+			# Detached forearm dangles outwards and flickers with the clock.
+			r_elbow = Vector2(cx + 38.0, 66.0)
+			r_hand = Vector2(cx + 42.0, 84.0)
+		if flick_on or not crit:
+			_seg(r_elbow, r_hand, 7.5, rarm_col)
+		# --- Pelvis ---
+		_poly([Vector2(cx - 13.0, 84.0), Vector2(cx + 13.0, 84.0), Vector2(cx + 11.0, 96.0), Vector2(cx - 11.0, 96.0)], _part_color("pelvis"))
+		draw_line(Vector2(cx, 87.0), Vector2(cx, 95.0), COL_OUTLINE, 2.0)
+		# --- Torso / chassis ---
+		_poly([Vector2(cx - 22.0, 40.0), Vector2(cx + 22.0, 40.0), Vector2(cx + 24.0, 48.0), Vector2(cx + 18.0, 76.0), Vector2(cx + 10.0, 82.0), Vector2(cx - 10.0, 82.0), Vector2(cx - 18.0, 76.0), Vector2(cx - 24.0, 48.0)], _part_color("torso"))
+		var core_col: Color = COL_OPTIC
+		if state == STATE_DEAD:
+			core_col = COL_DEAD.darkened(0.15)
+		elif crit:
+			core_col = Color(1.0, 0.52, 0.36, 0.55 + 0.45 * pulse)
+		elif parts_damaged.has("torso"):
+			core_col = color.lightened(0.35)
+		if crit:
+			draw_circle(Vector2(cx, 56.0), 11.0 + 3.0 * pulse, Color(color.r, color.g, color.b, 0.22 + 0.18 * pulse))
+		draw_circle(Vector2(cx, 56.0), 5.0, core_col)
+		draw_line(Vector2(cx - 11.0, 69.0), Vector2(cx - 2.0, 69.0), COL_OUTLINE, 2.5)
+		draw_line(Vector2(cx + 2.0, 69.0), Vector2(cx + 11.0, 69.0), COL_OUTLINE, 2.5)
+		# --- Neck + helmet + optic ---
+		var head_col: Color = _part_color("head")
+		draw_rect(Rect2(cx - 6.0, 34.0, 12.0, 6.0), head_col)
+		_poly([Vector2(cx - 17.0, 34.0), Vector2(cx - 18.0, 18.0), Vector2(cx - 12.0, 9.0), Vector2(cx + 12.0, 9.0), Vector2(cx + 18.0, 18.0), Vector2(cx + 17.0, 34.0)], head_col)
+		draw_line(Vector2(cx + 8.0, 12.0), Vector2(cx + 15.0, 2.0), COL_OUTLINE, 3.6, true)
+		draw_line(Vector2(cx + 8.0, 12.0), Vector2(cx + 15.0, 2.0), head_col, 1.8, true)
+		draw_circle(Vector2(cx + 15.0, 2.0), 2.4, head_col)
+		var visor_col: Color = COL_OPTIC
+		if state == STATE_DEAD:
+			visor_col = COL_DEAD.darkened(0.15)
+		elif crit:
+			visor_col = Color(1.0, 0.46, 0.32, 0.35 + 0.65 * (1.0 if flick_on else 0.35))
+		draw_line(Vector2(cx - 11.0, 21.0), Vector2(cx + 11.0, 21.0), COL_OUTLINE, 7.5, true)
+		draw_line(Vector2(cx - 10.0, 21.0), Vector2(cx + 10.0, 21.0), visor_col, 4.0, true)
+		# --- Damage overlays: scuffs / cracks / sparks ---
+		if state == STATE_LIGHT or heavy or crit:
+			draw_line(Vector2(cx - 37.0, 60.0), Vector2(cx - 33.0, 65.0), COL_OUTLINE, 1.8, true)
+			draw_line(Vector2(cx - 33.0, 72.0), Vector2(cx - 36.5, 76.0), COL_OUTLINE, 1.8, true)
+			draw_line(Vector2(cx + 33.0, 64.0), Vector2(cx + 37.0, 68.0), COL_OUTLINE, 1.8, true)
+		if heavy or crit:
+			draw_polyline(PackedVector2Array([Vector2(cx - 9.0, 43.0), Vector2(cx - 3.0, 51.0), Vector2(cx - 8.0, 58.0), Vector2(cx - 1.0, 65.0)]), COL_OUTLINE, 2.0, true)
+			draw_polyline(PackedVector2Array([Vector2(cx + 5.0, 47.0), Vector2(cx + 10.0, 55.0), Vector2(cx + 6.0, 61.0)]), COL_OUTLINE, 1.8, true)
+			draw_polyline(PackedVector2Array([Vector2(cx + 4.0, 13.0), Vector2(cx + 1.0, 20.0), Vector2(cx + 6.0, 26.0)]), COL_OUTLINE, 2.0, true)
+			draw_line(Vector2(cx - 16.0, 25.0), Vector2(cx - 12.0, 29.0), COL_OUTLINE, 1.6, true)
+		if crit:
+			draw_polyline(PackedVector2Array([Vector2(cx + 2.0, 86.0), Vector2(cx - 2.0, 91.0), Vector2(cx + 3.0, 95.0)]), COL_OUTLINE, 1.8, true)
+			draw_line(Vector2(cx + 7.0, 102.0), Vector2(cx + 13.0, 108.0), COL_OUTLINE, 1.8, true)
+			if pulse > 0.42:
+				var sk: float = 0.35 + 0.65 * pulse
+				_spark(Vector2(cx - 35.0, 64.0), sk)
+				_spark(Vector2(cx + 36.5, 67.0), sk)
+				if pulse > 0.72:
+					_spark(Vector2(cx + 10.0, 118.0), sk)
+
+
+# ===========================================================================
+# Contextual stamina bar (slim, no numbers, custom-drawn)
+# ===========================================================================
+
+class _StaminaBar extends Control:
+	const COL_TRACK := Color(0.02, 0.03, 0.025, 0.62)
+	const COL_BORDER := Color(0.36, 0.40, 0.33, 0.55)
+	const COL_FILL := Color(0.576, 0.631, 0.373, 0.96)      # UIArt.MOSS
+	const COL_WARN := Color(0.851, 0.643, 0.255, 0.98)      # amber
+	const COL_LOW := Color(0.88, 0.36, 0.24, 0.98)          # rust/red
+	const LOW_THRESHOLD := 0.35
+	const CRIT_THRESHOLD := 0.15
+
+	var ratio: float = 1.0
+	var fill_color: Color = COL_FILL
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(200.0, 5.0)
+
+	func set_ratio(r: float) -> void:
+		var nr: float = clampf(r, 0.0, 1.0)
+		var nc: Color = COL_FILL
+		if nr <= CRIT_THRESHOLD:
+			nc = COL_LOW
+		elif nr <= LOW_THRESHOLD:
+			nc = COL_WARN
+		if absf(nr - ratio) > 0.0001 or nc != fill_color:
+			ratio = nr
+			fill_color = nc
+			queue_redraw()
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		if w < 8.0 or h < 2.0:
+			return
+		draw_rect(Rect2(0.0, 0.0, w, h), COL_TRACK)
+		draw_rect(Rect2(0.0, 0.0, w, h), COL_BORDER, false, 1.0)
+		var inner_w: float = maxf(0.0, (w - 2.0) * ratio)
+		if inner_w > 0.5:
+			draw_rect(Rect2(1.0, 1.0, inner_w, maxf(1.0, h - 2.0)), fill_color)

@@ -17,7 +17,21 @@ const REQUIRED_PLAN_KEYS: Array[String] = [
 const HERO_KINDS: Array[String] = ["reactor_hall", "specimen_chamber", "collapsed_storage", "control_archive", "lift_bay"]
 const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
 const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
+const INFO_SCREENS := preload("res://scripts/level/info_screens.gd")
+const INFO_SCREEN_LINK := preload("res://scripts/level/info_screen_link.gd")
+const INTERACT_SOLID := preload("res://scripts/level/interact_solid.gd")
 const GRID := FacilityGenerator.GRID_SPACING
+
+
+class FakeInfoSource extends Node:
+	signal economy_changed(research: int, scrap: int)
+	signal profile_updated(profile: Dictionary)
+	var research_total: int = 0
+	var scrap_total: int = 0
+	var core_data: int = 0
+
+	func get_core_data() -> int:
+		return core_data
 const STD_H := FacilityGenerator.STD_HEIGHT
 const DOOR_W := FacilityGenerator.DOOR_WIDTH
 const CORR_W := FacilityGenerator.CORRIDOR_WIDTH
@@ -46,6 +60,8 @@ static func run_all() -> Dictionary:
 		test_world_item_ground(),
 		test_dark_lighting_contract(),
 		test_floating_label_policy(),
+		test_hub_airlock_info_screens(),
+		test_console_physics(),
 		test_world_animation(),
 		test_level_audio(),
 	]
@@ -72,7 +88,7 @@ static func run_all_failures() -> Array[String]:
 
 ## Detailed per-test entry points (each returns {passed, failed, failures}).
 static func get_test_functions() -> Array[String]:
-	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy", "test_world_animation", "test_level_audio"]
+	return ["test_determinism", "test_floor_scaling", "test_hero_rooms", "test_loot_and_caches", "test_lights", "test_enemies_and_traps", "test_paths_and_rooms", "test_hero_detour_side", "test_hide_spots_and_robustness", "test_geometry_builder", "test_hub_layout", "test_world_item_ground", "test_dark_lighting_contract", "test_floating_label_policy", "test_hub_airlock_info_screens", "test_console_physics", "test_world_animation", "test_level_audio"]
 
 
 static func _result(failures: Array[String], passed: int) -> Dictionary:
@@ -2227,7 +2243,8 @@ static func test_floating_label_policy() -> Dictionary:
 	if _expect(failures, FacilityGenerator.HUB_TERMINAL_DEFS.size() == 6,
 			"hub must still define 6 terminal defs (6 consoles x 2 tags)"):
 		passed += 1
-	# Hub: console tags + environmental signage only (mainframe plaques + wall/lift/banner signs).
+	# Hub: 12 console tags + 11 old environmental labels + 6 briefing CRT labels + 4 resource
+	# board labels = 33 world Label3D nodes total.
 	var hub_src: String = _source_text("res://scripts/level/hub.gd")
 	if _expect(failures, _count_sub(hub_src, "Label3D.new()") == 1 and _count_sub(hub_src, "_add_label(") - 1 == 8
 			and hub_src.find("HubTerminal.new()") != -1,
@@ -2239,7 +2256,14 @@ static func test_floating_label_policy() -> Dictionary:
 			hub_tokens_ok = false
 	if _expect(failures, hub_tokens_ok, "hub.gd missing mainframe plaque / banner / wall / lift signage labels"):
 		passed += 1
-	# Airlock: 3 HubTerminal consoles (kept console tags) + hatch sign, status panel and uplink note.
+	var hub_screen_tokens_ok := true
+	for tok in ["HubBriefingScreen", "HubResourceBoard", "INFO_SCREENS.build_briefing", "INFO_SCREENS.build_resource_board", "INFO_SCREEN_LINK.new()", "_connect_info_screen_link"]:
+		if hub_src.find(tok) == -1:
+			hub_screen_tokens_ok = false
+	if _expect(failures, hub_screen_tokens_ok and INFO_SCREENS.BRIEFING_LABEL_NAMES.size() == 6 and INFO_SCREENS.RESOURCE_LABEL_NAMES.size() == 4,
+			"hub.gd missing info-screen builders or label policy totals (expect 33 hub labels = 12+11+6+4)"):
+		passed += 1
+	# Airlock: 6 console tags + 3 old environmental/status labels + 4 resource-screen labels = 13.
 	var air_src: String = _source_text("res://scripts/level/airlock.gd")
 	var td0: int = air_src.find("const TERMINAL_DEFS := [")
 	var td1: int = air_src.find("]", td0) if td0 != -1 else -1
@@ -2251,6 +2275,10 @@ static func test_floating_label_policy() -> Dictionary:
 		passed += 1
 	if _expect(failures, air_src.find("\"HatchSign\"") != -1 and air_src.find("\"StatusLabel\"") != -1 and air_src.find("\"UplinkNote\"") != -1,
 			"airlock.gd missing hatch sign / status panel / uplink note labels"):
+		passed += 1
+	if _expect(failures, air_src.find("AirlockResourceScreen") != -1 and air_src.find("INFO_SCREENS.build_resource_board") != -1
+			and air_src.find("INFO_SCREEN_LINK.new()") != -1 and air_src.find("_connect_info_screen_link") != -1,
+			"airlock.gd missing resource-screen wiring (expect 13 airlock labels = 6+3+4)"):
 		passed += 1
 	return _result(failures, passed)
 
@@ -2887,5 +2915,570 @@ static func test_level_audio() -> Dictionary:
 				foreign_owner_ok = false
 				failures.append("%s references foreign-owned cue id %s" % [str(pair[0]), fid2])
 	if _expect(failures, foreign_owner_ok, "level scripts reference cue ids owned by other domains"):
+		passed += 1
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 15. In-world info screens (Hub briefing/resource CRTs + Airlock resource CRT)
+# ---------------------------------------------------------------------------
+
+static func _label_map(root: Node) -> Dictionary:
+	var out: Dictionary = {}
+	for n in root.find_children("*", "Label3D", true, false):
+		out[str(n.name)] = n as Label3D
+	return out
+
+
+static func _screen_labels_legible(screen_root: Node3D) -> bool:
+	var screen := screen_root.find_child("ScreenPanel", true, false) as MeshInstance3D
+	if screen == null:
+		return false
+	var labels: Array = screen_root.find_children("*", "Label3D", true, false)
+	if labels.is_empty():
+		return false
+	for l_v in labels:
+		var lb := l_v as Label3D
+		if lb == null:
+			return false
+		if lb.billboard != BaseMaterial3D.BILLBOARD_DISABLED or lb.shaded or lb.outline_size < 8:
+			return false
+		if lb.modulate.a < 0.99 or maxf(lb.modulate.r, maxf(lb.modulate.g, lb.modulate.b)) < 0.6:
+			return false
+		if lb.font_size < 24 or lb.pixel_size <= 0.0:
+			return false
+		# Mounted flat in front of the phosphor panel (no z-fighting / no floating tag).
+		if lb.position.z <= screen.position.z + 0.02:
+			return false
+	return true
+
+
+static func test_hub_airlock_info_screens() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	var host := Node3D.new()
+
+	# --- 1. Hub briefing CRT: old-metal housing, dim emissive screen, readable mounted text ----
+	var briefing = INFO_SCREENS.build_briefing(host, Vector3(1.85, 2.14, 11.86), PI, {}, "HubBriefingScreen")
+	if _expect(failures, briefing != null and briefing.name == "HubBriefingScreen" and briefing.get_parent() == host
+			and briefing.position.distance_to(Vector3(1.85, 2.14, 11.86)) < 0.01,
+			"HubBriefingScreen root/parent/position wrong"):
+		passed += 1
+	var face_n: Vector3 = briefing.transform.basis.z.normalized() if briefing != null else Vector3.ZERO
+	var toward_center: Vector3 = (Vector3(0.0, 1.4, 0.0) - briefing.position).normalized() if briefing != null else Vector3.ZERO
+	if _expect(failures, briefing != null and absf(briefing.rotation.y - PI) < 0.001 and face_n.dot(toward_center) > 0.8
+			and briefing.position.z > 11.0 and briefing.position.y > 1.2 and briefing.position.y < 3.1,
+			"HubBriefingScreen not wall-mounted facing the central floor"):
+		passed += 1
+	var b_labels: Array = briefing.find_children("*", "Label3D", true, false) if briefing != null else []
+	var b_map: Dictionary = _label_map(briefing) if briefing != null else {}
+	if _expect(failures, b_labels.size() == 6 and INFO_SCREENS.BRIEFING_LABEL_NAMES.size() == 6,
+			"HubBriefingScreen label count %d != 6" % b_labels.size()):
+		passed += 1
+	var header_txt: String = str((b_map.get("BriefingHeader", null) as Label3D).text) if b_map.has("BriefingHeader") else ""
+	var controls_txt: String = ""
+	for nm in ["BriefingControls1", "BriefingControls2"]:
+		if b_map.has(nm):
+			controls_txt += str((b_map[nm] as Label3D).text) + " "
+	var mission_txt: String = ""
+	for nm in ["BriefingMissionHeader", "BriefingMission1", "BriefingMission2"]:
+		if b_map.has(nm):
+			mission_txt += str((b_map[nm] as Label3D).text) + " "
+	if _expect(failures, header_txt.find("SURFACE COMMAND // FIELD BRIEFING") != -1,
+			"briefing header missing: '%s'" % header_txt):
+		passed += 1
+	var controls_ok := true
+	for tok in ["WASD MOVE", "SHIFT SPRINT", "CTRL/C CROUCH", "F CHEST LAMP", "E INTERACT", "LMB USE", "G DROP", "HOTBAR", "V RADIO PTT", "ESC PAUSE"]:
+		if controls_txt.find(tok) == -1:
+			controls_ok = false
+			failures.append("briefing controls missing token '%s'" % tok)
+	if _expect(failures, controls_ok and (controls_txt.find("1–4") != -1 or controls_txt.find("1-4") != -1),
+			"briefing controls block incomplete: '%s'" % controls_txt.strip_edges()):
+		passed += 1
+	var mission_ok := true
+	for tok in ["DESCENT PROTOCOL", "RECOVER POWER CELLS", "SYNC BOTH CONSOLES", "REACH THE AIRLOCK ELEVATOR", "PREPARE AT TERMINALS, THEN RIDE THE DESCENT LIFT"]:
+		if mission_txt.find(tok) == -1:
+			mission_ok = false
+			failures.append("briefing mission missing token '%s'" % tok)
+	if _expect(failures, mission_ok, "briefing mission/objective block incomplete: '%s'" % mission_txt.strip_edges()):
+		passed += 1
+	var b_screen: MeshInstance3D = briefing.find_child("ScreenPanel", true, false) as MeshInstance3D if briefing != null else null
+	var b_sm: StandardMaterial3D = b_screen.material_override as StandardMaterial3D if b_screen != null else null
+	if _expect(failures, b_screen != null and b_sm != null and b_sm.emission_enabled
+			and b_sm.emission_energy_multiplier >= 0.2 and b_sm.emission_energy_multiplier <= 0.9
+			and b_screen.has_meta("screen_kind") and b_screen.mesh != null,
+			"briefing CRT dark phosphor screen panel missing/dim-emissive bounds wrong"):
+		passed += 1
+	if _expect(failures, _screen_labels_legible(briefing) if briefing != null else false,
+			"briefing labels not bright/flat/outlined/offset in front of screen"):
+		passed += 1
+	if _expect(failures, briefing != null and briefing.find_children("*", "Light3D", true, false).is_empty()
+			and briefing.find_children("*", "CollisionObject3D", true, false).is_empty()
+			and briefing.find_children("*", "MeshInstance3D", true, false).size() >= 12,
+			"briefing CRT added a Light3D/collider or lacks old-CRT housing detail"):
+		passed += 1
+
+	# --- 2. Hub resource board CRT + live economy/profile updates via ResourceLink ------------
+	var hub_board = INFO_SCREENS.build_resource_board(host, "HubResourceBoard", Vector3(-3.75, 2.14, 11.86), PI, 3.4, 1.84, "RECON LEDGER", {})
+	if _expect(failures, hub_board != null and hub_board.name == "HubResourceBoard" and hub_board.get_parent() == host
+			and INFO_SCREENS.RESOURCE_LABEL_NAMES.size() == 4 and hub_board.find_children("*", "Label3D", true, false).size() == 4,
+			"HubResourceBoard missing or label count != 4"):
+		passed += 1
+	var hub_legible: bool = _screen_labels_legible(hub_board) if hub_board != null else false
+	var hub_legible_ok: bool = hub_legible and hub_board != null and hub_board.find_children("*", "Light3D", true, false).is_empty()
+	if _expect(failures, hub_legible_ok, "HubResourceBoard labels not legible or added a Light3D"):
+		passed += 1
+	var hb_map: Dictionary = _label_map(hub_board) if hub_board != null else {}
+	var initial_ok: bool = (
+		hb_map.has("ResourceResearch") and hb_map.has("ResourceScrap") and hb_map.has("ResourceCore")
+		and str((hb_map["ResourceResearch"] as Label3D).text).find("RESEARCH DATA") != -1
+		and str((hb_map["ResourceScrap"] as Label3D).text).find("SCRAP") != -1
+		and str((hb_map["ResourceCore"] as Label3D).text).find("CORE DATA") != -1
+		and str((hb_map["ResourceResearch"] as Label3D).text).find("0") != -1)
+	if _expect(failures, initial_ok, "HubResourceBoard missing 3 resource lines / zero initial values"):
+		passed += 1
+	if _expect(failures, INFO_SCREENS.update_resources(hub_board, 123, 45, 6) and hub_board.has_meta("resource_core")
+			and str((hb_map["ResourceResearch"] as Label3D).text).find("123") != -1
+			and str((hb_map["ResourceScrap"] as Label3D).text).find("45") != -1
+			and str((hb_map["ResourceCore"] as Label3D).text).find("6") != -1,
+			"update_resources did not refresh displayed Research/Scrap/Core values"):
+		passed += 1
+
+	# --- 3. Airlock resource CRT (smaller wall CRT) + real signal-driven live binding ----------
+	var fake := FakeInfoSource.new()
+	fake.research_total = 12
+	fake.scrap_total = 34
+	fake.core_data = 56
+	var air_board = INFO_SCREENS.build_resource_board(host, "AirlockResourceScreen", Vector3(5.82, 2.18, 4.88), PI, 2.15, 1.60, "AIRLOCK LEDGER", {})
+	if _expect(failures, air_board != null and air_board.name == "AirlockResourceScreen" and air_board.get_parent() == host
+			and air_board.find_children("*", "Label3D", true, false).size() == 4 and _screen_labels_legible(air_board),
+			"AirlockResourceScreen missing/illegible or label count != 4"):
+		passed += 1
+	var ab_map: Dictionary = _label_map(air_board) if air_board != null else {}
+	var link = INFO_SCREEN_LINK.new()
+	link.bind(air_board, fake, fake)
+	if _expect(failures, link.is_bound() and link.last_values.get("research", -1) == 12 and link.last_values.get("scrap", -1) == 34 and link.last_values.get("core", -1) == 56
+			and str((ab_map["ResourceResearch"] as Label3D).text).find("12") != -1
+			and str((ab_map["ResourceScrap"] as Label3D).text).find("34") != -1
+			and str((ab_map["ResourceCore"] as Label3D).text).find("56") != -1,
+			"AirlockResourceScreen did not initialise from sources on bind (values %s)" % str(link.last_values)):
+		passed += 1
+	# Emitting economy_changed refreshes immediately (research + scrap; core stays).
+	fake.research_total = 123
+	fake.scrap_total = 45
+	fake.economy_changed.emit(123, 45)
+	if _expect(failures, str((ab_map["ResourceResearch"] as Label3D).text).find("123") != -1
+			and str((ab_map["ResourceScrap"] as Label3D).text).find("45") != -1
+			and str((ab_map["ResourceCore"] as Label3D).text).find("56") != -1,
+			"economy_changed signal did not update Research (%s) / Scrap (%s)" % [str((ab_map["ResourceResearch"] as Label3D).text), str((ab_map["ResourceScrap"] as Label3D).text)]):
+		passed += 1
+	# Emitting profile_updated refreshes Core Data.
+	fake.core_data = 789
+	fake.profile_updated.emit({"core_data": 789})
+	if _expect(failures, str((ab_map["ResourceCore"] as Label3D).text).find("789") != -1,
+			"profile_updated signal did not update Core Data (%s)" % str((ab_map["ResourceCore"] as Label3D).text)):
+		passed += 1
+	# Duplicate bind must not double-connect; spam signals stay single connection.
+	link.bind(air_board, fake, fake)
+	fake.research_total = 222
+	fake.scrap_total = 333
+	fake.core_data = 444
+	fake.economy_changed.emit(222, 333)
+	fake.profile_updated.emit({})
+	if _expect(failures, fake.get_signal_connection_list("economy_changed").size() == 1
+			and fake.get_signal_connection_list("profile_updated").size() == 1
+			and str((ab_map["ResourceResearch"] as Label3D).text).find("222") != -1
+			and str((ab_map["ResourceScrap"] as Label3D).text).find("333") != -1
+			and str((ab_map["ResourceCore"] as Label3D).text).find("444") != -1,
+			"duplicate bind / emitted signals double-connected or failed to refresh"):
+		passed += 1
+	# Poll fallback refresh() with no signal emitted.
+	fake.research_total = 555
+	fake.scrap_total = 666
+	fake.core_data = 777
+	link.refresh()
+	if _expect(failures, str((ab_map["ResourceResearch"] as Label3D).text).find("555") != -1
+			and str((ab_map["ResourceScrap"] as Label3D).text).find("666") != -1
+			and str((ab_map["ResourceCore"] as Label3D).text).find("777") != -1,
+			"ResourceLink poll refresh() did not update displayed values"):
+		passed += 1
+	# unbind disconnects and stops updates.
+	link.unbind()
+	var conns_after: bool = fake.get_signal_connection_list("economy_changed").is_empty() and fake.get_signal_connection_list("profile_updated").is_empty()
+	fake.research_total = 999
+	fake.economy_changed.emit(999, 999)
+	if _expect(failures, not link.is_bound() and conns_after and str((ab_map["ResourceResearch"] as Label3D).text).find("555") != -1,
+			"unbind left signal connections alive or labels changed after unbind"):
+		passed += 1
+	# Empty/missing sources safely default to zeros (late join / headless guard).
+	if _expect(failures, INFO_SCREENS.update_resources_from_sources(hub_board, null, null).get("research", -1) == 0
+			and str((hb_map["ResourceResearch"] as Label3D).text).find("0") != -1,
+			"missing GameSession/NetworkManager sources did not degrade to zero values"):
+		passed += 1
+	fake.free()
+
+	# --- 4. Hub/Airlock source wiring, screen placement, no light/collider/facility regressions --
+	var hub_src: String = _source_text("res://scripts/level/hub.gd")
+	var hub_ok := true
+	for tok in ["INFO_SCREENS.build_briefing(_world_root, Vector3(1.85, 2.14, 11.86), PI", "INFO_SCREENS.build_resource_board(_world_root, \"HubResourceBoard\", Vector3(-3.75, 2.14, 11.86), PI, 3.4, 1.84",
+			"INFO_SCREEN_LINK.new()", "_info_link.bind(_info_board, get_node_or_null(\"/root/GameSession\"), get_node_or_null(\"/root/NetworkManager\"))",
+			"_info_link.refresh()", "_info_link.unbind()", "HubBriefingScreen", "HubResourceBoard"]:
+		if hub_src.find(tok) == -1:
+			hub_ok = false
+			failures.append("hub.gd missing info-screen token '%s'" % tok)
+	if _expect(failures, hub_ok, "hub.gd info-screen build/live-refresh wiring incomplete"):
+		passed += 1
+	var air_src: String = _source_text("res://scripts/level/airlock.gd")
+	var air_ok := true
+	for tok in ["INFO_SCREENS.build_resource_board(_world_root, \"AirlockResourceScreen\", Vector3(5.82, 2.18, 4.88), PI, 2.15, 1.60",
+			"INFO_SCREEN_LINK.new()", "_info_link.bind(_info_resource_board, get_node_or_null(\"/root/GameSession\"), get_node_or_null(\"/root/NetworkManager\"))",
+			"_info_link.refresh()", "_info_link.unbind()", "AirlockResourceScreen"]:
+		if air_src.find(tok) == -1:
+			air_ok = false
+			failures.append("airlock.gd missing info-screen token '%s'" % tok)
+	if _expect(failures, air_ok, "airlock.gd info-screen build/live-refresh wiring incomplete"):
+		passed += 1
+	var scr_src: String = _source_text("res://scripts/level/info_screens.gd")
+	var link_src: String = _source_text("res://scripts/level/info_screen_link.gd")
+	if _expect(failures, scr_src.find("Light3D") == -1 and scr_src.find("Collision") == -1
+			and scr_src.find("BILLBOARD_DISABLED") != -1 and scr_src.find("InfoScreenPhosphor") != -1
+			and scr_src.find("BRIEFING_CONTROLS_1") != -1 and scr_src.find("BRIEFING_MISSION_2") != -1
+			and link_src.find("economy_changed") != -1 and link_src.find("profile_updated") != -1 and link_src.find("get_core_data") != -1,
+			"info_screens/info_screen_link helper contract incomplete (light/collider/billboard/signals)"):
+		passed += 1
+	# Exact world label budgets: hub 23 -> 33 (+6 briefing +4 board), airlock 9 -> 13 (+4),
+	# facility stays 0. Helper label counts + source policy ensure no extra floating tags.
+	if _expect(failures, 23 + INFO_SCREENS.BRIEFING_LABEL_NAMES.size() + INFO_SCREENS.RESOURCE_LABEL_NAMES.size() == 33
+			and 9 + INFO_SCREENS.RESOURCE_LABEL_NAMES.size() == 13
+			and _source_text("res://scripts/level/facility.gd").find("INFO_SCREENS") == -1,
+			"world label policy totals wrong (expected hub 33 / airlock 13 / facility 0)"):
+		passed += 1
+	# Screens sit clear of the mainframe/walk ring/command banks/terminals on Hub south wall and
+	# clear of status panel/relay/lockers/hatch on Airlock south wall.
+	var hub_clear: bool = (
+		briefing.position.z > 11.5 and briefing.position.x > 1.0 and briefing.position.x < 5.5
+		and hub_board.position.z > 11.5 and hub_board.position.x > -5.6 and hub_board.position.x < -2.0
+		and absf(briefing.position.y - hub_board.position.y) < 0.05)
+	var air_clear: bool = (
+		air_board.position.z > 4.5 and air_board.position.z < 4.98
+		and air_board.position.x > 4.5 and air_board.position.x < 6.95 and air_board.position.y > 1.4 and air_board.position.y < 3.0)
+	if _expect(failures, hub_clear and air_clear, "screen placement overlaps fixture/wall clearances"):
+		passed += 1
+	host.free()
+	return _result(failures, passed)
+
+# ---------------------------------------------------------------------------
+# 16. Console/cache solid physics (HubTerminal / SupplyCache SolidBody layer 3)
+# ---------------------------------------------------------------------------
+
+class FakeSolidInteractable extends Area3D:
+	var label: String = "Terminal"
+	func interact(_player: Node = null) -> void:
+		pass
+	func get_interact_prompt(_player: Node = null) -> String:
+		return "Press E - %s" % label
+
+
+static func _resolve_interactable_like_player(obj: Object) -> Node:
+	# Replicated PlayerController._resolve_interactable (layer-2 bit required; climb <=3 parents
+	# until an `interact` method is found).
+	if obj == null or not (obj is Node):
+		return null
+	if obj is CollisionObject3D:
+		var co: CollisionObject3D = obj as CollisionObject3D
+		if (co.collision_layer & GameConfig.COLLISION_INTERACT) == 0:
+			return null
+	var cur: Node = obj as Node
+	for _depth in 3:
+		if cur == null:
+			break
+		if cur.has_method("interact"):
+			return cur
+		cur = cur.get_parent()
+	return null
+
+
+static func _point_solid_distance(pos_world: Vector3, basis: Basis, origin: Vector3, center: Vector3, size: Vector3) -> float:
+	var local: Vector3 = basis.inverse() * (pos_world - origin) - center
+	var dx: float = maxf(absf(local.x) - size.x * 0.5, 0.0)
+	var dy: float = maxf(absf(local.y) - size.y * 0.5, 0.0)
+	var dz: float = maxf(absf(local.z) - size.z * 0.5, 0.0)
+	return Vector3(dx, dy, dz).length()
+
+
+static func test_console_physics() -> Dictionary:
+	var failures: Array[String] = []
+	var passed := 0
+	var world_layer: int = GameConfig.COLLISION_WORLD
+	var interact_layer: int = GameConfig.COLLISION_INTERACT
+	var want_layer: int = world_layer | interact_layer
+	var player_mask: int = GameConfig.COLLISION_WORLD | GameConfig.COLLISION_DOOR
+	var ray_mask: int = GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT
+
+	# --- 1. Shared specs: 3 HubTerminal variants + SupplyCache; envelope checks ----------------
+	var specs: Dictionary = INTERACT_SOLID.HUB_TERMINAL_SPECS
+	if _expect(failures, specs.size() == 3 and specs.has("terminal_hub") and specs.has("terminal_vending") and specs.has("override_panel"),
+			"InteractSolid HubTerminal specs missing variants"):
+		passed += 1
+	for model_id in ["terminal_hub", "terminal_vending"]:
+		var sp: Dictionary = specs[model_id]
+		var sz: Vector3 = sp["size"]
+		var ct: Vector3 = sp["center"]
+		var bottom: float = ct.y - sz.y * 0.5
+		var top: float = ct.y + sz.y * 0.5
+		if _expect(failures, sz.x >= 1.05 and sz.x <= 1.15 and sz.y >= 1.90 and sz.y <= 2.00 and sz.z >= 0.72 and sz.z <= 0.84
+				and ct.y >= 0.90 and ct.y <= 1.02 and ct.z >= 0.02 and ct.z <= 0.05
+				and bottom >= -0.02 and bottom <= 0.10 and top >= 1.90 and top <= 2.02,
+				"%s solid spec out of kiosk envelope size=%s center=%s (bottom %.2f top %.2f)" % [model_id, str(sz), str(ct), bottom, top]):
+			passed += 1
+		# Footprint stays off the floor marker strip (local z -0.62) and inside the visible kiosk depth.
+		if _expect(failures, ct.z - sz.z * 0.5 >= -0.50 and ct.z + sz.z * 0.5 <= 0.52,
+				"%s solid box depth extends over floor marker / outside kiosk" % model_id):
+			passed += 1
+	var ov: Dictionary = specs["override_panel"]
+	var ov_sz: Vector3 = ov["size"]
+	var ov_ct: Vector3 = ov["center"]
+	var ov_bottom: float = ov_ct.y - ov_sz.y * 0.5
+	var ov_top: float = ov_ct.y + ov_sz.y * 0.5
+	if _expect(failures, ov_sz.x >= 0.70 and ov_sz.x <= 0.86 and ov_sz.y >= 1.88 and ov_sz.y <= 2.00
+			and ov_sz.z >= 0.46 and ov_sz.z <= 0.52 and ov_ct.y >= 0.92 and ov_ct.y <= 1.00
+			and ov_ct.z >= 0.10 and ov_ct.z <= 0.16 and ov_bottom >= -0.02 and ov_bottom <= 0.10 and ov_top >= 1.88 and ov_top <= 2.02,
+			"override_panel solid spec out of envelope size=%s center=%s" % [str(ov_sz), str(ov_ct)]):
+		passed += 1
+	var csp: Dictionary = INTERACT_SOLID.supply_cache_spec()
+	var csz: Vector3 = csp["size"]
+	var cct: Vector3 = csp["center"]
+	var cb: float = cct.y - csz.y * 0.5
+	var ctop: float = cct.y + csz.y * 0.5
+	if _expect(failures, csz.x >= 1.00 and csz.x <= 1.15 and csz.y >= 0.78 and csz.y <= 0.95 and csz.z >= 0.85 and csz.z <= 1.00
+			and cct.y >= 0.42 and cct.y <= 0.48 and cb >= -0.02 and cb <= 0.10 and ctop >= 0.78 and ctop <= 0.95,
+			"SupplyCache solid spec out of crate envelope size=%s center=%s" % [str(csz), str(cct)]):
+		passed += 1
+
+	# --- 2. Builder contract + _resolve_interactable climb + layer/mask/ray/player checks ------
+	var solid_ok := true
+	var fake := FakeSolidInteractable.new()
+	fake.collision_layer = GameConfig.COLLISION_INTERACT
+	fake.label = "Test Terminal"
+	var built_bodies: Array = []
+	for model_id in ["terminal_hub", "terminal_vending", "override_panel"]:
+		var sp2: Dictionary = specs[model_id]
+		var host := FakeSolidInteractable.new()
+		host.label = model_id
+		var body: StaticBody3D = INTERACT_SOLID.build_solid_body(host, sp2["size"] as Vector3, sp2["center"] as Vector3)
+		built_bodies.append(body)
+		var static_count := 0
+		for ch in host.get_children():
+			if ch is StaticBody3D:
+				static_count += 1
+		if body.name != "SolidBody" or static_count != 1 or body.get_parent() != host:
+			solid_ok = false
+			failures.append("%s SolidBody parent/name/count wrong (name=%s count=%d)" % [model_id, str(body.name), static_count])
+		if body.collision_layer != want_layer or body.collision_mask != 0:
+			solid_ok = false
+			failures.append("%s SolidBody layer/mask %d/%d != %d/0" % [model_id, body.collision_layer, body.collision_mask, want_layer])
+		if (body.collision_layer & player_mask) == 0 or (body.collision_layer & ray_mask) == 0 or (body.collision_layer & interact_layer) == 0:
+			solid_ok = false
+			failures.append("%s SolidBody bits cannot both block player (17) and be ray-resolved (3)" % model_id)
+		if (body.collision_layer & GameConfig.COLLISION_DOOR) != 0:
+			solid_ok = false
+			failures.append("%s SolidBody must not use the door bit" % model_id)
+		var cs: CollisionShape3D = body.get_node_or_null("SolidShape") as CollisionShape3D
+		if cs == null or not (cs.shape is BoxShape3D):
+			solid_ok = false
+			failures.append("%s SolidShape missing / not BoxShape3D" % model_id)
+			continue
+		var bs: BoxShape3D = cs.shape as BoxShape3D
+		if not bs.size.is_equal_approx(sp2["size"] as Vector3) or not cs.position.is_equal_approx(sp2["center"] as Vector3) or cs.position.y - bs.size.y * 0.5 > 0.1:
+			solid_ok = false
+			failures.append("%s SolidShape size/centre/bottom mismatch" % model_id)
+		var resolved: Node = _resolve_interactable_like_player(body)
+		if resolved != host:
+			solid_ok = false
+			failures.append("%s SolidBody resolved to %s instead of parent terminal" % [model_id, str(resolved)])
+		if host.get_interact_prompt() != "Press E - %s" % model_id:
+			solid_ok = false
+		host.free()
+	if _expect(failures, solid_ok, "HubTerminal SolidBody builder/resolver checks failed"):
+		passed += 1
+	# Layer-1-only body must NOT resolve as an interactable (prompt safety).
+	var plain := Node3D.new()
+	var layer1_body := StaticBody3D.new()
+	layer1_body.collision_layer = world_layer
+	layer1_body.collision_mask = 0
+	var l1_shape := CollisionShape3D.new()
+	var l1_box := BoxShape3D.new()
+	l1_box.size = Vector3(0.5, 1.0, 0.5)
+	l1_shape.shape = l1_box
+	layer1_body.add_child(l1_shape)
+	plain.add_child(layer1_body)
+	if _expect(failures, _resolve_interactable_like_player(layer1_body) == null and _resolve_interactable_like_player(fake) == fake,
+			"layer-1-only solid must not resolve; direct interactable Area still resolves"):
+		passed += 1
+	plain.free()
+	fake.free()
+	# SupplyCache builder/resolver.
+	var cache_host := FakeSolidInteractable.new()
+	var cache_body: StaticBody3D = INTERACT_SOLID.build_solid_body(cache_host, csz, cct)
+	var cache_cs: CollisionShape3D = cache_body.get_node_or_null("SolidShape") as CollisionShape3D
+	if _expect(failures, cache_body.name == "SolidBody" and cache_body.collision_layer == want_layer and cache_body.collision_mask == 0
+			and cache_host.get_child_count() == 1 and cache_cs != null and cache_cs.shape is BoxShape3D
+			and (cache_cs.shape as BoxShape3D).size.is_equal_approx(csz) and cache_cs.position.is_equal_approx(cct)
+			and _resolve_interactable_like_player(cache_body) == cache_host,
+			"SupplyCache SolidBody builder/layer/resolver failed"):
+		passed += 1
+	cache_host.free()
+
+	# --- 3. Source wiring: HubTerminal / SupplyCache use the shared helper + getters ------------
+	var ht_src: String = _source_text("res://scripts/level/hub_terminal.gd")
+	var ht_ok := true
+	for tok in ["interact_solid.gd", "INTERACT_SOLID.hub_terminal_spec(terminal_type)", "INTERACT_SOLID.build_solid_body(self",
+			"SolidBody", "SolidShape", "get_solid_body()", "get_solid_collider()", "GameConfig"]:
+		if ht_src.find(tok) == -1:
+			ht_ok = false
+			failures.append("hub_terminal.gd missing solid-physics token '%s'" % tok)
+	if _expect(failures, ht_ok and ht_src.find("func _model_id_for_type()") != -1 and ht_src.find("INTERACT_SOLID.hub_terminal_model_id") != -1,
+			"hub_terminal.gd solid-body wiring incomplete"):
+		passed += 1
+	var sc_src: String = _source_text("res://scripts/level/supply_cache.gd")
+	var sc_ok := true
+	for tok in ["interact_solid.gd", "INTERACT_SOLID.supply_cache_spec()", "INTERACT_SOLID.build_solid_body(self",
+			"SolidBody", "SolidShape", "get_solid_body()", "get_solid_collider()"]:
+		if sc_src.find(tok) == -1:
+			sc_ok = false
+			failures.append("supply_cache.gd missing solid-physics token '%s'" % tok)
+	if _expect(failures, sc_ok, "supply_cache.gd solid-body wiring incomplete"):
+		passed += 1
+	var helper_src: String = _source_text("res://scripts/level/interact_solid.gd")
+	if _expect(failures, helper_src.find("GameConfig.COLLISION_WORLD | GameConfig.COLLISION_INTERACT") != -1
+			and helper_src.find("body.collision_mask = 0") != -1 and helper_src.find("body.name = \"SolidBody\"") != -1
+			and helper_src.find("shape.name = \"SolidShape\"") != -1 and helper_src.find("BoxShape3D.new()") != -1,
+			"interact_solid.gd layer/mask/body/shape contract incomplete"):
+		passed += 1
+
+	# --- 4. All 9 terminals (6 hub + 3 airlock) map to a valid spec; hub spawns/props clear -----
+	var air_src: String = _source_text("res://scripts/level/airlock.gd")
+	var air_types := ["vending", "ready_check", "host_override"]
+	var all_type_specs_ok := true
+	for d_v in FacilityGenerator.HUB_TERMINAL_DEFS:
+		var dd: Dictionary = d_v
+		var sp3: Dictionary = INTERACT_SOLID.hub_terminal_spec(str(dd["type"]))
+		if not sp3.has("size") or not sp3.has("center"):
+			all_type_specs_ok = false
+	for at in air_types:
+		var sp4: Dictionary = INTERACT_SOLID.hub_terminal_spec(at)
+		if not sp4.has("size") or not sp4.has("center") or air_src.find("\"type\": \"%s\"" % at) == -1:
+			all_type_specs_ok = false
+	if _expect(failures, all_type_specs_ok and FacilityGenerator.HUB_TERMINAL_DEFS.size() + air_types.size() == 9,
+			"all 6 hub + 3 airlock HubTerminal types must resolve to a valid solid spec"):
+		passed += 1
+	# Hub terminals face the hall centre (Basis.looking_at(toward, UP)); spawn ring points and the
+	# 1.2 m front approach must stay clear of every solid box (player radius 0.35 m).
+	var hub_clear := true
+	var hub_spawns: Array[Vector3] = []
+	for k in FacilityGenerator.HUB_SPAWN_RING_COUNT:
+		var ang: float = TAU * float(k) / float(FacilityGenerator.HUB_SPAWN_RING_COUNT)
+		hub_spawns.append(Vector3(cos(ang), 0.0, sin(ang)) * FacilityGenerator.HUB_SPAWN_RING_RADIUS + Vector3(0.0, 0.05, 0.0))
+	var hub_rects: Array = []
+	for d_v in FacilityGenerator.HUB_TERMINAL_DEFS:
+		var dd: Dictionary = d_v
+		var tpos: Vector3 = dd["pos"]
+		var sp5: Dictionary = INTERACT_SOLID.hub_terminal_spec(str(dd["type"]))
+		var toward := Vector3(-tpos.x, 0.0, -tpos.z).normalized()
+		var basis: Basis = Basis.looking_at(toward, Vector3.UP)
+		var sz5: Vector3 = sp5["size"]
+		var ct5: Vector3 = sp5["center"]
+		# Inside hub walls with margin.
+		if absf(tpos.x) + sz5.x * 0.5 > 14.4 or absf(tpos.z) + sz5.z * 0.5 > 11.4:
+			hub_clear = false
+			failures.append("hub terminal %s solid box too close to hall wall" % str(dd["type"]))
+		# Clear of the central mainframe desk/spire footprint.
+		for oth_v in FacilityGenerator.HUB_TERMINAL_DEFS:
+			var oth: Dictionary = oth_v
+			if oth["type"] == dd["type"]:
+				continue
+			var op: Vector3 = oth["pos"]
+			if Vector2(tpos.x - op.x, tpos.z - op.z).length() < 2.0:
+				hub_clear = false
+		hub_rects.append({"pos": tpos, "basis": basis, "center": ct5, "size": sz5})
+		for spw in hub_spawns:
+			if _point_solid_distance(spw, basis, tpos, ct5, sz5) < 0.35:
+				hub_clear = false
+				failures.append("hub spawn %s inside %s terminal solid box" % [str(spw), str(dd["type"])])
+		# Front interaction spot (1.2 m out along local -Z / toward centre) is outside the box.
+		var front_w: Vector3 = tpos + basis * Vector3(0.0, 0.0, -1.2) + Vector3(0.0, 0.05, 0.0)
+		if _point_solid_distance(front_w, basis, tpos, ct5, sz5) < 0.25:
+			hub_clear = false
+			failures.append("hub terminal %s blocks 1.2 m front approach" % str(dd["type"]))
+		# Floor marker at local z=-0.62 stays outside the solid box.
+		var marker_w: Vector3 = tpos + basis * Vector3(0.0, 0.02, -0.62)
+		if _point_solid_distance(marker_w, basis, tpos, ct5, sz5) <= 0.02:
+			hub_clear = false
+			failures.append("hub terminal %s solid box covers the floor marker strip" % str(dd["type"]))
+	if _expect(failures, hub_clear, "hub terminals/spawn ring/front approaches/floor markers overlap solids"):
+		passed += 1
+	# Airlock terminals (same facing rule): solid boxes fit inside the hold walls and clear the
+	# pod spawn points (player radius 0.35 m).
+	var air_clear := true
+	var air_tpos: Array = [Vector3(-6.45, 0.0, -0.55), Vector3(6.45, 0.0, 0.6), Vector3(4.6, 0.0, -4.25)]
+	var air_spawns: Array[Vector3] = []
+	for sx in [-4.2, -1.4, 1.4, 4.2]:
+		for sz6 in [1.3, 2.9]:
+			air_spawns.append(Vector3(float(sx), 0.06, float(sz6)))
+	for i in air_tpos.size():
+		var ap: Vector3 = air_tpos[i]
+		var sp6: Dictionary = INTERACT_SOLID.hub_terminal_spec(air_types[i])
+		var toward6 := Vector3(-ap.x, 0.0, -ap.z).normalized()
+		var basis6: Basis = Basis.looking_at(toward6, Vector3.UP)
+		var sz7: Vector3 = sp6["size"]
+		var ct7: Vector3 = sp6["center"]
+		if absf(ap.x) + sz7.x * 0.5 + 0.05 > 7.0 and absf(toward6.x) > 0.5:
+			pass
+		# Conservative footprint radius inside room bounds x +-7, z +-5.
+		var rad: float = Vector2(sz7.x, sz7.z).length() * 0.5 + Vector2(ct7.x, ct7.z).length()
+		if absf(ap.x) + rad > 7.0 - 0.1 or absf(ap.z) + rad > 5.0 - 0.1:
+			# Only fail when the oriented box actually crosses a wall (use its corners).
+			for cx in [-1.0, 1.0]:
+				for cz in [-1.0, 1.0]:
+					var corner: Vector3 = ap + basis6 * (Vector3(ct7.x + cx * sz7.x * 0.5, 0.0, ct7.z + cz * sz7.z * 0.5))
+					if absf(corner.x) > 6.95 or absf(corner.z) > 4.95:
+						air_clear = false
+						failures.append("airlock terminal %s solid corner outside hold wall (%s)" % [air_types[i], str(corner)])
+		for aproach_sp in air_spawns:
+			if _point_solid_distance(aproach_sp, basis6, ap, ct7, sz7) < 0.35:
+				air_clear = false
+				failures.append("airlock spawn %s inside %s terminal solid box" % [str(aproach_sp), air_types[i]])
+	if _expect(failures, air_clear, "airlock terminals overlap hold walls or pod spawn points"):
+		passed += 1
+
+	# --- 5. SupplyCache placement: solid footprint stays inside room walls / clear of spawns ---
+	var cache_clear := true
+	var cache_radius: float = Vector2(csz.x, csz.z).length() * 0.5
+	var gen := FacilityGenerator.new()
+	for seed_v in [1234, 4242, 7777]:
+		for fl in [1, 2, 5, 10, 12]:
+			var plan: Dictionary = gen.generate(seed_v, fl)
+			var rooms: Array = plan["rooms"]
+			for cd_v in (plan["caches"] as Array):
+				var cd: Dictionary = cd_v
+				var crid: int = int(cd.get("room", -1))
+				var cpos: Vector3 = cd.get("position", Vector3.ZERO)
+				if crid <= 0 or crid >= rooms.size():
+					cache_clear = false
+					continue
+				var room: Dictionary = rooms[crid]
+				var rc: Vector3 = room["center"]
+				var rsz: Vector2 = room["size"]
+				# Solid box has ~0.73 m half-diagonal (worst-case rotation); footprint must stay
+				# inside the room and away from the doorway centre lanes.
+				if absf(cpos.x - rc.x) + cache_radius > rsz.x * 0.5 - 0.35 or absf(cpos.z - rc.z) + cache_radius > rsz.y * 0.5 - 0.35:
+					cache_clear = false
+					failures.append("seed=%d floor=%d cache %d solid footprint too close to wall" % [seed_v, fl, int(crid)])
+				var start_center: Vector3 = (rooms[0] as Dictionary)["center"]
+				var ssz: Vector2 = (rooms[0] as Dictionary)["size"]
+				if crid == 0 or (absf(cpos.x - start_center.x) < ssz.x * 0.5 + cache_radius
+						and absf(cpos.z - start_center.z) < ssz.y * 0.5 + cache_radius):
+					cache_clear = false
+					failures.append("seed=%d floor=%d cache solid overlaps start-room spawn area" % [seed_v, fl])
+	if _expect(failures, cache_clear and cache_radius <= 0.78, "SupplyCache solid footprint wall/start-room clearance failed (radius %.2f)" % cache_radius):
 		passed += 1
 	return _result(failures, passed)

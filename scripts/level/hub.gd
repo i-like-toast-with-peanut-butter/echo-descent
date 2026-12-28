@@ -35,6 +35,8 @@ const ART_MATS_PATH := "res://scripts/art/material_library.gd"
 const ART_ATMO_PATH := "res://scripts/art/atmosphere.gd"
 const WORLD_ANIM := preload("res://scripts/level/world_anim.gd")
 const LEVEL_AUDIO := preload("res://scripts/level/level_audio.gd")
+const INFO_SCREENS := preload("res://scripts/level/info_screens.gd")
+const INFO_SCREEN_LINK := preload("res://scripts/level/info_screen_link.gd")
 const HUB_AMBIENCE_SEED := 20261227
 const HUB_AMBIENCE_MIN_GAP := 18.0
 const HUB_AMBIENCE_MAX_GAP := 35.0
@@ -68,6 +70,11 @@ var _lift_arch_ring_base: Vector3 = Vector3.ZERO
 var _lift_ring_ang: float = 0.0
 var _lift_arch_beacons: Array = []   # [{node, base: Vector3, phase}]
 var _audio = null                     # LevelAudio helper (scene-local loops + cues)
+# In-world CRT info screens (HUD declutter: controls/mission briefing + live resource ledger).
+var _info_briefing: Node3D = null
+var _info_board: Node3D = null
+var _info_link = null
+var _info_poll_accum: float = 0.0
 var _art_lib: Script = null
 var _art_mats: Script = null
 var _art_atmo: Script = null
@@ -93,6 +100,7 @@ func _ready() -> void:
 	_build_lift_lobby()
 	_build_set_dressing()
 	_build_signage()
+	_build_info_screens()
 	_build_lighting()
 	_build_terminals()
 	_build_spawn_points()
@@ -101,11 +109,14 @@ func _ready() -> void:
 	_audio.start_default_loop("amb_hub_hum_loop")
 	_audio.start_default_loop("amb_electrical_buzz_loop")
 	_audio.arm_ambience(HUB_AMBIENCE_SEED, 0, "hub", HUB_AMBIENCE_MIN_GAP, HUB_AMBIENCE_MAX_GAP)
+	_connect_info_screen_link()
 
 	GameSession.register_scene(self, spawn_points)
 
 
 func _exit_tree() -> void:
+	if _info_link != null:
+		_info_link.unbind()
 	if _audio != null:
 		_audio.shutdown()
 
@@ -114,10 +125,23 @@ func get_level_audio():
 	return _audio
 
 
+func get_info_screens() -> Dictionary:
+	return {"briefing": _info_briefing, "resource_board": _info_board}
+
+
+func get_info_link():
+	return _info_link
+
+
 func _process(delta: float) -> void:
 	_animate_world(delta)
 	_animate_flicker(delta)
 	_update_ambient_audio(delta)
+	_info_poll_accum += delta
+	if _info_poll_accum >= 0.35:
+		_info_poll_accum = 0.0
+		if _info_link != null:
+			_info_link.refresh()
 
 
 ## Sparse deterministic hub ambience: an occasional low-volume spatial metal groan from a fixed
@@ -1194,6 +1218,23 @@ func _build_set_dressing() -> void:
 # ---------------------------------------------------------------------------
 # Signage
 # ---------------------------------------------------------------------------
+
+## In-world old-CRT info screens on the south wall below the mission banner (HUD declutter):
+## big briefing CRT (controls + mission/objective) left and live resource ledger CRT right.
+## Wall-mounted at y 1.22..3.06 between the rail (y 1.14) and banner trim (y 3.11), clear of the
+## command banks (x +-8.7), terminals, mainframe, walk ring and all existing labels/signage.
+func _build_info_screens() -> void:
+	# Viewer-facing (looking south at the wall): briefing left (world +X), resource ledger right.
+	_info_briefing = INFO_SCREENS.build_briefing(_world_root, Vector3(1.85, 2.14, 11.86), PI, _mats, "HubBriefingScreen")
+	_info_board = INFO_SCREENS.build_resource_board(_world_root, "HubResourceBoard", Vector3(-3.75, 2.14, 11.86), PI, 3.4, 1.84, "RECON LEDGER", _mats)
+
+
+func _connect_info_screen_link() -> void:
+	if _info_board == null:
+		return
+	_info_link = INFO_SCREEN_LINK.new()
+	_info_link.bind(_info_board, get_node_or_null("/root/GameSession"), get_node_or_null("/root/NetworkManager"))
+
 
 func _build_signage() -> void:
 	var panel_z: float = HALL_HALF_Z - 0.08
