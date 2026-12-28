@@ -1,12 +1,12 @@
 {
-    "version":  "2026.12.28.2",
-    "build_id":  "2026.12.28.2",
-    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.2/EchoDescent-2026.12.28.2.zip",
-    "sha256":  "a82a8617bfa89d0c51e3e4e1851b0451937af52305ef45c412edb7a765516112",
-    "size":  85483561,
+    "version":  "2026.12.28.3",
+    "build_id":  "2026.12.28.3",
+    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.3/EchoDescent-2026.12.28.3.zip",
+    "sha256":  "cfb5853b2455774a814a75253bfcd750ce908c6ade6c39b55a543279e1733dbb",
+    "size":  85491858,
     "exe":  "EchoDescent.exe",
     "args":  [
 
              ],
-    "notes":  "v2026.12.28.2: automatic UPnP host port mapping + FRIEND JOINS HUD, first-person crouch clearance fix, dead-ventilation ambience (fan boot-only), quieter metal-clack footsteps"
+    "notes":  "v2026.12.28.3: private Tailscale friends pack support (prefilled tailnet host in menu/HUD), UPnP hosting + FRIEND JOINS panel, crouch clearance fix, dead-ventilation ambience, quiet metal-clack footsteps"
 }
