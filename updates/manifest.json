@@ -1,12 +1,12 @@
 {
-    "version":  "2026.12.28.1",
-    "build_id":  "2026.12.28.1",
-    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.1/EchoDescent-2026.12.28.1.zip",
-    "sha256":  "c8e969acad0e0a5724560f1c4b83ac88e6173fc1d30366435d2508e607cb27fe",
-    "size":  85475859,
+    "version":  "2026.12.28.2",
+    "build_id":  "2026.12.28.2",
+    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.2/EchoDescent-2026.12.28.2.zip",
+    "sha256":  "a82a8617bfa89d0c51e3e4e1851b0451937af52305ef45c412edb7a765516112",
+    "size":  85483561,
     "exe":  "EchoDescent.exe",
     "args":  [
 
              ],
-    "notes":  "Echo Descent playtest build - metal-clack footsteps, The Gloam, true darkness, decluttered HUD, Hub/Airlock screens, console physics"
+    "notes":  "v2026.12.28.2: automatic UPnP host port mapping + FRIEND JOINS HUD, first-person crouch clearance fix, dead-ventilation ambience (fan boot-only), quieter metal-clack footsteps"
 }
