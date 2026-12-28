@@ -1145,6 +1145,7 @@ static func run_live_tests(nm: Node) -> Array[String]:
 		return errors
 	errors.append_array(run_solo_host_tests(nm))
 	errors.append_array(run_join_validation_tests(nm))
+	errors.append_array(run_upnp_tests(nm))
 	return errors
 
 
@@ -2804,6 +2805,326 @@ static func _test_radio_audio_cues(root: Window, errors: Array[String]) -> void:
 	_free_test_node(nm)
 
 
+# ===========================================================================
+# M6.5+ Automatic UPnP/NAT-PMP port mapping when hosting (fake mapper tests)
+# ===========================================================================
+
+static func _upnp_public_result(ip: String, gateway: String = "Test Router") -> Dictionary:
+	return {"ok": true, "mapped": true, "external_ip": ip, "gateway": gateway, "error": "", "code": 0, "result_name": "SUCCESS", "cgnat": false}
+
+
+static func _upnp_fail_result(result_name: String, code: int, error_text: String, mapped: bool = false, external_ip: String = "", gateway: String = "Test Router", cgnat_flag: bool = false) -> Dictionary:
+	return {"ok": false, "mapped": mapped, "external_ip": external_ip, "gateway": gateway, "error": error_text, "code": code, "result_name": result_name, "cgnat": cgnat_flag}
+
+
+static func _is_private_lan_ipv4(ip: String) -> bool:
+	var parts: PackedStringArray = ip.split(".", true)
+	if parts.size() != 4:
+		return false
+	for p in parts:
+		if p.length() == 0 or p.length() > 3:
+			return false
+		for ci in p.length():
+			var c: int = p.unicode_at(ci)
+			if c < 48 or c > 57:
+				return false
+		if int(p) < 0 or int(p) > 255:
+			return false
+	var a: int = int(parts[0])
+	var b: int = int(parts[1])
+	if a == 192 and b == 168:
+		return true
+	if a == 10:
+		return true
+	if a == 172 and b >= 16 and b <= 31:
+		return true
+	return false
+
+
+static func _check_upnp_shape(st: Dictionary, label: String, errors: Array[String]) -> void:
+	var keys: Array = st.keys()
+	keys.sort()
+	var expected: Array = ["cgnat", "error", "external_ip", "gateway", "join_address", "lan_address", "lan_ip", "mapped", "mode", "port", "result", "state"]
+	expected.sort()
+	_check(keys == expected, "%s has exactly the 12 contract keys (got %s)" % [label, str(st.keys())], errors)
+	_check(str(st.get("state", "")) in ["idle", "pending", "ready", "failed"], "%s state is idle/pending/ready/failed (got '%s')" % [label, str(st.get("state", ""))], errors)
+	_check(st.get("port", null) is int or st.get("port", null) is float, "%s port is an int" % label, errors)
+	_check(str(st.get("mode", "")) in ["", "hosting"], "%s mode is 'hosting' or '' (got '%s')" % [label, str(st.get("mode", ""))], errors)
+	for bkey in ["mapped", "cgnat"]:
+		_check(st.get(bkey, null) is bool, "%s %s is a bool" % [label, bkey], errors)
+	for skey in ["external_ip", "lan_ip", "join_address", "lan_address", "gateway", "error", "result"]:
+		_check(st.get(skey, null) is String, "%s %s is a String" % [label, skey], errors)
+
+
+## UPnP/NAT-PMP hosting tests against the live NetworkManager autoload using injected
+## deterministic fake mappers (no real discovery/network/threads; headless-safe).
+## Leaves NetworkManager offline with the test hooks reset at the end.
+static func run_upnp_tests(nm: Node) -> Array[String]:
+	var errors: Array[String] = []
+	if nm == null or not nm.has_method("get_upnp_status") or not nm.has_method("host_game"):
+		return errors
+	if bool(nm.call("is_online")):
+		errors.append("upnp: skipped because NetworkManager is already online")
+		return errors
+	for m in ["get_upnp_status", "get_host_join_info", "get_lan_ip", "is_upnp_busy", "set_upnp_mapper_for_tests", "set_upnp_enabled_for_tests", "reset_upnp_test_hooks", "is_hosting"]:
+		_check(nm.has_method(m), "upnp: NetworkManager missing method %s" % m, errors)
+	_check(nm.has_signal("upnp_status_changed"), "upnp: NetworkManager missing upnp_status_changed signal", errors)
+	if not errors.is_empty():
+		return errors
+	var mapper_scr: Script = load("res://scripts/net/upnp_mapper.gd") as Script
+	_check(mapper_scr != null, "upnp: scripts/net/upnp_mapper.gd loads", errors)
+	if mapper_scr == null:
+		return errors
+
+	# --- UpnpMapper pure helpers (classify / result names / safe no-gateway API) -----
+	var cases: Dictionary = {
+		"": "invalid", "   ": "invalid", "8.8.8.8": "public", "203.0.113.7": "public", "1.1.1.1": "public",
+		"100.64.0.1": "cgnat", "100.100.1.2": "cgnat", "100.127.255.254": "cgnat", "100.63.255.255": "public", "100.128.0.1": "public",
+		"10.0.0.1": "private", "10.255.255.255": "private", "172.16.0.1": "private", "172.31.255.255": "private", "172.15.255.255": "public", "172.32.0.1": "public",
+		"192.168.0.1": "private", "192.168.255.255": "private", "192.169.0.1": "public", "127.0.0.1": "private", "169.254.1.1": "private",
+		"999.1.1.1": "invalid", "1.2.3": "invalid", "1.2.3.4.5": "invalid", "abc.def.ghi.jkl": "invalid", "1.2.-3.4": "invalid",
+		"224.0.0.1": "invalid", "0.0.0.0": "invalid",
+	}
+	for ip in cases.keys():
+		var got: String = str(mapper_scr.call("classify_external_ip", ip))
+		_check(got == str(cases[ip]), "upnp: classify_external_ip('%s') should be '%s' (got '%s')" % [str(ip), str(cases[ip]), got], errors)
+	_check(bool(mapper_scr.call("is_cgnat_or_private", "")) and bool(mapper_scr.call("is_cgnat_or_private", "100.64.0.1")) and bool(mapper_scr.call("is_cgnat_or_private", "192.168.1.1")) and bool(mapper_scr.call("is_cgnat_or_private", "127.0.0.1")) and not bool(mapper_scr.call("is_cgnat_or_private", "8.8.8.8")), "upnp: is_cgnat_or_private() covers empty/CGNAT/private/loopback but not public", errors)
+	_check(str(mapper_scr.call("result_name_for", 0)) == "SUCCESS" and str(mapper_scr.call("result_name_for", 5)) == "ACTION_FAILED" and str(mapper_scr.call("result_name_for", 11)) == "NO_PORT_MAPS_AVAILABLE" and str(mapper_scr.call("result_name_for", 23)) == "HTTP_ERROR" and str(mapper_scr.call("result_name_for", -3)) == "NO_GATEWAY", "upnp: result_name_for() maps UPNP results and internal codes", errors)
+	var real_mapper_v: Variant = mapper_scr.new()
+	_check(real_mapper_v is Object and (real_mapper_v as Object).has_method("discover_and_map") and (real_mapper_v as Object).has_method("remove_mapping") and (real_mapper_v as Object).has_method("get_last_upnp"), "upnp: UpnpMapper exposes discover_and_map/remove_mapping/get_last_upnp", errors)
+	if real_mapper_v is Object:
+		var real_mapper: Object = real_mapper_v as Object
+		_check(real_mapper.call("get_last_upnp") == null and not bool(real_mapper.call("remove_mapping", 8910)), "upnp: remove_mapping() without a discovered gateway returns false immediately (no rediscovery)", errors)
+		var bad_port_res: Dictionary = real_mapper.call("discover_and_map", 0, 50)
+		_check(bad_port_res.size() == 8 and not bool(bad_port_res.get("ok", true)) and not bool(bad_port_res.get("mapped", true)) and bad_port_res.has("external_ip") and bad_port_res.has("gateway") and bad_port_res.has("error") and bad_port_res.has("code") and bad_port_res.has("result_name") and bad_port_res.has("cgnat"), "upnp: UpnpMapper returns the 8-key result for an invalid port (no discovery): %s" % str(bad_port_res), errors)
+
+	# --- Idle default + copy semantics + LAN IP ---------------------------------------
+	nm.call("leave_game")
+	nm.call("reset_upnp_test_hooks")
+	var idle: Dictionary = nm.call("get_upnp_status")
+	_check_upnp_shape(idle, "upnp: idle status", errors)
+	_check(str(idle.get("state", "")) == "idle" and int(idle.get("port", -1)) == 0 and str(idle.get("mode", "x")) == "" and not bool(idle.get("mapped", true)) and str(idle.get("external_ip", "x")) == "" and str(idle.get("lan_ip", "x")) == "" and str(idle.get("join_address", "x")) == "" and str(idle.get("lan_address", "x")) == "" and not bool(idle.get("cgnat", true)) and str(idle.get("gateway", "x")) == "" and str(idle.get("error", "x")) == "" and str(idle.get("result", "x")) == "", "upnp: idle default status fields: %s" % str(idle), errors)
+	_check(str(nm.call("get_host_join_info")) == str(idle), "upnp: get_host_join_info() equals get_upnp_status() when idle", errors)
+	idle["state"] = "mutated"
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle", "upnp: get_upnp_status() returns a copy (mutation does not leak)", errors)
+	var lan: String = str(nm.call("get_lan_ip"))
+	_check(lan == "" or _is_private_lan_ipv4(lan), "upnp: get_lan_ip() returns '' or a private IPv4 192.168/10/172.16-31 (got '%s')" % lan, errors)
+	if lan != "":
+		_check(IP.get_local_addresses().has(lan) and not lan.begins_with("127.") and not lan.begins_with("169.254."), "upnp: get_lan_ip() is a local address, never loopback/link-local (got '%s')" % lan, errors)
+
+	var events: Array = []
+	var on_upnp: Callable = func(info: Dictionary) -> void: events.append(info.duplicate(true))
+	nm.connect("upnp_status_changed", on_upnp)
+	var fake := FakeUpnpMapper.new()
+	nm.call("set_upnp_mapper_for_tests", fake)
+
+	# --- Ready flow: pending immediately, then ready on the next _process tick -------
+	fake.result = _upnp_public_result("203.0.113.7", "Test Router")
+	var port_a: int = _host_on_free_port(nm, 2)
+	_check(port_a != 0 and bool(nm.call("is_hosting")) and bool(nm.call("is_host")), "upnp: host_game succeeds with a fake mapper injected (port %d)" % port_a, errors)
+	var pending: Dictionary = nm.call("get_upnp_status")
+	_check_upnp_shape(pending, "upnp: pending status", errors)
+	_check(str(pending.get("state", "")) == "pending" and str(pending.get("mode", "")) == "hosting" and int(pending.get("port", -1)) == port_a, "upnp: host_game sets pending with mode hosting + port (got %s)" % str(pending), errors)
+	_check(not bool(pending.get("mapped", true)) and str(pending.get("external_ip", "x")) == "" and str(pending.get("join_address", "x")) == "" and str(pending.get("error", "x")) == "" and str(pending.get("result", "")) == "UPnP discovery in progress", "upnp: pending has no mapped/join_address yet and a progress result label: %s" % str(pending), errors)
+	var expected_lan_addr: String = ("%s:%d" % [lan, port_a]) if lan != "" else ""
+	_check(str(pending.get("lan_ip", "x")) == lan and str(pending.get("lan_address", "")) == expected_lan_addr, "upnp: pending carries lan_ip/lan_address (got '%s' / '%s', expected '%s' / '%s')" % [str(pending.get("lan_ip", "")), str(pending.get("lan_address", "")), lan, expected_lan_addr], errors)
+	_check(bool(nm.call("is_upnp_busy")) and str(nm.call("get_host_join_info")) == str(pending), "upnp: is_upnp_busy() is true while pending and get_host_join_info() matches", errors)
+	_check(events.size() == 1 and str((events[0] as Dictionary).get("state", "")) == "pending", "upnp: pending status emitted once on host_game (got %d)" % events.size(), errors)
+	_check(fake.discover_calls.is_empty(), "upnp: injected fake mapper is deferred until the next _process tick (calls %s)" % str(fake.discover_calls), errors)
+	nm.call("_process", 0.016)
+	var ready: Dictionary = nm.call("get_upnp_status")
+	_check_upnp_shape(ready, "upnp: ready status", errors)
+	_check(fake.discover_calls.size() == 1 and int((fake.discover_calls[0] as Array)[0]) == port_a and int((fake.discover_calls[0] as Array)[1]) == 1500, "upnp: mapper called once with (port, 1500 ms) (got %s)" % str(fake.discover_calls), errors)
+	_check(str(ready.get("state", "")) == "ready" and bool(ready.get("mapped", false)) and str(ready.get("external_ip", "")) == "203.0.113.7" and str(ready.get("join_address", "")) == "203.0.113.7:%d" % port_a, "upnp: ready exposes external_ip + join_address ip:port (got %s)" % str(ready), errors)
+	_check(str(ready.get("mode", "")) == "hosting" and int(ready.get("port", -1)) == port_a and str(ready.get("lan_ip", "x")) == lan and str(ready.get("lan_address", "")) == expected_lan_addr and str(ready.get("gateway", "")) == "Test Router" and not bool(ready.get("cgnat", true)) and str(ready.get("error", "x")) == "" and str(ready.get("result", "")) == "UPnP OK", "upnp: ready fields (gateway/result 'UPnP OK'/no error/lan kept) (got %s)" % str(ready), errors)
+	_check(not bool(nm.call("is_upnp_busy")), "upnp: is_upnp_busy() is false after ready", errors)
+	_check(events.size() == 2 and str((events[0] as Dictionary).get("state", "")) == "pending" and str((events[1] as Dictionary).get("state", "")) == "ready", "upnp: upnp_status_changed emitted pending then ready (got %d: %s)" % [events.size(), str(events)], errors)
+	_check(str(nm.call("get_host_join_info")) == str(ready), "upnp: get_host_join_info() shows the ready join address", errors)
+	nm.call("_process", 0.016)
+	nm.call("_process", 0.016)
+	_check(fake.discover_calls.size() == 1 and events.size() == 2, "upnp: idle _process ticks do not re-run discovery or re-emit", errors)
+	_check(bool(nm.call("is_host")) and (nm.call("get_players") as Dictionary).has(1), "upnp: host session stays active after UPnP ready", errors)
+	# Leave: remove_mapping(port) + idle emitted.
+	nm.call("leave_game")
+	var idle_leave: Dictionary = nm.call("get_upnp_status")
+	_check(fake.remove_calls.size() == 1 and int(fake.remove_calls[0]) == port_a, "upnp: leave_game calls mapper.remove_mapping(port) for a mapped host (got %s)" % str(fake.remove_calls), errors)
+	_check(str(idle_leave.get("state", "")) == "idle" and int(idle_leave.get("port", -1)) == 0 and not bool(idle_leave.get("mapped", true)) and str(idle_leave.get("join_address", "x")) == "", "upnp: leave_game resets status to idle", errors)
+	_check(events.size() == 3 and str((events[2] as Dictionary).get("state", "")) == "idle", "upnp: leave_game emits idle (got %d events)" % events.size(), errors)
+
+	# --- _exit_tree cleanup: removes the mapping and resets idle ----------------------
+	events.clear()
+	fake.discover_calls.clear()
+	fake.remove_calls.clear()
+	fake.result = _upnp_public_result("203.0.113.30", "Exit Router")
+	var port_x: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "ready", "upnp: exit-cleanup host ready (port %d)" % port_x, errors)
+	nm.call("_exit_tree")
+	_check(fake.remove_calls == [port_x], "upnp: _exit_tree calls mapper.remove_mapping(port) for a mapped host (got %s)" % str(fake.remove_calls), errors)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle" and events.size() >= 1 and str((events[events.size() - 1] as Dictionary).get("state", "")) == "idle", "upnp: _exit_tree resets status to idle and emits idle", errors)
+	nm.call("leave_game")
+
+	# --- New host while hosting: old mapping removed, then new pending/ready ---------
+	events.clear()
+	fake.discover_calls.clear()
+	fake.remove_calls.clear()
+	fake.result = _upnp_public_result("198.51.100.9", "Router One")
+	var port_b: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	_check(port_b != 0 and str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "ready" and str((nm.call("get_upnp_status") as Dictionary).get("join_address", "")) == "198.51.100.9:%d" % port_b, "upnp: first host ready on port %d" % port_b, errors)
+	fake.result = _upnp_public_result("198.51.100.10", "Router Two")
+	var port_c: int = _host_on_free_port(nm, 2)
+	_check(port_c != 0 and port_c != port_b and fake.remove_calls.size() == 1 and int(fake.remove_calls[0]) == port_b, "upnp: hosting a new lobby removes the previous mapping first (new port %d, remove calls %s, old port %d)" % [port_c, str(fake.remove_calls), port_b], errors)
+	var pending_c: Dictionary = nm.call("get_upnp_status")
+	_check(str(pending_c.get("state", "")) == "pending" and int(pending_c.get("port", -1)) == port_c and str(pending_c.get("join_address", "x")) == "", "upnp: new host starts pending on the new port (got %s)" % str(pending_c), errors)
+	_check(events.size() >= 4 and str((events[events.size() - 2] as Dictionary).get("state", "")) == "idle" and str((events[events.size() - 1] as Dictionary).get("state", "")) == "pending", "upnp: replacing a host emits idle then pending (states %s)" % str(events.map(func(e): return e.get("state"))), errors)
+	nm.call("_process", 0.016)
+	var ready_c: Dictionary = nm.call("get_upnp_status")
+	_check(str(ready_c.get("state", "")) == "ready" and str(ready_c.get("join_address", "")) == "198.51.100.10:%d" % port_c, "upnp: new host becomes ready on its own port (got %s)" % str(ready_c), errors)
+	nm.call("leave_game")
+	_check(fake.remove_calls.size() == 2 and int(fake.remove_calls[1]) == port_c and str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle", "upnp: leaving after re-host removes the new mapping and resets idle (%s)" % str(fake.remove_calls), errors)
+
+	# --- New host while previous mapping is still pending: pending result cancelled ---
+	events.clear()
+	fake.discover_calls.clear()
+	fake.remove_calls.clear()
+	fake.result = _upnp_public_result("203.0.113.20")
+	var port_d: int = _host_on_free_port(nm, 2)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "pending", "upnp: host pending before replacement", errors)
+	var port_e: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	_check(fake.discover_calls.size() == 1 and int((fake.discover_calls[0] as Array)[0]) == port_e, "upnp: replacing a pending host must not run the stale mapper call (calls %s, new port %d)" % [str(fake.discover_calls), port_e], errors)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "ready" and int((nm.call("get_upnp_status") as Dictionary).get("port", -1)) == port_e, "upnp: replacement host ready on its own port only", errors)
+	_check(fake.remove_calls.is_empty(), "upnp: cancelling an unmapped pending host calls no remove_mapping (got %s)" % str(fake.remove_calls), errors)
+	nm.call("leave_game")
+	_check(fake.remove_calls == [port_e], "upnp: leaving after the replacement host removes its mapped port (got %s)" % str(fake.remove_calls), errors)
+
+	# --- CGNAT external IP: failed + mapped + cgnat flag, no join address -----------
+	for cgnat_ip in ["100.70.1.2", "192.168.1.50"]:
+		fake.remove_calls.clear()
+		events.clear()
+		fake.result = _upnp_public_result(str(cgnat_ip), "CGNAT Router")
+		var port_g: int = _host_on_free_port(nm, 2)
+		_check(port_g != 0, "upnp: host_game works for CGNAT case %s" % str(cgnat_ip), errors)
+		nm.call("_process", 0.016)
+		var st_g: Dictionary = nm.call("get_upnp_status")
+		_check(str(st_g.get("state", "")) == "failed" and bool(st_g.get("mapped", false)) and bool(st_g.get("cgnat", false)) and str(st_g.get("external_ip", "")) == str(cgnat_ip) and str(st_g.get("join_address", "x")) == "" and str(st_g.get("error", "")) == "ISP CGNAT detected — UPnP mapping is not reachable from the internet" and str(st_g.get("result", "")) == "CGNAT" and str(st_g.get("gateway", "")) == "CGNAT Router", "upnp: CGNAT/private external IP (%s) -> failed, mapped true, cgnat true, informative error, no join address (got %s)" % [str(cgnat_ip), str(st_g)], errors)
+		_check(str(st_g.get("lan_address", "")) == expected_lan_addr_for(lan, port_g), "upnp: CGNAT failure keeps lan_address as fallback (%s)" % str(st_g.get("lan_address", "")), errors)
+		nm.call("leave_game")
+		_check(fake.remove_calls == [port_g], "upnp: CGNAT mapped host still removes its mapping on leave (got %s)" % str(fake.remove_calls), errors)
+		_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle", "upnp: idle after CGNAT leave", errors)
+	# Explicit cgnat flag from mapper with a public-looking IP is still respected only when classified cgnat/private OR flag set? Our contract: cgnat flag true on mapper forces failed.
+	fake.remove_calls.clear()
+	fake.result = {"ok": false, "mapped": true, "external_ip": "203.0.113.99", "gateway": "Router", "error": "ISP CGNAT detected — UPnP mapping is not reachable from the internet", "code": -5, "result_name": "CGNAT", "cgnat": true}
+	var port_h: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	var st_h: Dictionary = nm.call("get_upnp_status")
+	_check(str(st_h.get("state", "")) == "failed" and bool(st_h.get("cgnat", false)) and bool(st_h.get("mapped", false)) and str(st_h.get("join_address", "x")) == "" and str(st_h.get("result", "")) == "CGNAT", "upnp: mapper cgnat=true + ok=false -> failed/cgnat, no join address (got %s)" % str(st_h), errors)
+	nm.call("leave_game")
+
+	# --- Mapping error: failed, mapped false, remove_mapping NOT called --------------
+	fake.remove_calls.clear()
+	events.clear()
+	fake.result = _upnp_fail_result("ACTION_FAILED", 5, "UPnP port mapping failed: ACTION_FAILED (5)", false, "", "Test Router")
+	var port_i: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	var st_i: Dictionary = nm.call("get_upnp_status")
+	_check_upnp_shape(st_i, "upnp: mapping-error status", errors)
+	_check(str(st_i.get("state", "")) == "failed" and not bool(st_i.get("mapped", true)) and str(st_i.get("gateway", "")) == "Test Router" and str(st_i.get("error", "")) == "UPnP port mapping failed: ACTION_FAILED (5)" and str(st_i.get("result", "")) == "ACTION_FAILED" and str(st_i.get("join_address", "x")) == "" and not bool(st_i.get("cgnat", true)), "upnp: mapping error -> failed with error label/result ACTION_FAILED (got %s)" % str(st_i), errors)
+	_check(str(st_i.get("lan_address", "")) == expected_lan_addr_for(lan, port_i), "upnp: mapping failure keeps lan_address (%s)" % str(st_i.get("lan_address", "")), errors)
+	nm.call("leave_game")
+	_check(fake.remove_calls.is_empty(), "upnp: unmapped failed host calls no remove_mapping on leave (got %s)" % str(fake.remove_calls), errors)
+
+	# --- Mapped but no readable external IP: failed, mapped true, cgnat false --------
+	fake.remove_calls.clear()
+	fake.result = _upnp_fail_result("NO_EXTERNAL_IP", -4, "UPnP mapped port but could not read external IP", true, "", "Router", false)
+	var port_j: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	var st_j: Dictionary = nm.call("get_upnp_status")
+	_check(str(st_j.get("state", "")) == "failed" and bool(st_j.get("mapped", false)) and not bool(st_j.get("cgnat", true)) and str(st_j.get("join_address", "x")) == "" and str(st_j.get("error", "")) == "UPnP mapped port but could not read external IP" and str(st_j.get("result", "")) == "NO_EXTERNAL_IP", "upnp: mapped without external IP -> failed/mapped true/cgnat false (got %s)" % str(st_j), errors)
+	nm.call("leave_game")
+	_check(fake.remove_calls == [port_j], "upnp: mapped-but-no-external-IP host removes mapping on leave (got %s)" % str(fake.remove_calls), errors)
+
+	# --- Malformed / invalid mapper results fail gracefully ---------------------------
+	for bad_v in [null, "boom", 42, [], {}]:
+		fake.result = bad_v
+		var port_k: int = _host_on_free_port(nm, 2)
+		_check(port_k != 0 and bool(nm.call("is_host")), "upnp: host still succeeds with malformed mapper result %s" % str(bad_v), errors)
+		nm.call("_process", 0.016)
+		var st_k: Dictionary = nm.call("get_upnp_status")
+		_check_upnp_shape(st_k, "upnp: malformed-result status", errors)
+		_check(str(st_k.get("state", "")) == "failed" and not bool(st_k.get("mapped", true)) and str(st_k.get("join_address", "x")) == "" and str(st_k.get("error", "")) != "" and str(st_k.get("result", "")) != "", "upnp: malformed mapper result %s -> graceful failed status (got %s)" % [str(bad_v), str(st_k)], errors)
+		nm.call("leave_game")
+	# Invalid IP from mapper with mapped=true -> failed/no-external-IP style error.
+	fake.result = {"ok": true, "mapped": true, "external_ip": "not-an-ip", "gateway": "Router", "error": "", "code": 0, "result_name": "SUCCESS", "cgnat": false}
+	fake.remove_calls.clear()
+	var port_l: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	var st_l: Dictionary = nm.call("get_upnp_status")
+	_check(str(st_l.get("state", "")) == "failed" and bool(st_l.get("mapped", false)) and str(st_l.get("join_address", "x")) == "" and str(st_l.get("external_ip", "")) == "not-an-ip", "upnp: mapped with invalid external IP -> failed, mapped true, no join address (got %s)" % str(st_l), errors)
+	nm.call("leave_game")
+	_check(fake.remove_calls == [port_l], "upnp: mapped invalid-IP host removes mapping on leave", errors)
+	# Mapper object without discover_and_map -> failed gracefully; host still works.
+	var bad_mapper := BadUpnpMapper.new()
+	nm.call("set_upnp_mapper_for_tests", bad_mapper)
+	var port_m: int = _host_on_free_port(nm, 2)
+	_check(port_m != 0 and bool(nm.call("is_host")), "upnp: host_game works when the mapped object has no discover_and_map", errors)
+	nm.call("_process", 0.016)
+	var st_m: Dictionary = nm.call("get_upnp_status")
+	_check(str(st_m.get("state", "")) == "failed" and str(st_m.get("error", "")) != "" and str(st_m.get("result", "")) == "UNAVAILABLE" and not bool(nm.call("is_upnp_busy")), "upnp: mapper without discover_and_map -> failed UNAVAILABLE (got %s)" % str(st_m), errors)
+	nm.call("leave_game")
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle", "upnp: idle after unavailable-mapper leave", errors)
+
+	# --- Disabled via test hook: failed 'UPnP disabled', mapper never called ----------
+	nm.call("set_upnp_mapper_for_tests", fake)
+	nm.call("set_upnp_enabled_for_tests", false)
+	fake.discover_calls.clear()
+	var port_n: int = _host_on_free_port(nm, 2)
+	nm.call("_process", 0.016)
+	var st_n: Dictionary = nm.call("get_upnp_status")
+	_check(str(st_n.get("state", "")) == "failed" and str(st_n.get("error", "")) == "UPnP disabled" and str(st_n.get("join_address", "x")) == "" and fake.discover_calls.is_empty() and not bool(nm.call("is_upnp_busy")), "upnp: set_upnp_enabled_for_tests(false) -> failed 'UPnP disabled', mapper not called (got %s, calls %s)" % [str(st_n), str(fake.discover_calls)], errors)
+	nm.call("leave_game")
+
+	# --- Headless default (no hooks): skip real discovery, host still works ----------
+	nm.call("reset_upnp_test_hooks")
+	events.clear()
+	var port_o: int = _host_on_free_port(nm, 2)
+	_check(port_o != 0 and bool(nm.call("is_host")), "upnp: host_game works with UPnP unavailable (headless default)", errors)
+	var st_o: Dictionary = nm.call("get_upnp_status")
+	_check_upnp_shape(st_o, "upnp: headless-skip status", errors)
+	_check(str(st_o.get("state", "")) == "failed" and str(st_o.get("error", "")) == "UPnP unavailable in headless mode" and str(st_o.get("join_address", "x")) == "" and not bool(st_o.get("mapped", true)) and str(st_o.get("lan_address", "")) == expected_lan_addr_for(lan, port_o) and not bool(nm.call("is_upnp_busy")), "upnp: headless default skips real discovery with a clear failed status (got %s)" % str(st_o), errors)
+	nm.call("_process", 0.016)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "failed" and events.size() == 1, "upnp: headless skip emits once and never starts discovery", errors)
+	nm.call("leave_game")
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle" and events.size() == 2, "upnp: headless-skip host resets to idle on leave", errors)
+
+	# --- Non-host paths never start mapping -------------------------------------------
+	nm.call("reset_upnp_test_hooks")
+	nm.call("set_upnp_mapper_for_tests", fake)
+	events.clear()
+	fake.discover_calls.clear()
+	var roster_before: int = (nm.call("get_players") as Dictionary).size()
+	_check(not bool(nm.call("host_game", 80, 2)), "upnp: invalid host port is rejected", errors)
+	_check(not bool(nm.call("join_game", "", 8910)), "upnp: invalid join address is rejected", errors)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle" and fake.discover_calls.is_empty() and events.is_empty() and roster_before == 0, "upnp: failed host / join attempts never start mapping (status idle, no calls)", errors)
+	nm.call("_process", 0.016)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle" and fake.discover_calls.is_empty(), "upnp: idle process ticks never start mapping", errors)
+
+	# --- Cleanup ----------------------------------------------------------------------
+	nm.call("leave_game")
+	nm.call("reset_upnp_test_hooks")
+	if nm.is_connected("upnp_status_changed", on_upnp):
+		nm.disconnect("upnp_status_changed", on_upnp)
+	_check(str((nm.call("get_upnp_status") as Dictionary).get("state", "")) == "idle" and not bool(nm.call("is_upnp_busy")), "upnp: tests leave NetworkManager idle with hooks reset", errors)
+	return errors
+
+
+static func expected_lan_addr_for(lan: String, port: int) -> String:
+	if lan == "":
+		return ""
+	return "%s:%d" % [lan, port]
+
+
 ## Radio bus coloration: default_bus_layout.tres predefines "Radio" with 0 effects;
 ## _ensure_radio_bus() must add HighPass(420/.5) -> Distortion(MODE_CLIP .22/-2/-4/2200)
 ## -> LowPass(3000/.5) to that existing bus, stay idempotent when effects already
@@ -2902,6 +3223,28 @@ class FakeNetworkManager extends Node:
 
 	func get_players() -> Dictionary:
 		return roster.duplicate(true)
+
+
+## Deterministic UPnP mapper double for NetworkManager tests (no network/threads).
+class FakeUpnpMapper extends RefCounted:
+	var result: Variant = {}
+	var discover_calls: Array = []          # [[port, timeout_ms], ...]
+	var remove_calls: Array[int] = []
+	var remove_result: bool = true
+
+	func discover_and_map(port: int, timeout_ms: int = 1500) -> Variant:
+		discover_calls.append([port, timeout_ms])
+		return result
+
+	func remove_mapping(port: int) -> bool:
+		remove_calls.append(port)
+		return remove_result
+
+
+## Mapper double lacking discover_and_map (simulates an unusable/broken mapper).
+class BadUpnpMapper extends RefCounted:
+	func remove_mapping(_port: int) -> bool:
+		return false
 
 
 class FakeGameSession extends Node:

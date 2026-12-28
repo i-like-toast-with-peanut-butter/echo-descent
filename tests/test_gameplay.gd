@@ -178,6 +178,7 @@ func run_suite(host: Node = null) -> Dictionary:
 	await _test_locomotion_animation()
 	await _test_gameplay_audio()
 	await _test_chest_lamp_battery_dim()
+	await _test_fp_crouch_camera_clearance()
 	await _test_coop_console()
 	await _test_interact_ray()
 	await _test_coop_console_solid()
@@ -576,7 +577,17 @@ func _check_avatar_first_person_view(al: Script, am: Script) -> void:
 	_check("fp body view: worn dark olive-grey FP palette on the visible jacket/torso (Suit_Base 0.20/0.22/0.17, M_Steel_Light 0.30/0.31/0.27)", fp_suit3 is StandardMaterial3D and _col_close((fp_suit3 as StandardMaterial3D).albedo_color, Color(0.20, 0.22, 0.17, 1.0), 0.02) and fp_steel3 is StandardMaterial3D and _col_close((fp_steel3 as StandardMaterial3D).albedo_color, Color(0.30, 0.31, 0.27, 1.0), 0.02), "suit=%s steel=%s" % [str((fp_suit3 as StandardMaterial3D).albedo_color if fp_suit3 is StandardMaterial3D else Color.BLACK), str((fp_steel3 as StandardMaterial3D).albedo_color if fp_steel3 is StandardMaterial3D else Color.BLACK)])
 	_check("fp body view: FP palette is per-instance only (pristine operator_body keeps pale M_Steel_Light; torso surface has an override)", fresh_ok3 and (torso3 as MeshInstance3D).get_surface_override_material(0) != null and (torso3 as MeshInstance3D).get_surface_override_material(0) != (torso3 as MeshInstance3D).mesh.surface_get_material(0), "fresh=%s" % str(fresh_steel_col3))
 	av3.set_crouched(true)
-	_check("fp body view: crouch drops + leans the body further (camera stays clear above the torso)", absf(av3.get_body_node().position.y + (0.16 + 0.42 + 0.06)) < 0.001 and absf(av3.get_body_node().rotation.x - deg_to_rad(-11.0)) < 0.01 and av3.get_current_lamp_position().y < 0.95, "y=%.3f" % av3.get_body_node().position.y)
+	var fp_y_after_toggle: float = av3.get_body_node().position.y
+	av3.set_fp_crouch_blend(1.0)
+	_check("fp body view: crouch blend 1 drops (0.88 m) + gently leans (-8 deg) the FP body further so the collar sits ~0.28 m below the crouched eye; chest lamp below the crouched eye height", absf(av3.get_body_node().position.y + (0.16 + 0.42 + PlayerAvatar.FP_CROUCH_EXTRA_DROP)) < 0.001 and absf(av3.get_body_node().rotation.x - deg_to_rad(PlayerAvatar.FP_CROUCH_LEAN_DEG)) < 0.01 and absf(av3.get_fp_crouch_blend() - 1.0) < 0.001 and av3.get_current_lamp_position().y < 0.6 and absf(fp_y_after_toggle + 0.16) < 0.001, "y=%.3f lean=%.2f lamp_y=%.3f" % [av3.get_body_node().position.y, rad_to_deg(av3.get_body_node().rotation.x), av3.get_current_lamp_position().y])
+	av3.set_fp_crouch_blend(0.5)
+	_check("fp body view: partial crouch blend 0.5 places the body midway between standing and crouched (smooth camera-locked transition, no snap; set_crouched alone leaves the FP pose to the blend)", absf(av3.get_body_node().position.y + (0.16 + (0.42 + PlayerAvatar.FP_CROUCH_EXTRA_DROP) * 0.5)) < 0.002 and absf(av3.get_body_node().rotation.x - deg_to_rad(PlayerAvatar.FP_CROUCH_LEAN_DEG) * 0.5) < 0.01)
+	av3.set_fp_crouch_blend(2.0)
+	var fp_clamp_hi: bool = is_equal_approx(av3.get_fp_crouch_blend(), 1.0)
+	av3.set_fp_crouch_blend(-1.0)
+	var fp_clamp_lo: bool = is_equal_approx(av3.get_fp_crouch_blend(), 0.0) and absf(av3.get_body_node().position.y + 0.16) < 0.001
+	_check("PlayerAvatar.set_fp_crouch_blend clamps to 0..1 (2.0 -> 1.0 crouched pose, -1.0 -> 0.0 standing pose)", fp_clamp_hi and fp_clamp_lo)
+	av3.set_fp_crouch_blend(0.0)
 	av3.set_crouched(false)
 	# Viewmodel hand replaces the body's right arm only.
 	av3.set_viewmodel_active(true)
@@ -4489,20 +4500,20 @@ func _test_gameplay_audio() -> void:
 
 	# --- 1) Footstep selection: quiet trims, surface mode map, deterministic rotation + guard ---
 	var sv: Dictionary = PLAYER_AUDIO_LIB.STEP_VOLUME_DB
-	_check("footstep trim table (much quieter): concrete -18/-13/-25, metal -15.5/-12/-23, water -15/-11.5/-23 (walk/sprint/crouch)", is_equal_approx(float((sv["concrete"] as Dictionary)["walk"]), -18.0) and is_equal_approx(float((sv["concrete"] as Dictionary)["sprint"]), -13.0) and is_equal_approx(float((sv["concrete"] as Dictionary)["crouch"]), -25.0) and is_equal_approx(float((sv["metal"] as Dictionary)["walk"]), -15.5) and is_equal_approx(float((sv["metal"] as Dictionary)["sprint"]), -12.0) and is_equal_approx(float((sv["metal"] as Dictionary)["crouch"]), -23.0) and is_equal_approx(float((sv["water"] as Dictionary)["walk"]), -15.0) and is_equal_approx(float((sv["water"] as Dictionary)["sprint"]), -11.5) and is_equal_approx(float((sv["water"] as Dictionary)["crouch"]), -23.0))
+	_check("footstep trim table (quiet, second pass): concrete -24/-18/-31, metal -21/-16.5/-29, water -20.5/-16/-29 (walk/sprint/crouch)", is_equal_approx(float((sv["concrete"] as Dictionary)["walk"]), -24.0) and is_equal_approx(float((sv["concrete"] as Dictionary)["sprint"]), -18.0) and is_equal_approx(float((sv["concrete"] as Dictionary)["crouch"]), -31.0) and is_equal_approx(float((sv["metal"] as Dictionary)["walk"]), -21.0) and is_equal_approx(float((sv["metal"] as Dictionary)["sprint"]), -16.5) and is_equal_approx(float((sv["metal"] as Dictionary)["crouch"]), -29.0) and is_equal_approx(float((sv["water"] as Dictionary)["walk"]), -20.5) and is_equal_approx(float((sv["water"] as Dictionary)["sprint"]), -16.0) and is_equal_approx(float((sv["water"] as Dictionary)["crouch"]), -29.0))
 	var quiet_ok := true
 	for surf_q in ["concrete", "metal", "water"]:
 		var row: Dictionary = sv[surf_q]
 		var wv: float = float(row["walk"])
 		var spv: float = float(row["sprint"])
 		var cv: float = float(row["crouch"])
-		# Louder = less negative dB: sprint louder than walk, crouch clearly quietest, everything <= -11.
-		if not (spv > wv and cv < wv and spv <= -11.0 and wv <= -15.0 and cv <= -23.0):
+		# Louder = less negative dB: sprint louder than walk, crouch clearly quietest; all very quiet.
+		if not (spv > wv and cv < wv and spv <= -16.0 and wv <= -20.0 and cv <= -29.0):
 			quiet_ok = false
 	if not (float((sv["metal"] as Dictionary)["walk"]) > float((sv["concrete"] as Dictionary)["walk"]) and float((sv["water"] as Dictionary)["walk"]) > float((sv["concrete"] as Dictionary)["walk"])):
 		quiet_ok = false
-	_check("footstep loudness feel: sprint > walk > crouch on every surface (crouch <= -23 dB clearly quiet), metal/water walk slightly more present than concrete, every trim <= -11 dB", quiet_ok)
-	_check("reduced locomotion bed trims: player_servo_loop -34 walk / -30 sprint, player_gear_shift -18 dB (was -25/-21 and -14)", is_equal_approx(float(PLAYER_AUDIO_LIB.SERVO_VOLUME_WALK_DB), -34.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.SERVO_VOLUME_SPRINT_DB), -30.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.GEAR_SHIFT_VOLUME_DB), -18.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.CUE_VOLUME_DB["player_gear_shift"]), -18.0))
+	_check("footstep loudness feel: sprint > walk > crouch on every surface (crouch <= -29 dB clearly quiet), metal/water walk slightly more present than concrete, every trim <= -16 dB (walk <= -20.5)", quiet_ok)
+	_check("reduced locomotion bed trims: player_servo_loop -40 walk / -36 sprint, player_gear_shift -24 dB (was -34/-30 and -18)", is_equal_approx(float(PLAYER_AUDIO_LIB.SERVO_VOLUME_WALK_DB), -40.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.SERVO_VOLUME_SPRINT_DB), -36.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.GEAR_SHIFT_VOLUME_DB), -24.0) and is_equal_approx(float(PLAYER_AUDIO_LIB.CUE_VOLUME_DB["player_gear_shift"]), -24.0))
 	var surface_map: Dictionary = PLAYER_AUDIO_LIB.STEP_BASE
 	_check("surface mode map: water walk+sprint -> footstep_water, crouch -> footstep_crouch; concrete walk/sprint -> footstep_walk/footstep_sprint; metal walk/sprint -> footstep_metal; all crouch -> footstep_crouch", str((surface_map["water"] as Dictionary)["walk"]) == "footstep_water" and str((surface_map["water"] as Dictionary)["sprint"]) == "footstep_water" and str((surface_map["water"] as Dictionary)["crouch"]) == "footstep_crouch" and str((surface_map["concrete"] as Dictionary)["walk"]) == "footstep_walk" and str((surface_map["concrete"] as Dictionary)["sprint"]) == "footstep_sprint" and str((surface_map["metal"] as Dictionary)["walk"]) == "footstep_metal" and str((surface_map["metal"] as Dictionary)["sprint"]) == "footstep_metal" and str((surface_map["concrete"] as Dictionary)["crouch"]) == "footstep_crouch" and str((surface_map["metal"] as Dictionary)["crouch"]) == "footstep_crouch")
 
@@ -4520,10 +4531,10 @@ func _test_gameplay_audio() -> void:
 		var pt: float = float(cc.get("pitch", 0.0))
 		if absf(pt - 1.0) > float(PLAYER_AUDIO_LIB.STEP_PITCH_JITTER) + 1e-6:
 			walk_pitch_ok = false
-		if not is_equal_approx(float(cc.get("volume_db", 0.0)), -18.0):
+		if not is_equal_approx(float(cc.get("volume_db", 0.0)), -24.0):
 			walk_vol_ok = false
 	_check("walk concrete: variations rotate footstep_walk_1..4 then wrap to _1", walk_ids.size() == 5 and str(walk_ids[0]).ends_with("_1") and str(walk_ids[1]).ends_with("_2") and str(walk_ids[2]).ends_with("_3") and str(walk_ids[3]).ends_with("_4") and str(walk_ids[4]) == str(walk_ids[0]), str(walk_ids))
-	_check("walk concrete: every step has the quiet walk trim -18 dB with seeded pitch jitter within +/-3.5% around 1.0", walk_pitch_ok and walk_vol_ok and walk_cues.size() == 5)
+	_check("walk concrete: every step has the quiet walk trim -24 dB with seeded pitch jitter within +/-3.5% around 1.0", walk_pitch_ok and walk_vol_ok and walk_cues.size() == 5)
 	var first_seq: Array = []
 	var first_pitch: Array = []
 	helper.reset_step_sequence()
@@ -4568,7 +4579,7 @@ func _test_gameplay_audio() -> void:
 	var c_vols: Array = []
 	for c in helper.get_cues():
 		c_vols.append(snappedf(float((c as Dictionary).get("volume_db", 0.0)), 0.01))
-	_check("footstep trims applied per surface/mode: concrete sprint -13, crouch -25; metal walk -15.5, sprint -12, crouch -23; water walk -15, sprint -11.5, crouch -23", c_vols == [-13.0, -25.0, -15.5, -12.0, -23.0, -15.0, -11.5, -23.0], str(c_vols))
+	_check("footstep trims applied per surface/mode: concrete sprint -18, crouch -31; metal walk -21, sprint -16.5, crouch -29; water walk -20.5, sprint -16, crouch -29", c_vols == [-18.0, -31.0, -21.0, -16.5, -29.0, -20.5, -16.0, -29.0], str(c_vols))
 	var w_cues: Array = helper.get_cues()
 	var w_pitch_ok := true
 	for idx_w in [5, 6]:
@@ -4579,12 +4590,12 @@ func _test_gameplay_audio() -> void:
 			w_pitch_ok = false
 	_check("water pitch: walk ~0.98, sprint pitched up ~1.10 (+/- seeded jitter); splash/sprint steps feel faster than walk", w_pitch_ok and float((w_cues[6] as Dictionary).get("pitch", 0.0)) > float((w_cues[5] as Dictionary).get("pitch", 0.0)))
 	var last_c: Dictionary = helper.get_last_cue()
-	_check("ArtAudio playback node created under the helper (ArtSfx_<id>, SFX bus, matching quiet trim)", str(last_c.get("node_name", "")) == "ArtSfx_" + p_crouch_w and str(last_c.get("id", "")) == p_crouch_w and str(last_c.get("bus", "")) == "SFX" and is_equal_approx(float(last_c.get("volume_db", 0.0)), -23.0), str(last_c))
+	_check("ArtAudio playback node created under the helper (ArtSfx_<id>, SFX bus, matching quiet trim)", str(last_c.get("node_name", "")) == "ArtSfx_" + p_crouch_w and str(last_c.get("id", "")) == p_crouch_w and str(last_c.get("bus", "")) == "SFX" and is_equal_approx(float(last_c.get("volume_db", 0.0)), -29.0), str(last_c))
 	var gear_played: bool = false
 	helper.clear_history()
 	helper.tick(1.0)
 	gear_played = helper.play_gear_shift("sprint")
-	_check("player_gear_shift plays at the reduced -18 dB trim (pitch 1.07 sprint)", gear_played and str(helper.get_last_cue().get("id", "")) == "player_gear_shift" and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -18.0) and is_equal_approx(float(helper.get_last_cue().get("pitch", 0.0)), 1.07), str(helper.get_last_cue()))
+	_check("player_gear_shift plays at the reduced -24 dB trim (pitch 1.07 sprint)", gear_played and str(helper.get_last_cue().get("id", "")) == "player_gear_shift" and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -24.0) and is_equal_approx(float(helper.get_last_cue().get("pitch", 0.0)), 1.07), str(helper.get_last_cue()))
 
 	# Rate guard: at most one footstep per 0.10 s (one per real foot plant; stacked events coalesced).
 	helper.clear_history()
@@ -4621,10 +4632,10 @@ func _test_gameplay_audio() -> void:
 			all_walk_steps = false
 	var walk_quiet_ok := true
 	for c in helper.get_cues():
-		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -18.0):
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -24.0):
 			walk_quiet_ok = false
-	_check("local walk: one quiet (-18 dB) footstep_walk_* cue per real foot-plant event (6 plants for 4.0 m, drained each tick, none suppressed), events drained", ev_walk == 6 and walk_foot_cues.size() == 6 and all_walk_steps and walk_quiet_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0 and p.avatar.get_step_events() == 0, "events=%d cues=%s suppressed=%s" % [ev_walk, str(walk_foot_cues), str(helper.get_state().get("steps_suppressed", -1))])
-	_check("servo loop engages while the local gait moves at the lowered bed trim (ArtLoop_player_servo_loop, walk ratio 4.0/6.4 -> -31.5 dB; range -34..-30)", helper.is_servo_active() and (helper.get_servo_node() as AudioStreamPlayer).name == "ArtLoop_player_servo_loop" and is_equal_approx(float(helper.get_state().get("servo_ratio", 0.0)), 0.625) and is_equal_approx(float(helper.call("_servo_volume", 0.625)), -31.5) and is_equal_approx(float(helper.call("_servo_volume", 0.0)), -34.0) and is_equal_approx(float(helper.call("_servo_volume", 1.0)), -30.0))
+	_check("local walk: one quiet (-24 dB) footstep_walk_* cue per real foot-plant event (6 plants for 4.0 m, drained each tick, none suppressed), events drained", ev_walk == 6 and walk_foot_cues.size() == 6 and all_walk_steps and walk_quiet_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0 and p.avatar.get_step_events() == 0, "events=%d cues=%s suppressed=%s" % [ev_walk, str(walk_foot_cues), str(helper.get_state().get("steps_suppressed", -1))])
+	_check("servo loop engages while the local gait moves at the lowered bed trim (ArtLoop_player_servo_loop, walk ratio 4.0/6.4 -> -37.5 dB; range -40..-36)", helper.is_servo_active() and (helper.get_servo_node() as AudioStreamPlayer).name == "ArtLoop_player_servo_loop" and is_equal_approx(float(helper.get_state().get("servo_ratio", 0.0)), 0.625) and is_equal_approx(float(helper.call("_servo_volume", 0.625)), -37.5) and is_equal_approx(float(helper.call("_servo_volume", 0.0)), -40.0) and is_equal_approx(float(helper.call("_servo_volume", 1.0)), -36.0))
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(0.016)
@@ -4649,9 +4660,9 @@ func _test_gameplay_audio() -> void:
 			crouch_all_ok = false
 	var crouch_vols_ok := true
 	for c in helper.get_cues():
-		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -25.0):
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -31.0):
 			crouch_vols_ok = false
-	_check("crouch-walk: very quiet footstep_crouch_* cues at -25 dB, one per plant event (crouch stride 0.95 m), crouch gait engaged, none suppressed", crouch_all_ok and crouch_vols_ok and bool(p.avatar.get_locomotion_state()["crouched"]) and ev_crouch >= 4 and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_crouch, str(crouch_ids)])
+	_check("crouch-walk: very quiet footstep_crouch_* cues at -31 dB, one per plant event (crouch stride 0.95 m), crouch gait engaged, none suppressed", crouch_all_ok and crouch_vols_ok and bool(p.avatar.get_locomotion_state()["crouched"]) and ev_crouch >= 4 and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_crouch, str(crouch_ids)])
 	p._set_crouched(false)
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
@@ -4671,9 +4682,9 @@ func _test_gameplay_audio() -> void:
 			sprint_all_ok = false
 	var sprint_vol_ok := true
 	for c in helper.get_cues():
-		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -13.0):
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -18.0):
 			sprint_vol_ok = false
-	_check("sprint: quiet footstep_sprint_* cues at -13 dB, one per plant event (6.4 m -> >= 6 plants), none suppressed; avatar gait fallback detects sprint", sprint_all_ok and sprint_vol_ok and ev_sprint >= 6 and int(helper.get_state().get("steps_suppressed", -1)) == 0 and p.sprinting == false, "ev=%d ids=%s suppressed=%s" % [ev_sprint, str(sprint_ids), str(helper.get_state().get("steps_suppressed", -1))])
+	_check("sprint: quiet footstep_sprint_* cues at -18 dB, one per plant event (6.4 m -> >= 6 plants), none suppressed; avatar gait fallback detects sprint", sprint_all_ok and sprint_vol_ok and ev_sprint >= 6 and int(helper.get_state().get("steps_suppressed", -1)) == 0 and p.sprinting == false, "ev=%d ids=%s suppressed=%s" % [ev_sprint, str(sprint_ids), str(helper.get_state().get("steps_suppressed", -1))])
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(0.016)
@@ -4702,7 +4713,7 @@ func _test_gameplay_audio() -> void:
 	var ov_lava_cleared: bool = p._audio_surface_override == ""
 	p.set_audio_surface_override("")
 	_check("audio surface override accepts water / metal / concrete, ignores unknown values (back to auto), empty restores auto-detect", ov_bogus != "bogus" and ov_water == "water" and ov_metal == "metal" and ov_concrete == "concrete" and ov_lava_cleared and p._audio_surface_override == "", "%s %s %s %s" % [ov_bogus, ov_water, ov_metal, ov_concrete])
-	# Metal deck (Hub/Airlock override): quiet -15.5 dB metal steps.
+	# Metal deck (Hub/Airlock override): quiet -21 dB metal steps.
 	p.set_audio_surface_override("metal")
 	helper.clear_history()
 	p.avatar.set_locomotion_override(4.0, false, false, 0.0)
@@ -4712,15 +4723,15 @@ func _test_gameplay_audio() -> void:
 		p._update_local_audio(dt60)
 	var ev_metal: int = int(p.avatar.get_locomotion_state()["step_events_total"])
 	var metal_ids: Array = helper.get_cue_ids()
-	var metal_ok: bool = metal_ids.size() == ev_metal and ev_metal >= 6 and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -15.5)
+	var metal_ok: bool = metal_ids.size() == ev_metal and ev_metal >= 6 and is_equal_approx(float(helper.get_last_cue().get("volume_db", 0.0)), -21.0)
 	for cid in metal_ids:
 		if not str(cid).begins_with("footstep_metal_"):
 			metal_ok = false
-	_check("hub/airlock metal deck: local walk plays quiet footstep_metal_* (-15.5 dB), one per plant event, none suppressed", metal_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_metal, str(metal_ids)])
+	_check("hub/airlock metal deck: local walk plays quiet footstep_metal_* (-21 dB), one per plant event, none suppressed", metal_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_metal, str(metal_ids)])
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(dt60)
-	# Water override: walk uses footstep_water_* (-15 dB) when the Art pack has it; otherwise the
+	# Water override: walk uses footstep_water_* (-20.5 dB) when the Art pack has it; otherwise the
 	# concrete fallback with water trim/pitch (never silent, no missing-id error).
 	p.set_audio_surface_override("water")
 	helper.clear_history()
@@ -4738,9 +4749,9 @@ func _test_gameplay_audio() -> void:
 			water_ok = false
 	var water_vol_ok := true
 	for c in helper.get_cues():
-		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -15.0):
+		if not is_equal_approx(float((c as Dictionary).get("volume_db", 0.0)), -20.5):
 			water_vol_ok = false
-	_check("surface override 'water': walk plays %s at -15 dB, one per plant event (water ids present=%s)" % [water_cue_prefix + "*", str(water_ids_ready)], water_ok and water_vol_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_water, str(water_cues)])
+	_check("surface override 'water': walk plays %s at -20.5 dB, one per plant event (water ids present=%s)" % [water_cue_prefix + "*", str(water_ids_ready)], water_ok and water_vol_ok and int(helper.get_state().get("steps_suppressed", -1)) == 0, "ev=%d ids=%s" % [ev_water, str(water_cues)])
 	p.set_audio_surface_override("")
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
@@ -4792,7 +4803,7 @@ func _test_gameplay_audio() -> void:
 	var cross_seq: Array = []
 	var cross_ok := true
 	var cross_surfaces: Array = ["concrete", "water", "metal"]
-	var cross_expect_vol: Array = [-18.0, -15.0, -15.5]
+	var cross_expect_vol: Array = [-24.0, -20.5, -21.0]
 	for ci in 3:
 		stub.surface = str(cross_surfaces[ci])
 		p.avatar.clear_locomotion_override()
@@ -4813,7 +4824,7 @@ func _test_gameplay_audio() -> void:
 			want_prefix = "footstep_water_" if water_ids_ready else "footstep_walk_"
 		if seg_cues.size() != 1 or not str(cross_seq[ci]).begins_with(want_prefix) or not is_equal_approx(float(seg_last.get("volume_db", 0.0)), float(cross_expect_vol[ci])):
 			cross_ok = false
-	_check("surface re-evaluated per footstep: walking concrete -> water -> metal changes the very next step's cue set and trim (-18 / -15 / -15.5 dB)", cross_ok, str(cross_seq))
+	_check("surface re-evaluated per footstep: walking concrete -> water -> metal changes the very next step's cue set and trim (-24 / -20.5 / -21 dB)", cross_ok, str(cross_seq))
 	p.avatar.clear_locomotion_override()
 	p.avatar.reset_locomotion(false)
 	p._update_local_audio(dt60)
@@ -5699,6 +5710,273 @@ func _test_coop_console_solid() -> void:
 	con_a.queue_free()
 	con_b.queue_free()
 	holder.queue_free()
+	floor_body.queue_free()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	await get_tree().process_frame
+
+
+# ===========================================================================
+# Local first-person crouch (user bug: "if i crouch my view shifts inside the body"):
+# the camera must never enter the visible FP body and the FP body must glide with the camera.
+# ===========================================================================
+
+func _fp_part_scan(node: Node, cam_pos: Vector3, st: Dictionary) -> void:
+	if node is MeshInstance3D and (node as MeshInstance3D).is_visible_in_tree():
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh != null:
+			var xf: Transform3D = mi.global_transform
+			for si in mi.mesh.get_surface_count():
+				var arr: Array = mi.mesh.surface_get_arrays(si)
+				if arr.size() <= Mesh.ARRAY_VERTEX:
+					continue
+				var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX] as PackedVector3Array
+				for v in verts:
+					var w: Vector3 = xf * v
+					var d: float = w.distance_to(cam_pos)
+					if d < float(st["min_dist"]):
+						st["min_dist"] = d
+						st["nearest"] = str(mi.name)
+					if d < 0.12:
+						st["within12"] = int(st["within12"]) + 1
+					if w.y > float(st["max_y"]):
+						st["max_y"] = w.y
+					st["verts"] = int(st["verts"]) + 1
+					var mn: Vector3 = st["min"] as Vector3
+					var mx: Vector3 = st["max"] as Vector3
+					st["min"] = Vector3(minf(mn.x, w.x), minf(mn.y, w.y), minf(mn.z, w.z))
+					st["max"] = Vector3(maxf(mx.x, w.x), maxf(mx.y, w.y), maxf(mx.z, w.z))
+	for c in node.get_children():
+		_fp_part_scan(c, cam_pos, st)
+
+
+## Clearance snapshot of the local FP body vs the camera: nearest visible mesh vertex distance,
+## torso/arm-top clearance below the eye, vertices within 12 cm, camera-inside-AABB list
+## (backpack excluded: its straps wrap the chest, verified separately by vertex distance), plus
+## the eye / body / FP-blend sync values.
+func _fp_crouch_sample(p: PlayerController) -> Dictionary:
+	var cam: Camera3D = p.camera as Camera3D
+	var cam_pos: Vector3 = cam.global_position
+	var root_pos: Vector3 = p.global_position
+	var eye_rel: float = cam_pos.y - root_pos.y
+	var art: Node3D = p.avatar.get_art_root()
+	var min_vertex := 99.0
+	var nearest := ""
+	var within12 := 0
+	var aabb_inside: Array = []
+	var torso_top_rel := -99.0
+	var arm_top_rel := -99.0
+	if art != null:
+		for part in art.get_children():
+			if not (part is Node3D):
+				continue
+			var st: Dictionary = {"min_dist": 1.0e9, "nearest": "", "max_y": -1.0e9, "min": Vector3(1e9, 1e9, 1e9), "max": Vector3(-1e9, -1e9, -1e9), "verts": 0, "within12": 0}
+			_fp_part_scan(part, cam_pos, st)
+			if int(st["verts"]) <= 0:
+				continue
+			var nm: String = str(part.name)
+			if float(st["min_dist"]) < min_vertex:
+				min_vertex = float(st["min_dist"])
+				nearest = nm + ":" + str(st["nearest"])
+			within12 += int(st["within12"])
+			if nm == "operator_torso":
+				torso_top_rel = float(st["max_y"]) - root_pos.y
+			if nm == "operator_arm_l" or nm == "operator_arm_r":
+				arm_top_rel = maxf(arm_top_rel, float(st["max_y"]) - root_pos.y)
+			if nm != "operator_backpack":
+				var mn: Vector3 = st["min"] as Vector3
+				var mx: Vector3 = st["max"] as Vector3
+				if cam_pos.x >= mn.x - 0.02 and cam_pos.x <= mx.x + 0.02 and cam_pos.y >= mn.y - 0.02 and cam_pos.y <= mx.y + 0.02 and cam_pos.z >= mn.z - 0.02 and cam_pos.z <= mx.z + 0.02:
+					aabb_inside.append(nm)
+	var body: Node3D = p.avatar.get_body_node()
+	return {
+		"eye_rel": eye_rel,
+		"blend": float(p.avatar.call("get_fp_crouch_blend")),
+		"body_y": body.position.y,
+		"body_lean_deg": rad_to_deg(body.rotation.x),
+		"min_vertex": min_vertex,
+		"nearest": nearest,
+		"within12": within12,
+		"aabb_inside": aabb_inside,
+		"torso_clear": eye_rel - torso_top_rel,
+		"arm_clear": eye_rel - arm_top_rel,
+	}
+
+
+## Angle (deg) between the chest-lamp lens (avatar-space) and the view axis at look pitch (yaw 0).
+func _fp_lamp_view_angle_deg(lamp_pos: Vector3, eye_h: float, pitch: float) -> float:
+	var v: Vector3 = lamp_pos - Vector3(0.0, eye_h, 0.0)
+	if v.z >= -0.01:
+		return 999.0
+	var fwd: Vector3 = Basis(Vector3.RIGHT, pitch) * Vector3(0.0, 0.0, -1.0)
+	return rad_to_deg(fwd.angle_to(v.normalized()))
+
+
+func _test_fp_crouch_camera_clearance() -> void:
+	_section("First-person crouch: camera stays clear of the FP body + smooth camera/body sync")
+	var floor_body := StaticBody3D.new()
+	floor_body.name = "FPCrouchTestFloor"
+	floor_body.collision_layer = GameConfig.COLLISION_WORLD
+	floor_body.collision_mask = 0
+	var fcol := CollisionShape3D.new()
+	var fbox := BoxShape3D.new()
+	fbox.size = Vector3(20.0, 0.5, 20.0)
+	fcol.shape = fbox
+	fcol.position = Vector3(0.0, -0.25, 0.0)
+	floor_body.add_child(fcol)
+	host_add(floor_body)
+	var p := _make_local_player(1, Vector3(0.0, 0.0, 0.0))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	p._pitch = 0.0
+	if p.head != null:
+		p.head.rotation.x = 0.0
+	var eye_span: float = PlayerController.STAND_EYE_HEIGHT - PlayerController.CROUCH_EYE_HEIGHT
+	var body_span: float = PlayerAvatar.CROUCH_DROP + PlayerAvatar.FP_CROUCH_EXTRA_DROP
+
+	# --- Standing clearance baseline + look-down lamp framing ---
+	var st0: Dictionary = _fp_crouch_sample(p)
+	_check("standing FP pose: camera clear of the visible FP body (nearest visible mesh vertex >= 0.14 m, torso/collar top and arm tops >= 0.14 m below the eye, no vertices within 12 cm, camera outside every non-backpack AABB)", bool(p.avatar.is_first_person_view()) and absf(float(st0["eye_rel"]) - PlayerController.STAND_EYE_HEIGHT) < 0.01 and absf(float(st0["body_y"]) + 0.16) < 0.001 and float(st0["min_vertex"]) >= 0.14 and float(st0["torso_clear"]) >= 0.14 and float(st0["arm_clear"]) >= 0.14 and int(st0["within12"]) == 0 and (st0["aabb_inside"] as Array).is_empty(), "eye=%.3f min=%.3f(%s) torso_clr=%.3f arm_clr=%.3f inside=%s" % [float(st0["eye_rel"]), float(st0["min_vertex"]), str(st0["nearest"]), float(st0["torso_clear"]), float(st0["arm_clear"]), str(st0["aabb_inside"])])
+	var stand_lamp: Vector3 = p.avatar.get_current_lamp_position()
+	var stand_angle: float = _fp_lamp_view_angle_deg(stand_lamp, PlayerController.STAND_EYE_HEIGHT, -0.50)
+	_check("standing look-down (-0.50 rad): chest lamp is in front and well inside the view frustum (<= 30 deg off the view axis)", stand_lamp.z < -0.1 and stand_angle <= 30.0, "lamp=%s angle=%.1f" % [str(stand_lamp), stand_angle])
+
+	# --- Crouch down: eye glides 1.68 -> 0.95 while the FP body blend follows the same eye progress ---
+	Input.action_press("crouch")
+	p._set_crouched(true)
+	var first_step: Dictionary = {}
+	var min_vertex_down := 99.0
+	var min_torso_down := 99.0
+	var min_arm_down := 99.0
+	var near_zone_down := 0
+	var aabb_down_bad := 0
+	var sync_ok := true
+	var body_snap_bad := false
+	var prev_eye: float = float(p.head.position.y)
+	var prev_body: float = float(p.avatar.get_body_node().position.y)
+	var monotonic_down := true
+	for i in 50:
+		p._update_head_and_camera(1.0 / 60.0)
+		p.avatar.advance_locomotion(1.0 / 60.0)   # articulated crouch pose eases in like a physics tick
+		var eye: float = float(p.head.position.y)
+		var prog: float = clampf((PlayerController.STAND_EYE_HEIGHT - eye) / eye_span, 0.0, 1.0)
+		var smp: Dictionary = _fp_crouch_sample(p)
+		if i == 0:
+			first_step = smp
+			# First frame must not snap body or camera all the way down (smooth start).
+			if absf(float(smp["blend"]) - prog) > 0.002 or float(smp["body_y"]) < -0.16 - body_span * 0.5 or eye < 1.35:
+				body_snap_bad = true
+		if eye > prev_eye + 1e-4:
+			monotonic_down = false
+		if float(p.avatar.get_body_node().position.y) > prev_body + 1e-4:
+			monotonic_down = false
+		if absf(float(smp["blend"]) - prog) > 0.002:
+			sync_ok = false
+		if i % 2 == 0 or i == 49:
+			min_vertex_down = minf(min_vertex_down, float(smp["min_vertex"]))
+			min_torso_down = minf(min_torso_down, float(smp["torso_clear"]))
+			min_arm_down = minf(min_arm_down, float(smp["arm_clear"]))
+			near_zone_down += int(smp["within12"])
+			if not (smp["aabb_inside"] as Array).is_empty():
+				aabb_down_bad += 1
+		prev_eye = eye
+		prev_body = float(p.avatar.get_body_node().position.y)
+	var settled: Dictionary = _fp_crouch_sample(p)
+	_check("crouch-down: eye glides smoothly 1.68 -> 0.95 and the FP body blend/pose follows the same progress every frame (no snap, monotonic down; first frame still mostly standing, not snapped through the camera)", monotonic_down and not body_snap_bad and sync_ok and is_equal_approx(float(p.head.position.y), PlayerController.CROUCH_EYE_HEIGHT) and absf(float(settled["blend"]) - 1.0) < 0.005 and absf(float(settled["body_y"]) + (0.16 + body_span)) < 0.005 and absf(float(settled["body_lean_deg"]) - PlayerAvatar.FP_CROUCH_LEAN_DEG) < 0.2, "settled=%s first=%s" % [str(settled), str(first_step)])
+	_check("crouch-down frames: camera never enters/clips the visible FP body (min vertex distance >= 0.14 m, torso clearance >= 0.14 m, arm clearance >= 0.14 m, no vertices < 12 cm, outside every non-backpack AABB)", min_vertex_down >= 0.14 and min_torso_down >= 0.14 and min_arm_down >= 0.14 and near_zone_down == 0 and aabb_down_bad == 0, "min_vertex=%.3f min_torso=%.3f min_arm=%.3f near=%d aabb_bad=%d" % [min_vertex_down, min_torso_down, min_arm_down, near_zone_down, aabb_down_bad])
+
+	# --- Fully crouched: deep clearance + chest lamp readable when looking down ---
+	var crouch_lamp: Vector3 = p.avatar.get_current_lamp_position()
+	var crouch_angle_60: float = _fp_lamp_view_angle_deg(crouch_lamp, PlayerController.CROUCH_EYE_HEIGHT, -0.60)
+	var crouch_angle_70: float = _fp_lamp_view_angle_deg(crouch_lamp, PlayerController.CROUCH_EYE_HEIGHT, -0.70)
+	var crouch_angle_80: float = _fp_lamp_view_angle_deg(crouch_lamp, PlayerController.CROUCH_EYE_HEIGHT, -0.80)
+	_check("fully crouched (camera + articulated crouch pose settled): collar sits deep below the eye (torso clearance >= 0.25 m, arm clearance >= 0.14 m, nearest visible FP vertex >= 0.16 m clearance, camera outside every non-backpack AABB); chest lamp sits below the eye in front and frames when looking down (-0.6..-0.8 rad <= 34 deg)", float(settled["torso_clear"]) >= 0.25 and float(settled["arm_clear"]) >= 0.14 and float(settled["min_vertex"]) >= 0.16 and (settled["aabb_inside"] as Array).is_empty() and crouch_lamp.z < -0.1 and crouch_lamp.y < PlayerController.CROUCH_EYE_HEIGHT - 0.15 and minf(crouch_angle_60, minf(crouch_angle_70, crouch_angle_80)) <= 34.0, "torso_clr=%.3f arm_clr=%.3f min=%.3f(%s) lamp=%s angle60=%.1f angle70=%.1f angle80=%.1f" % [float(settled["torso_clear"]), float(settled["arm_clear"]), float(settled["min_vertex"]), str(settled["nearest"]), str(crouch_lamp), crouch_angle_60, crouch_angle_70, crouch_angle_80])
+	# Crouch-walk / idle hold: locomotion bob/sway must keep the camera clear too.
+	p.avatar.set_locomotion_override(2.2, false, true, 0.0)
+	var min_vertex_walk := 99.0
+	var min_torso_walk := 99.0
+	var aabb_walk_bad := 0
+	for i in 36:
+		p.avatar.advance_locomotion(1.0 / 30.0)
+		p._update_head_and_camera(1.0 / 30.0)
+		if i % 2 == 0 or i == 35:
+			var ws: Dictionary = _fp_crouch_sample(p)
+			min_vertex_walk = minf(min_vertex_walk, float(ws["min_vertex"]))
+			min_torso_walk = minf(min_torso_walk, float(ws["torso_clear"]))
+			if not (ws["aabb_inside"] as Array).is_empty():
+				aabb_walk_bad += 1
+	_check("crouch-walk hold: gait bob/sway keeps the camera clear of the visible FP body over the whole walk cycle (min vertex >= 0.14 m, torso clearance >= 0.14 m, outside non-backpack AABBs, eye held at 0.95)", bool(p.avatar.get_locomotion_state()["moving"]) and min_vertex_walk >= 0.14 and min_torso_walk >= 0.14 and aabb_walk_bad == 0 and absf(float(p.head.position.y) - PlayerController.CROUCH_EYE_HEIGHT) < 0.01, "min_vertex=%.3f min_torso=%.3f aabb_bad=%d" % [min_vertex_walk, min_torso_walk, aabb_walk_bad])
+	p.avatar.clear_locomotion_override()
+	p.avatar.reset_locomotion(false)
+	p._update_head_and_camera(1.0 / 60.0)
+
+	# --- Stand up: eye glides 0.95 -> 1.68 while the FP body rises in lockstep (never pops through camera) ---
+	Input.action_release("crouch")
+	p._set_crouched(false)
+	var min_vertex_up := 99.0
+	var min_torso_up := 99.0
+	var min_arm_up := 99.0
+	var near_up := 0
+	var aabb_up_bad := 0
+	var sync_up_ok := true
+	var first_up: Dictionary = {}
+	var prev_eye_up: float = float(p.head.position.y)
+	var prev_body_up: float = float(p.avatar.get_body_node().position.y)
+	var monotonic_up := true
+	for i in 50:
+		p._update_head_and_camera(1.0 / 60.0)
+		p.avatar.advance_locomotion(1.0 / 60.0)   # articulated crouch pose eases out like a physics tick
+		var eye: float = float(p.head.position.y)
+		var prog: float = clampf((PlayerController.STAND_EYE_HEIGHT - eye) / eye_span, 0.0, 1.0)
+		var smp: Dictionary = _fp_crouch_sample(p)
+		if i == 0:
+			first_up = smp
+		if eye < prev_eye_up - 1e-4:
+			monotonic_up = false
+		if float(p.avatar.get_body_node().position.y) < prev_body_up - 1e-4:
+			monotonic_up = false
+		if absf(float(smp["blend"]) - prog) > 0.002:
+			sync_up_ok = false
+		if i % 2 == 0 or i == 49:
+			min_vertex_up = minf(min_vertex_up, float(smp["min_vertex"]))
+			min_torso_up = minf(min_torso_up, float(smp["torso_clear"]))
+			min_arm_up = minf(min_arm_up, float(smp["arm_clear"]))
+			near_up += int(smp["within12"])
+			if not (smp["aabb_inside"] as Array).is_empty():
+				aabb_up_bad += 1
+		prev_eye_up = eye
+		prev_body_up = float(p.avatar.get_body_node().position.y)
+	var stand_again: Dictionary = _fp_crouch_sample(p)
+	_check("stand-up: eye glides smoothly 0.95 -> 1.68 with the FP body rising in lockstep (no pop through the camera on frame 1, monotonic up, identical eye progress), ends standing (blend 0, body -0.16 upright)", monotonic_up and sync_up_ok and float(first_up["blend"]) > 0.5 and float(first_up["blend"]) < 0.95 and is_equal_approx(float(p.head.position.y), PlayerController.STAND_EYE_HEIGHT) and absf(float(stand_again["blend"])) < 0.005 and absf(float(stand_again["body_y"]) + 0.16) < 0.002 and absf(float(stand_again["body_lean_deg"])) < 0.05, "settled=%s first=%s" % [str(stand_again), str(first_up)])
+	_check("stand-up frames: camera never enters/clips the rising FP body (min vertex >= 0.14 m, torso/arm clearance >= 0.14 m, no vertices < 12 cm, outside non-backpack AABBs)", min_vertex_up >= 0.14 and min_torso_up >= 0.14 and min_arm_up >= 0.14 and near_up == 0 and aabb_up_bad == 0, "min_vertex=%.3f min_torso=%.3f min_arm=%.3f near=%d aabb_bad=%d" % [min_vertex_up, min_torso_up, min_arm_up, near_up, aabb_up_bad])
+
+	# --- Restore / spawn / boot reset cleanly to the standing FP pose ---
+	Input.action_press("crouch")
+	p._set_crouched(true)
+	for i in 50:
+		p._update_head_and_camera(1.0 / 60.0)
+		p.avatar.advance_locomotion(1.0 / 60.0)
+	var crouched_again: Dictionary = _fp_crouch_sample(p)
+	p.apply_restore_state({"inventory": [{"id": "walkie_talkie", "count": 1}, null, null, null], "health": 100.0, "battery": 100.0})
+	var restored: Dictionary = _fp_crouch_sample(p)
+	_check("apply_restore_state while crouched: resets cleanly to the standing FP pose (eye 1.68, blend 0, body -0.16 upright, crouched false, camera clear)", float(crouched_again["blend"]) > 0.99 and not p.crouched and is_equal_approx(float(p.head.position.y), PlayerController.STAND_EYE_HEIGHT) and absf(float(restored["blend"])) < 0.001 and absf(float(restored["body_y"]) + 0.16) < 0.001 and absf(float(restored["body_lean_deg"])) < 0.01 and float(restored["torso_clear"]) >= 0.14, "restored=%s" % str(restored))
+	p._pitch = 0.0
+	Input.action_press("crouch")
+	p._set_crouched(true)
+	for i in 50:
+		p._update_head_and_camera(1.0 / 60.0)
+		p.avatar.advance_locomotion(1.0 / 60.0)
+	var pre_boot_blend: float = float(p.avatar.call("get_fp_crouch_blend"))
+	p.begin_boot_standup(0.5)
+	var boot_blend: float = float(p.avatar.call("get_fp_crouch_blend"))
+	var boot_eye: float = float(p.head.position.y)
+	p.end_boot_standup()
+	var after_boot: Dictionary = _fp_crouch_sample(p)
+	_check("intro boot while crouched: FP body blend resets to 0 for the rise (eye at the floor pose, not crouched) and ends standing (eye 1.68, blend 0, body -0.16)", pre_boot_blend > 0.99 and is_equal_approx(boot_blend, 0.0) and is_equal_approx(boot_eye, PlayerController.BOOT_EYE_START) and not p.crouched and not p.boot_active and is_equal_approx(float(p.head.position.y), PlayerController.STAND_EYE_HEIGHT) and absf(float(after_boot["blend"])) < 0.001 and absf(float(after_boot["body_y"]) + 0.16) < 0.001, "pre=%.3f boot=%.3f eye=%.3f after=%s" % [pre_boot_blend, boot_blend, boot_eye, str(after_boot)])
+	Input.action_release("crouch")
+	p.queue_free()
 	floor_body.queue_free()
 	await get_tree().process_frame
 	await get_tree().process_frame

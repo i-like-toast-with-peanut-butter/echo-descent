@@ -710,7 +710,7 @@ func apply_restore_state(state: Dictionary) -> void:
 			if not inventory.get_slot(i).is_empty():
 				selected_slot = i
 				break
-	_apply_crouch_geometry()
+	_apply_crouch_geometry(true)
 	if avatar != null and is_instance_valid(avatar):
 		avatar.set_alive(true)
 		# Restored / revived: fresh idle gait (no leftover phase / lean / step events).
@@ -1047,8 +1047,33 @@ func _update_head_and_camera(delta: float) -> void:
 		_update_boot_camera(delta)
 		return
 	var target_eye: float = CROUCH_EYE_HEIGHT if crouched else STAND_EYE_HEIGHT
+	# Smooth eye-height glide (crouch down / stand up): the local FP body blend is synced to this
+	# same eye progress right after, so the visible body drops/rises with the camera (no clipping).
 	head.position.y = lerpf(head.position.y, target_eye, clampf(delta * 14.0, 0.0, 1.0))
+	if absf(head.position.y - target_eye) < 0.0004:
+		head.position.y = target_eye
 	head.rotation.x = _pitch
+	_sync_avatar_fp_crouch()
+
+
+## Camera crouch progress 0..1 derived from the actual eye height: 0 = standing eye height,
+## 1 = fully crouched eye height.
+func _fp_eye_progress() -> float:
+	if head == null or not is_instance_valid(head):
+		return 1.0 if crouched else 0.0
+	var span: float = STAND_EYE_HEIGHT - CROUCH_EYE_HEIGHT
+	if span <= 0.0001:
+		return 0.0
+	return clampf((STAND_EYE_HEIGHT - head.position.y) / span, 0.0, 1.0)
+
+
+## Keeps the local first-person body's crouch blend locked to the camera eye height (smooth
+## crouch-down / stand-up: body and camera move together, camera never passes through the body).
+func _sync_avatar_fp_crouch() -> void:
+	if not is_local_player or avatar == null or not is_instance_valid(avatar):
+		return
+	if avatar.has_method("set_fp_crouch_blend"):
+		avatar.call("set_fp_crouch_blend", _fp_eye_progress())
 
 
 # ===========================================================================
@@ -1084,11 +1109,14 @@ func begin_boot_standup(duration: float = 3.2) -> void:
 	if is_finite(duration) and duration > 0.0:
 		d = duration
 	_boot_dur = clampf(d, 0.2, 30.0)
-	# Start on the floor with the slight "systems offline" tilt, hand hidden.
+	# Start on the floor with the slight "systems offline" tilt, hand hidden. FP body stays in the
+	# standing pose while the boot camera rises from the floor (blend reset to 0).
 	if head != null and is_instance_valid(head):
 		head.position.y = BOOT_EYE_START
 		head.rotation.x = _pitch + BOOT_PITCH_START
 		head.rotation.z = BOOT_ROLL_START
+	if is_local_player and avatar != null and is_instance_valid(avatar) and avatar.has_method("set_fp_crouch_blend"):
+		avatar.call("set_fp_crouch_blend", 0.0)
 	radio_active = false
 	_apply_boot_viewmodel_lock()
 	stats_changed.emit()
@@ -1162,6 +1190,7 @@ func _finish_boot_standup() -> void:
 		head.position.x = 0.0
 		head.position.y = CROUCH_EYE_HEIGHT if crouched else STAND_EYE_HEIGHT
 		head.rotation = Vector3(_pitch, 0.0, 0.0)
+	_sync_avatar_fp_crouch()
 	if is_local_player:
 		if viewmodel_root != null and is_instance_valid(viewmodel_root):
 			# Re-evaluate visibility right away (alive + item selected -> hand shows again).
@@ -1276,16 +1305,22 @@ func _set_crouched(value: bool) -> void:
 	stats_changed.emit()
 
 
-func _apply_crouch_geometry() -> void:
+func _apply_crouch_geometry(snap_eye: bool = false) -> void:
 	if _capsule != null:
 		_capsule.height = CROUCH_HEIGHT if crouched else STAND_HEIGHT
 	if _shape_node != null:
 		_shape_node.position.y = _capsule.height * 0.5 if _capsule != null else (CROUCH_HEIGHT if crouched else STAND_HEIGHT) * 0.5
 	if head != null and is_instance_valid(head):
-		head.position.y = CROUCH_EYE_HEIGHT if crouched else STAND_EYE_HEIGHT
-	# Local first-person body follows the crouch (drop + lean).
+		# Toggling crouch glides the eye height in `_update_head_and_camera` (body blend follows);
+		# spawn / restore / boot-finish pass snap_eye = true to reset the camera immediately.
+		if snap_eye or not is_inside_tree():
+			head.position.y = CROUCH_EYE_HEIGHT if crouched else STAND_EYE_HEIGHT
+	# Local first-person body follows the crouch (avatar state + blended FP pose synchronized to
+	# the current camera eye progress so the body never snaps up/down through the camera).
 	if avatar != null and is_instance_valid(avatar):
 		avatar.set_crouched(crouched)
+		if is_local_player:
+			_sync_avatar_fp_crouch()
 
 
 ## True when there is room to stand up (no world/door geometry above the crouched capsule).

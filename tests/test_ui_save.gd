@@ -38,6 +38,7 @@ func _initialize() -> void:
 	await _probe_host_settings_m4()
 	await _probe_walkie_chip_states()
 	await _probe_hud_declutter()
+	await _probe_host_join_panel()
 	await _probe_intro_cutscene()
 	await _probe_m5_saves_rewards_vending()
 	await _probe_motion_polish()
@@ -3761,6 +3762,181 @@ func _probe_hud_declutter() -> void:
 	thud.queue_free()
 	await _frames(2)
 	_check(gs.get("local_player") == saved_lp and _block_count(gs) == 0, "HUD declutter: probe restored GameSession.local_player and left 0 UI blocks")
+
+# ===========================================================================
+# Host join-address panel probe (automatic UPnP; top-right, host only)
+# ===========================================================================
+
+func _probe_host_join_panel() -> void:
+	print("[test_ui_save] Host join UPnP panel probe (pending / ready / failed / CGNAT, copy, announcements, main menu copy)")
+	var gs: Node = _autoload_node("GameSession")
+	var nm: Node = _autoload_node("NetworkManager")
+	if gs == null or nm == null:
+		_check(false, "HostJoinPanel: GameSession + NetworkManager autoloads required")
+		return
+	var hud_script: Script = load("res://scripts/ui/hud.gd") as Script
+	var hud_consts: Dictionary = hud_script.get_script_constant_map() if hud_script != null else {}
+	var poll_interval: float = float(hud_consts.get("HOST_JOIN_POLL_INTERVAL", -1.0))
+	var copied_hold: float = float(hud_consts.get("HOST_JOIN_COPIED_HOLD", -1.0))
+	var thud: CanvasLayer = hud_script.new() as CanvasLayer
+	thud.name = "HostJoinHUD"
+	root.add_child(thud)
+	await _frames(2)
+	thud.set_process(false)
+	var panel: PanelContainer = _find(thud, "HostJoinPanel") as PanelContainer
+	var title_l: Label = _find(thud, "HostJoinTitle") as Label
+	var addr_l: Label = _find(thud, "HostJoinAddress") as Label
+	var status_l: Label = _find(thud, "HostJoinStatus") as Label
+	var fallback_l: Label = _find(thud, "HostJoinFallback") as Label
+	var lan_l: Label = _find(thud, "HostJoinLan") as Label
+	var hint_l: Label = _find(thud, "HostJoinHint") as Label
+	var copy_b: Button = _find(thud, "HostJoinCopyButton") as Button
+	_check(panel != null and thud.get_node_or_null("HUDRoot/HostJoinPanel") == panel and title_l != null and addr_l != null and status_l != null and fallback_l != null and lan_l != null and hint_l != null and copy_b != null, "HostJoinPanel: HUDRoot/HostJoinPanel built with HostJoinTitle / Address / Status / Fallback / Lan / Hint / CopyButton")
+	_check(panel != null and not panel.visible and poll_interval >= 0.1 and poll_interval <= 0.5 and copied_hold >= 1.0 and copied_hold <= 1.5 and thud.has_method("get_host_join_info_state") and thud.has_method("_apply_host_join_info") and thud.has_method("_copy_to_clipboard") and thud.has_method("_on_upnp_status_changed") and thud.has_method("_poll_host_join"), "HostJoinPanel: hidden by default; HOST_JOIN_POLL_INTERVAL=%.2f s, HOST_JOIN_COPIED_HOLD=%.2f s; diagnostics / driver API present" % [poll_interval, copied_hold])
+	var has_sig: bool = nm.has_signal("upnp_status_changed")
+	var sig_wired: bool = not has_sig or nm.is_connected("upnp_status_changed", Callable(thud, "_on_upnp_status_changed"))
+	_check(sig_wired, "HostJoinPanel: upnp_status_changed is connected when NetworkManager exposes the signal (signal present=%s)" % str(has_sig))
+
+	# Non-host / idle stays hidden: offline NetworkManager is not hosting.
+	thud.call("_clear_host_join_forced")
+	thud.call("_poll_host_join", true)
+	var st_real: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(not bool(st_real.get("visible", true)) and panel != null and not panel.visible and not bool(nm.call("is_host")), "HostJoinPanel: hidden when NetworkManager is not hosting (poll reads idle, panel stays hidden)")
+	thud.call("_apply_host_join_info", {"state": "ready", "mode": "hosting", "port": 8910, "mapped": true, "external_ip": "203.0.113.5", "join_address": "203.0.113.5:8910", "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:8910"}, false)
+	var st_nf: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(panel != null and not panel.visible and not bool(st_nf.get("visible", true)) and int(st_nf.get("announce_count", -1)) == 0, "HostJoinPanel: a non-forced ready payload still stays hidden while is_host() is false (clients / menu, no notification)")
+
+	# --- pending ---
+	thud.call("_apply_host_join_info", {"state": "pending", "mode": "hosting", "port": 8910, "mapped": false, "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:8910"}, true)
+	var sp: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(panel != null and panel.visible and bool(sp.get("visible", false)) and str(sp.get("title", "")) == "HOSTING UDP 8910" and str(sp.get("status", "")) == "REQUESTING ROUTER PORT (UPnP)..." and not addr_l.visible and str(sp.get("lan", "")) == "LAN 192.168.1.20:8910" and lan_l.visible and not copy_b.visible and str(sp.get("state", "")) == "pending" and int(sp.get("announce_count", -1)) == 0, "HostJoinPanel pending: title 'HOSTING UDP 8910', line 'REQUESTING ROUTER PORT (UPnP)...', small LAN line, no COPY button, no notification")
+	thud.call("_apply_host_join_info", {"state": "pending", "mode": "hosting", "port": 8910}, true)
+	var sp2: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(not lan_l.visible and str(sp2.get("title", "")) == "HOSTING UDP 8910" and not addr_l.visible and not copy_b.visible and not bool(fallback_l.visible) and int(sp2.get("announce_count", -1)) == 0, "HostJoinPanel pending: LAN line hidden when no LAN address is known yet")
+
+	# --- ready ---
+	thud.call("clear_transient_messages")
+	var ready_info: Dictionary = {"state": "ready", "mode": "hosting", "port": 8910, "mapped": true, "external_ip": "203.0.113.5", "join_address": "203.0.113.5:8910", "lan_ip": "192.168.1.20", "lan_address": "192.168.1.20:8910"}
+	thud.call("_apply_host_join_info", ready_info, true)
+	var sr: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	var n_ready: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(bool(sr.get("visible", false)) and str(sr.get("title", "")) == "FRIEND JOINS" and str(sr.get("address", "")) == "PUBLIC 203.0.113.5:8910" and addr_l.visible and str(sr.get("status", "")) == "UPnP PORT MAPPED · UDP 8910" and str(sr.get("lan", "")) == "LAN 192.168.1.20:8910" and lan_l.visible and copy_b.visible and str(sr.get("copy_label", "")) == "COPY IP" and str(sr.get("copy_text", "")) == "203.0.113.5" and not bool(fallback_l.visible) and hint_l.visible and str(sr.get("hint", "")).contains("COPY IP or F9") and int(sr.get("announce_count", 0)) == 1, "HostJoinPanel ready: 'FRIEND JOINS', big 'PUBLIC 203.0.113.5:8910', 'UPnP PORT MAPPED · UDP 8910', differing LAN line, COPY IP button + 'COPY IP or F9' hint, one announcement")
+	_check(str(n_ready.get("text", "")) == "UPnP ready - friends join at 203.0.113.5:8910" and str(n_ready.get("phase", "")) == "typing" and int(sr.get("announce_count", 0)) == 1, "HostJoinPanel: the transition to ready posts ONE green notification 'UPnP ready - friends join at 203.0.113.5:8910'")
+
+	# COPY IP -> COPIED + clipboard spy + ui_click cue; same-state polls do not wipe it.
+	UIArt.reset_ui_sfx_stats()
+	var pressed_ok: bool = await _press(thud, "HostJoinCopyButton")
+	var sc: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(pressed_ok and str(sc.get("last_copied", "")) == "203.0.113.5" and str(sc.get("copy_label", "")) == "COPIED" and float(sc.get("copied_remaining", 0.0)) > 0.0 and bool(sc.get("copied_ok", false)) and UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_last_parent() == thud, "HostJoinPanel: COPY IP copies the public IP '203.0.113.5' (clipboard spy), flips the button to COPIED and plays one ui_click cue on the HUD layer")
+	thud.call("_update_overlays", 0.5)
+	thud.call("_apply_host_join_info", ready_info, true)
+	thud.call("_apply_host_join_info", ready_info, true)
+	var sc2: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(str(sc2.get("copy_label", "")) == "COPIED" and absf(float(sc2.get("copied_remaining", 0.0)) - (copied_hold - 0.5)) < 0.06 and int(sc2.get("announce_count", 0)) == 1 and str((thud.call("get_notification_state") as Dictionary).get("text", "")) == "UPnP ready - friends join at 203.0.113.5:8910", "HostJoinPanel: same-state polls keep COPIED visible (remaining %.2f s) and never re-post the notification (announcements still 1)" % float(sc2.get("copied_remaining", 0.0)))
+	thud.call("_update_overlays", 0.9)
+	var sc3: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(str(sc3.get("copy_label", "")) == "COPY IP" and absf(float(sc3.get("copied_remaining", 0.0))) < 0.001 and copy_b != null and str(copy_b.text) == "COPY IP" and (copy_b.modulate as Color).is_equal_approx(Color.WHITE) and int(sc3.get("announce_count", 0)) == 1, "HostJoinPanel: COPIED reverts to COPY IP after ~1.2 s and clears the button tint")
+	# Same state, new public address: labels + copy target refresh, LAN line hides when identical, no re-announce.
+	thud.call("_apply_host_join_info", {"state": "ready", "mode": "hosting", "port": 8910, "mapped": true, "external_ip": "198.51.100.7", "join_address": "198.51.100.7:8910", "lan_ip": "198.51.100.7", "lan_address": "198.51.100.7:8910"}, true)
+	var su: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(str(su.get("address", "")) == "PUBLIC 198.51.100.7:8910" and not lan_l.visible and str(su.get("copy_text", "")) == "198.51.100.7" and str(su.get("copy_label", "")) == "COPY IP" and int(su.get("announce_count", 0)) == 1, "HostJoinPanel ready: address update refreshes labels + copy target, hides the LAN line when it matches the public address and does not re-announce")
+	# F9 hotkey copies the displayed join IP while the panel is visible (no cursor needed).
+	UIArt.reset_ui_sfx_stats()
+	await _clear_stray_tooltips()
+	var ev_f9 := InputEventKey.new()
+	ev_f9.keycode = KEY_F9
+	ev_f9.physical_keycode = KEY_F9
+	ev_f9.pressed = true
+	root.push_input(ev_f9)
+	await _frames(2)
+	var f9a: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(str(f9a.get("last_copied", "")) == "198.51.100.7" and str(f9a.get("copy_label", "")) == "COPIED" and UIArt.ui_sfx_count("ui_click") == 1 and UIArt.ui_sfx_last_parent() == thud, "HostJoinPanel: F9 copies the displayed join IP even without the cursor (COPIED feedback + one ui_click cue)")
+	thud.call("_update_overlays", 1.3)
+
+	# --- failed (no LAN, error detail) ---
+	thud.call("clear_transient_messages")
+	thud.call("_apply_host_join_info", {"state": "failed", "mode": "hosting", "port": 8910, "mapped": false, "error": "timeout", "result": "no router"}, true)
+	var sf: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	var n_fail1: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(bool(sf.get("visible", false)) and str(sf.get("title", "")) == "HOSTING UDP 8910" and str(sf.get("status", "")) == "UPnP UNAVAILABLE" and str(sf.get("fallback", "")) == "USE VPN OR PORT FORWARD" and fallback_l.visible and not lan_l.visible and not copy_b.visible and str(sf.get("copy_text", "")) == "" and str(sf.get("hint", "")) == "Friends: Join Game -> enter address + UDP 8910" and hint_l.visible and panel != null and panel.tooltip_text.contains("timeout") and str(n_fail1.get("text", "")) == "UPnP unavailable - use VPN or port forward (UDP 8910)" and int(sf.get("announce_count", 0)) == 2, "HostJoinPanel failed: 'HOSTING UDP 8910' + 'UPnP UNAVAILABLE' + 'USE VPN OR PORT FORWARD' + join hint, no COPY button, error detail in tooltip, one failure notification")
+
+	# --- idle hides + resets, then failed + CGNAT with LAN ---
+	thud.call("_apply_host_join_info", {"state": "idle", "mode": ""}, true)
+	var sidle: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(panel != null and not panel.visible and not bool(sidle.get("visible", true)) and str(sidle.get("state", "")) == "idle", "HostJoinPanel: returning to idle (host left) hides the panel and resets the transition tracking")
+	await _clear_stray_tooltips()
+	root.push_input(ev_f9)
+	await _frames(2)
+	_check(str((thud.call("get_host_join_info_state") as Dictionary).get("last_copied", "")) == "198.51.100.7" and str((thud.call("get_host_join_info_state") as Dictionary).get("copy_label", "")) != "COPIED" and not bool(thud.call("_host_join_copy_hotkey")), "HostJoinPanel: F9 does nothing while the panel is hidden (idle / non-host)")
+	thud.call("clear_transient_messages")
+	thud.call("_apply_host_join_info", {"state": "failed", "mode": "hosting", "port": 9000, "mapped": false, "cgnat": true, "lan_ip": "10.0.0.42", "lan_address": "10.0.0.42:9000", "error": "cgnat"}, true)
+	var sg: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	var n_fail2: Dictionary = thud.call("get_notification_state") as Dictionary
+	_check(panel != null and panel.visible and str(sg.get("title", "")) == "HOSTING UDP 9000" and str(sg.get("status", "")) == "UPnP UNAVAILABLE" and str(sg.get("fallback", "")) == "ISP NAT DETECTED · VPN OR PORT FORWARD NEEDED" and fallback_l.visible and str(sg.get("lan", "")) == "LAN 10.0.0.42:9000" and lan_l.visible and copy_b.visible and str(sg.get("copy_label", "")) == "COPY LAN IP" and str(sg.get("copy_text", "")) == "10.0.0.42" and bool(sg.get("cgnat", false)) and str(sg.get("hint", "")) == "Friends: Join Game -> enter address + UDP 9000" and str(n_fail2.get("text", "")) == "UPnP unavailable (ISP NAT) - use VPN or port forward (UDP 9000)" and int(sg.get("announce_count", 0)) == 3, "HostJoinPanel failed + CGNAT: 'ISP NAT DETECTED · VPN OR PORT FORWARD NEEDED', LAN line + 'COPY LAN IP' button, UDP 9000 hint + CGNAT notification")
+	var cp_lan: bool = await _press(thud, "HostJoinCopyButton")
+	var sg2: Dictionary = thud.call("get_host_join_info_state") as Dictionary
+	_check(cp_lan and str(sg2.get("last_copied", "")) == "10.0.0.42" and str(sg2.get("copy_label", "")) == "COPIED" and str(sg2.get("copy_text", "")) == "10.0.0.42", "HostJoinPanel: COPY LAN IP copies the LAN IP '10.0.0.42' and shows COPIED")
+
+	# --- layout + mouse filters ---
+	await _frames(2)
+	var vp: Vector2 = root.get_visible_rect().size
+	var body: Control = _find(thud, "BodyStatus") as Control
+	var prect: Rect2 = panel.get_global_rect() if panel != null else Rect2()
+	_check(panel != null and panel.visible and panel.mouse_filter == Control.MOUSE_FILTER_IGNORE and prect.position.x > vp.x - 340.0 and prect.end.x <= vp.x - 8.0 and prect.position.y >= 8.0 and prect.position.y <= 24.0 and prect.end.y < vp.y * 0.45 and (body == null or not prect.intersects(body.get_global_rect())), "HostJoinPanel layout: compact panel fits the top-right of the screen (%s of %s, x>vw-340) and does not overlap the top-left BodyStatus" % [str(prect), str(vp)])
+	var mouse_ok: bool = copy_b != null and copy_b.mouse_filter == Control.MOUSE_FILTER_STOP and panel != null and panel.mouse_filter == Control.MOUSE_FILTER_IGNORE and title_l.mouse_filter == Control.MOUSE_FILTER_IGNORE and addr_l.mouse_filter == Control.MOUSE_FILTER_IGNORE and status_l.mouse_filter == Control.MOUSE_FILTER_IGNORE and fallback_l.mouse_filter == Control.MOUSE_FILTER_IGNORE and lan_l.mouse_filter == Control.MOUSE_FILTER_IGNORE and hint_l.mouse_filter == Control.MOUSE_FILTER_IGNORE
+	_check(mouse_ok, "HostJoinPanel mouse: the panel and every label ignore the mouse; only HostJoinCopyButton captures it (MOUSE_FILTER_STOP)")
+	var copy_helper_ok: bool = not bool(thud.call("_copy_to_clipboard", "")) and bool(thud.call("_copy_to_clipboard", "203.0.113.9")) and str(thud.call("get_last_copied_text")) == "203.0.113.9"
+	_check(copy_helper_ok, "HostJoinPanel: _copy_to_clipboard() helper is headless-safe (empty text -> false, valid text records the clipboard spy + returns true)")
+	# Clear the forced state -> next poll reads NetworkManager again (offline -> hidden).
+	thud.call("_clear_host_join_forced")
+	thud.call("_poll_host_join", true)
+	_check(panel != null and not panel.visible and not bool((thud.call("get_host_join_info_state") as Dictionary).get("visible", true)), "HostJoinPanel: clearing the forced test state + polling returns to hidden while not hosting")
+
+	# Fresh HUD instance (scene change hub -> facility -> airlock): a ready/failed snapshot seen
+	# at spawn renders the panel but does NOT re-post the notification.
+	var thud2: CanvasLayer = hud_script.new() as CanvasLayer
+	thud2.name = "HostJoinHUDScene2"
+	root.add_child(thud2)
+	await _frames(2)
+	thud2.set_process(false)
+	thud2.call("_apply_host_join_info", ready_info, true)
+	await _frames(1)
+	var s2a: Dictionary = thud2.call("get_host_join_info_state") as Dictionary
+	var p2: Control = _find(thud2, "HostJoinPanel") as Control
+	_check(p2 != null and p2.visible and bool(s2a.get("visible", false)) and str(s2a.get("title", "")) == "FRIEND JOINS" and str(s2a.get("address", "")) == "PUBLIC 203.0.113.5:8910" and int(s2a.get("announce_count", -1)) == 0 and not bool((thud2.call("get_notification_state") as Dictionary).get("active", false)), "HostJoinPanel: a new HUD instance (scene change) renders a ready snapshot without re-posting the notification")
+	thud2.call("_apply_host_join_info", {"state": "pending", "mode": "hosting", "port": 8910}, true)
+	thud2.call("_apply_host_join_info", ready_info, true)
+	var s2b: Dictionary = thud2.call("get_host_join_info_state") as Dictionary
+	var n2b: Dictionary = thud2.call("get_notification_state") as Dictionary
+	_check(int(s2b.get("announce_count", 0)) == 1 and bool(n2b.get("active", false)) and str(n2b.get("text", "")) == "UPnP ready - friends join at 203.0.113.5:8910", "HostJoinPanel: live pending -> ready transitions on the new HUD instance still post exactly one notification")
+	thud2.call("clear_transient_messages")
+	root.remove_child(thud2)
+	thud2.free()
+	await _frames(1)
+
+	# --- MainMenu host hint + host status copy ---
+	var menu_script: Script = load("res://scripts/ui/main_menu.gd") as Script
+	var menu: Control = menu_script.new() as Control
+	menu.name = "HostJoinMenuProbe"
+	root.add_child(menu)
+	await _frames(2)
+	var host_hint: Label = _find(menu, "HostHintLabel") as Label
+	var hint_txt: String = host_hint.text if host_hint != null else "<missing>"
+	_check(host_hint != null and hint_txt.contains("UPnP") and hint_txt.contains("automatically") and hint_txt.contains("public IP shown in the Hub") and not hint_txt.contains("Forward UDP"), "Main menu: host panel hint explains automatic UPnP port mapping and the public IP shown in the Hub ('%s')" % hint_txt)
+	var menu_src: String = FileAccess.get_file_as_string("res://scripts/ui/main_menu.gd")
+	_check(menu_src.contains("Opening UDP %d + requesting UPnP port mapping"), "Main menu: Host Game status announces port open + UPnP request (non-blocking; host_fresh_lobby stays synchronous)")
+	root.remove_child(menu)
+	menu.free()
+	await _frames(2)
+
+	# Restore tree.
+	thud.call("clear_transient_messages")
+	UIArt.reset_ui_sfx_stats()
+	root.remove_child(thud)
+	thud.free()
+	await _frames(2)
+	_check(_block_count(gs) == 0, "HostJoinPanel: probe finished with 0 UI blocks and cleaned up the HUD")
+
 
 
 # ===========================================================================

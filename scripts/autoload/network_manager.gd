@@ -19,6 +19,9 @@ signal connection_closed
 signal roster_updated(roster: Dictionary)
 signal profile_updated(profile: Dictionary)
 signal player_registered(peer_id: int)
+## Emitted on every UPnP/port-mapping status change (pending / ready / failed / idle).
+## Payload is a copy of get_upnp_status() / get_host_join_info().
+signal upnp_status_changed(info: Dictionary)
 
 const PROFILE_PATH := "user://profile.cfg"
 const PROFILE_SECTION := "profile"
@@ -49,6 +52,16 @@ const ENET_THROTTLE_DECELERATION := 0
 ## Host port range accepted by NetworkManager (matches MainMenu's host port field).
 const MIN_HOST_PORT := 1024
 const MAX_PORT := 65535
+## UPnP/NAT-PMP automatic port mapping (automatic hosting: no downloads/router login).
+const UPNP_DISCOVER_TIMEOUT_MSEC := 1500
+const UPNP_PROTOCOL := "UDP"
+const UPNP_MAPPER_SCRIPT := "res://scripts/net/upnp_mapper.gd"
+const UPNP_CGNAT_ERROR := "ISP CGNAT detected — UPnP mapping is not reachable from the internet"
+const UPNP_NO_EXTERNAL_IP_ERROR := "UPnP mapped port but could not read external IP"
+const UPNP_HEADLESS_ERROR := "UPnP unavailable in headless mode"
+const UPNP_DISABLED_ERROR := "UPnP disabled"
+const UPNP_RESULT_PENDING := "UPnP discovery in progress"
+const UPNP_RESULT_OK := "UPnP OK"
 
 ## Local profile: {uuid, name, suit_color: Color, visor: String, chassis: String, intro_seen: bool, core_data: int, meta_upgrades: Dictionary}
 ## intro_seen is local UI state (first-launch intro cutscene); it is persisted per
@@ -68,6 +81,19 @@ var _join_target: String = ""
 var _last_error: String = ""
 var _signals_connected: bool = false
 
+# --- UPnP port mapping state (hosting only; local UI state, never networked) -----------
+var _upnp_status: Dictionary = {
+	"state": "idle", "port": 0, "mode": "", "mapped": false,
+	"external_ip": "", "lan_ip": "", "join_address": "", "lan_address": "",
+	"cgnat": false, "gateway": "", "error": "", "result": "",
+}
+var _upnp_token: int = 0                     # generation guard for async mapping results
+var _upnp_pending_fake: Dictionary = {}      # deferred sync run for injected fake mappers
+var _upnp_threads: Array[Dictionary] = []    # worker threads: {thread, token, port, mapper}
+var _upnp_active_mapper: Variant = null      # mapper used for the current host attempt
+var _upnp_mapper_override: Variant = null    # set_upnp_mapper_for_tests()
+var _upnp_enabled_override: int = -1         # -1 auto (not headless), 0 disabled, 1 enabled
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -80,6 +106,20 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if _mode == "connecting" and _connect_deadline_msec > 0 and Time.get_ticks_msec() >= _connect_deadline_msec:
 		_fail_connecting("Connection timed out while contacting %s." % _join_target)
+	_poll_upnp()
+
+
+func _exit_tree() -> void:
+	_cleanup_upnp_mapping()
+	# Reap every worker thread (current or orphaned) before the node is freed.
+	for entry in _upnp_threads:
+		var th_v: Variant = entry.get("thread")
+		if th_v is Thread:
+			var th: Thread = th_v as Thread
+			if th.is_started():
+				th.wait_to_finish()
+	_upnp_threads.clear()
+	_upnp_pending_fake = {}
 
 
 # ===========================================================================
@@ -203,6 +243,9 @@ func host_game(port: int = GameConfig.DEFAULT_PORT, max_clients: int = GameConfi
 	host_started.emit()
 	roster_updated.emit(get_players())
 	player_registered.emit(1)
+	# Automatic UPnP/NAT-PMP port mapping for hosting (non-blocking: pending status is
+	# emitted now, the discovery runs on a worker Thread and is applied in _process).
+	_start_upnp_for_host(port)
 	return true
 
 
@@ -244,6 +287,9 @@ func join_game(ip: String, port: int = GameConfig.DEFAULT_PORT) -> bool:
 ## Clears every session field and resets the multiplayer peer to a fresh
 ## OfflineMultiplayerPeer. Emits nothing; callers decide which signals to surface.
 func _reset_session_state() -> void:
+	# Leaving/replacing a host drops any UPnP mapping (best-effort remove_mapping)
+	# and resets the public join status to idle before the new session starts.
+	_cleanup_upnp_mapping()
 	_mode = "offline"
 	_connect_deadline_msec = 0
 	_join_target = ""
@@ -324,6 +370,417 @@ func get_max_players() -> int:
 ## Reason for the most recent host/join/connection failure ("" when none).
 func get_last_error() -> String:
 	return _last_error
+
+
+## True while this peer is the active host session (including while the UPnP
+## mapping is still pending). Convenience for UI that checks host state.
+func is_hosting() -> bool:
+	return _mode == "hosting"
+
+
+# ===========================================================================
+# Automatic UPnP/NAT-PMP port mapping (hosting; local UI state)
+# ===========================================================================
+
+## Current UPnP / public join status (always a fresh copy). Shape:
+## {state: "idle"|"pending"|"ready"|"failed", port: int, mode: "hosting"|"",
+##  mapped: bool, external_ip: String, lan_ip: String, join_address: String,
+##  lan_address: String, cgnat: bool, gateway: String, error: String,
+##  result: String}
+##  - idle:    default (offline / client / after leaving a host)
+##  - pending: mapping request in flight (mode "hosting", port, lan_ip/lan_address set)
+##  - ready:   mapped == true, a public external_ip was read, join_address = ip:port
+##  - failed:  error/result explain why; join_address is "" (use lan_address/manual IP)
+func get_upnp_status() -> Dictionary:
+	return _upnp_status.duplicate(true)
+
+
+## Public join info for the host (same dictionary as get_upnp_status()).
+func get_host_join_info() -> Dictionary:
+	return get_upnp_status()
+
+
+## True while a UPnP discovery/mapping request for the current host is in flight.
+func is_upnp_busy() -> bool:
+	if str(_upnp_status.get("state", "idle")) == "pending":
+		return true
+	if not _upnp_pending_fake.is_empty():
+		return true
+	for entry in _upnp_threads:
+		var th_v: Variant = entry.get("thread")
+		if th_v is Thread and (th_v as Thread).is_alive() and int(entry.get("token", -1)) == _upnp_token:
+			return true
+	return false
+
+
+## First private, non-loopback IPv4 LAN address (192.168.*, then 10.*, then
+## 172.16-31.*) from IP.get_local_addresses(), or "" when none exists.
+func get_lan_ip() -> String:
+	var candidates: Array[String] = []
+	for addr in IP.get_local_addresses():
+		var s: String = str(addr).strip_edges()
+		var kind: String = _private_lan_ipv4_kind(s)
+		if kind != "" and not candidates.has(s):
+			candidates.append(s)
+	for kind in ["192.168", "10", "172"]:
+		for s in candidates:
+			if _private_lan_ipv4_kind(s) == kind:
+				return s
+	return ""
+
+
+## Test hook: inject a fake mapper (Object with discover_and_map(port, timeout_ms)
+## and optionally remove_mapping(port)). Fake mappers run deferred on the next
+## _process tick even in headless builds, so tests never touch real UPnP/network.
+func set_upnp_mapper_for_tests(mapper: Object) -> void:
+	_upnp_mapper_override = mapper
+	_upnp_pending_fake = {}
+
+
+## Test hook: force UPnP enabled/disabled (false also marks the host status failed
+## with "UPnP disabled"). reset_upnp_test_hooks() restores the production default
+## (real mapper only when not headless).
+func set_upnp_enabled_for_tests(enabled: bool) -> void:
+	_upnp_enabled_override = 1 if enabled else 0
+
+
+## Clears both test hooks and restores the production default (no fake mapper,
+## real mapper auto-runs only when not headless).
+func reset_upnp_test_hooks() -> void:
+	_upnp_mapper_override = null
+	_upnp_enabled_override = -1
+	_upnp_pending_fake = {}
+
+
+## Starts the non-blocking UPnP mapping attempt for a freshly started host.
+func _start_upnp_for_host(port: int) -> void:
+	# Drop any previous mapping first.
+	_cleanup_upnp_mapping()
+	_upnp_token += 1
+	var token: int = _upnp_token
+	var lan: String = get_lan_ip()
+	var lan_addr: String = ""
+	if lan != "":
+		lan_addr = "%s:%d" % [lan, port]
+	# Cases where no mapping attempt will run at all: publish a single failed status
+	# (never a transient pending) so UI shows the clear reason immediately.
+	if not _upnp_should_run():
+		var why: String = UPNP_DISABLED_ERROR
+		var label: String = "UPnP disabled"
+		if _upnp_enabled_override != 0 and _is_headless_display():
+			why = UPNP_HEADLESS_ERROR
+			label = "UPnP unavailable"
+		_upnp_status = {
+			"state": "failed", "port": port, "mode": "hosting", "mapped": false,
+			"external_ip": "", "lan_ip": lan, "join_address": "", "lan_address": lan_addr,
+			"cgnat": false, "gateway": "", "error": why, "result": label,
+		}
+		_upnp_emit()
+		return
+	var use_fake: bool = _upnp_mapper_override != null and is_instance_valid(_upnp_mapper_override)
+	var mapper_v: Variant = null
+	if use_fake:
+		mapper_v = _upnp_mapper_override
+	else:
+		mapper_v = _create_upnp_mapper()
+	if mapper_v == null or not is_instance_valid(mapper_v) or not (mapper_v is Object) or not (mapper_v as Object).has_method("discover_and_map"):
+		_upnp_status = {
+			"state": "failed", "port": port, "mode": "hosting", "mapped": false,
+			"external_ip": "", "lan_ip": lan, "join_address": "", "lan_address": lan_addr,
+			"cgnat": false, "gateway": "", "error": "UPnP mapper is unavailable", "result": "UNAVAILABLE",
+		}
+		_upnp_emit()
+		return
+	# A mapping attempt will run: publish pending immediately (UI shows progress), the
+	# result is applied later in _process (deferred fake or worker Thread).
+	_upnp_status = {
+		"state": "pending", "port": port, "mode": "hosting", "mapped": false,
+		"external_ip": "", "lan_ip": lan, "join_address": "", "lan_address": lan_addr,
+		"cgnat": false, "gateway": "", "error": "", "result": UPNP_RESULT_PENDING,
+	}
+	_upnp_emit()
+	_upnp_active_mapper = mapper_v
+	if use_fake:
+		# Deferred fake path: run synchronously on the next _process tick (deterministic,
+		# no worker Thread / engine-thread issues for test objects).
+		_upnp_pending_fake = {"token": token, "mapper": mapper_v, "port": port}
+		return
+	var th := Thread.new()
+	var err: int = th.start(Callable(self, "_upnp_worker").bind(mapper_v, port, UPNP_DISCOVER_TIMEOUT_MSEC))
+	if err != OK:
+		_set_upnp_failed(token, false, "", "", false, "Could not start the UPnP worker thread", "THREAD_ERROR")
+		return
+	_upnp_threads.append({"thread": th, "token": token, "port": port, "mapper": mapper_v})
+
+
+## Worker Thread entry point: runs the (real or forced) mapper off the main thread
+## and returns its result dictionary through Thread.wait_to_finish().
+func _upnp_worker(mapper_v: Variant, port: int, timeout_ms: int) -> Variant:
+	if mapper_v == null or not is_instance_valid(mapper_v) or not (mapper_v is Object):
+		return null
+	var mapper: Object = mapper_v as Object
+	if not mapper.has_method("discover_and_map"):
+		return null
+	return mapper.call("discover_and_map", port, timeout_ms)
+
+
+## Production mapper instance (UpnpMapper from scripts/net/upnp_mapper.gd).
+func _create_upnp_mapper() -> Object:
+	var scr: Script = load(UPNP_MAPPER_SCRIPT) as Script
+	if scr == null:
+		return null
+	var inst_v: Variant = scr.new()
+	if inst_v is Object:
+		return inst_v as Object
+	return null
+
+
+## Per-frame UPnP polling (called from _process; non-blocking): runs a deferred fake
+## mapper once, reaps finished worker threads, applies the active result and undoes
+## any mapping created by an orphaned (left/restarted host) worker.
+func _poll_upnp() -> void:
+	if not _upnp_pending_fake.is_empty():
+		var pf: Dictionary = _upnp_pending_fake
+		_upnp_pending_fake = {}
+		var pf_token: int = int(pf.get("token", -1))
+		if pf_token == _upnp_token and _mode == "hosting" and str(_upnp_status.get("state", "")) == "pending":
+			var pf_result: Variant = _call_upnp_discover(pf.get("mapper", null), int(pf.get("port", 0)))
+			_apply_upnp_result(pf_token, pf_result)
+	if _upnp_threads.is_empty():
+		return
+	var keep: Array[Dictionary] = []
+	for entry in _upnp_threads:
+		var th_v: Variant = entry.get("thread")
+		if not (th_v is Thread):
+			continue
+		var th: Thread = th_v as Thread
+		if th.is_alive():
+			keep.append(entry)
+			continue
+		var res: Variant = th.wait_to_finish()
+		var token: int = int(entry.get("token", -1))
+		var entry_port: int = int(entry.get("port", 0))
+		var entry_mapper: Variant = entry.get("mapper", null)
+		if token == _upnp_token and _mode == "hosting" and str(_upnp_status.get("state", "")) == "pending":
+			_apply_upnp_result(token, res)
+		else:
+			_undo_orphan_upnp(entry_mapper, entry_port, res)
+	_upnp_threads = keep
+
+
+## Calls a mapper's discover_and_map() safely (missing method / null -> failed map).
+func _call_upnp_discover(mapper_v: Variant, port: int) -> Variant:
+	if mapper_v == null or not is_instance_valid(mapper_v) or not (mapper_v is Object):
+		return {"ok": false, "mapped": false, "external_ip": "", "gateway": "", "error": "UPnP mapper is unavailable", "code": -1, "result_name": "UNAVAILABLE", "cgnat": false}
+	var mapper: Object = mapper_v as Object
+	if not mapper.has_method("discover_and_map"):
+		return {"ok": false, "mapped": false, "external_ip": "", "gateway": "", "error": "UPnP mapper is unavailable", "code": -1, "result_name": "UNAVAILABLE", "cgnat": false}
+	return mapper.call("discover_and_map", port, UPNP_DISCOVER_TIMEOUT_MSEC)
+
+
+## Best-effort removal of a mapping created by an orphaned (stale-token) worker.
+func _undo_orphan_upnp(mapper_v: Variant, port: int, raw: Variant) -> void:
+	if not (raw is Dictionary) or port <= 0:
+		return
+	var d: Dictionary = raw
+	if not bool(d.get("mapped", false)):
+		return
+	if mapper_v != null and is_instance_valid(mapper_v) and (mapper_v is Object):
+		var mapper: Object = mapper_v as Object
+		if mapper.has_method("remove_mapping"):
+			mapper.call("remove_mapping", port)
+
+
+## Applies a mapper result to the pending status (emits upnp_status_changed).
+## Ready requires ok + mapped + a public external IP (not CGNAT/private/invalid).
+func _apply_upnp_result(token: int, raw: Variant) -> void:
+	if token != _upnp_token or _mode != "hosting" or str(_upnp_status.get("state", "")) != "pending":
+		return
+	var port: int = int(_upnp_status.get("port", 0))
+	var lan: String = str(_upnp_status.get("lan_ip", ""))
+	var lan_addr: String = str(_upnp_status.get("lan_address", ""))
+	if not (raw is Dictionary):
+		_upnp_status = {
+			"state": "failed", "port": port, "mode": "hosting", "mapped": false,
+			"external_ip": "", "lan_ip": lan, "join_address": "", "lan_address": lan_addr,
+			"cgnat": false, "gateway": "", "error": "UPnP mapper returned an invalid result",
+			"result": "INVALID_RESULT",
+		}
+		_upnp_emit()
+		return
+	var d: Dictionary = raw
+	var mapped: bool = bool(d.get("mapped", false))
+	var ok_flag: bool = bool(d.get("ok", false))
+	var external_ip: String = str(d.get("external_ip", "")).strip_edges()
+	var gateway: String = str(d.get("gateway", ""))
+	var cgnat_flag: bool = bool(d.get("cgnat", false))
+	var err_text: String = str(d.get("error", "")).strip_edges()
+	var result_name: String = str(d.get("result_name", "")).strip_edges()
+	if result_name == "SUCCESS":
+		result_name = UPNP_RESULT_OK
+	var ip_class: String = "invalid"
+	if external_ip != "":
+		ip_class = _upnp_classify_external_ip(external_ip)
+	if ip_class == "cgnat" or ip_class == "private":
+		cgnat_flag = true
+	var next: Dictionary = {
+		"state": "failed", "port": port, "mode": "hosting", "mapped": mapped,
+		"external_ip": external_ip, "lan_ip": lan, "join_address": "", "lan_address": lan_addr,
+		"cgnat": cgnat_flag, "gateway": gateway, "error": "", "result": "",
+	}
+	if ok_flag and mapped and external_ip != "" and not cgnat_flag and ip_class == "public":
+		next["state"] = "ready"
+		next["join_address"] = "%s:%d" % [external_ip, port]
+		next["error"] = ""
+		next["result"] = result_name if result_name != "" else UPNP_RESULT_OK
+	elif mapped and (cgnat_flag or ip_class == "cgnat" or ip_class == "private"):
+		next["state"] = "failed"
+		next["cgnat"] = true
+		next["error"] = err_text if err_text != "" else UPNP_CGNAT_ERROR
+		next["result"] = result_name if (result_name != "" and result_name != UPNP_RESULT_OK) else "CGNAT"
+	elif mapped and (external_ip == "" or ip_class == "invalid"):
+		next["state"] = "failed"
+		next["cgnat"] = false
+		next["error"] = err_text if err_text != "" else UPNP_NO_EXTERNAL_IP_ERROR
+		next["result"] = result_name if (result_name != "" and result_name != UPNP_RESULT_OK) else "NO_EXTERNAL_IP"
+	else:
+		next["state"] = "failed"
+		next["error"] = err_text if err_text != "" else "UPnP mapping failed"
+		next["result"] = result_name if result_name != "" else "FAILED"
+	_upnp_status = next
+	_upnp_emit()
+
+
+## Marks the pending status failed (guard: only for the current token/host attempt).
+func _set_upnp_failed(token: int, mapped: bool, external_ip: String, gateway: String, cgnat_flag: bool, error_text: String, result_label: String) -> void:
+	if token != _upnp_token or _mode != "hosting" or str(_upnp_status.get("state", "")) != "pending":
+		return
+	_upnp_status["state"] = "failed"
+	_upnp_status["mapped"] = mapped
+	_upnp_status["external_ip"] = external_ip
+	_upnp_status["gateway"] = gateway
+	_upnp_status["cgnat"] = cgnat_flag
+	_upnp_status["join_address"] = ""
+	_upnp_status["error"] = error_text
+	_upnp_status["result"] = result_label
+	_upnp_emit()
+
+
+## Stops/detaches UPnP state: cancels deferred fake calls, invalidates pending worker
+## results (they are reaped and undone in _process/_exit_tree), best-effort removes
+## the active mapping when it was mapped, resets status to idle and emits the change.
+func _cleanup_upnp_mapping() -> void:
+	var prev_state: String = str(_upnp_status.get("state", "idle"))
+	var prev_port: int = int(_upnp_status.get("port", 0))
+	var was_mapped: bool = bool(_upnp_status.get("mapped", false))
+	_upnp_pending_fake = {}
+	_upnp_token += 1
+	if was_mapped and prev_port > 0:
+		var mapper_v: Variant = _upnp_active_mapper
+		if mapper_v != null and is_instance_valid(mapper_v) and (mapper_v is Object):
+			var mapper: Object = mapper_v as Object
+			if mapper.has_method("remove_mapping"):
+				mapper.call("remove_mapping", prev_port)
+	_upnp_active_mapper = null
+	_upnp_status = _make_idle_upnp_status()
+	if prev_state != "idle":
+		_upnp_emit()
+
+
+func _make_idle_upnp_status() -> Dictionary:
+	return {
+		"state": "idle", "port": 0, "mode": "", "mapped": false,
+		"external_ip": "", "lan_ip": "", "join_address": "", "lan_address": "",
+		"cgnat": false, "gateway": "", "error": "", "result": "",
+	}
+
+
+func _upnp_emit() -> void:
+	upnp_status_changed.emit(get_upnp_status())
+
+
+## Production default: real UPnP only when not headless (or forced by a test hook).
+func _upnp_should_run() -> bool:
+	if _upnp_enabled_override == 0:
+		return false
+	if _upnp_mapper_override != null and is_instance_valid(_upnp_mapper_override):
+		return true
+	if _upnp_enabled_override == 1:
+		return true
+	return not _is_headless_display()
+
+
+func _is_headless_display() -> bool:
+	return GameConfig.is_headless() or DisplayServer.get_name() == "headless"
+
+
+## Same classification as UpnpMapper.classify_external_ip(): "public"|"cgnat"|
+## "private"|"invalid". Kept local so NetworkManager never depends on the mapper
+## class being compiled/registered.
+static func _upnp_classify_external_ip(ip: String) -> String:
+	var s: String = ip.strip_edges()
+	if s == "":
+		return "invalid"
+	var parts: PackedStringArray = s.split(".", true)
+	if parts.size() != 4:
+		return "invalid"
+	var oct: Array[int] = [0, 0, 0, 0]
+	for i in 4:
+		var p: String = parts[i]
+		if p.length() == 0 or p.length() > 3:
+			return "invalid"
+		for ci in p.length():
+			var c: int = p.unicode_at(ci)
+			if c < 48 or c > 57:
+				return "invalid"
+		var v: int = int(p)
+		if v < 0 or v > 255:
+			return "invalid"
+		oct[i] = v
+	var a: int = oct[0]
+	var b: int = oct[1]
+	if a == 0 or a >= 224:
+		return "invalid"
+	if a == 127 or a == 10:
+		return "private"
+	if a == 172 and b >= 16 and b <= 31:
+		return "private"
+	if a == 192 and b == 168:
+		return "private"
+	if a == 169 and b == 254:
+		return "private"
+	if a == 100 and b >= 64 and b <= 127:
+		return "cgnat"
+	return "public"
+
+
+## Returns "192.168"|"10"|"172" for RFC1918 IPv4 strings, else "" (loopback,
+## link-local, public, IPv6 and malformed addresses are rejected).
+static func _private_lan_ipv4_kind(ip: String) -> String:
+	var s: String = ip.strip_edges()
+	var parts: PackedStringArray = s.split(".", true)
+	if parts.size() != 4:
+		return ""
+	var oct: Array[int] = [0, 0, 0, 0]
+	for i in 4:
+		var p: String = parts[i]
+		if p.length() == 0 or p.length() > 3:
+			return ""
+		for ci in p.length():
+			var c: int = p.unicode_at(ci)
+			if c < 48 or c > 57:
+				return ""
+		var v: int = int(p)
+		if v < 0 or v > 255:
+			return ""
+		oct[i] = v
+	if oct[0] == 192 and oct[1] == 168:
+		return "192.168"
+	if oct[0] == 10:
+		return "10"
+	if oct[0] == 172 and oct[1] >= 16 and oct[1] <= 31:
+		return "172"
+	return ""
 
 
 # ===========================================================================

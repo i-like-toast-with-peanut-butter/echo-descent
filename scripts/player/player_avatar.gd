@@ -45,7 +45,15 @@ const CROUCH_DROP := 0.42
 ## view stays clean at rest; looking down (~-0.5 rad) reads the chest lamp, chest and legs.
 const FP_BODY_DROP := 0.16
 const FP_BODY_FORWARD := 0.06
-const FP_CROUCH_EXTRA_DROP := 0.06
+## Local first-person crouch (smooth blend driven by the controller from the camera eye height):
+## total body drop = CROUCH_DROP + FP_CROUCH_EXTRA_DROP (0.42 + 0.38 = 0.80 m, slightly deeper than
+## the 0.73 m eye drop 1.68 -> 0.95) plus a gentler FP-only forward lean, so the visible collar /
+## shoulders stay >= ~0.18 m below the crouched eye at ALL times during crouch-down / hold /
+## stand-up (even while the slower articulated crouch pose eases in) and ~0.35 m once settled -
+## the camera never enters the torso / collar / arms. Remote / Mimic full-body crouch keeps
+## CROUCH_DROP + 11 deg.
+const FP_CROUCH_EXTRA_DROP := 0.38
+const FP_CROUCH_LEAN_DEG := -8.0
 ## FP-only torso trim (narrower + shallower chest, height unchanged): the collar sits further back
 ## so the chest lamp clears it at normal look-down pitch, shoulders stay on the arms and no body
 ## part drops below the waist. Full-body / remote / Mimic avatars keep scale 1.
@@ -248,6 +256,7 @@ var _first_person: bool = false
 var _alive: bool = true
 var _radio_on: bool = false
 var _look_pitch: float = 0.0
+var _fp_crouch_blend: float = 0.0       # local FP body crouch blend 0..1 (driven by controller eye)
 var _fp_body_view: bool = false        # local first-person: keep torso/legs, hide head + visors
 var _viewmodel_active: bool = false    # local first-person: viewmodel hand replaces the body right arm
 var _external_flashlight: bool = false # local: PlayerController owns the camera-aimed beam
@@ -634,6 +643,24 @@ func set_first_person_view(enabled: bool) -> void:
 
 func is_first_person_view() -> bool:
 	return _fp_body_view
+
+
+## Local first-person body crouch blend (0 = standing FP pose, 1 = crouched FP pose). The
+## PlayerController drives this every frame from the camera eye progress so the visible FP body
+## drops/leans in lockstep with the camera (no snap through the camera during crouch/stand).
+## Only affects the local first-person body pose; remote / Mimic full-body crouch uses
+## `set_crouched()` + the locomotion crouch blend.
+func set_fp_crouch_blend(blend: float) -> void:
+	var b: float = clampf(blend, 0.0, 1.0) if is_finite(blend) else 0.0
+	if is_equal_approx(b, _fp_crouch_blend):
+		return
+	_fp_crouch_blend = b
+	if _built:
+		_apply_pose()
+
+
+func get_fp_crouch_blend() -> float:
+	return _fp_crouch_blend
 
 
 ## Local first-person: hide the body's right arm while the viewmodel hand holds the equipped item
@@ -2168,11 +2195,12 @@ func _apply_pose() -> void:
 	var fp_body: bool = _fp_body_view and not _first_person
 	if fp_body:
 		# Local first-person body: lowered + nudged forward so the collar sits below the eye camera.
-		pos_y = -FP_BODY_DROP
+		# Crouch is a smooth blend (camera eye progress) so body and view move together and the
+		# collar/arms always stay below the camera (deep drop + gentler lean than full-body crouch).
+		var cb: float = clampf(_fp_crouch_blend, 0.0, 1.0)
+		pos_y = -FP_BODY_DROP - (CROUCH_DROP + FP_CROUCH_EXTRA_DROP) * cb
 		pos_z = -FP_BODY_FORWARD
-		if _crouched:
-			pos_y -= CROUCH_DROP + FP_CROUCH_EXTRA_DROP
-			lean = deg_to_rad(-11.0)
+		lean = deg_to_rad(FP_CROUCH_LEAN_DEG) * cb
 	elif _crouched:
 		pos_y = -CROUCH_DROP
 		lean = deg_to_rad(-11.0)

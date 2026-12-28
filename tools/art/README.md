@@ -28,7 +28,7 @@ tools/art/
   audio_dsp.py                stdlib-only DSP helpers for the sound pack (finish / finish_loop, tone/noise/click/thud/ring/sweep/whoosh/buzz/growl/chitter/wet-rip layers, WAV writer)
   audio_boot.py               the 10 boot/intro sound generators (unchanged ids, 16 kHz, crossfaded 4 s loops for boot_psu_hum / boot_static_bed)
   audio_sfx.py                gameplay sound generators: footsteps x20 (walk/metal/sprint/crouch/water x4 - hard metal-clack robot boots: snap + dense inharmonic steel-plate ring on metal deck, crisp short concrete clack + dry grit, double-edge sprint clack, muted crouch tick + hydraulic hush, wet puddle steps; no thuds/booms), player/robot x6, items/lamp x12, radio x7, world/traps x23, monsters x31 (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6), UI x8
-  audio_ambience.py           ambience beds x7, music loops x2 (amb_chase_tension_loop, amb_airlock_relief_loop), beacon tick / drips / metal groans
+  audio_ambience.py           ambience beds x7, music loops x2 (amb_chase_tension_loop, amb_airlock_relief_loop), beacon tick / drips / metal groans (VENTILATION DEAD: the 5 in-game loops are pure electrical/tonal/metal-tick synthesis - no fan/air/hiss/noise layers; only boot_fan_spinup is a fan)
   audio_sheet.py              stdlib-only PNG waveform contact sheet of the pack -> assets/previews/preview_sound_pack.png (1600x1086, 12x12 grid, colour-coded by category, white tick = loop-safe)
   build_audio.py              orchestrator for the complete 133-WAV pack -> assets/audio/*.wav (registry, orphan pruning, level/loop report + waveform sheet; stdlib Python only)
   render_previews.py          low-key Cycles preview scenes -> assets/previews/*.png
@@ -96,6 +96,15 @@ Modules: `operator`, `operator_variants`, `enemies`, `listener`, `watcher`, `glo
   in-game surface/speed trims; wet surface wiring: `ArtAudio.variation_id("footstep_water", k)` / `random_variation("footstep_water", 4, rng)`.
   Checked by `tests/test_art.gd::test_footsteps_audio` (bands, transient timing, spectral ranking metal/sprint > walk > crouch,
   ring/wet tails, unique signatures).
+  Dead ventilation (in-game ambience loops, `audio_ambience.py`): the facility's ventilation stopped working - `boot_fan_spinup`
+  (2.6 s, boot-only, played once by IntroCutscene) is the ONLY fan-related id and is unchanged. The five in-game ambience loops
+  (`amb_hub_hum_loop`, `amb_corridor_loop`, `amb_hero_drone_loop`, `amb_airlock_hum_loop`, `amb_airlock_relief_loop`) contain NO
+  `add_noise` / `add_hiss` / `add_whoosh` / fan / air layers - only electrical mains hum (50 Hz + 50.125 Hz beat + relay ticks in the
+  hub; 60 Hz + 300 Hz fluorescent buzz + 600 Hz ballast whine in the airlock), dry 40/40.5 Hz sub drone with sparse tonal metal ticks
+  + one hull creak (corridor), 32/48/47.5/64/96/720 Hz drone (hero) and an A-major sine/partial pad (relief). Integer-cycle tones +
+  `finish_loop` crossfade; same 8/8/10/8/8 s lengths; high-band (>1.5 kHz) 50 ms frame RMS medians are ~-108 dBFS (ticks max -57 dBFS
+  corridor, -83 dBFS hub) - no broadband noise floor. Checked by `tests/test_art.gd::test_dead_ventilation_ambience` (source tokens,
+  acoustic tonal/noise-floor metrics, seams, boot-only fan, docs).
   API: `SOUND_IDS`, `LOOP_SAFE_IDS`, `ids()`, `loop_safe_ids()`, `normalize_id(id)`, `has_sound(id)`, `stream(id)`,
   `is_loop_safe(id)` / `is_loop(id)`, `category(id)`, `category_ids(cat)`, `bus_for(id)`, `resolve_bus(id, bus_override)`,
   `default_volume_db(id)`, `play_one_shot(parent, id, volume_db=-6.0, pitch_scale=1.0, bus_override="")`,

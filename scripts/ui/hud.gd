@@ -62,6 +62,13 @@ const STAMINA_FADE_DELAY := 3.0       # s visible after stamina returns to full 
 const STAMINA_FADE_DURATION := 0.5    # s fade-out once the delay expires
 const NOTIF_TOP_OFFSET := 74.0        # top-centre feed moved up now the old top plates are gone
 
+# --- Host join-address panel (automatic UPnP): compact, top-right, host only ---
+const HOST_JOIN_POLL_INTERVAL := 0.2   # s between get_host_join_info() polls (signals update at once)
+const HOST_JOIN_COPIED_HOLD := 1.2     # s the COPY button shows COPIED before reverting
+const HOST_JOIN_PANEL_WIDTH := 268.0
+const HOST_JOIN_PANEL_TOP := 12.0
+const HOST_JOIN_PANEL_RIGHT := 16.0
+
 # --- UI nodes ---
 var _root: Control = null
 var _halluc_rect: ColorRect = null
@@ -73,6 +80,29 @@ var _crosshair: Control = null
 var _crt_rect: ColorRect = null
 var _body_status: _ChassisStatus = null
 var _stamina_bar: _StaminaBar = null
+
+# --- Host join-address panel (UPnP): nodes + last applied state / diagnostics ---
+var _host_join_panel: PanelContainer = null
+var _host_join_title: Label = null
+var _host_join_address: Label = null
+var _host_join_status: Label = null
+var _host_join_fallback: Label = null
+var _host_join_lan: Label = null
+var _host_join_hint: Label = null
+var _host_join_copy_button: Button = null
+var _host_join_info: Dictionary = {}
+var _host_join_poll_accum: float = 0.0
+var _host_join_applied_sig: String = ""
+var _host_join_last_state: String = "idle"
+var _host_join_forced: bool = false
+var _host_join_visible: bool = false
+var _host_join_copy_text: String = ""
+var _host_join_copy_base_text: String = "COPY IP"
+var _host_join_copied_remaining: float = 0.0
+var _host_join_copied_ok: bool = true
+var _host_join_announce_count: int = 0
+var _host_join_first_apply: bool = true   # first visible snapshot per HUD (= scene spawn: no re-announce)
+var _last_copied_text: String = ""
 
 # Internal-only mirrors for the legacy HUD update APIs (zone / objective / unit OSD /
 # resources moved out of the HUD onto Hub + Airlock world screens). Kept so callers and
@@ -233,6 +263,9 @@ func _ready() -> void:
 		_bind_player(player)
 	_poll_accum = 0.0
 	_poll_state()
+	# Host join panel: pick up a pending/ready/failed UPnP state immediately on scene spawn.
+	_host_join_poll_accum = 0.0
+	_poll_host_join(true)
 
 
 func _exit_tree() -> void:
@@ -256,6 +289,10 @@ func _process(delta: float) -> void:
 	if _poll_accum >= 0.1:
 		_poll_accum = 0.0
 		_poll_state()
+	# Host join panel: modest poll for UPnP state changes (signal updates arrive immediately).
+	_host_join_poll_accum += delta
+	if _host_join_poll_accum >= HOST_JOIN_POLL_INTERVAL:
+		_poll_host_join(false)
 
 
 ## True while the pause overlay / pause menu owns the screen: typewriter timers, cursor
@@ -618,6 +655,9 @@ func _connect_session_signals() -> void:
 	var nm: Node = get_node_or_null("/root/NetworkManager")
 	if nm != null:
 		_connect_obj_signal(nm, "profile_updated", "_on_profile_updated_hud")
+		# Automatic UPnP mapping status (NetworkManager contract). Guarded: the signal may be
+		# absent on older network builds; polling covers that case.
+		_connect_obj_signal(nm, "upnp_status_changed", "_on_upnp_status_changed")
 
 
 func _on_profile_updated_hud(_profile: Dictionary) -> void:
@@ -1061,6 +1101,9 @@ func _build_ui() -> void:
 	# 9) Bottom-right: squad.
 	_build_team_panel()
 
+	# 9b) Top-right: host-only UPnP join-address panel (hidden for clients / idle).
+	_build_host_join_panel()
+
 	# 10) Airlock banner (top-center).
 	_build_airlock_banner()
 
@@ -1370,7 +1413,474 @@ func get_stamina_visibility() -> Dictionary:
 	}
 
 
+
+# ===========================================================================
+# Host join-address panel (automatic UPnP; compact top-right, host only)
+# ===========================================================================
+
+func _build_host_join_panel() -> void:
+	# Small CRT-phosphor read-out for the host: shows the automatic UPnP state and the
+	# address friends should join (public IP:port). Only the COPY button takes mouse input;
+	# the panel and labels ignore the mouse so they never block clicks.
+	_host_join_panel = PanelContainer.new()
+	_host_join_panel.name = "HostJoinPanel"
+	_host_join_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_host_join_panel.visible = false
+	_host_join_panel.add_theme_stylebox_override("panel", _sb(Color(0.030, 0.045, 0.036, 0.78), Color(0.42, 0.62, 0.48, 0.52), 1, 3, 10, 7, false))
+	_root.add_child(_host_join_panel)
+	_anchor_rect(_host_join_panel, 1.0, 0.0, 1.0, 0.0, -(HOST_JOIN_PANEL_WIDTH + HOST_JOIN_PANEL_RIGHT), HOST_JOIN_PANEL_TOP, -HOST_JOIN_PANEL_RIGHT, HOST_JOIN_PANEL_TOP, Control.GROW_DIRECTION_BEGIN, Control.GROW_DIRECTION_END)
+	var box := VBoxContainer.new()
+	box.name = "HostJoinBox"
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 2)
+	_host_join_panel.add_child(box)
+	_host_join_title = _label("HOSTING", 10, UIArt.PHOSPHOR_AMBER, false, "mono")
+	_host_join_title.name = "HostJoinTitle"
+	box.add_child(_host_join_title)
+	_host_join_address = _label("", 15, UIArt.PHOSPHOR_BRIGHT, false, "mono")
+	_host_join_address.name = "HostJoinAddress"
+	_host_join_address.add_theme_color_override("font_outline_color", UIArt.PHOSPHOR_SHADOW)
+	_host_join_address.add_theme_constant_override("outline_size", 4)
+	_host_join_address.clip_text = true
+	_host_join_address.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_host_join_address.visible = false
+	box.add_child(_host_join_address)
+	_host_join_status = _label("", 10, UIArt.PHOSPHOR_DIM, true)
+	_host_join_status.name = "HostJoinStatus"
+	box.add_child(_host_join_status)
+	_host_join_fallback = _label("", 10, COL_WARN, true)
+	_host_join_fallback.name = "HostJoinFallback"
+	_host_join_fallback.visible = false
+	box.add_child(_host_join_fallback)
+	_host_join_lan = _label("", 10, UIArt.PHOSPHOR_DIM, false, "mono")
+	_host_join_lan.name = "HostJoinLan"
+	_host_join_lan.clip_text = true
+	_host_join_lan.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_host_join_lan.visible = false
+	box.add_child(_host_join_lan)
+	_host_join_hint = _label("", 10, UIArt.PHOSPHOR_DIM, true)
+	_host_join_hint.name = "HostJoinHint"
+	_host_join_hint.visible = false
+	box.add_child(_host_join_hint)
+	_host_join_copy_button = Button.new()
+	_host_join_copy_button.name = "HostJoinCopyButton"
+	_host_join_copy_button.text = "COPY IP"
+	_host_join_copy_button.focus_mode = Control.FOCUS_NONE
+	_host_join_copy_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_host_join_copy_button.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_host_join_copy_button.custom_minimum_size = Vector2(84, 22)
+	_host_join_copy_button.visible = false
+	_host_join_copy_button.tooltip_text = "Copy the public IP address to the clipboard."
+	UIArt.style_button(_host_join_copy_button, "ghost")
+	UIArt.set_button_font_size(_host_join_copy_button, 11)
+	_host_join_copy_button.pressed.connect(_on_host_join_copy_pressed)
+	box.add_child(_host_join_copy_button)
+
+
+func _host_join_network() -> Node:
+	return get_node_or_null("/root/NetworkManager")
+
+
+func _nm_is_host() -> bool:
+	var nm: Node = _host_join_network()
+	if nm == null or not nm.has_method("is_host"):
+		return false
+	var hv: Variant = nm.call("is_host")
+	return typeof(hv) == TYPE_BOOL and bool(hv)
+
+
+func _host_join_empty_info() -> Dictionary:
+	return {
+		"state": "idle", "port": 0, "mode": "", "mapped": false,
+		"external_ip": "", "lan_ip": "", "join_address": "", "lan_address": "",
+		"cgnat": false, "gateway": "", "error": "", "result": "",
+	}
+
+
+## Defensive normalisation of NetworkManager.get_host_join_info() / upnp_status_changed
+## payloads: every key present with a safe default; join/lan addresses derived from the IPs
+## + port when the backend only provided the raw fields.
+func _normalize_host_join_info(raw: Variant) -> Dictionary:
+	var info: Dictionary = _host_join_empty_info()
+	if typeof(raw) != TYPE_DICTIONARY:
+		return info
+	var d: Dictionary = raw as Dictionary
+	var state: String = str(d.get("state", "idle")).strip_edges().to_lower()
+	if state == "":
+		state = "idle"
+	info["state"] = state
+	var pv: Variant = d.get("port", 0)
+	var port: int = 0
+	if typeof(pv) == TYPE_INT or typeof(pv) == TYPE_FLOAT:
+		port = int(pv)
+	info["port"] = port
+	info["mode"] = str(d.get("mode", "")).strip_edges().to_lower()
+	var mv: Variant = d.get("mapped", false)
+	info["mapped"] = typeof(mv) == TYPE_BOOL and bool(mv)
+	var ext: String = str(d.get("external_ip", "")).strip_edges()
+	var lan: String = str(d.get("lan_ip", "")).strip_edges()
+	var join_addr: String = str(d.get("join_address", "")).strip_edges()
+	var lan_addr: String = str(d.get("lan_address", "")).strip_edges()
+	if join_addr == "" and ext != "":
+		join_addr = ("%s:%d" % [ext, port]) if port > 0 else ext
+	if lan_addr == "" and lan != "":
+		lan_addr = ("%s:%d" % [lan, port]) if port > 0 else lan
+	info["external_ip"] = ext
+	info["lan_ip"] = lan
+	info["join_address"] = join_addr
+	info["lan_address"] = lan_addr
+	var cgv: Variant = d.get("cgnat", false)
+	info["cgnat"] = typeof(cgv) == TYPE_BOOL and bool(cgv)
+	info["gateway"] = str(d.get("gateway", ""))
+	info["error"] = str(d.get("error", ""))
+	info["result"] = str(d.get("result", ""))
+	return info
+
+
+func _host_join_ip_part(address: String) -> String:
+	var a: String = address.strip_edges()
+	if a == "":
+		return ""
+	if a.begins_with("["):
+		var close_i: int = a.find("]")
+		if close_i > 0:
+			return a.substr(1, close_i - 1)
+		return a
+	var idx: int = a.rfind(":")
+	if idx > 0 and a.find(":") == idx:
+		return a.substr(0, idx)
+	return a
+
+
+## Reads the current UPnP / join-address snapshot from NetworkManager (null-safe, works with
+## either get_host_join_info() or the older get_upnp_status() name). Returns idle when the
+## local peer is not the host so clients / menus never show the panel.
+func _query_host_join_info() -> Dictionary:
+	var nm: Node = _host_join_network()
+	if nm == null:
+		return _host_join_empty_info()
+	var raw: Variant = {}
+	if nm.has_method("get_host_join_info"):
+		raw = nm.call("get_host_join_info")
+	elif nm.has_method("get_upnp_status"):
+		raw = nm.call("get_upnp_status")
+	var info: Dictionary = _normalize_host_join_info(raw)
+	if not _nm_is_host():
+		info["state"] = "idle"
+		info["mode"] = ""
+	return info
+
+
+func _host_join_should_show(info: Dictionary, forced: bool) -> bool:
+	var state: String = str(info.get("state", "idle"))
+	if state == "" or state == "idle":
+		return false
+	var mode: String = str(info.get("mode", ""))
+	if mode != "" and mode != "hosting":
+		return false
+	if forced:
+		return true
+	if not _nm_is_host():
+		return false
+	return mode == "hosting" or state != "idle"
+
+
+func _host_join_signature(info: Dictionary) -> String:
+	return "%s|%d|%s|%s|%s|%s|%s|%s|%s|%s" % [
+		str(info.get("state", "")), int(info.get("port", 0)),
+		str(info.get("join_address", "")), str(info.get("lan_address", "")),
+		str(info.get("external_ip", "")), str(info.get("lan_ip", "")),
+		"1" if bool(info.get("cgnat", false)) else "0",
+		str(info.get("mode", "")), str(info.get("error", "")), str(info.get("result", "")),
+	]
+
+
+## Applies a UPnP join-info snapshot to the HUD panel. Called by the NetworkManager signal
+## and the throttled poll. `force=true` bypasses NetworkManager (tests / automation) and
+## pins the state until _clear_host_join_forced() is called.
+func _apply_host_join_info(info: Variant, force: bool = false) -> void:
+	if force:
+		_host_join_forced = true
+	var norm: Dictionary = _normalize_host_join_info(info)
+	var show: bool = _host_join_should_show(norm, force)
+	if not show:
+		_host_join_info = norm
+		_host_join_visible = false
+		_host_join_applied_sig = ""
+		_host_join_last_state = "idle"
+		_reset_host_join_copied()
+		if _host_join_panel != null:
+			_host_join_panel.visible = false
+		return
+	var sig: String = _host_join_signature(norm)
+	_host_join_info = norm
+	if sig == _host_join_applied_sig and _host_join_visible and _host_join_panel != null and _host_join_panel.visible:
+		# Same-state poll: keep the rendered labels (including COPIED feedback) untouched.
+		return
+	_host_join_applied_sig = sig
+	_host_join_visible = true
+	var first_snapshot: bool = _host_join_first_apply
+	_host_join_first_apply = false
+	var state: String = str(norm.get("state", ""))
+	var prev_state: String = _host_join_last_state
+	if state != prev_state:
+		_reset_host_join_copied()
+	_host_join_last_state = state
+	_render_host_join(norm)
+	if state != prev_state:
+		# The first visible snapshot after a HUD spawn (scene change hub -> facility -> airlock)
+		# is not a live transition: show the panel but don't re-post the ready/failed toast.
+		var spawn_snapshot: bool = first_snapshot and (state == "ready" or state == "failed")
+		if not spawn_snapshot:
+			_announce_host_join_transition(prev_state, norm)
+
+
+func _set_host_join_color(label: Label, color: Color) -> void:
+	if label != null:
+		label.add_theme_color_override("font_color", color)
+
+
+func _render_host_join(info: Dictionary) -> void:
+	if _host_join_panel == null:
+		return
+	_host_join_panel.visible = true
+	var state: String = str(info.get("state", ""))
+	var port: int = int(info.get("port", 0))
+	var lan_addr: String = str(info.get("lan_address", ""))
+	var lan_ip: String = str(info.get("lan_ip", ""))
+	var hosting_txt: String = ("HOSTING UDP %d" % port) if port > 0 else "HOSTING"
+	# Reset optional lines; each state reveals what it needs.
+	_host_join_address.text = ""
+	_host_join_address.visible = false
+	_host_join_fallback.text = ""
+	_host_join_fallback.visible = false
+	_host_join_lan.text = ""
+	_host_join_lan.visible = false
+	_host_join_hint.text = ""
+	_host_join_hint.visible = false
+	_host_join_copy_text = ""
+	_host_join_copy_base_text = "COPY IP"
+	_host_join_copy_button.visible = false
+	_host_join_copy_button.disabled = true
+	var tip: String = ""
+	match state:
+		"pending":
+			_host_join_title.text = hosting_txt
+			_set_host_join_color(_host_join_title, UIArt.PHOSPHOR_AMBER)
+			_set_host_join_color(_host_join_status, UIArt.PHOSPHOR_DIM)
+			_host_join_status.text = "REQUESTING ROUTER PORT (UPnP)..."
+			if lan_addr != "":
+				_host_join_lan.text = "LAN " + lan_addr
+				_host_join_lan.visible = true
+			tip = "Asking your router (UPnP) to open UDP %d automatically..." % port
+		"ready":
+			var addr: String = str(info.get("join_address", ""))
+			var ext_ip: String = str(info.get("external_ip", ""))
+			var copy_ip: String = ext_ip
+			if copy_ip == "" and addr != "":
+				copy_ip = _host_join_ip_part(addr)
+			_host_join_title.text = "FRIEND JOINS"
+			_set_host_join_color(_host_join_title, UIArt.PHOSPHOR_BRIGHT)
+			_set_host_join_color(_host_join_status, UIArt.PHOSPHOR_DIM)
+			if addr != "":
+				_host_join_address.text = "PUBLIC " + addr
+				_host_join_address.visible = true
+			_host_join_status.text = ("UPnP PORT MAPPED · UDP %d" % port) if port > 0 else "UPnP PORT MAPPED"
+			if lan_addr != "" and lan_addr != addr:
+				_host_join_lan.text = "LAN " + lan_addr
+				_host_join_lan.visible = true
+			if copy_ip != "":
+				_host_join_copy_text = copy_ip
+				_host_join_copy_base_text = "COPY IP"
+				_host_join_copy_button.tooltip_text = "Copy the public IP %s to the clipboard (port UDP %d). F9 also copies." % [copy_ip, port]
+				_host_join_copy_button.disabled = false
+				_host_join_copy_button.visible = true
+			_host_join_hint.text = ("COPY IP or F9 - friends: Join Game -> IP + UDP %d" % port) if port > 0 else "COPY IP or F9 - friends: Join Game -> IP + UDP port"
+			_set_host_join_color(_host_join_hint, UIArt.PHOSPHOR_DIM)
+			_host_join_hint.visible = true
+			tip = "Friends: Join Game -> enter %s and UDP %d. F9 copies the IP." % [copy_ip if copy_ip != "" else addr, port]
+		"failed":
+			_host_join_title.text = hosting_txt
+			_set_host_join_color(_host_join_title, UIArt.PHOSPHOR_AMBER)
+			_set_host_join_color(_host_join_status, COL_DANGER)
+			_host_join_status.text = "UPnP UNAVAILABLE"
+			if bool(info.get("cgnat", false)):
+				_host_join_fallback.text = "ISP NAT DETECTED · VPN OR PORT FORWARD NEEDED"
+				_set_host_join_color(_host_join_fallback, COL_WARN)
+				_host_join_fallback.visible = true
+			elif lan_addr == "":
+				_host_join_fallback.text = "USE VPN OR PORT FORWARD"
+				_set_host_join_color(_host_join_fallback, COL_WARN)
+				_host_join_fallback.visible = true
+			if lan_addr != "":
+				_host_join_lan.text = "LAN " + lan_addr
+				_host_join_lan.visible = true
+				if lan_ip != "":
+					_host_join_copy_text = lan_ip
+					_host_join_copy_base_text = "COPY LAN IP"
+					_host_join_copy_button.tooltip_text = "Copy the LAN IP %s to the clipboard (port UDP %d)." % [lan_ip, port]
+					_host_join_copy_button.disabled = false
+					_host_join_copy_button.visible = true
+			_host_join_hint.text = ("Friends: Join Game -> enter address + UDP %d" % port) if port > 0 else "Friends: Join Game -> enter address + UDP port"
+			_set_host_join_color(_host_join_hint, UIArt.PHOSPHOR_DIM)
+			_host_join_hint.visible = true
+			var err: String = str(info.get("error", "")).strip_edges()
+			var res: String = str(info.get("result", "")).strip_edges()
+			if err != "":
+				tip = "UPnP error: " + err
+			elif res != "":
+				tip = "UPnP: " + res
+			else:
+				tip = "UPnP unavailable - use a VPN or forward UDP %d on your router." % port
+		_:
+			_host_join_title.text = hosting_txt
+			_set_host_join_color(_host_join_title, UIArt.PHOSPHOR_AMBER)
+			_set_host_join_color(_host_join_status, UIArt.PHOSPHOR_DIM)
+			_host_join_status.text = state.to_upper()
+	_host_join_panel.tooltip_text = tip
+	_host_join_status.tooltip_text = tip
+	_host_join_copy_button.text = _host_join_copy_label()
+
+
+func _host_join_copy_label() -> String:
+	if _host_join_copied_remaining <= 0.0:
+		return _host_join_copy_base_text
+	return "COPIED" if _host_join_copied_ok else "COPY FAILED"
+
+
+## Posts ONE green HUD notification when the UPnP outcome transitions into ready / failed
+## (never on same-state polls). Pending/idle transitions stay silent.
+func _announce_host_join_transition(prev_state: String, info: Dictionary) -> void:
+	var state: String = str(info.get("state", ""))
+	if state == prev_state:
+		return
+	var port: int = int(info.get("port", 0))
+	var msg: String = ""
+	if state == "ready":
+		var addr: String = str(info.get("join_address", ""))
+		if addr == "":
+			return
+		msg = "UPnP ready - friends join at %s" % addr
+	elif state == "failed":
+		if bool(info.get("cgnat", false)):
+			msg = "UPnP unavailable (ISP NAT) - use VPN or port forward (UDP %d)" % port
+		else:
+			msg = "UPnP unavailable - use VPN or port forward (UDP %d)" % port
+	else:
+		return
+	_host_join_announce_count += 1
+	post_notification(msg)
+
+
+## Throttled pump for the host panel: polls NetworkManager every HOST_JOIN_POLL_INTERVAL
+## (and immediately on force / signal). A test-forced state pins the panel until cleared.
+func _poll_host_join(force: bool = false) -> void:
+	if _host_join_forced:
+		_host_join_poll_accum = 0.0
+		return
+	if not force and _host_join_poll_accum < HOST_JOIN_POLL_INTERVAL:
+		return
+	_host_join_poll_accum = 0.0
+	_apply_host_join_info(_query_host_join_info(), false)
+
+
+## NetworkManager.upnp_status_changed sink (guarded signal hook).
+func _on_upnp_status_changed(info: Variant = null) -> void:
+	if _host_join_forced:
+		return
+	_host_join_poll_accum = 0.0
+	if typeof(info) == TYPE_DICTIONARY:
+		_apply_host_join_info(info, false)
+	else:
+		_poll_host_join(true)
+
+
+func _reset_host_join_copied() -> void:
+	_host_join_copied_remaining = 0.0
+	_host_join_copied_ok = true
+
+
+## COPY / COPIED button feedback: reverts to the base label after HOST_JOIN_COPIED_HOLD.
+func _update_host_join_copied(delta: float) -> void:
+	if _host_join_copied_remaining <= 0.0:
+		return
+	if _is_motion_paused():
+		return
+	_host_join_copied_remaining = maxf(0.0, _host_join_copied_remaining - maxf(0.0, delta))
+	if _host_join_copied_remaining <= 0.0 and _host_join_copy_button != null:
+		_host_join_copy_button.text = _host_join_copy_base_text
+		_host_join_copy_button.modulate = Color.WHITE
+
+
+## Clipboard abstraction: records the copied text for tests / diagnostics; the real
+## DisplayServer clipboard call is skipped on headless / dummy displays.
+func _copy_to_clipboard(text: String) -> bool:
+	var clean: String = text.strip_edges()
+	if clean == "":
+		return false
+	_last_copied_text = clean
+	var ds: String = DisplayServer.get_name()
+	if ds != "" and ds != "headless":
+		DisplayServer.clipboard_set(clean)
+	return true
+
+
+func _on_host_join_copy_pressed() -> void:
+	if _host_join_copy_text == "":
+		return
+	var ok: bool = _copy_to_clipboard(_host_join_copy_text)
+	_host_join_copied_ok = ok
+	_host_join_copied_remaining = HOST_JOIN_COPIED_HOLD if ok else 0.0
+	if _host_join_copy_button != null:
+		_host_join_copy_button.text = "COPIED" if ok else "COPY FAILED"
+		_host_join_copy_button.modulate = Color(0.78, 1.0, 0.80, 1.0) if ok else Color(1.0, 0.62, 0.48, 1.0)
+
+
+## F9 hotkey: copies the displayed join IP while the HostJoinPanel is showing (works even
+## while the gameplay mouse is captured; the COPY button works when the cursor is free).
+func _host_join_copy_hotkey() -> bool:
+	if not _host_join_visible or _host_join_panel == null or not _host_join_panel.visible:
+		return false
+	if _host_join_copy_text == "":
+		return false
+	UIArt.play_ui_sfx(self, "ui_click")
+	_on_host_join_copy_pressed()
+	return true
+
+
+## Diagnostics: last applied join info + rendered texts + copy/announce bookkeeping.
+func get_host_join_info_state() -> Dictionary:
+	var out: Dictionary = _host_join_info.duplicate(true)
+	out["visible"] = _host_join_panel != null and _host_join_panel.visible
+	out["title"] = _host_join_title.text if _host_join_title != null else ""
+	out["address"] = _host_join_address.text if _host_join_address != null else ""
+	out["status"] = _host_join_status.text if _host_join_status != null else ""
+	out["fallback"] = _host_join_fallback.text if _host_join_fallback != null else ""
+	out["lan"] = _host_join_lan.text if _host_join_lan != null else ""
+	out["hint"] = _host_join_hint.text if _host_join_hint != null else ""
+	out["copy_label"] = _host_join_copy_button.text if _host_join_copy_button != null else ""
+	out["copy_visible"] = _host_join_copy_button != null and _host_join_copy_button.visible
+	out["copy_text"] = _host_join_copy_text
+	out["copied_remaining"] = _host_join_copied_remaining
+	out["copied_ok"] = _host_join_copied_ok
+	out["last_copied"] = _last_copied_text
+	out["announce_count"] = _host_join_announce_count
+	out["forced"] = _host_join_forced
+	out["poll_interval"] = HOST_JOIN_POLL_INTERVAL
+	return out
+
+
+func get_last_copied_text() -> String:
+	return _last_copied_text
+
+
+## Releases a test-forced HostJoinPanel state (the next signal / poll reads NetworkManager).
+func _clear_host_join_forced() -> void:
+	_host_join_forced = false
+	_host_join_poll_accum = 0.0
+
 func _build_bottom_center() -> void:
+
 	var col := VBoxContainer.new()
 	col.name = "BottomCenter"
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1720,6 +2230,14 @@ func _build_pause_overlay() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and (event as InputEventKey).echo:
 		return
+	# F9 copies the host join IP while the HostJoinPanel is showing (no cursor needed).
+	if event is InputEventKey and (event as InputEventKey).pressed and not event.is_action_pressed("pause"):
+		var ke: InputEventKey = event as InputEventKey
+		if ke.keycode == KEY_F9 or ke.physical_keycode == KEY_F9:
+			if _host_join_copy_hotkey():
+				if get_viewport() != null:
+					get_viewport().set_input_as_handled()
+			return
 	if not event.is_action_pressed("pause"):
 		return
 	if str(GameSession.scene_id) == "main_menu":
@@ -1912,6 +2430,9 @@ func _update_overlays(delta: float) -> void:
 			_radio_bars.queue_redraw()
 	elif _radio_panel != null:
 		_apply_radio_flash(radio_flash_k)
+
+	# Host join panel: COPY / COPIED button feedback timeout.
+	_update_host_join_copied(delta)
 
 
 func _update_subtitles(delta: float) -> void:

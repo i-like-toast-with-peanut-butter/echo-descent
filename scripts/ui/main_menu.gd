@@ -264,7 +264,7 @@ func _on_host_pressed() -> void:
 		return
 	_last_signal_error = ""
 	_set_busy("host")
-	_set_status("Opening UDP port %d and preparing the Surface Hub…" % port, COL_ACCENT)
+	_set_status("Opening UDP %d + requesting UPnP port mapping…" % port, COL_ACCENT)
 	# Lobby opens straight into the Hub (scene swap can free this menu inside the call):
 	# capture the persistent root first so the confirm cue survives the transition.
 	var audio_root: Node = get_tree().root
@@ -769,7 +769,8 @@ func _build_host_panel() -> PanelContainer:
 	UIArt.set_button_sfx(_host_button, "none")
 	row.add_child(_host_button)
 
-	var hint := _label("You run the Surface Command uplink, AI Director and saves. Forward UDP %d on your router for units outside your network." % GameConfig.DEFAULT_PORT, 11, COL_DIM, true)
+	var hint := _label("You run the Surface Command uplink, AI Director and saves. The game asks your router (UPnP) to open UDP %d automatically; friends outside your network join with the public IP shown in the Hub." % GameConfig.DEFAULT_PORT, 11, COL_DIM, true)
+	hint.name = "HostHintLabel"
 	box.add_child(hint)
 	return panel
 

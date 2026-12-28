@@ -93,6 +93,7 @@ static func run_all() -> Dictionary:
 	test_atmosphere_helpers()
 	test_audio_pack()
 	test_footsteps_audio()
+	test_dead_ventilation_ambience()
 	test_articulated_rigs()
 	test_rig_animator()
 	test_gloam()
@@ -115,7 +116,7 @@ static func get_test_functions() -> Array[String]:
 	return ["test_library_api", "test_models_load_and_budget", "test_dimensions", "test_operator_parts_and_tinting",
 		"test_operator_chassis_variants", "test_material_instance_isolation", "test_fp_hand_viewmodels", "test_named_enemy_and_kit_nodes",
 		"test_hub_round_computer", "test_elevator_doorway_and_pivots", "test_materials_and_textures", "test_old_analog_hardware",
-		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_footsteps_audio", "test_articulated_rigs", "test_rig_animator", "test_gloam", "test_repo_hygiene_and_sizes"]
+		"test_icons_fonts_and_theme", "test_shaders", "test_fx_lamp_cone", "test_atmosphere_helpers", "test_audio_pack", "test_footsteps_audio", "test_dead_ventilation_ambience", "test_articulated_rigs", "test_rig_animator", "test_gloam", "test_repo_hygiene_and_sizes"]
 
 
 static func _check(label: String, ok: bool) -> void:
@@ -2219,6 +2220,208 @@ static func test_footsteps_audio() -> void:
 	var audio_readme := FileAccess.get_file_as_string("res://tools/art/README.md")
 	_check("ART_DIRECTION.md documents 133-sound pack + metal-clack footstep rework", art_doc.contains("133") and art_doc.contains("footstep_water") and art_doc.contains("metal-clack") and art_doc.contains("clack"))
 	_check("tools/art/README.md documents 133 audio assets + metal clack footstep_water", audio_readme.contains("133") and audio_readme.contains("footstep_water") and audio_readme.contains("clack"))
+
+
+# ---------------------------------------------------------------------------
+# 9d. Dead ventilation: in-game ambience loops are electrical / tonal / metal-tick only
+#     (ventilation stopped working; the only fan is the boot-only `boot_fan_spinup`).
+# ---------------------------------------------------------------------------
+
+## Family specs: exact loop length (s), quiet ambience RMS window (dBFS), max % of energy above
+## 1.5 kHz (4th-order Butterworth LP) and max high-band (>1.5 kHz HP) 50 ms frame level (dBFS).
+const DEAD_VENT_LOOPS := {
+	"amb_hub_hum_loop": {"dur": 8.0, "rms_lo": -22.0, "rms_hi": -11.0, "above_max": 0.5, "hf_max": -70.0},
+	"amb_corridor_loop": {"dur": 8.0, "rms_lo": -24.0, "rms_hi": -18.0, "above_max": 3.0, "hf_max": -45.0},
+	"amb_hero_drone_loop": {"dur": 10.0, "rms_lo": -22.0, "rms_hi": -11.0, "above_max": 0.5, "hf_max": -80.0},
+	"amb_airlock_hum_loop": {"dur": 8.0, "rms_lo": -22.0, "rms_hi": -11.0, "above_max": 0.5, "hf_max": -80.0},
+	"amb_airlock_relief_loop": {"dur": 8.0, "rms_lo": -22.0, "rms_hi": -11.0, "above_max": 0.5, "hf_max": -80.0},
+}
+
+## 4th-order Butterworth biquad cascade (two stages Q=0.5412 / 1.3066), low-pass or high-pass (spectral inversion).
+static func _amber_butter4(x: PackedFloat32Array, fc: float, highpass: bool) -> PackedFloat32Array:
+	var w0 := 6.283185307179586 * fc / 16000.0
+	var cw := cos(w0)
+	var sw := sin(w0)
+	var coef: Array = []
+	for q in [0.541196101, 1.306562965]:
+		var alpha: float = sw / (2.0 * float(q))
+		var a0: float = 1.0 + alpha
+		var b0: float = ((1.0 - cw) * 0.5) / a0
+		var b1: float = (1.0 - cw) / a0
+		var a1: float = (-2.0 * cw) / a0
+		var a2: float = (1.0 - alpha) / a0
+		if highpass:
+			coef.append([b0, -b1, b0, -a1, a2])
+		else:
+			coef.append([b0, b1, b0, a1, a2])
+	var st := [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+	var out := PackedFloat32Array()
+	out.resize(x.size())
+	for i in x.size():
+		var sm := x[i]
+		for k in 2:
+			var c: Array = coef[k]
+			var stt: Array = st[k]
+			var x1: float = float(stt[0])
+			var x2: float = float(stt[1])
+			var y1: float = float(stt[2])
+			var y2: float = float(stt[3])
+			var y: float = float(c[0]) * sm + float(c[1]) * x1 + float(c[2]) * x2 - float(c[3]) * y1 - float(c[4]) * y2
+			stt[0] = sm
+			stt[1] = x1
+			stt[2] = y
+			stt[3] = y1
+			sm = y
+		out[i] = sm
+	return out
+
+
+## Acoustic metrics for an ambience loop: duration, peak/RMS (dBFS), energy share above 1.5 kHz
+## (4th-order Butterworth LP), high-band (>1.5 kHz 4th-order HP) RMS in 50 ms frames
+## (min / median / max dBFS: noise floor in quiet vs loud frames) and loop-seam continuity.
+static func _ambience_vent_stats(id: String) -> Dictionary:
+	var path := AUDIO_DIR + id + ".wav"
+	if not FileAccess.file_exists(path):
+		return {"ok": false}
+	var b := FileAccess.get_file_as_bytes(path)
+	if b.size() < 44 or b.slice(0, 4).get_string_from_ascii() != "RIFF" or b.slice(8, 12).get_string_from_ascii() != "WAVE":
+		return {"ok": false}
+	var pos := 12
+	var data_off := -1
+	var data_len := 0
+	var fmt_tag := 0
+	var ch := 0
+	var bits := 0
+	var rate := 0
+	while pos + 8 <= b.size():
+		var cid := b.slice(pos, pos + 4).get_string_from_ascii()
+		var csize := _read_u32_le(b, pos + 4)
+		if cid == "fmt " and csize >= 16 and pos + 24 <= b.size():
+			fmt_tag = _read_u16_le(b, pos + 8)
+			ch = _read_u16_le(b, pos + 10)
+			rate = _read_u32_le(b, pos + 12)
+			bits = _read_u16_le(b, pos + 22)
+		elif cid == "data":
+			data_off = pos + 8
+			data_len = mini(csize, b.size() - data_off)
+			break
+		pos += 8 + csize + (csize & 1)
+	if fmt_tag != 1 or ch != 1 or bits != 16 or rate != 16000 or data_off < 0 or data_len < 2:
+		return {"ok": false}
+	var nsamp := data_len / 2
+	var x := PackedFloat32Array()
+	x.resize(nsamp)
+	var peak := 0
+	var sumsq := 0.0
+	var first_v := 0
+	var last_v := 0
+	for i in nsamp:
+		var v := b[data_off + i * 2] | (b[data_off + i * 2 + 1] << 8)
+		if v > 32767:
+			v -= 65536
+		if i == 0:
+			first_v = v
+		if i == nsamp - 1:
+			last_v = v
+		var av := absi(v)
+		if av > peak:
+			peak = av
+		sumsq += float(v) * float(v)
+		x[i] = float(v) / 32768.0
+	var lp := _amber_butter4(x, 1500.0, false)
+	var hp := _amber_butter4(x, 1500.0, true)
+	var e_all := 0.0
+	var e_lp := 0.0
+	for i in nsamp:
+		e_all += x[i] * x[i]
+		e_lp += lp[i] * lp[i]
+	var above := 100.0 * clampf(1.0 - e_lp / maxf(e_all, 1e-12), 0.0, 1.0)
+	var fl := 800
+	var frames: Array[float] = []
+	var s := 0
+	while s + fl <= nsamp:
+		var es := 0.0
+		for i in range(s, s + fl):
+			es += hp[i] * hp[i]
+		frames.append(10.0 * log(maxf(es / float(fl), 1e-20)) / log(10.0))
+		s += fl
+	frames.sort()
+	var peak_db := 20.0 * log(maxf(float(peak) / 32768.0, 1e-6)) / log(10.0)
+	var rms_db := 20.0 * log(maxf(sqrt(sumsq / float(maxi(nsamp, 1))) / 32768.0, 1e-6)) / log(10.0)
+	var nf := frames.size()
+	return {"ok": true, "dur": float(nsamp) / 16000.0, "peak_db": peak_db, "rms_db": rms_db, "above1500": above,
+		"hf_min": frames[0] if nf > 0 else -999.0,
+		"hf_med": frames[int(nf / 2)] if nf > 0 else -999.0,
+		"hf_max": frames[nf - 1] if nf > 0 else -999.0,
+		"edge": maxi(absi(first_v), absi(last_v)), "bstep": absi(first_v - last_v), "frames": nf}
+
+
+static func test_dead_ventilation_ambience() -> void:
+	var ids := ArtAudio.ids()
+	# 1) source-level: the five in-game ambience makers contain no air/fan/hiss/noise layers
+	var src := FileAccess.get_file_as_string("res://tools/art/audio_ambience.py")
+	_check("audio_ambience.py present", src.length() > 1000)
+	# (add_click(..., noise=0.0) is a purely tonal metallic tick; any noise-floor/noise layer call is forbidden)
+	var forbidden := ["add_noise", "add_hiss", "add_whoosh", "hiss", "whoosh", "fan", "vent", "air ", "wind", "breeze"]
+	for lid in DEAD_VENT_LOOPS.keys():
+		var name := str(lid)
+		var marker := "def make_" + name + "():"
+		var i0 := src.find(marker)
+		_check("%s generator found in audio_ambience.py" % name, i0 >= 0)
+		if i0 < 0:
+			continue
+		var i1 := src.find("\ndef ", i0 + 1)
+		if i1 < 0:
+			i1 = src.length()
+		var body := src.substr(i0, i1 - i0)
+		var found: Array[String] = []
+		for tok in forbidden:
+			if body.find(str(tok)) >= 0:
+				found.append(str(tok))
+		_check("%s maker has no air/fan/hiss/noise layers (found=%s)" % [name, str(found)], found.is_empty())
+	# 2) boot-only fan, nothing else fan-like in the registry
+	var fan_ids: Array[String] = []
+	for id_v in ids:
+		if str(id_v).to_lower().contains("fan"):
+			fan_ids.append(str(id_v))
+	_check("only fan-named id is boot_fan_spinup (found %s)" % str(fan_ids), fan_ids == ["boot_fan_spinup"])
+	_check("boot_fan_spinup is a boot one-shot on SFX (not loop-safe)", ids.has("boot_fan_spinup") and ArtAudio.category("boot_fan_spinup") == "boot" and ArtAudio.bus_for("boot_fan_spinup") == "SFX" and not ArtAudio.is_loop_safe("boot_fan_spinup"))
+	var boot_src := FileAccess.get_file_as_string("res://tools/art/audio_boot.py")
+	_check("audio_boot.py owns make_fan_spinup -> boot_fan_spinup (boot-only fan, 2.6 s)", boot_src.contains("def make_fan_spinup") and boot_src.contains("\"boot_fan_spinup\""))
+	# 3) acoustic checks per loop: tonal/electrical only, no broadband noise floor, seamless
+	var agg_ok := true
+	for lid2 in DEAD_VENT_LOOPS.keys():
+		var name2 := str(lid2)
+		var spec: Dictionary = DEAD_VENT_LOOPS[lid2]
+		_check("%s is a loop-safe ambience/music id" % name2, ids.has(name2) and ArtAudio.is_loop_safe(name2) and (ArtAudio.category(name2) == "ambience" or ArtAudio.category(name2) == "music"))
+		var st := _ambience_vent_stats(name2)
+		_check("%s WAV parses as PCM16 mono 16 kHz" % name2, bool(st.get("ok", false)))
+		if not bool(st.get("ok", false)):
+			agg_ok = false
+			continue
+		var dur := float(st["dur"])
+		var peak_db := float(st["peak_db"])
+		var rms_db := float(st["rms_db"])
+		var above := float(st["above1500"])
+		var hf_min := float(st["hf_min"])
+		var hf_med := float(st["hf_med"])
+		var hf_max := float(st["hf_max"])
+		_check("%s duration %.2f s == %.2f s (unchanged loop length)" % [name2, dur, float(spec["dur"])], absf(dur - float(spec["dur"])) <= 0.01)
+		_check("%s peak %.2f dBFS in [-6.5, -1.0]" % [name2, peak_db], peak_db >= -6.5 and peak_db <= -1.0)
+		_check("%s quiet ambience RMS %.2f dBFS in [%.1f, %.1f]" % [name2, rms_db, float(spec["rms_lo"]), float(spec["rms_hi"])], rms_db >= float(spec["rms_lo"]) and rms_db <= float(spec["rms_hi"]))
+		_check("%s tonal only: %.3f%% energy above 1.5 kHz (<= %.1f%%)" % [name2, above, float(spec["above_max"])], above <= float(spec["above_max"]))
+		_check("%s no noise floor: high-band (>1.5 kHz) 50 ms frames min %.1f / med %.1f / max %.1f dBFS (min,med <= -70; max <= %.1f)" % [name2, hf_min, hf_med, hf_max, float(spec["hf_max"])],
+			hf_min <= -70.0 and hf_med <= -70.0 and hf_max <= float(spec["hf_max"]))
+		_check("%s seamless loop seam: edge %d <= 8, boundary step %d <= 16 (%d frames)" % [name2, int(st["edge"]), int(st["bstep"]), int(st["frames"])],
+			int(st["edge"]) <= 8 and int(st["bstep"]) <= 16 and int(st["frames"]) > 0)
+		if above > float(spec["above_max"]) or hf_med > -70.0 or hf_max > float(spec["hf_max"]):
+			agg_ok = false
+	_check("all 5 in-game ambience loops are dead-ventilation tonal/electrical beds (no fan/air/noise floor)", agg_ok)
+	# 4) docs mention dead ventilation / boot-only fan
+	var art_doc := FileAccess.get_file_as_string("res://ART_DIRECTION.md")
+	var audio_readme := FileAccess.get_file_as_string("res://tools/art/README.md")
+	_check("ART_DIRECTION.md documents dead ventilation + boot-only fan", art_doc.contains("ventilation") and art_doc.contains("boot_fan_spinup"))
+	_check("tools/art/README.md documents dead ventilation + boot-only fan", audio_readme.contains("ventilation") and audio_readme.contains("boot_fan_spinup"))
 
 
 static func test_gloam() -> void:

@@ -2,7 +2,10 @@
 """Echo Descent - ambience beds, music tension/relief loops and environmental one-shots.
 
 Original stdlib synthesis (`audio_dsp.py`), 16 kHz mono PCM16. Every `*_loop` id is built from
-integer-cycle tones/LFOs plus a crossfaded noise tail (`finish_loop`) so loops are click-free.
+integer-cycle tones/LFOs with `finish_loop` crossfade so loops are click-free.
+Ventilation is dead in the facility (the only fan in the pack is `boot_fan_spinup`, played once by
+IntroCutscene at start-up): the five in-game ambience loops are pure electrical mains hum,
+sub drones, glassy partials, a warm pad and sparse metallic ticks/relays - no filtered-noise beds.
 Buses: amb_* / ghost_whisper_bed / gas_hiss_loop -> Ambience; amb_chase_tension_loop and
 amb_airlock_relief_loop -> Music (see scripts/art/audio_library.gd::bus_for).
 """
@@ -18,46 +21,56 @@ from audio_dsp import (SR, TAU, add_buzz, add_click, add_hiss, add_noise, add_ri
 # ---------------------------------------------------------------------------
 
 def make_amb_hub_hum_loop():
-    """8 s loop: warm old-bunker machinery hum (50 Hz + harmonics) + ventilation air, slow swell."""
+    """8 s loop: dead-bunker electrical mains hum - 50 Hz transformer hum + harmonics, 50.125 Hz slow beat, faint buzz partials + two soft relay ticks."""
     dur = 8.0
     out = buf(dur + 0.2)
     rnd = random.Random(8101)
+    # 50 Hz mains / transformer hum with harmonics + slow 8 s swell
     add_tone(out, 0.0, dur + 0.2, 50.0, lambda t: 0.34 * (0.88 + 0.12 * math.sin(TAU * (1.0 / 8.0) * t)),
              harm=((1.0, 1.0), (2.0, 0.5), (3.0, 0.26), (4.0, 0.14), (5.0, 0.08), (6.0, 0.05)))
+    # 50.125 Hz partner -> slow 1 Hz beating across the loop (stays integer-cycle over 8 s)
+    add_tone(out, 0.0, dur + 0.2, 50.125, lambda t: 0.10 * (0.82 + 0.18 * math.sin(TAU * (1.0 / 8.0) * t + 1.3)))
     add_tone(out, 0.0, dur + 0.2, 100.0, lambda t: 0.12 * (0.8 + 0.2 * math.sin(TAU * (2.0 / 8.0) * t + 0.6)),
              harm=((1.0, 1.0), (2.0, 0.35), (3.0, 0.15)))
     add_tone(out, 0.0, dur + 0.2, 25.0, lambda t: 0.16 * (0.85 + 0.15 * math.sin(TAU * (1.0 / 8.0) * t + 2.0)))
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.30 * (0.8 + 0.2 * math.sin(TAU * (2.0 / 8.0) * t + 1.1)),
-              rnd, lpf=lambda t: 1300.0 + 350.0 * math.sin(TAU * (1.0 / 8.0) * t), hpf=140.0)
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.09 * (0.7 + 0.3 * math.sin(TAU * (3.0 / 8.0) * t)), rnd, lpf=6200.0, hpf=2400.0)
-    add_tone(out, 0.0, dur + 0.2, 310.0, lambda t: 0.03 * (0.6 + 0.4 * math.sin(TAU * (2.0 / 8.0) * t + 0.3)))
-    return finish_loop("amb_hub_hum_loop", out, dur, peak_db=-5.5, rms_floor_db=-25.0)
+    # faint transformer buzz partials (150 / 200 Hz) with slow waver
+    add_tone(out, 0.0, dur + 0.2, 150.0, lambda t: 0.038 * (0.55 + 0.45 * math.sin(TAU * (2.0 / 8.0) * t + 0.4) ** 2),
+             harm=((1.0, 1.0), (2.0, 0.3)))
+    add_tone(out, 0.0, dur + 0.2, 200.0, lambda t: 0.022 * (0.6 + 0.4 * math.sin(TAU * (1.0 / 8.0) * t + 2.6) ** 2))
+    # two faint relay / contactor ticks per loop (tonal tick + short coil pulse)
+    for t, g in ((2.0, 0.055), (6.0, 0.045)):
+        add_click(out, t, g, rnd, f_lo=620.0, f_hi=1300.0, decay=0.012, noise=0.0, dur=0.04)
+        add_tone(out, t, 0.09, 118.0, lambda tt, gg=g: gg * 0.9 * (1.0 - math.exp(-tt / 0.0015)) * math.exp(-tt / 0.028),
+                 harm=((1.0, 1.0), (2.0, 0.3)))
+    return finish_loop("amb_hub_hum_loop", out, dur, peak_db=-6.0, rms_floor_db=-25.0)
 
 
 def make_amb_corridor_loop():
-    """8 s loop: dark low drone with slow beating + dry air + faint distant metal ticks."""
+    """8 s loop: dry dead-corridor sub drone - 40 / 40.5 Hz slow beating + 60 / 80 / 120 Hz + sparse distant metallic ticks and one soft hull creak."""
     dur = 8.0
     out = buf(dur + 0.2)
     rnd = random.Random(8102)
-    add_tone(out, 0.0, dur + 0.2, 40.0, lambda t: 0.36 * (0.85 + 0.15 * math.sin(TAU * (1.0 / 8.0) * t)),
+    add_tone(out, 0.0, dur + 0.2, 40.0, lambda t: 0.085 * (0.85 + 0.15 * math.sin(TAU * (1.0 / 8.0) * t)),
              harm=((1.0, 1.0), (2.0, 0.4), (3.0, 0.18)))
-    add_tone(out, 0.0, dur + 0.2, 40.5, lambda t: 0.22 * (0.8 + 0.2 * math.sin(TAU * (2.0 / 8.0) * t + 1.4)))
-    add_tone(out, 0.0, dur + 0.2, 60.0, lambda t: 0.10 * (0.7 + 0.3 * math.sin(TAU * (1.0 / 8.0) * t + 0.5)))
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.42 * (0.62 + 0.38 * math.sin(TAU * (1.0 / 8.0) * t) ** 2),
-              rnd, lpf=lambda t: 520.0 + 220.0 * math.sin(TAU * (2.0 / 8.0) * t), hpf=90.0)
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.10 * (0.5 + 0.5 * math.sin(TAU * (2.0 / 8.0) * t + 0.9)), rnd, lpf=2400.0, hpf=900.0)
-    # sparse distant metallic settles inside the loop
-    for t, g in ((1.6, 0.12), (3.9, 0.09), (6.1, 0.11)):
-        add_click(out, t, g, rnd, f_lo=520.0, f_hi=1300.0, decay=0.02, noise=0.4, dur=0.08)
-        add_ring(out, t + 0.005, g * 0.8, [(226.0, 1.0), (361.0, 0.6)], decay=0.22, rnd=rnd)
-    return finish_loop("amb_corridor_loop", out, dur, peak_db=-5.5, rms_floor_db=-25.0)
+    add_tone(out, 0.0, dur + 0.2, 40.5, lambda t: 0.05 * (0.8 + 0.2 * math.sin(TAU * (2.0 / 8.0) * t + 1.4)))
+    add_tone(out, 0.0, dur + 0.2, 60.0, lambda t: 0.024 * (0.7 + 0.3 * math.sin(TAU * (1.0 / 8.0) * t + 0.5)))
+    add_tone(out, 0.0, dur + 0.2, 80.0, lambda t: 0.013 * (0.6 + 0.4 * math.sin(TAU * (3.0 / 8.0) * t + 0.9) ** 2),
+             harm=((1.0, 1.0), (2.0, 0.25)))
+    add_tone(out, 0.0, dur + 0.2, 120.0, lambda t: 0.006 * (0.5 + 0.5 * math.sin(TAU * (2.0 / 8.0) * t + 1.7) ** 2))
+    # sparse distant metallic ticks (damped inharmonic partials, purely tonal)
+    for t, g, f in ((1.6, 0.24, 760.0), (3.9, 0.18, 620.0), (6.1, 0.21, 880.0)):
+        add_click(out, t, g, rnd, f_lo=f, f_hi=f * 1.5, decay=0.012, noise=0.0, dur=0.05)
+        add_ring(out, t + 0.005, 1.0, [(f, g * 0.7), (f * 1.61, g * 0.4), (f * 2.34, g * 0.2)], decay=0.16, spread=0.3, rnd=rnd, max_len=0.6)
+    # one soft hull creak (dry pitch-bent tone)
+    add_tone(out, 5.1, 0.7, lambda t: 165.0 - 32.0 * sm(t / 0.7), lambda t: 0.085 * env_ar(t, 0.7, 0.16, 0.3),
+             harm=((1.0, 1.0), (1.5, 0.4), (2.3, 0.2)), fm=7.0, fm_amp=6.0, fm_ratio=1.0)
+    return finish_loop("amb_corridor_loop", out, dur, peak_db=-6.2, rms_floor_db=-25.0)
 
 
 def make_amb_hero_drone_loop():
-    """10 s loop: deep sub drone with slow beating fifths + glassy upper partial + cold air."""
+    """10 s loop: deep tonal hero-room drone - 32 Hz sub + slow beating 48 / 47.5 Hz fifths + 64 / 96 Hz + glassy 720 Hz partial."""
     dur = 10.0
     out = buf(dur + 0.2)
-    rnd = random.Random(8103)
     add_tone(out, 0.0, dur + 0.2, 32.0, lambda t: 0.38 * (0.84 + 0.16 * math.sin(TAU * (1.0 / 10.0) * t)),
              harm=((1.0, 1.0), (2.0, 0.45), (3.0, 0.22)))
     add_tone(out, 0.0, dur + 0.2, 48.0, lambda t: 0.26 * (0.8 + 0.2 * math.sin(TAU * (2.0 / 10.0) * t + 0.8)))
@@ -65,24 +78,23 @@ def make_amb_hero_drone_loop():
     add_tone(out, 0.0, dur + 0.2, 64.0, lambda t: 0.12 * (0.7 + 0.3 * math.sin(TAU * (2.0 / 10.0) * t + 1.3)))
     add_tone(out, 0.0, dur + 0.2, 96.0, lambda t: 0.05 * (0.5 + 0.5 * math.sin(TAU * (3.0 / 10.0) * t + 0.4)), fm=3.0, fm_amp=1.5)
     add_tone(out, 0.0, dur + 0.2, 720.0, lambda t: 0.022 * (0.4 + 0.6 * math.sin(TAU * (1.0 / 10.0) * t + 1.0) ** 2), fm=2.0, fm_amp=4.0)
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.34 * (0.66 + 0.34 * math.sin(TAU * (1.0 / 10.0) * t + 0.6)), rnd,
-              lpf=lambda t: 380.0 + 180.0 * math.sin(TAU * (2.0 / 10.0) * t), hpf=60.0)
     return finish_loop("amb_hero_drone_loop", out, dur, peak_db=-5.5, rms_floor_db=-25.0)
 
 
 def make_amb_airlock_hum_loop():
-    """8 s loop: electrical 60 Hz hum + fluorescent buzz + air handling hiss."""
+    """8 s loop: dead airlock electrical hum - 60 Hz mains hum + 120 / 180 Hz + faint 300 Hz fluorescent buzz (60 Hz flicker) + 600 Hz ballast whine, all tones."""
     dur = 8.0
     out = buf(dur + 0.2)
-    rnd = random.Random(8104)
     add_tone(out, 0.0, dur + 0.2, 60.0, lambda t: 0.32 * (0.9 + 0.1 * math.sin(TAU * (1.0 / 8.0) * t)),
              harm=((1.0, 1.0), (2.0, 0.5), (3.0, 0.32), (4.0, 0.16), (5.0, 0.1), (7.0, 0.06)))
-    add_tone(out, 0.0, dur + 0.2, 120.0, lambda t: 0.14 * (0.8 + 0.2 * math.sin(TAU * (2.0 / 8.0) * t + 0.7)), harm=((1.0, 1.0), (2.0, 0.4)))
-    add_tone(out, 0.0, dur + 0.2, 300.0, lambda t: 0.045 * (0.6 + 0.4 * math.sin(TAU * (4.0 / 8.0) * t) ** 2), fm=60.0, fm_amp=14.0)
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.30 * (0.82 + 0.18 * math.sin(TAU * (1.0 / 8.0) * t + 2.2)), rnd,
-              lpf=lambda t: 2100.0 + 420.0 * math.sin(TAU * (1.0 / 8.0) * t + 0.3), hpf=220.0)
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.08 * (0.5 + 0.5 * math.sin(TAU * (6.0 / 8.0) * t)), rnd, lpf=6200.0, hpf=2600.0)
-    return finish_loop("amb_airlock_hum_loop", out, dur, peak_db=-5.5, rms_floor_db=-25.0)
+    add_tone(out, 0.0, dur + 0.2, 120.0, lambda t: 0.14 * (0.8 + 0.2 * math.sin(TAU * (2.0 / 8.0) * t + 0.7)),
+             harm=((1.0, 1.0), (2.0, 0.4)))
+    # fluorescent tube buzz: 300 Hz carrier FM-modulated at 60 Hz mains flicker, slow 4-cycle swell
+    add_tone(out, 0.0, dur + 0.2, 300.0, lambda t: 0.055 * (0.6 + 0.4 * math.sin(TAU * (4.0 / 8.0) * t) ** 2), fm=60.0, fm_amp=14.0)
+    # faint ballast whine an octave above the buzz + 180 Hz buzz harmonic
+    add_tone(out, 0.0, dur + 0.2, 600.0, lambda t: 0.018 * (0.5 + 0.5 * math.sin(TAU * (2.0 / 8.0) * t + 1.1) ** 2), fm=120.0, fm_amp=6.0)
+    add_tone(out, 0.0, dur + 0.2, 180.0, lambda t: 0.035 * (0.6 + 0.4 * math.sin(TAU * (4.0 / 8.0) * t + 0.2) ** 2))
+    return finish_loop("amb_airlock_hum_loop", out, dur, peak_db=-6.0, rms_floor_db=-25.0)
 
 
 def make_amb_chase_tension_loop():
@@ -108,10 +120,9 @@ def make_amb_chase_tension_loop():
 
 
 def make_amb_airlock_relief_loop():
-    """8 s Music loop: warm resolved A-major pad with slow breathing swell + soft air (safe-room relief)."""
+    """8 s Music loop: warm resolved A-major pad only - sine/partial chord with slow breathing swell and gentle FM shimmer (safe-room relief)."""
     dur = 8.0
     out = buf(dur + 0.2)
-    rnd = random.Random(8106)
     swell = lambda t, ph=0.0: 0.72 + 0.28 * math.sin(TAU * (1.0 / 8.0) * t + ph)
     chord = ((110.0, 0.30, 0.0, ((1.0, 1.0), (2.0, 0.35), (3.0, 0.14), (4.0, 0.06))),
              (165.0, 0.22, 0.7, ((1.0, 1.0), (2.0, 0.28), (3.0, 0.1))),
@@ -122,10 +133,8 @@ def make_amb_airlock_relief_loop():
     for f, g, ph, harm in chord:
         add_tone(out, 0.0, dur + 0.2, f, (lambda gg, p: (lambda t: gg * swell(t, p) * (1.0 + 0.04 * math.sin(TAU * (2.0 / 8.0) * t + p * 1.7))))(g, ph),
                  harm=harm, fm=lambda t: 4.5 + 0.5 * math.sin(TAU * (1.0 / 8.0) * t), fm_amp=0.9)
-    add_noise(out, 0.0, dur + 0.2, lambda t: 0.16 * (0.7 + 0.3 * math.sin(TAU * (2.0 / 8.0) * t + 0.9)), rnd,
-              lpf=lambda t: 1250.0 + 250.0 * math.sin(TAU * (1.0 / 8.0) * t), hpf=260.0)
     add_tone(out, 0.0, dur + 0.2, 660.0, lambda t: 0.022 * (0.4 + 0.6 * math.sin(TAU * (2.0 / 8.0) * t + 1.2) ** 2))
-    return finish_loop("amb_airlock_relief_loop", out, dur, peak_db=-5.0, rms_floor_db=-24.0)
+    return finish_loop("amb_airlock_relief_loop", out, dur, peak_db=-5.5, rms_floor_db=-24.0)
 
 
 def make_amb_electrical_buzz_loop():

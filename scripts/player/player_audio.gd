@@ -31,11 +31,12 @@ const STEP_BASE := {
 const STEP_VARIANTS := 4
 ## Trim per surface/mode (dB). Quiet, tight mechanical taps: concrete is softest, metal panels
 ## slightly more present, water splashes a little brighter, sprint steps up in loudness, crouch is
-## clearly quiet. (Previously concrete -8/-5.5/-15, metal -6.5/-5/-14 -> ~10 dB too loud.)
+## clearly quiet. Second quietness pass (user: walking still too loud): concrete -24/-18/-31,
+## metal -21/-16.5/-29, water -20.5/-16/-29 (was -18/-13/-25, -15.5/-12/-23, -15/-11.5/-23).
 const STEP_VOLUME_DB := {
-	"concrete": {"walk": -18.0, "sprint": -13.0, "crouch": -25.0},
-	"metal": {"walk": -15.5, "sprint": -12.0, "crouch": -23.0},
-	"water": {"walk": -15.0, "sprint": -11.5, "crouch": -23.0},
+	"concrete": {"walk": -24.0, "sprint": -18.0, "crouch": -31.0},
+	"metal": {"walk": -21.0, "sprint": -16.5, "crouch": -29.0},
+	"water": {"walk": -20.5, "sprint": -16.0, "crouch": -29.0},
 }
 const STEP_PITCH := {
 	"concrete": {"walk": 1.0, "sprint": 1.05, "crouch": 0.93},
@@ -57,7 +58,7 @@ const STEP_MIN_INTERVAL := 0.10
 ## Every gameplay-owned cue id with its fixed volume trim. Any id not listed falls back to
 ## `ArtAudio.default_volume_db(id)`.
 const CUE_VOLUME_DB := {
-	"player_gear_shift": -18.0,
+	"player_gear_shift": -24.0,
 	"robot_hurt": -5.0,
 	"robot_stun": -5.5,
 	"robot_death_powerdown": -3.5,
@@ -82,7 +83,7 @@ const CUE_VOLUME_DB := {
 }
 
 # ---- Gear shift (sprint / crouch transitions, sparse) --------------------------------------
-const GEAR_SHIFT_VOLUME_DB := -18.0
+const GEAR_SHIFT_VOLUME_DB := -24.0
 const GEAR_SHIFT_RATE_LIMIT := 0.6        # seconds between stance/shift servo cues
 const GEAR_SHIFT_PITCH := {"sprint": 1.07, "crouch_in": 0.94, "crouch_out": 1.0}
 
@@ -93,8 +94,8 @@ const LAMP_FLICKER_RATE_LIMIT := 4.5      # sparse low-battery chest-lamp flicke
 const ZAP_DELAY := 0.14                   # stun swing -> zap impact delay (s)
 
 # ---- Servo loop (optional, subtle) ---------------------------------------------------------
-const SERVO_VOLUME_WALK_DB := -34.0
-const SERVO_VOLUME_SPRINT_DB := -30.0
+const SERVO_VOLUME_WALK_DB := -40.0
+const SERVO_VOLUME_SPRINT_DB := -36.0
 const SERVO_PITCH_WALK := 0.92
 const SERVO_PITCH_SPRINT := 1.12
 const SERVO_FADE_IN := 0.18
