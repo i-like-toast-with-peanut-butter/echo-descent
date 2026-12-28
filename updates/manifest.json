@@ -1,12 +1,12 @@
 {
-    "version":  "2026.12.28.4",
-    "build_id":  "2026.12.28.4",
-    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.4/EchoDescent-2026.12.28.4.zip",
-    "sha256":  "aa9380c89b8a0bd75d2d3723d6c4e305315d9b27d333db4cafe4df5c01b5c15a",
-    "size":  85572358,
+    "version":  "2026.12.28.5",
+    "build_id":  "2026.12.28.5",
+    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.5/EchoDescent-2026.12.28.5.zip",
+    "sha256":  "09a4574ffa78cb271d49f22cbfaa694a577d3bb0e44fe771600fb5e960e8d1d0",
+    "size":  85573767,
     "exe":  "EchoDescent.exe",
     "args":  [
 
              ],
-    "notes":  "v2026.12.28.4: dead spectating + dead-only voice channel + emergency squad reboot, audio/input settings menu (volumes, mic gain, mic sensitivity, mouse sensitivity), voice-only Mimic via Cloudflare TTS + Cloudflare LLM with AI call log in Host Settings, Airlock Elevator lift-car hide room"
+    "notes":  "v2026.12.28.5: OpenCode Go LLM support (x-opencode-session routing header for opencode.ai inference with opencode-go/* subscription models + saved OpenCode login token); host LLM switched to opencode-go/deepseek-v4.1-flash with Cloudflare TTS voice output"
 }
