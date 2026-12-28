@@ -1,0 +1,12 @@
+{
+    "version":  "2026.12.28.1",
+    "build_id":  "2026.12.28.1",
+    "url":  "https://github.com/i-like-toast-with-peanut-butter/echo-descent/releases/download/v2026.12.28.1/EchoDescent-2026.12.28.1.zip",
+    "sha256":  "c8e969acad0e0a5724560f1c4b83ac88e6173fc1d30366435d2508e607cb27fe",
+    "size":  85475859,
+    "exe":  "EchoDescent.exe",
+    "args":  [
+
+             ],
+    "notes":  "Echo Descent playtest build - metal-clack footsteps, The Gloam, true darkness, decluttered HUD, Hub/Airlock screens, console physics"
+}

@@ -27,7 +27,7 @@ tools/art/
   build_icons.py              22 SVG UI icons -> assets/icons/icon_*.svg
   audio_dsp.py                stdlib-only DSP helpers for the sound pack (finish / finish_loop, tone/noise/click/thud/ring/sweep/whoosh/buzz/growl/chitter/wet-rip layers, WAV writer)
   audio_boot.py               the 10 boot/intro sound generators (unchanged ids, 16 kHz, crossfaded 4 s loops for boot_psu_hum / boot_static_bed)
-  audio_sfx.py                gameplay sound generators: footsteps x20 (walk/metal/sprint/crouch/water x4 - reworked tight mechanical robot boot contacts: crisp boot-pad taps, short plate rings, wet puddle steps, restrained low body, no booms), player/robot x6, items/lamp x12, radio x7, world/traps x23, monsters x31 (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6), UI x8
+  audio_sfx.py                gameplay sound generators: footsteps x20 (walk/metal/sprint/crouch/water x4 - hard metal-clack robot boots: snap + dense inharmonic steel-plate ring on metal deck, crisp short concrete clack + dry grit, double-edge sprint clack, muted crouch tick + hydraulic hush, wet puddle steps; no thuds/booms), player/robot x6, items/lamp x12, radio x7, world/traps x23, monsters x31 (Mimic 5, Tympanum 9, Watcher 5, Lurker 6, Gloam 6), UI x8
   audio_ambience.py           ambience beds x7, music loops x2 (amb_chase_tension_loop, amb_airlock_relief_loop), beacon tick / drips / metal groans
   audio_sheet.py              stdlib-only PNG waveform contact sheet of the pack -> assets/previews/preview_sound_pack.png (1600x1086, 12x12 grid, colour-coded by category, white tick = loop-safe)
   build_audio.py              orchestrator for the complete 133-WAV pack -> assets/audio/*.wav (registry, orphan pruning, level/loop report + waveform sheet; stdlib Python only)
@@ -45,7 +45,7 @@ $godot   = "C:\Users\maxth\AppData\Local\Temp\opencode\godot43\Godot_v4.3-stable
 & $blender -b --factory-startup -P tools/art/build_all.py -- operator_variants  # only selected modules
 & $blender -b --factory-startup -P tools/art/build_textures.py                  # 5 tileable PNGs (~1.6 MB)
 & $blender -b --factory-startup -P tools/art/build_icons.py                     # 22 SVG icons
-python tools/art/build_audio.py                                                 # 133 WAVs -> assets/audio/ (~5.8 MB / 5906 KB, stdlib Python, 16 kHz mono PCM16) + waveform sheet
+python tools/art/build_audio.py                                                 # 133 WAVs -> assets/audio/ (~5.8 MB / 5899 KB, stdlib Python, 16 kHz mono PCM16) + waveform sheet
 & $blender -b --factory-startup -P tools/art/render_previews.py                 # all 12 Blender preview scenes (~7 min CPU)
 & $blender -b --factory-startup -P tools/art/render_previews.py -- chassis_variants fp_view
 
@@ -76,21 +76,26 @@ Modules: `operator`, `operator_variants`, `enemies`, `listener`, `watcher`, `glo
   `Screen`, `LampLens`, `PowerCore*`, `Specimen`, creature names). Runtime tinting/restyles use these names.
 - Weathering helpers: `add_moss`/`add_clump`, `add_streak`, `add_puddle` (low-poly clumps, rust
   drips, slime/water polygons). Bounds include their overhang.
-- Audio pack (`assets/audio/`, 133 WAVs, ~5.8 MB / 5906 KB, 16 kHz mono PCM16): **original stdlib-Python synthesis only** (no samples/downloads),
-  DC-free, faded one-shots, crossfaded click-free loops (`finish_loop`), peak -6.0..-2.3 dBFS, RMS -28.8..-7.5 dBFS, no clipping.
+- Audio pack (`assets/audio/`, 133 WAVs, ~5.8 MB / 5899 KB, 16 kHz mono PCM16): **original stdlib-Python synthesis only** (no samples/downloads),
+  DC-free, faded one-shots, crossfaded click-free loops (`finish_loop`), peak -6.0..-2.3 dBFS, RMS -27.9..-7.5 dBFS, no clipping.
   Categories/buses (`scripts/art/audio_library.gd`, `class_name ArtAudio`): `ui_*` -> `UI` (-8 dB);
   `amb_chase_tension_loop`, `amb_airlock_relief_loop` -> `Music` (-10 dB); other `amb_*`, `ghost_whisper_bed`, `gas_hiss_loop` ->
   `Ambience` (-14 dB); `radio_*` -> `Radio` (else `SFX`); everything else -> `SFX` (-5 dB; footsteps -7 dB); missing bus -> `Master`.
   Loop-safe ids (15, `ArtAudio.LOOP_SAFE_IDS`): `boot_psu_hum`, `boot_static_bed`, `player_servo_loop`, `radio_static_loop`,
   `elevator_motor_loop`, `tripwire_hum_loop`, `gas_hiss_loop`, `ghost_whisper_bed`, `amb_hub_hum_loop`, `amb_corridor_loop`,
   `amb_hero_drone_loop`, `amb_airlock_hum_loop`, `amb_chase_tension_loop`, `amb_airlock_relief_loop`, `amb_electrical_buzz_loop`.
-  Footsteps (20, `footstep_{walk,metal,sprint,crouch,water}_1..4`, category `footsteps`, `SFX`, -7 dB default trim, not loop-safe) are
-  reworked as tight, quieter mechanical robot boot contacts (no booms/grit washes): walk = crisp boot-pad tap + short high ring + tiny
-  servo tick/settle (damp concrete/steel); metal = sharp tick + short inharmonic steel deck/grating ring + grate sizzle; sprint =
-  shortest/hardest dry click/clank; crouch = quietest soft pad touch + faint hydraulic/servo whisper; `footstep_water_1..4` = shallow
-  puddle/wet concrete wet slap + soft boot contact + squelch + tiny drip/ripple tail. Peaks normalised ~-5..-4 dBFS; energy below
-  ~110 Hz stays under 25% of each file; Gameplay applies the in-game surface/speed trims. Wet surface wiring:
-  `ArtAudio.variation_id("footstep_water", k)` / `random_variation("footstep_water", 4, rng)`. Checked by `tests/test_art.gd::test_footsteps_audio`.
+  Footsteps (20, `footstep_{walk,metal,sprint,crouch,water}_1..4`, category `footsteps`, `SFX`, -7 dB default trim, not loop-safe)
+  are a hard **metal-clack** robot boot set (iteration 2; no thuds/booms - `_foot_snap` broadband snap, `_foot_modes` dense
+  inharmonic detuned mode pairs, `_foot_round`/`_foot_squash` tanh crest control, `_foot_mix_layer` ring/wet layer mixing):
+  walk = crisp mid-high concrete clack + short damped sole ping + dry grit (0.23-0.28 s, RMS -22.3..-21.4 dBFS, dry tail);
+  metal = 1-3 ms click/snap + dense 12-mode inharmonic steel-plate ring (880-1180 Hz fundamentals, modes up to ~7 kHz, 74-98 ms
+  decay) + latch click + sizzle (0.32-0.38 s, RMS -20.0..-18.6 dBFS, ~99% energy >500 Hz, <0.1% <200 Hz, ring RMS 60-150 ms
+  -21.9..-18.5 dBFS); sprint = double-edge concrete clack + brief higher ring + hydraulic puff (0.20-0.25 s); crouch = quietest
+  muted low-mid metal tick + hydraulic/servo hush (0.24-0.29 s, RMS -27.9..-27.4 dBFS); `footstep_water_1..4` = metal clack +
+  wet splash/squelch/flutter + droplets + ripple tail (0.33-0.39 s). Peaks -4.2..-4.4 dBFS (crouch -5.8). Gameplay applies the
+  in-game surface/speed trims; wet surface wiring: `ArtAudio.variation_id("footstep_water", k)` / `random_variation("footstep_water", 4, rng)`.
+  Checked by `tests/test_art.gd::test_footsteps_audio` (bands, transient timing, spectral ranking metal/sprint > walk > crouch,
+  ring/wet tails, unique signatures).
   API: `SOUND_IDS`, `LOOP_SAFE_IDS`, `ids()`, `loop_safe_ids()`, `normalize_id(id)`, `has_sound(id)`, `stream(id)`,
   `is_loop_safe(id)` / `is_loop(id)`, `category(id)`, `category_ids(cat)`, `bus_for(id)`, `resolve_bus(id, bus_override)`,
   `default_volume_db(id)`, `play_one_shot(parent, id, volume_db=-6.0, pitch_scale=1.0, bus_override="")`,

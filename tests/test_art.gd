@@ -1965,19 +1965,24 @@ static func _audio_orphan_wavs(ids: PackedStringArray) -> Array[String]:
 #     Tight robot boot contacts: crisp taps, short plate rings, restrained low body, no booms.
 # ---------------------------------------------------------------------------
 
-## Family specs: duration window (s) + RMS window (dBFS). Peaks are normalised ~-5..-4 dBFS.
+## Family specs for the metal-clack footstep set (reworked: hard metal sole hitting the floor).
+## dur = duration window (s), peak/rms = dBFS windows, cent = band-centroid-proxy window (Hz),
+## above_lo = minimum % of energy above 500 Hz, below_hi = maximum % of energy below 200 Hz,
+## ptime_hi = latest allowed peak position (ms) - the hard clack transient must land immediately.
 const FOOTSTEP_FAMILIES := {
-	"walk": {"dur_lo": 0.22, "dur_hi": 0.34, "rms_lo": -25.5, "rms_hi": -22.0},
-	"metal": {"dur_lo": 0.28, "dur_hi": 0.42, "rms_lo": -25.0, "rms_hi": -21.0},
-	"sprint": {"dur_lo": 0.20, "dur_hi": 0.28, "rms_lo": -25.0, "rms_hi": -20.5},
-	"crouch": {"dur_lo": 0.22, "dur_hi": 0.32, "rms_lo": -30.0, "rms_hi": -26.5},
-	"water": {"dur_lo": 0.30, "dur_hi": 0.42, "rms_lo": -26.5, "rms_hi": -20.5},
+	"walk": {"dur_lo": 0.22, "dur_hi": 0.30, "rms_lo": -23.2, "rms_hi": -20.8, "peak_lo": -5.2, "peak_hi": -4.0, "cent_lo": 2500.0, "cent_hi": 3350.0, "above_lo": 80.0, "below_hi": 1.0, "ptime_hi": 8.0},
+	"metal": {"dur_lo": 0.30, "dur_hi": 0.40, "rms_lo": -21.0, "rms_hi": -17.8, "peak_lo": -4.6, "peak_hi": -3.9, "cent_lo": 3200.0, "cent_hi": 3850.0, "above_lo": 80.0, "below_hi": 1.0, "ptime_hi": 8.0},
+	"sprint": {"dur_lo": 0.20, "dur_hi": 0.26, "rms_lo": -23.2, "rms_hi": -20.2, "peak_lo": -5.2, "peak_hi": -4.0, "cent_lo": 3300.0, "cent_hi": 4200.0, "above_lo": 85.0, "below_hi": 1.0, "ptime_hi": 8.0},
+	"crouch": {"dur_lo": 0.24, "dur_hi": 0.30, "rms_lo": -30.0, "rms_hi": -25.8, "peak_lo": -6.4, "peak_hi": -5.0, "cent_lo": 1400.0, "cent_hi": 2200.0, "above_lo": 55.0, "below_hi": 10.0, "ptime_hi": 10.0},
+	"water": {"dur_lo": 0.32, "dur_hi": 0.40, "rms_lo": -26.0, "rms_hi": -22.5, "peak_lo": -5.2, "peak_hi": -4.0, "cent_lo": 2400.0, "cent_hi": 3250.0, "above_lo": 80.0, "below_hi": 2.0, "ptime_hi": 9.0},
 }
 
 
-## Parse a footstep WAV and return design metrics: duration, peak/RMS (dBFS), zero-crossing rate
-## (Hz), tail RMS of the last 30% (dBFS, plate ring / drip tail persistence), low-band (<110 Hz)
-## energy share (dB relative to total) and a content signature for duplicate detection.
+## Parse a footstep WAV and return design metrics: duration, peak/RMS (dBFS), peak time (ms),
+## zero-crossing rate (Hz), ring RMS 60-150 ms (dBFS: plate ring persistence), tail RMS of the last
+## 30% (dBFS: ring / drip tail), low-band shares via cascaded 2-pole low-pass filters
+## (above500 / below200 % of total energy, band-centroid proxy in Hz, one-pole <110 Hz share in dB)
+## and a content signature for duplicate detection.
 static func _footstep_wav_stats(id: String) -> Dictionary:
 	var path := AUDIO_DIR + id + ".wav"
 	if not FileAccess.file_exists(path):
@@ -2010,12 +2015,34 @@ static func _footstep_wav_stats(id: String) -> Dictionary:
 	var nsamp := data_len / 2
 	var dur := float(nsamp) / float(rate)
 	var peak := 0
+	var ipk := 0
 	var sumsq := 0.0
 	var zc := 0
 	var prev := 0
 	var i70 := int(nsamp * 0.7)
 	var tail_sum := 0.0
 	var tail_n := 0
+	var r0 := int(0.060 * float(rate))
+	var r1 := mini(nsamp, int(0.150 * float(rate)))
+	var ring_sum := 0.0
+	var ring_n := 0
+	var tau := 6.283185307179586
+	var a200 := 1.0 - exp(-tau * 200.0 / 16000.0)
+	var a500 := 1.0 - exp(-tau * 500.0 / 16000.0)
+	var a1500 := 1.0 - exp(-tau * 1500.0 / 16000.0)
+	var a3500 := 1.0 - exp(-tau * 3500.0 / 16000.0)
+	var y1_200 := 0.0
+	var y2_200 := 0.0
+	var y1_500 := 0.0
+	var y2_500 := 0.0
+	var y1_1500 := 0.0
+	var y2_1500 := 0.0
+	var y1_3500 := 0.0
+	var y2_3500 := 0.0
+	var e200 := 0.0
+	var e500 := 0.0
+	var e1500 := 0.0
+	var e3500 := 0.0
 	var e_all := 0.0
 	var e_low := 0.0
 	var lp := 0.0
@@ -2028,6 +2055,7 @@ static func _footstep_wav_stats(id: String) -> Dictionary:
 		var av := absi(v)
 		if av > peak:
 			peak = av
+			ipk = i
 		sumsq += float(v) * float(v)
 		if (v < 0) != (prev < 0):
 			zc += 1
@@ -2035,9 +2063,24 @@ static func _footstep_wav_stats(id: String) -> Dictionary:
 		if i >= i70:
 			tail_sum += float(v) * float(v)
 			tail_n += 1
+		if i >= r0 and i < r1:
+			ring_sum += float(v) * float(v)
+			ring_n += 1
 		var x := float(v) / 32768.0
-		lp += a * (x - lp)
 		e_all += x * x
+		y1_200 += a200 * (x - y1_200)
+		y2_200 += a200 * (y1_200 - y2_200)
+		e200 += y2_200 * y2_200
+		y1_500 += a500 * (x - y1_500)
+		y2_500 += a500 * (y1_500 - y2_500)
+		e500 += y2_500 * y2_500
+		y1_1500 += a1500 * (x - y1_1500)
+		y2_1500 += a1500 * (y1_1500 - y2_1500)
+		e1500 += y2_1500 * y2_1500
+		y1_3500 += a3500 * (x - y1_3500)
+		y2_3500 += a3500 * (y1_3500 - y2_3500)
+		e3500 += y2_3500 * y2_3500
+		lp += a * (x - lp)
 		e_low += lp * lp
 		h64 = ((h64 * 131 + (v & 0xFFFF) + 7) & 0xFFFFFFFF)
 	var peak_db := 20.0 * log(maxf(float(peak) / 32768.0, 1e-6)) / log(10.0)
@@ -2045,8 +2088,20 @@ static func _footstep_wav_stats(id: String) -> Dictionary:
 	var rms_db := 20.0 * log(maxf(rms, 1e-6)) / log(10.0)
 	var tail_rms := sqrt(tail_sum / float(maxi(tail_n, 1))) / 32768.0
 	var tail_db := 20.0 * log(maxf(tail_rms, 1e-6)) / log(10.0)
+	var ring_rms := sqrt(ring_sum / float(maxi(ring_n, 1))) / 32768.0
+	var ring_db := 20.0 * log(maxf(ring_rms, 1e-6)) / log(10.0)
 	var low_db := 10.0 * log(maxf(e_low, 1e-12) / maxf(e_all, 1e-12)) / log(10.0)
-	return {"ok": true, "dur": dur, "peak_db": peak_db, "rms_db": rms_db, "zcr": float(zc) / dur, "tail_db": tail_db, "low_db": low_db, "sig": "%d-%d-%d" % [h64, nsamp, peak]}
+	var above500 := 100.0 * clampf(1.0 - e500 / maxf(e_all, 1e-12), 0.0, 1.0)
+	var below200 := 100.0 * clampf(e200 / maxf(e_all, 1e-12), 0.0, 1.0)
+	var b1 := maxf(0.0, e200)
+	var b2 := maxf(0.0, e500 - e200)
+	var b3 := maxf(0.0, e1500 - e500)
+	var b4 := maxf(0.0, e3500 - e1500)
+	var b5 := maxf(0.0, e_all - e3500)
+	var cent := (100.0 * b1 + 330.0 * b2 + 1000.0 * b3 + 2400.0 * b4 + 5200.0 * b5) / maxf(e_all, 1e-12)
+	return {"ok": true, "dur": dur, "peak_db": peak_db, "rms_db": rms_db, "ptime_ms": float(ipk) * 1000.0 / float(rate),
+		"zcr": float(zc) / dur, "tail_db": tail_db, "ring_db": ring_db, "low_db": low_db,
+		"above500": above500, "below200": below200, "cent": cent, "sig": "%d-%d-%d" % [h64, nsamp, peak]}
 
 
 static func test_footsteps_audio() -> void:
@@ -2073,10 +2128,18 @@ static func test_footsteps_audio() -> void:
 			var peak_db := float(st["peak_db"])
 			var rms_db := float(st["rms_db"])
 			_check("%s duration %.3fs in [%.2f, %.2f]" % [id, dur, float(spec["dur_lo"]), float(spec["dur_hi"])], dur >= float(spec["dur_lo"]) - 0.001 and dur <= float(spec["dur_hi"]) + 0.001)
-			_check("%s peak %.2f dBFS normalised ~-5..-4 ([-5.6, -4.0])" % [id, peak_db], peak_db >= -5.6 and peak_db <= -4.0)
+			_check("%s peak %.2f dBFS in [%.1f, %.1f]" % [id, peak_db, float(spec["peak_lo"]), float(spec["peak_hi"])], peak_db >= float(spec["peak_lo"]) and peak_db <= float(spec["peak_hi"]))
 			_check("%s RMS %.2f dBFS in family band [%.1f, %.1f]" % [id, rms_db, float(spec["rms_lo"]), float(spec["rms_hi"])], rms_db >= float(spec["rms_lo"]) and rms_db <= float(spec["rms_hi"]))
+			var ptime := float(st["ptime_ms"])
+			_check("%s hard clack transient peaks at %.2f ms (<= %.1f ms)" % [id, ptime, float(spec["ptime_hi"])], ptime <= float(spec["ptime_hi"]))
+			var above := float(st["above500"])
+			var below := float(st["below200"])
+			_check("%s high/mid-high energy %.1f%% above 500 Hz (>= %.0f%%)" % [id, above, float(spec["above_lo"])], above >= float(spec["above_lo"]))
+			_check("%s low end minimal: %.2f%% below 200 Hz (<= %.1f%%)" % [id, below, float(spec["below_hi"])], below <= float(spec["below_hi"]))
+			var cent := float(st["cent"])
+			_check("%s band-centroid proxy %.0f Hz in [%.0f, %.0f]" % [id, cent, float(spec["cent_lo"]), float(spec["cent_hi"])], cent >= float(spec["cent_lo"]) and cent <= float(spec["cent_hi"]))
 			var low_db := float(st["low_db"])
-			_check("%s restrained low end: <110 Hz energy share %.1f dB (< -7 dB, no heavy boom)" % [id, low_db], low_db < -7.0)
+			_check("%s restrained <110 Hz share %.1f dB (< -7 dB, no boom)" % [id, low_db], low_db < -7.0)
 			var sig := str(st["sig"])
 			_check("%s distinct recording (unique content signature)" % id, not sigs.has(sig))
 			sigs[sig] = id
@@ -2084,7 +2147,9 @@ static func test_footsteps_audio() -> void:
 	# family-level timbre structure
 	var fams := {}
 	for fam in FOOTSTEP_FAMILIES.keys():
-		fams[fam] = {"tail_min": 999.0, "tail_max": -999.0, "rms_min": 999.0, "rms_max": -999.0, "zcr_min": 999999.0, "zcr_max": 0.0, "dur_min": 999.0, "dur_max": 0.0}
+		fams[fam] = {"tail_min": 999.0, "tail_max": -999.0, "rms_min": 999.0, "rms_max": -999.0, "zcr_min": 999999.0, "zcr_max": 0.0,
+			"dur_min": 999.0, "dur_max": 0.0, "ring_min": 999.0, "ring_max": -999.0, "cent_min": 99999.0, "cent_max": 0.0,
+			"above_min": 999.0, "below_max": 0.0, "ptime_max": 0.0}
 		for k in range(1, 5):
 			var st2: Dictionary = stats["footstep_%s_%d" % [str(fam), k]]
 			if not bool(st2.get("ok", false)):
@@ -2098,21 +2163,46 @@ static func test_footsteps_audio() -> void:
 			fs["zcr_max"] = maxf(float(fs["zcr_max"]), float(st2["zcr"]))
 			fs["dur_min"] = minf(float(fs["dur_min"]), float(st2["dur"]))
 			fs["dur_max"] = maxf(float(fs["dur_max"]), float(st2["dur"]))
+			fs["ring_min"] = minf(float(fs["ring_min"]), float(st2["ring_db"]))
+			fs["ring_max"] = maxf(float(fs["ring_max"]), float(st2["ring_db"]))
+			fs["cent_min"] = minf(float(fs["cent_min"]), float(st2["cent"]))
+			fs["cent_max"] = maxf(float(fs["cent_max"]), float(st2["cent"]))
+			fs["above_min"] = minf(float(fs["above_min"]), float(st2["above500"]))
+			fs["below_max"] = maxf(float(fs["below_max"]), float(st2["below200"]))
+			fs["ptime_max"] = maxf(float(fs["ptime_max"]), float(st2["ptime_ms"]))
 	var fw: Dictionary = fams["walk"]
 	var fm: Dictionary = fams["metal"]
 	var fs_: Dictionary = fams["sprint"]
 	var fc: Dictionary = fams["crouch"]
 	var fwa: Dictionary = fams["water"]
-	_check("walk (concrete) is dry: tail (last 30%%) <= %.1f dBFS < -55" % float(fw["tail_max"]), float(fw["tail_max"]) < -55.0)
-	_check("metal deck/grating rings out: tail >= %.1f dBFS > -46 and > walk tail + 10 dB" % float(fm["tail_min"]), float(fm["tail_min"]) > -46.0 and float(fm["tail_min"]) > float(fw["tail_max"]) + 10.0)
-	_check("water has a wet drip/ripple tail: tail >= %.1f dBFS > -42 and > walk tail + 10 dB" % float(fwa["tail_min"]), float(fwa["tail_min"]) > -42.0 and float(fwa["tail_min"]) > float(fw["tail_max"]) + 10.0)
-	_check("water is much brighter than metal plate (ZCR min %.0f > metal max %.0f + 800)" % [float(fwa["zcr_min"]), float(fm["zcr_max"])], float(fwa["zcr_min"]) > float(fm["zcr_max"]) + 800.0)
-	_check("metal, walk, sprint and water are all clearly distinct timbres (metal ZCR %.0f-%.0f, walk %.0f-%.0f, water %.0f-%.0f)" % [float(fm["zcr_min"]), float(fm["zcr_max"]), float(fw["zcr_min"]), float(fw["zcr_max"]), float(fwa["zcr_min"]), float(fwa["zcr_max"])],
-		float(fm["zcr_min"]) > 1800.0 and float(fw["zcr_min"]) >= 1700.0 and float(fw["zcr_max"]) < float(fwa["zcr_min"]) and float(fm["zcr_max"]) < float(fwa["zcr_min"]))
-	_check("crouch is the quietest, darkest set: RMS max %.2f < walk RMS min %.2f - 2 dB, ZCR max %.0f < walk ZCR min %.0f" % [float(fc["rms_max"]), float(fw["rms_min"]), float(fc["zcr_max"]), float(fw["zcr_min"])],
-		float(fc["rms_max"]) < float(fw["rms_min"]) - 2.0 and float(fc["rms_max"]) < float(fm["rms_min"]) - 2.0 and float(fc["zcr_max"]) < float(fw["zcr_min"]) - 100.0)
-	_check("sprint is the fastest set: max duration %.3fs <= 0.28 and <= walk min %.3fs, louder transient than walk (RMS max %.2f > %.2f + 0.5 dB)" % [float(fs_["dur_max"]), float(fw["dur_min"]), float(fs_["rms_max"]), float(fw["rms_max"])],
-		float(fs_["dur_max"]) <= 0.28 and float(fs_["dur_max"]) <= float(fw["dur_min"]) + 0.001 and float(fs_["rms_max"]) > float(fw["rms_max"]) + 0.5)
+	# hero metal clack: bright steel plate ring, near-zero lows, ring persists after the transient
+	_check("metal deck clack: >= 70%% energy above 500 Hz (min %.1f%%) and <200 Hz near-absent (max %.2f%%)" % [float(fm["above_min"]), float(fm["below_max"])],
+		float(fm["above_min"]) > 70.0 and float(fm["below_max"]) < 1.0)
+	_check("metal deck clack: immediate transient (peak <= %.1f ms) and ringing tail: 60-150 ms RMS %.1f..%.1f dBFS > -30" % [float(fm["ptime_max"]), float(fm["ring_min"]), float(fm["ring_max"])],
+		float(fm["ptime_max"]) <= 8.0 and float(fm["ring_min"]) > -30.0)
+	_check("metal plate ring outlasts walk: ring min %.1f > walk ring max %.1f + 15 dB; tail %.1f > -50 dBFS" % [float(fm["ring_min"]), float(fw["ring_max"]), float(fm["tail_min"])],
+		float(fm["ring_min"]) > float(fw["ring_max"]) + 15.0 and float(fm["tail_min"]) > -50.0)
+	# walk: crisp short concrete clack, dry (no long ring / no tail / no boom)
+	_check("walk concrete clack: dry short tail (60-150 ms RMS max %.1f < -40 dBFS, tail max %.1f < -90) and minimal lows (max %.2f%% < 1%%)" % [float(fw["ring_max"]), float(fw["tail_max"]), float(fw["below_max"])],
+		float(fw["ring_max"]) < -40.0 and float(fw["tail_max"]) < -90.0 and float(fw["below_max"]) < 1.0)
+	_check("walk concrete clack: immediate transient (peak <= %.1f ms), strong mids (min %.1f%% above 500 Hz)" % [float(fw["ptime_max"]), float(fw["above_min"])],
+		float(fw["ptime_max"]) <= 8.0 and float(fw["above_min"]) >= 80.0)
+	# sprint: harder/faster than walk with a brief ring between walk and steel deck
+	_check("sprint concrete clack: brief ring (60-150 ms RMS %.1f..%.1f dBFS) > walk by 5 dB and below metal deck by 5 dB" % [float(fs_["ring_min"]), float(fs_["ring_max"])],
+		float(fs_["ring_min"]) > float(fw["ring_min"]) + 5.0 and float(fs_["ring_max"]) < float(fm["ring_min"]) - 5.0)
+	_check("sprint is fastest + hardest: dur max %.3fs <= 0.26 and < metal/water min, RMS max %.2f > walk max %.2f + 0.2" % [float(fs_["dur_max"]), float(fs_["rms_max"]), float(fw["rms_max"])],
+		float(fs_["dur_max"]) <= 0.26 and float(fs_["dur_max"]) < float(fm["dur_min"]) and float(fs_["dur_max"]) < float(fwa["dur_min"]) and float(fs_["rms_max"]) > float(fw["rms_max"]) + 0.2)
+	# water: metal clack + wet splash/squelch + drip/ripple tail
+	_check("water keeps a wet drip/ripple tail: last-30%% RMS min %.1f > -42 dBFS and > walk tail max %.1f + 20 dB" % [float(fwa["tail_min"]), float(fw["tail_max"])],
+		float(fwa["tail_min"]) > -42.0 and float(fwa["tail_min"]) > float(fw["tail_max"]) + 20.0)
+	_check("water still carries metallic clack highs: min %.1f%% above 500 Hz and centroid %.0f-%.0f Hz" % [float(fwa["above_min"]), float(fwa["cent_min"]), float(fwa["cent_max"])],
+		float(fwa["above_min"]) >= 80.0 and float(fwa["cent_min"]) > float(fc["cent_max"]) + 200.0)
+	# centroid / high-band ranking: metal + sprint > walk > crouch
+	_check("spectral centroid ranking metal %.0f-%.0f / sprint %.0f-%.0f > walk %.0f-%.0f > crouch %.0f-%.0f Hz" % [float(fm["cent_min"]), float(fm["cent_max"]), float(fs_["cent_min"]), float(fs_["cent_max"]), float(fw["cent_min"]), float(fw["cent_max"]), float(fc["cent_min"]), float(fc["cent_max"])],
+		float(fm["cent_min"]) > float(fw["cent_max"]) + 100.0 and float(fs_["cent_min"]) > float(fw["cent_max"]) + 150.0 and float(fw["cent_min"]) > float(fc["cent_max"]) + 400.0)
+	# crouch: soft muted metal tick + hydraulic hush, quietest and darkest
+	_check("crouch is the quietest, darkest set: RMS max %.2f < walk min %.2f - 2 dB and < every other family min - 2 dB; centroid max %.0f < walk min %.0f - 400" % [float(fc["rms_max"]), float(fw["rms_min"]), float(fc["cent_max"]), float(fw["cent_min"])],
+		float(fc["rms_max"]) < float(fw["rms_min"]) - 2.0 and float(fc["rms_max"]) < float(fm["rms_min"]) - 2.0 and float(fc["rms_max"]) < float(fs_["rms_min"]) - 2.0 and float(fc["rms_max"]) < float(fwa["rms_min"]) - 2.0 and float(fc["cent_max"]) < float(fw["cent_min"]) - 400.0)
 	# water variation helpers (seeded deterministic draws across all 4 variants)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 133133
@@ -2124,11 +2214,11 @@ static func test_footsteps_audio() -> void:
 			wok = false
 		wseen[wid] = true
 	_check("random_variation('footstep_water', 4) returns valid water variants (uses all 4 over 24 draws)", wok and wseen.size() == 4)
-	# docs mention the 133-sound pack incl. water footsteps
+	# docs mention the 133-sound pack + metal-clack footstep design
 	var art_doc := FileAccess.get_file_as_string("res://ART_DIRECTION.md")
 	var audio_readme := FileAccess.get_file_as_string("res://tools/art/README.md")
-	_check("ART_DIRECTION.md documents 133-sound pack + footstep_water + mechanical footstep rework", art_doc.contains("133") and art_doc.contains("footstep_water") and art_doc.contains("mechanical"))
-	_check("tools/art/README.md documents 133 audio assets + footstep_water", audio_readme.contains("133") and audio_readme.contains("footstep_water"))
+	_check("ART_DIRECTION.md documents 133-sound pack + metal-clack footstep rework", art_doc.contains("133") and art_doc.contains("footstep_water") and art_doc.contains("metal-clack") and art_doc.contains("clack"))
+	_check("tools/art/README.md documents 133 audio assets + metal clack footstep_water", audio_readme.contains("133") and audio_readme.contains("footstep_water") and audio_readme.contains("clack"))
 
 
 static func test_gloam() -> void:

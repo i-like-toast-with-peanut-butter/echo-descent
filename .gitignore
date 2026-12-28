@@ -9,6 +9,7 @@ build/
 dist/
 export/
 *.exe
+!launcher/EchoDescentLauncher.exe
 *.pck
 *.zip
 *.log
